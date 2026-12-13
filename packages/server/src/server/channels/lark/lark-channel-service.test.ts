@@ -4562,7 +4562,7 @@ describe("LarkChannelService", () => {
       verifyProcessorShutdown,
     );
 
-    test("shares the chat dialogue budget for bot messages without resetting after a human message", async () => {
+    test("shares the topic dialogue budget for bot messages without resetting after a human message", async () => {
       const processor = await createProcessor({
         maxBotDialogueRounds: 2,
         audienceAllowRuleGroups: [
@@ -4579,6 +4579,7 @@ describe("LarkChannelService", () => {
           incoming({
             eventId: `bot-evt-${index}`,
             messageId: `bot-msg-${index}`,
+            rootMessageId: "bot-topic",
             senderType: "bot",
             senderAppId: "cli_other",
             openId: "ou_other",
@@ -4611,6 +4612,7 @@ describe("LarkChannelService", () => {
         incoming({
           eventId: "bot-after-human",
           messageId: "bot-after-human",
+          rootMessageId: "bot-topic",
           senderType: "bot",
           senderAppId: "cli_other",
           openId: "ou_other",
@@ -4628,7 +4630,7 @@ describe("LarkChannelService", () => {
       }
     });
 
-    test("shares the chat dialogue limit for scanned bot messages and does not retry skipped tasks", async () => {
+    test("shares the topic dialogue limit for scanned bot messages and does not retry skipped tasks", async () => {
       const processor = await createProcessor({
         enabled: false,
         maxBotDialogueRounds: 2,
@@ -4650,6 +4652,7 @@ describe("LarkChannelService", () => {
       for (let index = 0; index < 3; index++) {
         messages.push({
           ...apiMessage(`scan-bot-${index}`),
+          root_id: "scan-bot-topic",
           sender: { id: "cli_other", id_type: "app_id", sender_type: "app", name: "Other bot" },
         });
       }
@@ -4676,6 +4679,64 @@ describe("LarkChannelService", () => {
     });
 
     test.each(["listener", "scan"] as const)(
+      "keeps standalone group messages independent through %s",
+      async (source) => {
+        const processor = await createProcessor({
+          enabled: source === "listener",
+          maxBotDialogueRounds: 1,
+          scan: {
+            enabled: source === "scan",
+            intervalMinutes: 1,
+            lookbackMinutes: 60,
+            excludeRecentMinutes: 10,
+          },
+          audienceAllowRuleGroups: [
+            {
+              id: "bots",
+              conversationRules: [{ id: "groups", type: "all_groups" }],
+              userRules: [{ id: "all-bots", type: "all_bots" }],
+            },
+          ],
+        });
+        const messages: ReturnType<typeof apiMessage>[] = [];
+        for (const index of [0, 1, 2]) {
+          messages.push({
+            ...apiMessage(`standalone-${index}`),
+            sender: { id: "cli_other", id_type: "app_id", sender_type: "app", name: "Other bot" },
+          });
+        }
+        if (source === "scan") {
+          await startScanning([processor.id]);
+          vi.mocked(harness.adapter.listBotChats!).mockResolvedValue([
+            { groupId: "group", chatId: "oc_1", name: "研发群" },
+          ]);
+          vi.mocked(harness.adapter.listChatMessages!).mockResolvedValue(messages);
+          await harness.service.scanGroupMessageProcessorTasksNow(processor.id);
+          await advanceProcessorTimers(0);
+        } else {
+          for (const message of messages) {
+            await harness.service.handleIncomingEvent(
+              harness.botId,
+              incoming({
+                eventId: message.message_id,
+                messageId: message.message_id,
+                senderType: "app",
+                senderAppId: "cli_other",
+                openId: null,
+                rawMessage: message,
+              }),
+            );
+            await advanceProcessorTimers(0);
+          }
+        }
+        expect(harness.agentManager.streamAgent).toHaveBeenCalledTimes(3);
+        const tasks = harness.service.listGroupMessageProcessorTasks(processor.id);
+        expect(tasks).toHaveLength(3);
+        for (const task of tasks) expect(task).toMatchObject({ status: "running", source });
+      },
+    );
+
+    test.each(["listener", "scan"] as const)(
       "enforces the dialogue cap independently per topic through %s and persists skipped tasks",
       async (source) => {
         const processor = await createProcessor({
@@ -4696,14 +4757,13 @@ describe("LarkChannelService", () => {
           ],
         });
         const messages: Array<
-          ReturnType<typeof apiMessage> & { root_id: string; thread_id: string }
+          ReturnType<typeof apiMessage> & { root_id?: string; thread_id?: string }
         > = [];
         for (const root of ["topic-a", "topic-b"]) {
           for (let index = 0; index < 3; index++) {
             messages.push({
-              ...apiMessage(`${root}-${index}`),
-              root_id: root,
-              thread_id: `thread-${root}`,
+              ...apiMessage(index === 0 ? root : `${root}-${index}`),
+              ...(index === 0 ? {} : { root_id: root, thread_id: `thread-${root}` }),
               sender: { id: "cli_other", id_type: "app_id", sender_type: "app", name: "Other bot" },
             });
           }
@@ -4723,8 +4783,8 @@ describe("LarkChannelService", () => {
               incoming({
                 eventId: message.message_id,
                 messageId: message.message_id,
-                rootMessageId: message.root_id,
-                threadId: message.thread_id,
+                rootMessageId: message.root_id ?? null,
+                threadId: message.thread_id ?? null,
                 senderType: "app",
                 senderAppId: "cli_other",
                 openId: null,
@@ -4745,7 +4805,7 @@ describe("LarkChannelService", () => {
             source,
           });
           for (const index of [0, 1]) {
-            expect(tasksByMessageId.get(`${root}-${index}`)).toMatchObject({
+            expect(tasksByMessageId.get(index === 0 ? root : `${root}-${index}`)).toMatchObject({
               status: "running",
               source,
             });

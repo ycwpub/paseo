@@ -39,7 +39,8 @@ export function isLarkMessageFromCurrentBot(
 function getConversationScope(event: NormalizedLarkMessageEvent): string {
   // Private automation must not get a fresh budget for every new message/root.
   if (event.chatType === "p2p") return "private";
-  return event.rootMessageId?.trim() || event.threadId?.trim() || "chat";
+  // A standalone group message starts its own topic; replies reuse its root ID.
+  return event.rootMessageId?.trim() || event.threadId?.trim() || event.messageId;
 }
 
 function getBotReplyChainKey(event: NormalizedLarkMessageEvent, botId: string): string {

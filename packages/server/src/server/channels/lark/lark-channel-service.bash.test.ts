@@ -23,6 +23,7 @@ import type {
 import type { BoundCreateAgentCommand } from "../../agent/create-agent/create.js";
 import { ProjectAutoArchiveSettings } from "../../project/project-auto-archive.js";
 import { createProjectAutoArchive } from "../../project/project-auto-archive-service.js";
+import type { LarkSubstituteBotLoopGuard } from "./lark-substitute-bot-loop-guard.js";
 
 async function fixture(
   script: string,
@@ -150,7 +151,7 @@ async function fixture(
     scan: { enabled: true, intervalMinutes: 30, lookbackMinutes: 60, excludeRecentMinutes: 0 },
     context: { previousMessageCount: 0, followingMessageCount: 0 },
   });
-  const send = async (id: string) => {
+  const send = async (id: string, overrides: Partial<NormalizedLarkMessageEvent> = {}) => {
     const rawMessage = {
       message_id: id,
       chat_id: "chat",
@@ -159,6 +160,8 @@ async function fixture(
       create_time: String(Date.now()),
       sender: { id: "ou_human", id_type: "open_id", sender_type: "user" },
       body: { content: JSON.stringify({ text: "hello ' $HOME $(touch injected)" }) },
+      root_id: overrides.rootMessageId,
+      thread_id: overrides.threadId,
     };
     messages.set(id, rawMessage);
     await asInternals<{
@@ -180,6 +183,7 @@ async function fixture(
       createTime: Date.now(),
       rawMessage,
       mentions: [],
+      ...overrides,
     });
   };
   const tasks = () => service.listGroupMessageProcessorTasks(processor.id);
@@ -209,6 +213,71 @@ async function fixture(
 }
 
 describe("Bash group processor service", () => {
+  test.each([
+    { source: "listener", ruleAgent: false },
+    { source: "scan", ruleAgent: false },
+    { source: "listener", ruleAgent: true },
+    { source: "scan", ruleAgent: true },
+  ] as const)(
+    "Bash through $source neither consumes nor obeys the topic dialogue budget (AI rules=$ruleAgent)",
+    async ({ source, ruleAgent }) => {
+      const h = await fixture(
+        "printf executed >> executions\nprintf bash-output",
+        false,
+        ruleAgent ? { run: async () => ({ finalText: '{"proceed":true}' }) } : undefined,
+      );
+      try {
+        await h.service.updateGroupMessageProcessor(h.processor.id, {
+          ...h.processor,
+          maxBotDialogueRounds: 1,
+          realtime: { enabled: source === "listener", delaySeconds: 0 },
+          target: { ...h.processor.target, provider: "codex" },
+          messageAllowlist: ruleAgent
+            ? [{ id: "ai-allow", type: "ai", description: "工作问题" }]
+            : [],
+          autoArchiveAgent: false,
+        });
+        const guard = asInternals<{ botLoopGuard: LarkSubstituteBotLoopGuard }>(
+          h.service,
+        ).botLoopGuard;
+        for (const index of [0, 1, 2]) {
+          const id = `bash-budget-${index}`;
+          await h.send(id, { rootMessageId: "shared-topic" });
+          if (source === "scan") await h.service.scanGroupMessageProcessorTasksNow(h.processor.id);
+          await expect.poll(() => h.taskForMessage(id)?.status).toBe("completed");
+          expect(h.taskForMessage(id)?.bashResult).toMatchObject({
+            stdout: "bash-output",
+            exitCode: 0,
+          });
+          const event = normalizeLarkApiMessage(h.messages.get(id), "chat")!;
+          expect(
+            guard.claimBotReply({ ...event, messageId: `ai-${index}` }, Date.now(), {
+              botId: "cli_test",
+              maxReplies: 1,
+            }),
+          ).toMatchObject({ allowed: index === 0, count: 1 });
+        }
+        expect(await readFile(path.join(h.home, "executions"), "utf8")).toBe(
+          "executedexecutedexecuted",
+        );
+        const persisted = JSON.parse(
+          await readFile(path.join(h.home, "channels/lark-group-processor-tasks.json"), "utf8"),
+        );
+        expect(persisted.tasks).toHaveLength(3);
+        for (const task of persisted.tasks)
+          expect(task).toMatchObject({
+            status: "completed",
+            source,
+            processingType: "bash",
+            bashResult: { stdout: "bash-output", exitCode: 0 },
+          });
+        expect(h.agentCreations()).toBe(ruleAgent ? 3 : 0);
+      } finally {
+        await h.close();
+      }
+    },
+  );
+
   test.each([false, true])(
     "running Bash settles paused after Project policy changes (enabled=%s)",
     async (enabled) => {

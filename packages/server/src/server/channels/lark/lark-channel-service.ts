@@ -6516,6 +6516,7 @@ export class LarkChannelService {
     }
     if (isCurrent && !isCurrent()) return null;
     if (
+      processor.processingType !== "bash" &&
       !this.botLoopGuard.claimBotReply(event, Date.now(), {
         botId: task.identity
           ? this.dialogueReplyIdentity(task.identity.reply)

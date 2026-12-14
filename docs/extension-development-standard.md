@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-14 lark-command-grouping
+
+指令任务按具体机器人或用户账号分组，标题显示身份名称与任务数量。
+分组键包含身份类型和账号 ID，跨身份同 ID、同名账号保持分开；旧机器人配置沿用 botId。
+名称来自当前主机的机器人目录和个人账号查询，缺失时显示中文提示。
+独立 `lark-command-groups.ts` 负责分组，`lark-command-section.tsx` 保留权威列表、
+账号查询及原有行操作；空列表和名称补全随原查询更新。身份协议扩展由独立任务交付。
+
 ## 2026-12-14 lark-command-identities
 
 飞书机器人与用户身份指令共用纯结构协议、私有原子 JSON 存储和管理界面。

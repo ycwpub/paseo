@@ -1,14 +1,14 @@
 /** @vitest-environment jsdom */
 /* eslint-disable react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-new-object-as-prop -- Test-only DOM event adapters and immutable test snapshots. */
 import React, { type ReactNode } from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { LarkChannelBotStatus } from "@getpaseo/protocol/messages";
 import { LarkCommandSection } from "./lark-command-section";
 import { LarkCommandEditor } from "./lark-command-editor";
 import { LarkCommandExecutionList } from "./lark-command-execution-list";
 import { LarkUserIdentityPanel } from "./lark-user-identity-panel";
 import { buildLarkCommandInput, createLarkCommandForm } from "./lark-command-form";
-import type { LarkChannelBotStatus } from "@getpaseo/protocol/messages";
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 const state = vi.hoisted(() => ({
@@ -53,8 +53,12 @@ vi.mock("./use-lark-commands", async (original) => ({
 }));
 vi.mock("react-native", () => ({
   Platform: { OS: "web", select: (values: { web?: unknown }) => values.web },
-  View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  Text: ({ children }: { children: ReactNode }) => <span>{children}</span>,
+  View: ({ children, testID }: { children: ReactNode; testID?: string }) => (
+    <div data-testid={testID}>{children}</div>
+  ),
+  Text: ({ children, accessibilityRole }: { children: ReactNode; accessibilityRole?: string }) => (
+    <span role={accessibilityRole === "header" ? "heading" : undefined}>{children}</span>
+  ),
 }));
 vi.mock("@/styles/settings", () => ({ settingsStyles: {} }));
 vi.mock("@/components/settings/headings/settings-section", () => ({
@@ -269,6 +273,82 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 describe("Lark command management UI", () => {
+  it("groups interleaved commands by concrete bot and user identities, preserving row actions", async () => {
+    const botOne = { ...config, id: "bot-one", name: "巡检", botId: "shared", identity: undefined };
+    const userOne = {
+      ...config,
+      id: "user-one",
+      name: "个人日报",
+      identity: { type: "user", accountId: "shared" },
+    };
+    const botTwo = { ...config, id: "bot-two", name: "提醒", botId: "other", identity: undefined };
+    const botThree = { ...botOne, id: "bot-three", name: "汇总" };
+    state.commands.configs = [botOne, userOne, botTwo, botThree];
+    state.accounts = [{ id: "shared", name: "小李", state: "connected", error: null }];
+    const edit = vi.fn(),
+      tasks = vi.fn();
+    render(
+      <LarkCommandSection
+        serverId="host"
+        bots={
+          [
+            { id: "shared", name: "值班机器人" },
+            { id: "other", name: "值班机器人" },
+          ] as LarkChannelBotStatus[]
+        }
+        onCreate={vi.fn()}
+        onEdit={edit}
+        onOpenTasks={tasks}
+      />,
+    );
+    const groups = screen.getAllByTestId(/^lark-command-group-/);
+    expect(groups).toHaveLength(3);
+    expect(
+      within(groups[0]).getByRole("heading", { name: "机器人：值班机器人（2）" }),
+    ).toBeTruthy();
+    expect(within(groups[0]).getByText("巡检 · /c1")).toBeTruthy();
+    expect(within(groups[0]).getByText("汇总 · /c1")).toBeTruthy();
+    expect(within(groups[0]).queryByText("个人日报 · /c1")).toBeNull();
+    const user = within(screen.getByTestId("lark-command-group-user:shared"));
+    expect(user.getByRole("heading", { name: "用户：小李（1）" })).toBeTruthy();
+    fireEvent.click(user.getByText("编辑"));
+    expect(edit).toHaveBeenCalledWith(userOne);
+    fireEvent.click(user.getByText("任务列表"));
+    expect(tasks).toHaveBeenCalledWith(userOne);
+    fireEvent.click(user.getByRole("checkbox"));
+    await waitFor(() =>
+      expect(state.commands.update).toHaveBeenCalledWith("user-one", { enabled: false }),
+    );
+    fireEvent.click(user.getByText("删除"));
+    await waitFor(() => expect(state.commands.remove).toHaveBeenCalledWith("user-one"));
+  });
+  it("keeps missing identities separate and refreshes names and counts with the authoritative list", () => {
+    state.commands.configs = [
+      { ...config, id: "missing-bot", botId: "private-bot", identity: undefined },
+      { ...config, id: "missing-user", identity: { type: "user", accountId: "private-user" } },
+    ];
+    const props = {
+      serverId: "host",
+      bots: [],
+      onCreate: vi.fn(),
+      onEdit: vi.fn(),
+      onOpenTasks: vi.fn(),
+    };
+    const rendered = render(<LarkCommandSection {...props} />);
+    expect(screen.getByRole("heading", { name: "机器人：名称暂不可用（1）" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "用户：姓名暂不可用（1）" })).toBeTruthy();
+    expect(screen.queryByText(/private-bot|private-user/)).toBeNull();
+    state.accounts = [{ id: "private-user", name: " 小王 ", state: "connected", error: null }];
+    state.commands.configs = [state.commands.configs[1]];
+    rendered.rerender(<LarkCommandSection {...props} />);
+    expect(screen.getByRole("heading", { name: "用户：小王（1）" })).toBeTruthy();
+    expect(screen.getAllByTestId(/^lark-command-group-/)).toHaveLength(1);
+    state.commands.configs = [];
+    rendered.rerender(<LarkCommandSection {...props} />);
+    expect(screen.queryAllByTestId(/^lark-command-group-/)).toHaveLength(0);
+    expect(screen.getByText("暂无指令任务")).toBeTruthy();
+  });
+
   it("shows an identity conversion error without discarding input when the inherited bot is deleted", () => {
     const inherited = { ...config, targetMode: "inherit" as const };
     render(
@@ -334,7 +414,7 @@ describe("Lark command management UI", () => {
     expect(screen.getByText(/Project：项目/)).toBeTruthy();
     expect(screen.getByText(/模型：m/)).toBeTruthy();
     expect(screen.getByText(/Provider：codex/)).toBeTruthy();
-    expect(screen.getByText(/机器人：bot/)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "机器人：名称暂不可用（1）" })).toBeTruthy();
     expect(screen.getByRole("checkbox").getAttribute("checked")).not.toBeNull();
     fireEvent.click(screen.getByText("新增指令任务"));
     expect(create).toHaveBeenCalledOnce();
@@ -524,7 +604,7 @@ describe("Lark command management UI", () => {
       />,
     );
     expect(screen.getAllByText("日报 · /c1")).toHaveLength(2);
-    expect(screen.getByText(/个人账号：个人账号.*未连接/)).toBeTruthy();
+    expect(screen.getByText(/用户：个人账号.*未连接/)).toBeTruthy();
   });
   it("filters list counts and actions by the selected identity", () => {
     state.commands.configs = [
@@ -548,6 +628,8 @@ describe("Lark command management UI", () => {
     );
     fireEvent.change(screen.getByLabelText("筛选执行身份"), { target: { value: "user:account" } });
     expect(screen.getByRole("heading", { name: "指令任务（1）" })).toBeTruthy();
+    expect(screen.getAllByTestId(/^lark-command-group-/)).toHaveLength(1);
+    expect(screen.getByRole("heading", { name: "用户：个人账号（1）" })).toBeTruthy();
     expect(screen.queryByText("日报 · /c1")).toBeNull();
     expect(screen.getByText("个人日报 · /c1")).toBeTruthy();
   });

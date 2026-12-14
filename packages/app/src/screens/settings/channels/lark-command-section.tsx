@@ -14,6 +14,8 @@ import { SettingsSection } from "@/components/settings/headings/settings-section
 import { settingsStyles } from "@/styles/settings";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { useProjects } from "@/hooks/use-projects";
+import { groupLarkCommands } from "./lark-command-groups";
+import { useLarkUserIdentity } from "./use-lark-user-identity";
 import { larkCommandErrorMessage } from "./lark-command-error";
 import {
   useLarkCommands,
@@ -26,13 +28,12 @@ import {
   larkCommandIdentityFromKey,
   resolveLarkCommandIdentityStatus,
 } from "./lark-command-form";
-import { useLarkUserIdentity } from "./use-lark-user-identity";
 
 function CommandRow({
   config,
   serverId,
   effective,
-  botName,
+  identityLabel,
   identityStatus,
   projectName,
   disabled,
@@ -44,7 +45,7 @@ function CommandRow({
   config: LarkCommandConfig;
   serverId: string;
   effective: ReturnType<typeof effectiveLarkCommandConfig>;
-  botName: string;
+  identityLabel: string;
   identityStatus: string;
   projectName: string;
   disabled: boolean;
@@ -70,8 +71,7 @@ function CommandRow({
       </Text>
       <Text style={settingsStyles.rowHint}>{config.description || "暂无描述"}</Text>
       <Text style={settingsStyles.rowHint}>
-        {identity.type === "bot" ? "机器人" : "个人账号"}：{botName} · {identityStatus} ·{" "}
-        {config.enabled ? "已启用" : "已停用"}
+        {identityLabel} · {identityStatus} · {config.enabled ? "已启用" : "已停用"}
         {" · "}
         {config.targetMode === "inherit" ? "继承机器人当前配置" : "独立配置"} · Project：
         {projectName}
@@ -165,6 +165,7 @@ export function LarkCommandSection({
       (!identity || larkTaskIdentityKey(larkCommandIdentity(config)) === filter) &&
       (commands.userSupported || larkCommandIdentity(config).type === "bot"),
   );
+  const groups = groupLarkCommands(configs, bots, users.accounts);
   const { projects } = useProjects();
   const projectNames = useMemo(() => {
     const names = new Map<string, string>();
@@ -255,46 +256,66 @@ export function LarkCommandSection({
           {!commands.isLoading && configs.length === 0 ? (
             <Text style={settingsStyles.rowHint}>暂无指令任务</Text>
           ) : null}
-          <View style={settingsStyles.card}>
-            {configs.map((config) => {
-              const identityStatus = resolveLarkCommandIdentityStatus(
-                larkCommandIdentity(config),
-                bots,
-                users.accounts,
-                commands.userSupported,
-              );
-              const effective = effectiveLarkCommandConfig(config, bots);
-              const target = effective?.target ?? config.target;
-              return (
-                <CommandRow
-                  key={config.id}
-                  serverId={serverId}
-                  config={config}
-                  effective={effective}
-                  botName={identityStatus.name}
-                  identityStatus={identityStatus.status}
-                  projectName={
-                    projectNames.get(`id:${target.projectId}`) ??
-                    projectNames.get(`cwd:${target.cwd}`) ??
-                    target.cwd ??
-                    target.projectId ??
-                    "未配置"
-                  }
-                  disabled={disabled}
-                  onEdit={onEdit}
-                  onOpenTasks={onOpenTasks}
-                  onEnabledChange={enabled}
-                  onDelete={remove}
-                />
-              );
-            })}
+          <View style={styles.groups}>
+            {groups.map((group) => (
+              <View
+                key={group.key}
+                style={settingsStyles.card}
+                testID={`lark-command-group-${group.key}`}
+              >
+                <Text accessibilityRole="header" style={styles.groupTitle}>
+                  {group.label}（{group.configs.length}）
+                </Text>
+                {group.configs.map((config) => {
+                  const identityStatus = resolveLarkCommandIdentityStatus(
+                    larkCommandIdentity(config),
+                    bots,
+                    users.accounts,
+                    commands.userSupported,
+                  );
+                  const effective = effectiveLarkCommandConfig(config, bots);
+                  const target = effective?.target ?? config.target;
+                  return (
+                    <CommandRow
+                      key={config.id}
+                      serverId={serverId}
+                      config={config}
+                      effective={effective}
+                      identityLabel={group.label}
+                      identityStatus={identityStatus.status}
+                      projectName={
+                        projectNames.get(`id:${target.projectId}`) ??
+                        projectNames.get(`cwd:${target.cwd}`) ??
+                        target.cwd ??
+                        target.projectId ??
+                        "未配置"
+                      }
+                      disabled={disabled}
+                      onEdit={onEdit}
+                      onOpenTasks={onOpenTasks}
+                      onEnabledChange={enabled}
+                      onDelete={remove}
+                    />
+                  );
+                })}
+              </View>
+            ))}
           </View>
         </>
       )}
     </SettingsSection>
   );
 }
-const styles = StyleSheet.create({
+const styles = StyleSheet.create((theme) => ({
+  groups: { gap: theme.spacing[3] },
+  groupTitle: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.medium,
+    padding: theme.spacing[4],
+    borderBottomWidth: 1,
+    borderBottomColor: theme.colors.border,
+  },
   row: { padding: 16, gap: 8 },
   actions: {
     flexDirection: "row",
@@ -303,4 +324,4 @@ const styles = StyleSheet.create({
     gap: 8,
     marginVertical: 8,
   },
-});
+}));

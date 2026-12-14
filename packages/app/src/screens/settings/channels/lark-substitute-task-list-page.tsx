@@ -153,7 +153,7 @@ function TaskRow({
         {task.error ? (
           <View style={styles.failureDetails}>
             <Text style={styles.failureStage}>
-              失败阶段：{larkSubstituteFailureStageLabel(task.failureStage)}
+              失败阶段：{larkSubstituteFailureStageLabel(task.failureStage, task.error)}
             </Text>
             <Text style={settingsStyles.rowError}>错误详情：{task.error}</Text>
             <Text style={styles.failureAdvice}>

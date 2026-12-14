@@ -3885,7 +3885,8 @@ export class LarkChannelService {
       snapshot?.readAccountVersion,
     );
     const events = await readPersonalTaskHistory(client, event.chatId, window, {
-      threadId: event.threadId,
+      // Personal p2p messages can carry their own message ID as a thread ID.
+      threadId: event.chatType === "p2p" ? null : event.threadId,
     });
     this.userIdentity.runtime.requireConnection(read.accountId, snapshot?.readAccountVersion);
     return events;

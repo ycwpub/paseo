@@ -1,8 +1,20 @@
 import type { LarkSubstituteTaskFailureStage } from "@getpaseo/protocol/messages";
 
+function isHistoryReadFailure(
+  stage: LarkSubstituteTaskFailureStage | null,
+  error: string,
+): boolean {
+  return (
+    stage === "processing" &&
+    (error.includes("话题详情未读取成功") || error.includes("会话详情未读取成功"))
+  );
+}
+
 export function larkSubstituteFailureStageLabel(
   stage: LarkSubstituteTaskFailureStage | null,
+  error = "",
 ): string {
+  if (isHistoryReadFailure(stage, error)) return "历史消息读取";
   switch (stage) {
     case "listener":
       return "消息监听";
@@ -23,6 +35,9 @@ export function larkSubstituteFailureAdvice(
   stage: LarkSubstituteTaskFailureStage | null,
   error: string,
 ): string {
+  if (isHistoryReadFailure(stage, error)) {
+    return "历史消息读取失败，请点击“重试任务”；若仍失败，请检查该身份是否能访问源会话或话题。";
+  }
   if (
     error.includes("99991400") ||
     error.includes("request trigger frequency limit") ||

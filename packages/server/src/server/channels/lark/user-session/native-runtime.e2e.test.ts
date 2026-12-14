@@ -187,6 +187,7 @@ it("real daemon RPC, native AgentManager, Project, review delivery and SQLite su
         accountId: account.id,
         name: "Native personal",
         enabled: true,
+        triggerPrefix: "ai",
         contextMessages: 0,
         target: { kind: "workspace", provider: "claude", cwd, workspaceId, projectId },
       }),
@@ -212,13 +213,13 @@ it("real daemon RPC, native AgentManager, Project, review delivery and SQLite su
       (await client.manageLarkUserIdentity({ op: "chats", accountId: account.id })).chats,
     ).toHaveLength(2);
     expect(send).not.toHaveBeenCalled();
-    await handlers.onMessage({
+    const incoming = {
       messageId: "11",
       chatId: "10",
       fromId: "2",
       type: 4,
       chatType: 1,
-      content: "/ai 说明本地验证结果",
+      content: "ai 说明本地验证结果",
       createTime: Date.now(),
       position: 11,
       cid: "",
@@ -228,7 +229,13 @@ it("real daemon RPC, native AgentManager, Project, review delivery and SQLite su
       parentId: "",
       threadId: "",
       raw: { fixture: "native" },
-    });
+    };
+    // Personal slash commands are exclusive even when an old task prefix matches.
+    await handlers.onMessage({ ...incoming, messageId: "10", content: "/ai 旧触发消息" });
+    expect(channel.userIdentity.store.tasks()).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
+    await handlers.onMessage(incoming);
+    expect(channel.userIdentity.store.tasks()).toHaveLength(1);
     await vi.waitFor(() => expect(channel.userIdentity.store.tasks()[0]?.status).toBe("review"), {
       timeout: 15000,
     });

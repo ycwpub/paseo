@@ -132,7 +132,7 @@ it("opens Ark from provider add and returns to the existing custom catalog", () 
   render(<AddProviderSheet serverId="remote" visible onClose={noop} onAdded={noop} />);
   fireEvent.click(screen.getByTestId("provider-catalog-add-ark"));
   expect(screen.getByTestId("ark-editor")).toBeTruthy();
-  expect(screen.queryByTestId("add-provider-sheet")).toBeNull();
+  expect(screen.getByTestId("add-provider-sheet")).toBeTruthy();
   fireEvent.click(screen.getByText("Back to catalog"));
   expect(screen.getByText("Custom catalog provider")).toBeTruthy();
 });

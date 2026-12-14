@@ -8,6 +8,13 @@ import type { ArkConnection, ArkConnectionResult } from "@getpaseo/protocol/ark-
 import { i18n } from "@/i18n/i18next";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { ArkConnectionSheet } from "./ark-connection-sheet";
+import { ArkCatalogEntry } from "./ark-catalog-entry";
+import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
+
+vi.mock("@/contexts/toast-api-context", async (original) => ({
+  ...(await original<typeof import("@/contexts/toast-api-context")>()),
+  useToast: () => ({ show: vi.fn(), error: vi.fn() }),
+}));
 
 const state = vi.hoisted(() => ({ manage: vi.fn(), refresh: vi.fn() }));
 vi.mock("@/runtime/host-runtime", () => ({
@@ -85,6 +92,29 @@ function openSheet(connection?: ArkConnection) {
   });
   return { ...view, client, saved, close, sheet };
 }
+
+const catalogHeader = { title: "Provider catalog" };
+
+it("opens above the real provider catalog and returns there on Escape", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const close = vi.fn();
+  render(
+    <QueryClientProvider client={client}>
+      <SafeAreaProvider>
+        <AdaptiveModalSheet visible header={catalogHeader} onClose={close} testID="catalog-parent">
+          <ArkCatalogEntry host="isolated" add={vi.fn()} close={close} busy={null} />
+        </AdaptiveModalSheet>
+      </SafeAreaProvider>
+    </QueryClientProvider>,
+  );
+  await page.getByTestId("provider-catalog-add-ark").click();
+  await expect.element(page.getByTestId("ark-endpoint")).toBeVisible();
+  await page.getByTestId("ark-endpoint").fill("ep-nested");
+  fireEvent.keyDown(document, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByTestId("ark-endpoint")).toBeNull());
+  await expect.element(page.getByTestId("provider-catalog-add-ark")).toBeVisible();
+  expect(close).not.toHaveBeenCalled();
+});
 
 it("renders actual controls and submits a host check without claiming a model test", async () => {
   state.manage.mockResolvedValue({

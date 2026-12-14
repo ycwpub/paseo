@@ -17,6 +17,17 @@ import { ArkConnectionSheet } from "./ark-connection-sheet";
 import type { ProviderSheetFrame } from "./sheet-frame";
 
 export function ArkConnections({
+  connected,
+  ...props
+}: {
+  serverId: string;
+  frame?: ProviderSheetFrame;
+  connected?: boolean;
+}) {
+  return connected === false ? null : <ConnectedArkConnections key={props.serverId} {...props} />;
+}
+
+function ConnectedArkConnections({
   serverId,
   frame,
 }: {

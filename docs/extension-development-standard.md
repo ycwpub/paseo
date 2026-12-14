@@ -6,6 +6,8 @@
 base_url 和 wire_api，默认地址为 https://ark-cn-beijing.bytedance.net/api/v3，默认协议
 为 responses。独立 `server/ark` 模块管理凭据解析、协议转换、原生配置与项目代理租约，
 `protocol/ark-models.ts` 定义合同，`provider-settings/internal/ark-*` 提供界面。
+`ark-catalog-entry.tsx` 作为独立目录项挂载到原生添加窗口，方舟编辑叠加于目录之上，
+取消返回目录，保存共用原窗口关闭和提供商详情流程；两处上游界面仅保留薄挂载。
 可为 Codex、Claude Code、TRAE CLI、OpenCode 生成托管 provider 与可选终端入口；
 持久化仅保存变量名，本机代理对输出脱敏。严格项目模式复用已有授权代理并保持取消、
 DNS 固定及私网限制。验收覆盖协议、配置冲突、工具流式转换、隔离 daemon、macOS

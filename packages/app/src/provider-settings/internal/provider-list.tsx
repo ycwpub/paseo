@@ -103,9 +103,7 @@ export function ProviderList({ serverId, onOpenProvider, sheetFrame }: ProviderL
       >
         {body}
       </SettingsSection>
-      {isConnected ? (
-        <ArkConnections key={serverId} serverId={serverId} frame={sheetFrame} />
-      ) : null}
+      <ArkConnections serverId={serverId} frame={sheetFrame} connected={isConnected} />
       {isConnected ? (
         <AddProviderSheet
           serverId={serverId}

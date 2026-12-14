@@ -15,6 +15,25 @@
 
 ## 功能清单
 
+### 2026-12-15 Provider 与模型管理
+
+rebase 须保留方舟独立 Provider 名称、多模型稳定 ID、端点与元数据，旧连接/模型/
+可执行命令别名和空 Provider 加回；普通 Provider 名称、模型排除与 tombstone
+不删除原配置。原子排除/加回在 config-store 队列内合并，不能退回旧快照数组覆盖。
+设置、共享选择器和 New Task 保留管理入口、几何布局、当前模型校验与旧宿主能力门控。
+取消不写入，保存后刷新失败明确提示，迟到结果不得关闭新表单。
+删除默认仅影响 Paseo；方舟显式 Agent 清理须验证模型归属、活动状态、路径与文件哈希，
+保留运行中和剩余模型共享文件，不杀进程、不修改全局原生配置。普通原生同步不支持。
+创建、恢复、导入、切换和重载须保留所选模型、原生端点映射与严格项目租约绑定；
+导入先准备发现模型，保存原持久化 ID/元数据，错误模型不得先关闭旧运行时。
+模块归属：`protocol/{ark-models,ark-model-normalization,provider-model-management}`、
+`server/ark/`、`agent/ark-session-import`、`provider-model-management-patch` 与
+`app/provider-settings/internal/`。refined-record 校验生成由独立 helper 接入。
+归档历史、队列排序授权和目录命令回归迁入功能测试，原共享测试恢复上游内容；
+不得删除断言或以 overlay 偿还预算。冻结上限 492 与历史迁移记录保持不变。
+本地进程/协议、并发持久化与 Chromium 证据不代表真实厂商/方舟验收；说明见
+[Provider 与模型管理](product-extensions/provider-model-management.md)。
+
 2026-12-14 飞书指令身份与配置继承：机器人默认持续沿用关联机器人的执行配置，
 用户身份无需机器人或 @，仅接收所选个人账号本人发送的指令；两类身份共用管理和执行记录。
 rebase 验收须保留用户 observer 的独占路由、账号版本快照、个人收发协议、权威空列表推送，

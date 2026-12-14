@@ -70,10 +70,13 @@ import {
 } from "@/components/ui/scroll-reveal";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import type { KeyboardInputEvent } from "@/keyboard";
-import { useCurrentOverlayLayer } from "@/lib/overlay-root";
+import {
+  ModelBrowserManagement,
+  ModelBrowserProviderActions,
+} from "@/provider-settings/internal/model-browser-management";
+import { ManagedModelPickerRow } from "@/provider-settings/internal/managed-model-actions";
 import type { ModelFoldKind } from "@/provider-selection/model-curation";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
-import { useProviderSettingsStore } from "@/stores/provider-settings-store";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 
 const TWO_PANE_WIDTH = 560;
@@ -346,10 +349,12 @@ function ModelPickerBody({
   }
 
   return (
-    <View style={styles.root} testID="model-picker">
-      <InlineHeaderView header={header} />
-      {body}
-    </View>
+    <ModelBrowserManagement serverId={serverId}>
+      <View style={styles.root} testID="model-picker">
+        <InlineHeaderView header={header} />
+        {body}
+      </View>
+    </ModelBrowserManagement>
   );
 }
 
@@ -829,21 +834,11 @@ export function CustomizeProviderButton({
   providerId: string;
   providerLabel: string;
 }) {
-  const { t } = useTranslation();
-  const overlayParentLayer = useCurrentOverlayLayer();
-  const handlePress = useCallback(() => {
-    useProviderSettingsStore
-      .getState()
-      .open({ serverId, provider: providerId, overlayParentLayer });
-  }, [overlayParentLayer, providerId, serverId]);
   return (
-    <Button
-      variant="ghost"
-      size="sm"
-      leftIcon={Pencil}
-      onPress={handlePress}
-      accessibilityLabel={t("modelSelector.openProviderSettings", { provider: providerLabel })}
-      testID={`selector-header-settings-${providerId}`}
+    <ModelBrowserProviderActions
+      serverId={serverId}
+      providerId={providerId}
+      providerLabel={providerLabel}
     />
   );
 }
@@ -944,20 +939,27 @@ export function ModelPickerItemRow({
 
   if (item.kind === "model") {
     return (
-      <ModelRow
-        row={item.row}
+      <ManagedModelPickerRow
         serverId={serverId}
-        isSelected={selected}
-        isActive={active}
-        showProviderLabel={inSearch}
-        tag={tag}
-        onPress={handlePress}
-        onFocus={handleFocus}
-        profiledRows={profiledLookup.get(`${item.row.provider}:${item.row.modelId}`) ?? []}
-        onCreateProfile={onCreateProfile}
-        onEditProfile={onEditProfile}
-        onEditProfiles={onEditProfiles}
-      />
+        provider={item.row.provider}
+        modelId={item.row.modelId}
+        label={item.row.modelLabel}
+      >
+        <ModelRow
+          row={item.row}
+          serverId={serverId}
+          isSelected={selected}
+          isActive={active}
+          showProviderLabel={inSearch}
+          tag={tag}
+          onPress={handlePress}
+          onFocus={handleFocus}
+          profiledRows={profiledLookup.get(`${item.row.provider}:${item.row.modelId}`) ?? []}
+          onCreateProfile={onCreateProfile}
+          onEditProfile={onEditProfile}
+          onEditProfiles={onEditProfiles}
+        />
+      </ManagedModelPickerRow>
     );
   }
   if (item.kind === "profile") {

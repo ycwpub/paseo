@@ -9,15 +9,15 @@ import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-moda
 import { rankProviderCatalog } from "@/components/provider-catalog-search";
 import { SettingsCard, SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
-import {
-  useAcpProviderCatalog,
-  type AcpProviderCatalogItem,
-} from "@/hooks/use-acp-provider-catalog";
+import { useAcpProviderCatalog } from "@/hooks/use-acp-provider-catalog";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { useProviderConfigActions } from "./provider-config";
 import { OVERLAY_SHEET_FRAME, type ProviderSheetFrame } from "./sheet-frame";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { useModelManagementCapability } from "./model-management-capability";
+import { providerRestorationEntries, type ProviderAddEntry } from "./provider-restoration";
 
 const ThemedPackagePlus = withUnistyles(PackagePlus);
 const ThemedSvgXml = withUnistyles(SvgXml);
@@ -42,6 +42,8 @@ export function AddProviderSheet({
 }: AddProviderSheetProps) {
   const { t } = useTranslation();
   const { entries: catalog } = useAcpProviderCatalog();
+  const { config } = useDaemonConfig(serverId);
+  const supported = useModelManagementCapability(serverId);
   const { entries: providers } = useProvidersSnapshot(serverId);
   const { add, addingProviderId } = useProviderConfigActions(serverId);
   const [search, setSearch] = useState("");
@@ -62,13 +64,16 @@ export function AddProviderSheet({
   const available = useMemo(() => {
     const added = new Set(providers?.map((entry) => entry.provider) ?? []);
     return rankProviderCatalog(
-      catalog.filter((entry) => !added.has(entry.id)),
+      [
+        ...catalog,
+        ...(supported ? providerRestorationEntries(config?.providers, catalog) : []),
+      ].filter((entry) => !added.has(entry.id)),
       search,
     );
-  }, [catalog, providers, search]);
+  }, [catalog, config, providers, search, supported]);
 
   const handleAdd = useCallback(
-    (entry: AcpProviderCatalogItem) => {
+    (entry: ProviderAddEntry) => {
       const startedIn = sessionRef.current;
       void add(entry).then((added) => {
         // Closed before the add finished: the provider is added, but the user has moved on.
@@ -139,10 +144,10 @@ function CatalogRow({
   disabled,
   onAdd,
 }: {
-  entry: AcpProviderCatalogItem;
+  entry: ProviderAddEntry;
   adding: boolean;
   disabled: boolean;
-  onAdd: (entry: AcpProviderCatalogItem) => void;
+  onAdd: (entry: ProviderAddEntry) => void;
 }) {
   const { t } = useTranslation();
   const handleAdd = useCallback(() => onAdd(entry), [entry, onAdd]);

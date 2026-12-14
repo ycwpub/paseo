@@ -5,6 +5,7 @@ import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 import { ArkProjectGateway } from "./ark-project-gateway.js";
 import { ARK_AGENT_MARKER, ARK_CONNECTION_MARKER, arkLaunchCommand } from "./ark-launch-command.js";
 import type { AgentLaunchContext } from "../agent/agent-sdk-types.js";
+import { launchFactory } from "./test-utils/bootstrap.js";
 
 const gateways: ArkProjectGateway[] = [];
 afterEach(() => {
@@ -30,30 +31,6 @@ async function sourceNode(file: string, match: (node: ts.Node) => boolean) {
   return found.getText(source);
 }
 
-async function launchFactory(bindings: Record<string, unknown>) {
-  const call = await sourceNode(
-    "../bootstrap.ts",
-    (node) =>
-      ts.isCallExpression(node) &&
-      ts.isPropertyAccessExpression(node.expression) &&
-      node.expression.name.text === "setProjectToolAuditLaunchContextFactory",
-  );
-  const compiled = ts.transpileModule(call, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
-  }).outputText;
-  let factory!: (input: Record<string, unknown>) => Promise<AgentLaunchContext>;
-  const agentManager = {
-    setProjectToolAuditLaunchContextFactory(value: typeof factory) {
-      factory = value;
-    },
-  };
-  new Function(...Object.keys(bindings), "agentManager", compiled)(
-    ...Object.values(bindings),
-    agentManager,
-  );
-  return factory;
-}
-
 async function attachAudit() {
   const method = await sourceNode(
     "../agent/agent-manager.ts",
@@ -71,7 +48,7 @@ async function attachAudit() {
     agentId: string,
     client: { provider: string },
     cwd: string,
-    opening: { workspaceId: string },
+    opening: { workspaceId: string; modelId?: string },
   ) => Promise<void>;
 }
 
@@ -84,6 +61,11 @@ test.each(["codex", "ark-source-codex"])(
       config.arkConnections[id] = {
         id,
         endpoint: `ep-${id}`,
+        models: {
+          first: { endpoint: `ep-${id}` },
+          second: { endpoint: `ep-${id}-SECOND` },
+        },
+        defaultModelId: "first",
         api_key: "ARK_BOUNDARY_KEY",
         base_url: "https://model.example/v3",
         wire_api: "responses",
@@ -131,15 +113,33 @@ test.each(["codex", "ark-source-codex"])(
       await attachAudit()
     ).call(manager, context, "switch-agent", { provider: "ark-target-codex" }, home, {
       workspaceId: "workspace-a",
+      modelId: "second",
     });
     expect(observed).toHaveBeenCalledWith(
-      expect.objectContaining({ provider: "ark-target-codex", providerId: source }),
+      expect.objectContaining({
+        provider: "ark-target-codex",
+        providerId: source,
+        modelId: "second",
+      }),
     );
     expect(configuredHooks).toHaveBeenCalledWith(expect.objectContaining({ provider: source }));
     expect(prepare.mock.calls.at(-1)?.[0].providerId).toBe("ark-target-codex");
     expect(prepare.mock.calls.at(-1)?.[0].workspaceId).toBe("workspace-a");
+    expect(prepare.mock.calls.at(-1)?.[0].modelId).toBe("second");
     expect(context.env?.PASEO_ARK_PROJECT_TOKEN).toMatch(/^[a-f0-9]{64}$/);
     expect(context.env?.PASEO_ARK_PROJECT_PORT).toBe("43124");
-    expect(issue.mock.calls.at(-1)?.[0].connection.id).toBe("ark-target");
+    expect(issue.mock.calls.at(-1)?.[0].connection.id).toBe("ark-source");
+    expect(issue.mock.calls.at(-1)?.[0].connection.endpoint).toBe("ep-ark-target-SECOND");
+    const oldLease = context.env?.PASEO_ARK_PROJECT_LEASE;
+    expect(typeof context.prepareModel).toBe("function");
+    await context.prepareModel!("first");
+    expect(context.env?.PASEO_ARK_MODEL_ID).toBe("first~ep-ark-target");
+    expect(context.env?.PASEO_ARK_PROJECT_LEASE).not.toBe(oldLease);
+    expect(issue.mock.calls.at(-1)?.[0].connection.endpoint).toBe("ep-ark-target");
+    const validatedLease = context.env?.PASEO_ARK_PROJECT_LEASE;
+    await expect(context.prepareModel!("missing")).rejects.toThrow(/Ark model/);
+    expect(context.env?.PASEO_ARK_PROJECT_LEASE).toBe(validatedLease);
+    await context.prepareModel!("paseo-ark/second");
+    expect(context.env?.PASEO_ARK_AGENT_MODEL).toContain('"requestedModelId":"second"');
   },
 );

@@ -1,4 +1,5 @@
 import { ArkConnectionSchema, type ArkAgent } from "@getpaseo/protocol/ark-models";
+import { ARK_SELECTED_MODEL_ENV, resolveArkLaunchModel } from "./ark-model-resolver.js";
 
 export const ARK_PROJECT_ENV = {
   port: "PASEO_ARK_PROJECT_PORT",
@@ -11,6 +12,7 @@ export async function acquireArkManagedTransport(
   env: NodeJS.ProcessEnv,
   id: string,
   agent: ArkAgent,
+  modelIds: string[] = [],
 ) {
   const rawPort = env[ARK_PROJECT_ENV.port] ?? "";
   const port = Number(rawPort),
@@ -38,12 +40,28 @@ export async function acquireArkManagedTransport(
   try {
     const response = await request("GET");
     if (!response.ok) throw new Error();
-    const payload = (await response.json()) as { connection: unknown; agent: unknown };
+    const payload = (await response.json()) as {
+      connection: unknown;
+      agent: unknown;
+      modelId: unknown;
+    };
     const connection = ArkConnectionSchema.parse(payload.connection);
-    if (connection.id !== id || payload.agent !== agent || !connection.agents.includes(agent))
+    if (typeof payload.modelId !== "string" || payload.agent !== agent) throw new Error();
+    const selection = resolveArkLaunchModel({
+      connections: { [connection.id]: connection },
+      connectionId: id,
+      agent,
+      modelIds,
+      canonicalModelId: env[ARK_SELECTED_MODEL_ENV],
+    });
+    if (
+      selection.modelId !== payload.modelId ||
+      selection.connection.endpoint !== connection.endpoint
+    )
       throw new Error();
     return {
       connection,
+      modelId: payload.modelId,
       baseUrl: `${root}/v1`,
       token,
       close: async () => {

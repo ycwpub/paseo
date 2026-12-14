@@ -82,6 +82,8 @@ const en = {
       "The API key environment variable is missing, empty or unreadable on this host. Check host credentials.",
     agent: "A selected agent CLI is unavailable on this host. Run Check host for details.",
     conflict: "The connection or its managed entries changed. Reload settings and retry.",
+    identityConflict:
+      "Another connection already uses this base URL, protocol and API key variable. Use that connection or change these settings. Inputs are preserved.",
     auth: "Ark rejected authentication or permissions. Check the host API key and endpoint access.",
     failed:
       "Ark operation failed. Check the endpoint, protocol, host credentials and network, then retry. Inputs are preserved.",
@@ -158,6 +160,8 @@ const zhCN: typeof en = {
     credential: "此主机的 API Key 环境变量未设置、为空或无法读取，请检查主机凭据。",
     agent: "所选智能体 CLI 在此主机不可用，请点击「检查主机」查看详情。",
     conflict: "此连接或其托管配置已变更，请重新加载设置后重试。",
+    identityConflict:
+      "已有连接使用相同的基础 URL、协议和 API Key 环境变量。请使用已有连接或修改这些设置，输入已保留。",
     auth: "Ark 拒绝了认证或权限，请检查主机 API Key 和接入点访问权限。",
     failed: "Ark 操作失败，请检查接入点、协议、主机凭据和网络后重试。已保留输入。",
     notSaved: "主机未保存此连接，请检查诊断结果后重试。",

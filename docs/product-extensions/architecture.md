@@ -382,6 +382,13 @@ One deliberate non-violation: `AgentFileExplorerState.directories`/`files` cache
 
 Each provider implements the `AgentClient` interface in `agent/agent-sdk-types.ts`. Provider implementations live in `agent/providers/`.
 
+Ark multi-model identity, normalization, native launch and lease ownership live in `server/ark/`;
+`agent/ark-session-import.ts` prepares selected/discovered models around the shared importer.
+Ordinary model exclusions/add-back are resolved inside the config-store queue by
+`provider-model-management-patch.ts`. Feature-owned settings/picker modules share capability gates
+and mutation refresh, not replacement provider runtimes. See
+[provider/model management](./provider-model-management.md) for persistence and native-sync limits.
+
 The built-in, user-facing providers are Claude Code, Codex, Copilot, OpenCode, Pi, and OMP. Additional adapters exist in the same directory for ACP-compatible agents and internal use:
 
 | Provider           | Wraps                                | Session format                                     |

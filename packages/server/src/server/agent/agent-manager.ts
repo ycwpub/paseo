@@ -62,6 +62,7 @@ import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/inde
 import { applyRecordPatch } from "../record-patch.js";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
+import { arkAgentModel } from "../ark/ark-agent-model.js";
 import { basename, resolve } from "node:path";
 import {
   RunLivenessTracker,
@@ -313,6 +314,7 @@ interface ForegroundTurnStartParams {
 interface AgentSessionOpening {
   reason: PluginSessionOpenRequest["reason"];
   purpose: PluginSessionOpenRequest["purpose"];
+  modelId?: string;
   workspaceId?: string | null;
   title?: string | null;
   background?: boolean;
@@ -768,12 +770,18 @@ export interface AgentManagerOptions {
     agentId: string;
     provider: string;
     providerId: string;
+    modelId?: string;
     workspaceId?: string;
     cwd: string;
     managedDelegatedEgress?: true;
   }) => Promise<Pick<
     AgentLaunchContext,
-    "env" | "projectToolAuditor" | "projectToolAuditHook" | "configuredAgentHooks" | "managedModel"
+    | "env"
+    | "projectToolAuditor"
+    | "projectToolAuditHook"
+    | "configuredAgentHooks"
+    | "managedModel"
+    | "prepareModel"
   > | null>;
   mcpStore?: Pick<McpStore, "list"> | null;
   skillStore?: Pick<SkillStore, "list"> | null;
@@ -2790,6 +2798,7 @@ export class AgentManager {
       {
         reason: "create",
         purpose: "interactive",
+        modelId: launchConfig.model,
         workspaceId: options.workspaceId ?? null,
         title: options.initialTitle ?? storedConfig.title ?? null,
         background: options.background,
@@ -2941,6 +2950,7 @@ export class AgentManager {
       {
         reason: "resume",
         purpose,
+        modelId: launchConfig.model,
         workspaceId,
         ...resumeLaunchEntity(record, options, mergedConfig),
       },
@@ -3063,6 +3073,7 @@ export class AgentManager {
     providerHandleId: string;
     cwd: string;
     workspaceId: string;
+    model?: string;
     labels?: Record<string, string>;
   }): Promise<ManagedAgent> {
     const resolvedAgentId = validateAgentId(this.idFactory(), "importProviderSession");
@@ -3081,6 +3092,7 @@ export class AgentManager {
       providerHandleId: string;
       cwd: string;
       workspaceId: string;
+      model?: string;
       labels?: Record<string, string>;
     },
     resolvedAgentId: string,
@@ -3097,6 +3109,7 @@ export class AgentManager {
       {
         provider: input.provider,
         cwd: input.cwd,
+        ...(input.model ? { model: input.model } : {}),
       },
       resolvedAgentId,
       { resolveDefaultModel: false },
@@ -3111,6 +3124,7 @@ export class AgentManager {
       {
         reason: "import",
         purpose: "interactive",
+        modelId: launchConfig.model,
         workspaceId: input.workspaceId,
         labels: input.labels ?? {},
         approveProjectResources: true,
@@ -3118,13 +3132,21 @@ export class AgentManager {
     );
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
     const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
-    const imported = await client.importSession(
-      {
-        providerHandleId: input.providerHandleId,
-        cwd: input.cwd,
-      },
-      { config: providerLaunchConfig, storedConfig, launchContext },
+    const finalEnvironment = captureAgentLaunchEnvironment(launchContext);
+    const imported = await withAgentLaunchEnvironment(launchContext, () =>
+      client.importSession!(
+        {
+          providerHandleId: input.providerHandleId,
+          cwd: input.cwd,
+        },
+        { config: providerLaunchConfig, storedConfig, launchContext },
+      ),
     );
+    bindAgentLaunchEnvironment(imported.session, launchContext);
+    finalEnvironment.observe((env) => {
+      this.actualLaunchEnvironments.set(imported.session, env);
+      this.trustedLaunchEnvironments.add(imported.session);
+    });
     await this.requireExternalMcpSupport(imported.session, providerLaunchConfig, launchContext);
     let handedToRegistration = false;
     try {
@@ -3739,6 +3761,7 @@ export class AgentManager {
         {
           reason: "create",
           purpose: "interactive",
+          modelId: launchConfig.model,
           workspaceId: source.workspaceId ?? null,
           title: source.persistedTitle,
           background: source.background,
@@ -3754,7 +3777,18 @@ export class AgentManager {
         own: storedConfig.providerOptions,
       });
 
-      targetSession = await targetClient.createSession(providerLaunchConfig, launchContext);
+      const finalEnvironment = captureAgentLaunchEnvironment(launchContext);
+      targetSession = bindAgentLaunchEnvironment(
+        await withAgentLaunchEnvironment(launchContext, () =>
+          targetClient.createSession(providerLaunchConfig, launchContext),
+        ),
+        launchContext,
+      );
+      const launchedSession = targetSession;
+      finalEnvironment.observe((env) => {
+        this.actualLaunchEnvironments.set(launchedSession, env);
+        this.trustedLaunchEnvironments.add(launchedSession);
+      });
       await this.requireExternalMcpSupport(targetSession, providerLaunchConfig, launchContext);
       const targetRuntimeInfo = await targetSession.getRuntimeInfo().catch(() => undefined);
       const targetPersistence = normalizePersistenceForConfig(
@@ -3990,6 +4024,7 @@ export class AgentManager {
       {
         reason: "refresh",
         purpose: "interactive",
+        modelId: launchConfig.model,
         workspaceId: existing.workspaceId,
         title: await this.resolveInitialPersistedTitle(agentId, existing.config, null),
         background: existing.background,
@@ -5161,7 +5196,17 @@ export class AgentManager {
             const normalizedModelId =
               typeof modelId === "string" && modelId.trim().length > 0 ? modelId : null;
 
-            const selection = await agent.session.setModel?.(normalizedModelId);
+            const ark = arkAgentModel(this.actualLaunchEnvironments.get(agent.session) ?? {});
+            const reopensArk = ark && normalizedModelId !== agent.config.model;
+            if (reopensArk) {
+              await this.trackAgentRegistrationOperation(
+                this.reloadSession(agentId, { model: normalizedModelId ?? undefined }),
+              );
+              agent = this.requireSessionAgent(agentId);
+            }
+            const selection = reopensArk
+              ? undefined
+              : await agent.session.setModel?.(normalizedModelId);
             await this.drainSessionEvents(agentId);
 
             // A reset clears the preference even when the provider retains its active model.
@@ -11077,12 +11122,18 @@ export class AgentManager {
       agentId,
       provider: client.provider,
       providerId: this.agents.get(agentId)?.provider ?? client.provider,
+      ...(opening?.modelId !== undefined ? { modelId: opening.modelId } : {}),
       ...(opening?.workspaceId ? { workspaceId: opening.workspaceId } : {}),
       ...(context.managedDelegatedEgress ? { managedDelegatedEgress: true } : {}),
       cwd,
     });
     if (audit) {
       context.env = { ...context.env, ...audit.env };
+      if (audit.prepareModel)
+        context.prepareModel = async (modelId) => {
+          await audit.prepareModel!(modelId);
+          context.env = { ...context.env, ...audit.env };
+        };
       context.projectToolAuditor = audit.projectToolAuditor;
       context.projectToolAuditHook = audit.projectToolAuditHook;
       context.configuredAgentHooks = audit.configuredAgentHooks;

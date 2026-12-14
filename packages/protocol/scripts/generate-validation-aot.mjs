@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { generateMessageDefaultsModule } from "./extract-message-defaults.mjs";
-import { formatGeneratedValidation } from "./format-generated-validation.mjs";
+import { formatGeneratedValidation, refineRecords } from "./format-generated-validation.mjs";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const envelopeSource = resolve(packageRoot, "src/validation/ws-outbound-envelope.ts");
@@ -91,6 +91,7 @@ const [
   import(pathToFileURL(resolve(zodAotRoot, "dist/cli/emitter.js")).href),
 ]);
 
+refineRecords();
 // One compiled validator per session message plus a tag-only envelope. zod-aot emits one function
 // per compiled schema, so this keeps every generated function small enough for V8 to optimize cheaply.
 const {

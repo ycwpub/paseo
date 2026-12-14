@@ -12,7 +12,6 @@ import {
   SettingsSwitch,
 } from "@/components/settings";
 import { Alert } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { settingsStyles } from "@/styles/settings";
@@ -29,9 +28,23 @@ import {
   useProviderConfigActions,
   type ProviderEntry,
 } from "./provider-config";
+import { ManagedProviderModels } from "./managed-provider-models";
 import { ProviderModels } from "./provider-models";
+import { ManagedProviderActions } from "./managed-provider-actions";
+import { useModelManagementCapability } from "./model-management-capability";
 import { ProviderNotice } from "./provider-notice";
 import { ProviderRefreshButton, useCheckedLabel, type ProviderRefresh } from "./provider-refresh";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { ArkProviderDetail } from "./ark-provider-detail";
+import {
+  ArkOperationContext,
+  findArkProvider,
+  savedArkProviderId,
+  useArkOperationScope,
+  useArkProviderIdentity,
+  useArkProviderSnapshot,
+} from "./model-management-state";
+import type { ArkConnectionResult } from "@getpaseo/protocol/ark-models";
 
 export interface ProviderDetailState {
   provider: string;
@@ -43,6 +56,11 @@ export interface ProviderDetailState {
   /** This page's Remove is running, or has succeeded and the page is closing. */
   removing: boolean;
   remove: () => void;
+  deleteRequested?: boolean;
+  cancelDelete?: () => void;
+  onRemoved?: () => void;
+  onSaved?: (result: ArkConnectionResult) => void;
+  arkOperation?: ReturnType<typeof useArkOperationScope>;
 }
 
 /**
@@ -62,24 +80,68 @@ export function useProviderDetail({
 }): ProviderDetailState {
   const { entries, error } = useProvidersSnapshot(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
-  const { canRemove, remove, removing } = useProviderConfigActions(serverId);
-  const presence = readDetailPresence({ provider, connected, entries, error, removing });
+  const supported = useModelManagementCapability(serverId);
+  const { config } = useDaemonConfig(serverId);
+  const [selection, setSelection] = useState({ source: provider, id: provider });
+  const selectedProvider = selection.source === provider ? selection.id : provider;
+  const onSaved = useCallback(
+    (result: ArkConnectionResult) => {
+      setSelection({ source: provider, id: savedArkProviderId(result) ?? provider });
+    },
+    [provider],
+  );
+  const [deleteRequested, setDeleteRequested] = useState(false);
+  const [removing, setRemoving] = useState<ProviderEntry | null>(null);
+  const canRemove = useCallback(() => supported, [supported]);
+  const cancelDelete = useCallback(() => {
+    setDeleteRequested(false);
+    setRemoving(null);
+  }, []);
+  const ark = findArkProvider(config?.arkConnections ?? {}, selectedProvider);
+  const arkIdentity = useArkProviderIdentity(selectedProvider, ark);
+  const arkOperation = useArkOperationScope();
+  // A save may replace the ID before refresh finishes and its guarded callback selects the result.
+  const shownArk = useArkProviderSnapshot(selectedProvider, ark, arkOperation.active);
+  const arkEntry: ProviderEntry | undefined = shownArk
+    ? {
+        provider: selectedProvider,
+        label: shownArk.providerName ?? shownArk.id,
+        enabled: true,
+        status: "ready",
+        models: [],
+      }
+    : undefined;
+  const presence: DetailPresence =
+    arkIdentity && config && !shownArk
+      ? { kind: "missing" }
+      : readDetailPresence({
+          provider: selectedProvider,
+          connected,
+          entries,
+          error,
+          removing: removing ?? arkEntry ?? null,
+        });
   const shown = presence.kind === "found" ? presence.entry : null;
   const label = shown?.label ?? provider;
   const handleRemove = useCallback(() => {
     if (!shown) return;
-    void remove(shown, label).then((removed) => {
-      if (removed) onRemoved();
-      return removed;
-    });
-  }, [label, onRemoved, remove, shown]);
+    if (supported) {
+      setRemoving(shown);
+      setDeleteRequested(true);
+    }
+  }, [shown, supported]);
   return {
-    provider,
+    provider: selectedProvider,
     label,
     presence,
     canRemove,
-    removing: removing?.provider === provider,
+    removing: removing !== null,
     remove: handleRemove,
+    deleteRequested,
+    cancelDelete,
+    onRemoved,
+    onSaved,
+    arkOperation,
   };
 }
 
@@ -101,10 +163,29 @@ export function ProviderDetail({
   const { refresh, isRefreshing } = useProvidersSnapshot(serverId);
   const installation = useProviderInstallation({ serverId, provider, visible: true });
   const refreshInstallation = installation.refresh;
+  const { config } = useDaemonConfig(serverId);
+  const ark = findArkProvider(config?.arkConnections ?? {}, provider);
+  const supported = useModelManagementCapability(serverId);
+  const shownArk = useArkProviderSnapshot(provider, ark, detail.arkOperation?.active);
+  const Models = supported ? ManagedProviderModels : ProviderModels;
   const handleRefresh = useCallback(() => {
     void refresh([provider]);
     refreshInstallation();
   }, [provider, refresh, refreshInstallation]);
+  if (shownArk && presence.kind === "found")
+    return (
+      <ArkOperationContext.Provider value={detail.arkOperation ?? null}>
+        <ArkProviderDetail
+          serverId={serverId}
+          connection={shownArk}
+          onSaved={detail.onSaved}
+          onDeleted={detail.onRemoved}
+          deleteRequested={detail.deleteRequested}
+          onDeleteClosed={detail.cancelDelete}
+          onDeleteOpened={detail.remove}
+        />
+      </ArkOperationContext.Provider>
+    );
   if (presence.kind !== "found") return <AbsentProvider presence={presence} />;
 
   const entry = presence.entry;
@@ -126,6 +207,16 @@ export function ProviderDetail({
     <View testID="provider-detail">
       {sections.error !== null ? <ProviderErrorAlert label={label} error={sections.error} /> : null}
       <EnabledCard serverId={serverId} entry={entry} />
+      <ManagedProviderActions
+        serverId={serverId}
+        provider={provider}
+        label={label}
+        source={entry.source}
+        onDeleted={detail.onRemoved}
+        deleteRequested={detail.deleteRequested}
+        onDeleteClosed={detail.cancelDelete}
+        onDeleteOpened={detail.remove}
+      />
       <AidenClaudeProviderSettings provider={provider} />
       <ProviderInstallationSection
         state={shownInstallation}
@@ -133,21 +224,13 @@ export function ProviderDetail({
         action={installation.action}
       />
       {sections.models ? (
-        <ProviderModels
-          serverId={serverId}
-          entry={entry}
-          refresh={listsModels ? providerRefresh : null}
-        />
+        <Models serverId={serverId} entry={entry} refresh={listsModels ? providerRefresh : null} />
       ) : null}
       <Troubleshooting
         serverId={serverId}
         entry={entry}
         refresh={listsModels ? null : providerRefresh}
       />
-      {/* Config no longer owns a provider whose removal has succeeded. */}
-      {detail.removing || detail.canRemove(entry) ? (
-        <DangerZone removing={detail.removing} onRemove={detail.remove} />
-      ) : null}
     </View>
   );
 }
@@ -252,25 +335,5 @@ function ProviderStatusRow({ refresh }: { refresh: ProviderRefresh }) {
     <SettingsRow label={t("settings.providers.detail.status")} hint={checked}>
       <ProviderRefreshButton refresh={refresh} form="labelled" />
     </SettingsRow>
-  );
-}
-
-function DangerZone({ removing, onRemove }: { removing: boolean; onRemove: () => void }) {
-  const { t } = useTranslation();
-  return (
-    <SettingsSection title={t("settings.providers.detail.dangerZone")}>
-      <SettingsCard>
-        <SettingsRow
-          label={t("settings.providers.actions.remove")}
-          hint={t("settings.providers.detail.removeHint")}
-        >
-          <Button variant="outline" onPress={onRemove} loading={removing} testID="provider-remove">
-            {removing
-              ? t("settings.providers.actions.removing")
-              : t("settings.providers.remove.confirm")}
-          </Button>
-        </SettingsRow>
-      </SettingsCard>
-    </SettingsSection>
   );
 }

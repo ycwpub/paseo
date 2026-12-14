@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
+import { hasCurrentModel } from "@/provider-settings/internal/current-model-selection";
 
 const source = readFileSync(new URL("./new-workspace-screen.tsx", import.meta.url), "utf8");
 const parsed = ts.createSourceFile(
@@ -24,11 +25,20 @@ function loadFunctions(names: string[], bindings: Record<string, unknown> = {}) 
     `${selected.map((statement) => statement.getText(parsed)).join("\n")}\n({ ${names.join(", ")} })`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
   ).outputText;
-  return runInNewContext(code, bindings);
+  return runInNewContext(code, { hasCurrentModel, ...bindings });
 }
 
 const composerState = {
   selectedProvider: "claude",
+  allProviderEntries: [
+    {
+      provider: "claude",
+      status: "ready",
+      enabled: true,
+      source: "builtin",
+      models: [{ provider: "claude", id: "model", label: "Model" }],
+    },
+  ],
   effectiveModeId: "plan",
   effectiveModelId: "model",
   effectiveThinkingOptionId: "high",
@@ -39,6 +49,79 @@ const composerState = {
 const assistantSelection = { assistantId: "assistant-a", teamId: "team-a" };
 
 describe("new workspace screen integration", () => {
+  it.each([
+    { provider: "claude", source: "builtin", models: [], selected: "", launches: true },
+    { provider: "custom-cli", source: "custom", models: [], selected: "", launches: true },
+    { provider: "claude", status: "loading", models: [], selected: "", launches: false },
+    { provider: "claude", status: "error", models: [], selected: "", launches: false },
+    { provider: "claude", models: [], selected: "stale", launches: false },
+    { provider: "claude", models: undefined, selected: "", launches: false },
+    { provider: "ark-daily-codex", models: [], selected: "", launches: false },
+    { provider: "ark-daily-codex", models: [], selected: "stale", launches: false },
+    { provider: "ark-daily-codex", models: undefined, selected: "", launches: false },
+    { provider: "ark-daily-codex", models: ["one"], selected: "incompatible", launches: false },
+    { provider: "ark-daily-codex", models: ["one", "two"], selected: "two", launches: true },
+    { provider: "missing", models: ["one"], selected: "one", launches: false },
+  ])(
+    "validates current catalog $provider/$selected before launch ($launches)",
+    async ({
+      provider,
+      source: providerSource = "custom",
+      status = "ready",
+      models,
+      selected,
+      launches,
+    }) => {
+      const ensureWorkspace = vi.fn(async (_input: { agent: unknown }) => ({
+        agent: { id: "agent" },
+      }));
+      const clearConsumedDraft = vi.fn();
+      const { createWorkspaceChatAgent } = loadFunctions(["createWorkspaceChatAgent"], {
+        captureWorkspaceDraftCleanup: () => clearConsumedDraft,
+        resolveComposerAttachmentSubmitFormat: () => "markdown",
+        splitComposerAttachmentsForSubmit: () => ({ images: [], attachments: [] }),
+        getWorkspaceNamingAttachments: () => [],
+      });
+      const input = {
+        payload: { cwd: "/project", text: "Task", attachments: [] },
+        composerState: {
+          ...composerState,
+          selectedProvider: provider,
+          effectiveModelId: selected,
+          allProviderEntries:
+            provider === "missing"
+              ? []
+              : [
+                  {
+                    provider,
+                    source: providerSource,
+                    status,
+                    enabled: true,
+                    models: models?.map((id) => ({ provider, id, label: id })),
+                  },
+                ],
+        },
+        assistantSelection,
+        ensureWorkspace,
+        serverId: "host",
+        draftId: "draft",
+        clearDraft: vi.fn(),
+        labels: { selectModel: "Select a current model" },
+      };
+      if (launches) {
+        await expect(createWorkspaceChatAgent(input)).resolves.toBe("background");
+        expect(ensureWorkspace).toHaveBeenCalledTimes(1);
+        expect(ensureWorkspace.mock.calls[0]?.[0]).toMatchObject({
+          agent: { config: { provider, model: selected || undefined } },
+        });
+      } else {
+        await expect(createWorkspaceChatAgent(input)).rejects.toThrow("Select a current model");
+        expect(ensureWorkspace).not.toHaveBeenCalled();
+        expect(clearConsumedDraft).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it("hands provider options, system prompt and assistant/team to the workspace draft", () => {
     const { buildWorkspaceDraftSetupFromComposer } = loadFunctions([
       "buildWorkspaceDraftSetupFromComposer",

@@ -8,20 +8,28 @@ import {
   type ArkConnectionDiagnostic,
   type ArkConnectionResult,
   type ArkModelMetadata,
-  type ArkAgent,
 } from "@getpaseo/protocol/ark-models";
-import { DEFAULT_TERMINAL_PROFILES } from "@getpaseo/protocol/terminal-profiles";
-import type {
-  MutableDaemonConfig,
-  MutableDaemonConfigPatch,
-  TerminalProfile,
-} from "@getpaseo/protocol/messages";
+import {
+  arkConnectionIdentity,
+  normalizeArkConnection,
+  normalizeArkConnections,
+} from "@getpaseo/protocol/ark-model-normalization";
 import { findExecutable } from "../../executable-resolution/executable-resolution.js";
 import type { DaemonConfigStore } from "../daemon-config-store.js";
 import type { PersistedConfig } from "../persisted-config.js";
 import { resolveArkCredential, type ArkCredential } from "./ark-credentials.js";
 import { ARK_AGENT_LABELS, arkProviderId } from "./ark-native-config.js";
-import { ARK_AGENT_MARKER, ARK_CONNECTION_MARKER, arkLaunchCommand } from "./ark-launch-command.js";
+import {
+  arkConfigPatch,
+  arkOfflineDiagnostic,
+  arkPresentationPatch,
+  arkPersistedGuard,
+  mergeArkAdd,
+  preserveArkEditAliases,
+  resolveArkEditModels,
+  resolveArkOperation,
+} from "./ark-manager-config.js";
+import { ArkRuntimeLedger, type ArkRuntimeCleanup } from "./ark-runtime-ledger.js";
 
 interface ArkManagerDependencies {
   credential: (name: string) => Promise<ArkCredential>;
@@ -31,96 +39,6 @@ interface ArkManagerDependencies {
 async function verify(connection: ArkConnection, key: string): Promise<ArkModelMetadata> {
   const { verifyArkUpstream } = await import("./ark-verification.js");
   return verifyArkUpstream(connection, key);
-}
-function ownsProvider(config: MutableDaemonConfig, id: string, connectionId: string): boolean {
-  const env = config.providers[id]?.env;
-  return (
-    env !== null &&
-    typeof env === "object" &&
-    (env as Record<string, unknown>)[ARK_CONNECTION_MARKER] === connectionId
-  );
-}
-function managedProvider(home: string, connection: ArkConnection, agent: ArkAgent) {
-  const command = arkLaunchCommand(home, connection.id, agent);
-  const modelLabel = connection.name ?? connection.metadata?.model ?? connection.endpoint;
-  const modelId = agent === "opencode" ? `paseo-ark/${connection.endpoint}` : connection.endpoint;
-  const label = `${ARK_AGENT_LABELS[agent]} · ${connection.name ?? `Ark ${modelLabel}`}`;
-  const providerId = arkProviderId(connection.id, agent);
-  return {
-    providerId,
-    provider: {
-      extends: agent === "traecli" ? "acp" : agent,
-      label,
-      command: [...command, ...(agent === "traecli" ? ["acp"] : [])],
-      env: { [ARK_CONNECTION_MARKER]: connection.id, [ARK_AGENT_MARKER]: agent },
-      enabled: true,
-      models: [{ id: modelId, label: modelLabel, isDefault: true }],
-      shownModels: [modelId],
-    },
-    terminal: {
-      id: `${providerId}-terminal`,
-      name: label,
-      command: command[0]!,
-      args: command.slice(1),
-      arkConnectionId: connection.id,
-    },
-  };
-}
-function persistedGuard(id: string, current: MutableDaemonConfig, connection?: ArkConnection) {
-  return (persisted: PersistedConfig) => {
-    if (!isDeepStrictEqual(persisted.daemon?.arkConnections?.[id], current.arkConnections[id]))
-      throw new Error("Ark connection changed on disk; reload and retry");
-    const agents = new Set([
-      ...(current.arkConnections[id]?.agents ?? []),
-      ...(connection?.agents ?? []),
-    ]);
-    for (const agent of agents) {
-      const providerId = arkProviderId(id, agent);
-      const disk = persisted.agents?.providers?.[providerId];
-      if (!isDeepStrictEqual(disk, current.providers[providerId]))
-        throw new Error(`Provider ${providerId} changed on disk; reload and retry`);
-    }
-    const diskTerminals = persisted.daemon?.terminalProfiles;
-    if (!isDeepStrictEqual(diskTerminals, current.terminalProfiles))
-      throw new Error("Terminal profiles changed on disk; reload and retry");
-  };
-}
-function managedPatch(
-  home: string,
-  connection: ArkConnection | undefined,
-  id: string,
-  current: MutableDaemonConfig,
-): MutableDaemonConfigPatch {
-  const old = current.arkConnections[id];
-  const providerIds = new Set(connection?.agents.map((agent) => arkProviderId(id, agent)) ?? []);
-  const removeProviders = (old?.agents ?? [])
-    .map((agent) => arkProviderId(id, agent))
-    .filter((provider) => !providerIds.has(provider) && ownsProvider(current, provider, id));
-  const providers: MutableDaemonConfig["providers"] = {};
-  const terminalProfiles: TerminalProfile[] = [
-    ...(current.terminalProfiles ?? DEFAULT_TERMINAL_PROFILES),
-  ].filter((entry) => entry.arkConnectionId !== id);
-  for (const agent of connection?.agents ?? []) {
-    const { providerId, provider, terminal } = managedProvider(home, connection!, agent);
-    if (current.providers[providerId] && !ownsProvider(current, providerId, id))
-      throw new Error(`Provider ${providerId} is owned by another configuration`);
-    providers[providerId] = provider;
-    if (connection!.addTerminal) {
-      if (terminalProfiles.some((entry) => entry.id === terminal.id))
-        throw new Error(`Terminal ${terminal.id} is owned by another configuration`);
-      terminalProfiles.push(terminal);
-    }
-  }
-  return {
-    ...(connection ? { arkConnections: { [id]: connection } } : { removeArkConnections: [id] }),
-    providers,
-    removeProviders,
-    ...(connection?.addTerminal ||
-    old?.addTerminal ||
-    current.terminalProfiles?.some((entry) => entry.arkConnectionId === id)
-      ? { terminalProfiles }
-      : {}),
-  };
 }
 function credentialDiagnostic(
   credential: ArkCredential,
@@ -145,10 +63,25 @@ async function verifyConnection(
       `Agent CLI unavailable: ${missing.map((entry) => ARK_AGENT_LABELS[entry.agent]).join(", ")}`,
     );
   try {
-    diagnostic.model = {
-      ...diagnostic.model,
-      ...(await dependencies.verify(connection, credential.value)),
-    };
+    const normalized = normalizeArkConnection(connection);
+    for (const [id, model] of Object.entries(normalized.models)) {
+      const metadata = {
+        ...model.metadata,
+        ...(await dependencies.verify(
+          {
+            ...connection,
+            endpoint: model.endpoint,
+            name: model.name,
+            contextWindow: model.contextWindow,
+            metadata: model.metadata,
+            defaultModelId: id,
+          },
+          credential.value,
+        )),
+      };
+      connection.models![id]!.metadata = metadata;
+      if (id === connection.defaultModelId) diagnostic.model = metadata;
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : "Ark connection test failed";
     const sanitized = message.replaceAll(credential.value, "[redacted]");
@@ -172,27 +105,96 @@ export class ArkConnectionManager {
       ...dependencies,
     };
   }
+  private async manageOffline(operation: ArkConnectionOperation): Promise<ArkConnectionResult> {
+    let guard: (persisted: PersistedConfig) => void = () => {};
+    let id = operation.connectionId!;
+    let cleanup: ArkConnectionResult["cleanup"];
+    let diagnostic: ArkConnectionResult["diagnostic"];
+    let transaction: ArkRuntimeCleanup | undefined;
+    const renameAction =
+      operation.action === "rename-provider" || operation.action === "rename-model"
+        ? operation.action
+        : undefined;
+    const config = await this.store.patch(
+      async (latest) => {
+        const normalized = normalizeArkConnections(latest.arkConnections);
+        const target = resolveArkOperation(normalized, operation);
+        id = target.id;
+        const { connection, modelId } = target;
+        diagnostic = arkOfflineDiagnostic(connection, normalized.conflicts);
+        if (operation.action === "rename-provider") connection.providerName = operation.name;
+        if (operation.action === "rename-model") connection.models[modelId!]!.name = operation.name;
+        if (operation.action === "remove") {
+          cleanup = {
+            scope: operation.scope ?? "paseo",
+            ...(operation.agent ? { agent: operation.agent } : {}),
+            removedModelIds: modelId ? [modelId] : Object.keys(connection.models),
+            warnings: normalized.conflicts.map(
+              (conflict) =>
+                `Ark ${conflict.kind} conflict; retained canonical configuration ${conflict.connectionId}`,
+            ),
+          };
+          if (operation.scope === "agent") {
+            const modelRefs = modelId
+              ? (connection.legacyAliases.modelRefs ?? []).filter(
+                  (ref) =>
+                    ref.targetModelId === modelId && (!ref.agent || ref.agent === operation.agent),
+                )
+              : undefined;
+            transaction = await new ArkRuntimeLedger(this.home).prepareCleanup({
+              connectionIds: connection.legacyAliases.connectionIds ?? [id],
+              agent: operation.agent!,
+              ...(modelRefs ? { modelRefs } : {}),
+            });
+            cleanup.warnings!.push(...transaction.warnings);
+          }
+          if (modelId) {
+            delete connection.models[modelId];
+            connection.legacyAliases.modelRefs = connection.legacyAliases.modelRefs?.filter(
+              (ref) => ref.targetModelId !== modelId,
+            );
+          } else delete normalized.connections[id];
+        }
+        if (normalized.connections[id])
+          normalized.connections[id] = normalizeArkConnection(connection);
+        const patch = arkConfigPatch(this.home, latest, normalized.connections);
+        if (cleanup) {
+          cleanup.removedProviderIds = patch.removeProviders ?? [];
+          cleanup.removedTerminalIds =
+            latest.terminalProfiles
+              ?.filter((entry) => !patch.terminalProfiles?.some((next) => next.id === entry.id))
+              .map((entry) => entry.id) ?? [];
+        }
+        if (renameAction) arkPresentationPatch(latest, patch, connection, renameAction, modelId);
+        guard = arkPersistedGuard(latest, patch);
+        return patch;
+      },
+      (persisted) => guard(persisted),
+      {
+        rollback: async () => {
+          await transaction?.rollback();
+        },
+        commit: async () => {
+          await transaction?.commit();
+          if (transaction && cleanup)
+            cleanup.warnings = [...new Set([...(cleanup.warnings ?? []), ...transaction.warnings])];
+        },
+      },
+    );
+    return {
+      connections: config.arkConnections,
+      providerIds: config.arkConnections[id]?.agents.map((agent) => arkProviderId(id, agent)) ?? [],
+      saved: true,
+      connectionId: id,
+      ...(cleanup ? { cleanup } : {}),
+      ...(diagnostic ? { diagnostic } : {}),
+    };
+  }
   async manage(input: ArkConnectionOperation): Promise<ArkConnectionResult> {
     const operation = ArkConnectionOperationSchema.parse(input);
-    if (operation.action === "remove") {
-      const id = operation.connectionId!;
-      if (!this.store.get().arkConnections[id]) throw new Error("Ark connection does not exist");
-      const current = this.store.get();
-      const config = await this.store.patch(
-        (latest) => managedPatch(this.home, undefined, id, latest),
-        persistedGuard(id, current),
-      );
-      return { connections: config.arkConnections, providerIds: [], saved: true };
-    }
-    const stored = operation.connectionId
-      ? this.store.get().arkConnections[operation.connectionId]
-      : undefined;
-    if (!operation.connection && !stored) throw new Error("Ark connection does not exist");
-    const connection = ArkConnectionSchema.parse({
-      ...(operation.connection ?? stored),
-      id: operation.connection?.id ?? stored?.id ?? `ark-${randomUUID()}`,
-    });
-    const before = this.store.get().arkConnections[connection.id];
+    if (["remove", "rename-provider", "rename-model"].includes(operation.action))
+      return this.manageOffline(operation);
+    const { connection, explicitId, before } = this.prepareConnection(operation);
     const credential = await this.dependencies.credential(connection.api_key);
     const agents = await Promise.all(
       connection.agents.map(async (agent) => ({
@@ -220,21 +222,79 @@ export class ArkConnectionManager {
     if (operation.action !== "check")
       await verifyConnection(this.dependencies, connection, credential, diagnostic);
     if (operation.action === "save") {
-      if (diagnostic.model) connection.metadata = diagnostic.model;
-      const current = this.store.get();
+      if (diagnostic.model && connection.defaultModelId)
+        connection.models[connection.defaultModelId]!.metadata = diagnostic.model;
+      let guard: (persisted: PersistedConfig) => void = () => {};
+      let savedId = connection.id;
+      let reused = false;
       const config = await this.store.patch(
         (latest) => {
-          if (JSON.stringify(latest.arkConnections[connection.id]) !== JSON.stringify(before))
+          const expected = operation.expectedConnection;
+          if (expected) {
+            const current = latest.arkConnections[expected.id];
+            if (
+              expected.id !== (operation.connection?.id ?? operation.connectionId) ||
+              !current ||
+              !isDeepStrictEqual(normalizeArkConnection(current), normalizeArkConnection(expected))
+            )
+              throw new Error("Ark connection changed on disk; reload and retry");
+          }
+          if (explicitId && !isDeepStrictEqual(latest.arkConnections[explicitId], before))
             throw new Error("Ark connection changed while testing; reload and retry");
-          return managedPatch(this.home, connection, connection.id, latest);
+          const normalized = normalizeArkConnections(latest.arkConnections);
+          let saved = connection;
+          const existing = normalized.connections[saved.id] ?? latest.arkConnections[saved.id];
+          if (explicitId && existing) saved = preserveArkEditAliases(existing, saved);
+          const match = Object.values(normalized.connections).find(
+            (entry) =>
+              entry.id !== saved.id &&
+              arkConnectionIdentity(entry) === arkConnectionIdentity(connection),
+          );
+          if (explicitId && match)
+            throw new Error(
+              "Ark service identity conflicts with another connection; reload and retry",
+            );
+          if (!explicitId) {
+            if (match) {
+              const merged = mergeArkAdd(match, connection);
+              saved = merged.connection;
+              diagnostic.warnings.push(
+                ...merged.conflicts.map(
+                  (conflict) =>
+                    `Ark ${conflict.kind} conflict; retained canonical configuration ${match.id}`,
+                ),
+              );
+              reused = true;
+            }
+          }
+          savedId = saved.id;
+          normalized.connections[savedId] = normalizeArkConnection(saved);
+          diagnostic.warnings.push(
+            ...normalized.conflicts.map(
+              (conflict) =>
+                `Ark ${conflict.kind} conflict; retained canonical configuration ${conflict.connectionId}`,
+            ),
+          );
+          const patch = arkConfigPatch(this.home, latest, normalized.connections);
+          guard = arkPersistedGuard(latest, patch);
+          return patch;
         },
-        persistedGuard(connection.id, current, connection),
+        (persisted) => guard(persisted),
+      );
+      diagnostic.agents = diagnostic.agents.map((entry) =>
+        Object.assign({}, entry, {
+          providerId: arkProviderId(savedId, entry.agent),
+        }),
       );
       return {
         connections: config.arkConnections,
         diagnostic,
-        providerIds: agents.map((entry) => entry.providerId),
+        providerIds: config.arkConnections[savedId]!.agents.map((agent) =>
+          arkProviderId(savedId, agent),
+        ),
         saved: true,
+        connectionId: savedId,
+        reused,
       };
     }
     return {
@@ -243,6 +303,24 @@ export class ArkConnectionManager {
       providerIds: [],
       saved: false,
     };
+  }
+  private prepareConnection(operation: ArkConnectionOperation) {
+    const current = this.store.get().arkConnections;
+    const sourceId = operation.connection?.id ?? operation.connectionId;
+    // Resolve aliases even while their pre-migration records still exist.
+    const normalized = sourceId ? normalizeArkConnections(current) : undefined;
+    const explicitId = sourceId && (normalized!.references.connectionIds[sourceId] ?? sourceId);
+    const stored = explicitId ? current[explicitId] : undefined;
+    if (!operation.connection && !stored) throw new Error("Ark connection does not exist");
+    const existing = explicitId ? normalized!.connections[explicitId] : undefined;
+    let connection = normalizeArkConnection(
+      ArkConnectionSchema.parse({
+        ...(operation.connection ?? stored),
+        id: operation.connection && existing ? sourceId : (explicitId ?? `ark-${randomUUID()}`),
+      }),
+    );
+    if (operation.connection && existing) connection = resolveArkEditModels(existing, connection);
+    return { connection, explicitId, before: stored };
   }
 }
 const managers = new WeakMap<DaemonConfigStore, ArkConnectionManager>();

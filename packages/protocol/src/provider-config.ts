@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { AgentProvider } from "./agent-types.js";
 import { AgentProviderSchema, BUILTIN_PROVIDER_IDS } from "./provider-manifest.js";
+import { ProviderModelManagementShape } from "./provider-model-management.js";
 
 const ProviderCommandDefaultSchema = z.object({
   mode: z.literal("default"),
@@ -40,15 +41,17 @@ const ProviderProfileThinkingOptionSchema = z.object({
   isDefault: z.boolean().optional(),
 });
 
-export const ProviderProfileModelSchema = z.object({
+const ProviderProfileModelFieldsSchema = z.object({
   id: z.string().min(1),
   label: z.string().min(1),
   description: z.string().optional(),
   isDefault: z.boolean().optional(),
   thinkingOptions: z.array(ProviderProfileThinkingOptionSchema).optional(),
 });
+export const ProviderProfileModelSchema = ProviderProfileModelFieldsSchema.passthrough();
 
 export const ProviderOverrideSchema = z.object({
+  ...ProviderModelManagementShape,
   extends: z.string().optional(),
   label: z.string().optional(),
   description: z.string().optional(),
@@ -137,7 +140,7 @@ export const AgentProviderRuntimeSettingsMapSchema = z
 export type ProviderCommand = z.infer<typeof ProviderCommandSchema>;
 export type ProviderRuntimeSettings = z.infer<typeof ProviderRuntimeSettingsSchema>;
 export type ProviderPaseoToolsPolicy = z.infer<typeof ProviderPaseoToolsPolicySchema>;
-export type ProviderProfileModel = z.infer<typeof ProviderProfileModelSchema>;
+export type ProviderProfileModel = z.infer<typeof ProviderProfileModelFieldsSchema>;
 export type ProviderOverride = z.infer<typeof ProviderOverrideSchema>;
 export type ProviderOverrides = z.infer<typeof ProviderOverridesSchema>;
 export type AgentProviderRuntimeSettingsMap = Partial<

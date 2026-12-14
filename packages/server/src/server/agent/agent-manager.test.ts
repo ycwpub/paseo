@@ -2551,6 +2551,7 @@ test("createAgent merges Project tool audit context for the owning workspace", a
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
   const audit = vi.fn();
+  const prepare = vi.fn();
 
   class CaptureClient extends TestAgentClient {
     lastLaunchContext: AgentLaunchContext | undefined;
@@ -2570,22 +2571,27 @@ test("createAgent merges Project tool audit context for the owning workspace", a
     registry: storage,
     logger,
     idFactory: () => "00000000-0000-4000-8000-000000000109",
-    projectToolAuditLaunchContextFactory: async (input) => ({
-      env: {
-        PASEO_AGENT_PROVIDER: input.provider,
-        PASEO_PROJECT_TOOL_AUDIT_CONTEXT: `audit:${input.workspaceId}`,
-      },
-      projectToolAuditor: { audit },
-      projectToolAuditHook: {
-        command: "paseo hooks codex ProjectToolAudit",
-        timeoutSec: 35,
-      },
-    }),
+    projectToolAuditLaunchContextFactory: async (input) => (
+      prepare(input),
+      {
+        env: {
+          PASEO_AGENT_PROVIDER: input.provider,
+          PASEO_PROJECT_TOOL_AUDIT_CONTEXT: `audit:${input.workspaceId}`,
+        },
+        projectToolAuditor: { audit },
+        projectToolAuditHook: {
+          command: "paseo hooks codex ProjectToolAudit",
+          timeoutSec: 35,
+        },
+      }
+    ),
   });
 
-  await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+  await manager.createAgent({ provider: "codex", cwd: workdir, model: "local-second" }, undefined, {
     workspaceId: "workspace-1",
   });
+
+  expect(prepare).toHaveBeenCalledWith(expect.objectContaining({ modelId: "local-second" }));
 
   expect(client.lastLaunchContext).toMatchObject({
     agentId: "00000000-0000-4000-8000-000000000109",
@@ -2601,6 +2607,160 @@ test("createAgent merges Project tool audit context for the owning workspace", a
     },
   });
 });
+
+test("setAgentModel reopens Ark transport before changing a pinned model and validates before close", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-ark-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const calls: string[] = [];
+  class CaptureClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig, context?: AgentLaunchContext) {
+      calls.push(`create:${config.model}`);
+      context?.finalizeEnv?.(context.env ?? {});
+      const session = new TestAgentSession(config);
+      session.close = async () => {
+        calls.push(`close:${config.model}`);
+      };
+      return session;
+    }
+    override async resumeSession(
+      _handle: AgentPersistenceHandle,
+      config?: Partial<AgentSessionConfig>,
+      context?: AgentLaunchContext,
+    ) {
+      calls.push(`resume:${config?.model}`);
+      context?.finalizeEnv?.(context.env ?? {});
+      return new TestAgentSession(config as AgentSessionConfig);
+    }
+  }
+  const client = new CaptureClient();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    logger,
+    projectToolAuditLaunchContextFactory: async ({ modelId }) => {
+      calls.push(`prepare:${modelId}`);
+      if (modelId === "missing") throw new Error("Unknown Ark model");
+      return {
+        env: {
+          PASEO_ARK_AGENT_MODEL: JSON.stringify({
+            modelId,
+            endpoint: `ep-${modelId}`,
+            requestedModelId: modelId,
+          }),
+        },
+      };
+    },
+  });
+  try {
+    const agent = await manager.createAgent(
+      { provider: "codex", cwd: workdir, model: "second" },
+      undefined,
+      {},
+    );
+    await expect(manager.setAgentModel(agent.id, "missing")).rejects.toThrow("Unknown Ark model");
+    expect(calls).toEqual(["prepare:second", "create:second", "prepare:missing"]);
+    expect(manager.getAgent(agent.id)?.config.model).toBe("second");
+    await manager.setAgentModel(agent.id, "third");
+    expect(calls).toEqual([
+      "prepare:second",
+      "create:second",
+      "prepare:missing",
+      "prepare:third",
+      "close:second",
+      "resume:third",
+    ]);
+    expect(manager.getAgent(agent.id)?.config.model).toBe("third");
+    expect((await storage.get(agent.id))?.config?.model).toBe("third");
+  } finally {
+    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test.each(["import", "switch"])(
+  "Ark %s captures the final launch model for later transport replacement",
+  async (path) => {
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-ark-path-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const calls: string[] = [];
+    class CaptureClient extends TestAgentClient {
+      override async createSession(config: AgentSessionConfig, context?: AgentLaunchContext) {
+        calls.push(`create:${config.model}`);
+        context?.finalizeEnv?.(context.env ?? {});
+        return Object.assign(new TestAgentSession(config), { provider: this.provider });
+      }
+      override async resumeSession(
+        _handle: AgentPersistenceHandle,
+        config?: Partial<AgentSessionConfig>,
+        context?: AgentLaunchContext,
+      ) {
+        calls.push(`resume:${config?.model}`);
+        context?.finalizeEnv?.(context.env ?? {});
+        return Object.assign(new TestAgentSession(config as AgentSessionConfig), {
+          provider: this.provider,
+        });
+      }
+      async importSession(
+        _input: ImportProviderSessionInput,
+        context: ImportProviderSessionContext,
+      ) {
+        await context.launchContext?.prepareModel?.("second");
+        const config = { ...context.config, model: "second" };
+        const session = await this.createSession(config, context.launchContext);
+        return { session, config, persistence: session.describePersistence()!, timeline: [] };
+      }
+    }
+    const provider = "ark-codex";
+    const manager = new AgentManager({
+      clients: { codex: new TestAgentClient(), [provider]: new CaptureClient(provider) },
+      registry: storage,
+      logger,
+      projectToolAuditLaunchContextFactory: async ({ modelId }) => {
+        calls.push(`prepare:${modelId}`);
+        const env: Record<string, string> = {};
+        const prepareModel = async (selectedModelId = "first") => {
+          env.PASEO_ARK_AGENT_MODEL = JSON.stringify({
+            modelId: selectedModelId,
+            endpoint: `ep-${selectedModelId}`,
+            requestedModelId: selectedModelId,
+          });
+        };
+        await prepareModel(modelId);
+        return { env, prepareModel };
+      },
+    });
+    try {
+      const agent =
+        path === "import"
+          ? await manager.importProviderSession({
+              provider,
+              providerHandleId: "native",
+              cwd: workdir,
+              workspaceId: "workspace",
+            })
+          : (
+              await manager.switchAgentProvider(
+                (
+                  await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {})
+                ).id,
+                {
+                  toProvider: provider,
+                  model: "second",
+                  prompt: "continue",
+                  messageId: randomUUID(),
+                },
+              )
+            ).agent;
+      calls.length = 0;
+      await manager.setAgentModel(agent.id, "third");
+      expect(calls).toEqual(["prepare:third", "resume:third"]);
+      expect((await storage.get(agent.id))?.config?.model).toBe("third");
+    } finally {
+      for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
 
 test("createAgent passes persistSession to provider create options", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));

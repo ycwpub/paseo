@@ -27,6 +27,7 @@ import { normalizeMutableRelayPatch } from "./daemon-relay-config-patch.js";
 import type { SpeechSettingsPatch } from "@getpaseo/protocol/speech/rpc-schemas";
 import { mergeSpeechSettingsPatch, type SpeechSettingsOwner } from "./speech/speech-settings.js";
 import { resolveDaemonToolsFromMutableConfig } from "./tools-config.js";
+import { resolveProviderModelManagementPatch } from "./provider-model-management-patch.js";
 
 export type { MutableDaemonConfig, MutableDaemonConfigPatch } from "@getpaseo/protocol/messages";
 
@@ -47,7 +48,7 @@ interface SupportedMutableConfigPatch {
   projectIndexing?: MutableDaemonConfigPatch["projectIndexing"];
   knowledge?: MutableDaemonConfig["knowledge"];
   instructionTemplates?: MutableDaemonConfig["instructionTemplates"];
-  providers?: MutableDaemonConfig["providers"];
+  providers?: MutableDaemonConfigPatch["providers"];
   removeProviders?: string[];
   metadataGeneration?: Partial<MutableDaemonConfig["metadataGeneration"]>;
   autoArchiveAfterMerge?: boolean;
@@ -604,6 +605,9 @@ export function applyMutableProviderConfigToOverrides(
     nextOverrides[providerId] = withNormalizedShownModels({
       ...previousOverride,
       ...parsedOverride,
+      ...(parsedOverride.modelLabels
+        ? { modelLabels: { ...previousOverride?.modelLabels, ...parsedOverride.modelLabels } }
+        : {}),
       ...(parsedOverride.paseoTools
         ? { paseoTools: { ...previousOverride?.paseoTools, ...parsedOverride.paseoTools } }
         : {}),
@@ -613,7 +617,25 @@ export function applyMutableProviderConfigToOverrides(
   return nextOverrides;
 }
 
-function withNormalizedShownModels<T extends { shownModels?: string[] }>(provider: T): T {
+function withNormalizedShownModels<
+  T extends {
+    shownModels?: string[];
+    enabled?: boolean;
+    models?: unknown[];
+    env?: Record<string, string>;
+    command?: string[];
+    extends?: string;
+  },
+>(provider: T): T {
+  if (
+    provider.enabled === false &&
+    provider.models?.length === 0 &&
+    provider.env?.PASEO_ARK_CONNECTION_ID
+  ) {
+    provider = { ...provider };
+    delete provider.command;
+    if (provider.extends === "acp") delete provider.extends;
+  }
   if (provider.shownModels === undefined) return provider;
   const { shownModels, ...rest } = provider;
   const unique = [...new Set(shownModels)];
@@ -733,15 +755,26 @@ export class DaemonConfigStore {
   public patch(
     partial:
       | MutableDaemonConfigPatch
-      | ((current: MutableDaemonConfig) => MutableDaemonConfigPatch),
+      | ((
+          current: MutableDaemonConfig,
+        ) => MutableDaemonConfigPatch | Promise<MutableDaemonConfigPatch>),
     validatePersisted?: (persisted: PersistedConfig) => void,
+    transaction?: { rollback(): Promise<void>; commit(): Promise<void> },
   ): Promise<MutableDaemonConfig> {
-    return this.enqueue(() =>
-      this.applyPatch(
-        typeof partial === "function" ? partial(this.current) : partial,
-        validatePersisted,
-      ),
-    );
+    return this.enqueue(async () => {
+      let config: MutableDaemonConfig;
+      try {
+        config = await this.applyPatch(
+          typeof partial === "function" ? await partial(this.current) : partial,
+          validatePersisted,
+        );
+      } catch (error) {
+        await transaction?.rollback();
+        throw error;
+      }
+      await transaction?.commit();
+      return config;
+    });
   }
 
   private async applyPatch(
@@ -809,7 +842,13 @@ export class DaemonConfigStore {
     validatePersisted?: (persisted: PersistedConfig) => void,
   ): Promise<MutableDaemonConfig> {
     const { removeProviders = [], ...submittedPatch } = parsedPatch;
-    const patch = this.foldPatchProfiles(submittedPatch);
+    const patch = this.foldPatchProfiles({
+      ...submittedPatch,
+      providers: resolveProviderModelManagementPatch(
+        this.current.providers,
+        submittedPatch.providers,
+      ),
+    });
     const { features: speechPatch, ...configPatch } = patch;
     const removedProviders = Array.from(new Set(removeProviders));
     const merged = deepMerge(this.current, configPatch);

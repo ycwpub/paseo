@@ -17,6 +17,13 @@ vi.mock("@/contexts/toast-api-context", async (original) => ({
 }));
 
 const state = vi.hoisted(() => ({ manage: vi.fn(), refresh: vi.fn() }));
+vi.mock("@/runtime/host-features", async (original) => ({
+  ...(await original<typeof import("@/runtime/host-features")>()),
+  useHostFeature: () => true,
+}));
+vi.mock("@/hooks/use-daemon-config", () => ({
+  useDaemonConfig: () => ({ config: { providers: {}, arkConnections: {} }, patchConfig: vi.fn() }),
+}));
 vi.mock("@/runtime/host-runtime", () => ({
   getHostRuntimeStore: () => null,
   useHostRuntimeConnectionStatus: () => "connected",
@@ -107,9 +114,13 @@ it("opens above the real provider catalog and returns there on Escape", async ()
       </SafeAreaProvider>
     </QueryClientProvider>,
   );
-  await page.getByTestId("provider-catalog-add-ark").click();
+  await act(async () => {
+    await page.getByTestId("provider-catalog-add-ark").click();
+  });
   await expect.element(page.getByTestId("ark-endpoint")).toBeVisible();
-  await page.getByTestId("ark-endpoint").fill("ep-nested");
+  await act(async () => {
+    await page.getByTestId("ark-endpoint").fill("ep-nested");
+  });
   fireEvent.keyDown(document, { key: "Escape" });
   await waitFor(() => expect(screen.queryByTestId("ark-endpoint")).toBeNull());
   await expect.element(page.getByTestId("provider-catalog-add-ark")).toBeVisible();

@@ -26,6 +26,8 @@ import {
 } from "./create-agent-mode.js";
 import { normalizeAgentModelDefinition } from "./agent-sdk-types.js";
 import { runProviderRefreshActivity } from "./provider-refresh-deadline.js";
+import type { ProviderModelManagement } from "@getpaseo/protocol/provider-model-management";
+import { applyProviderModelManagement, filterProviderModels } from "./provider-model-management.js";
 import type { WorkspaceGitService } from "../workspace-git-service.js";
 import type { ManagedProcessRegistry } from "../managed-processes/managed-processes.js";
 import { MacProjectOpenCodeAgentClient } from "../project-call-permissions/mac-opencode-client.js";
@@ -165,6 +167,7 @@ interface ResolvedProvider {
   profileModels: ProviderProfileModel[];
   additionalModels: ProviderProfileModel[];
   profileModelsAreAdditive: boolean;
+  modelManagement?: ProviderModelManagement;
   enabled: boolean;
   derivedFromProviderId: string | null;
   providerOptions?: ProviderOptions;
@@ -419,18 +422,30 @@ function mergeModels(
   profileModels: ProviderProfileModel[],
   additionalModels: ProviderProfileModel[],
   runtimeModels: AgentModelDefinition[],
-  options?: { profileModelsAreAdditive?: boolean },
+  options?: { profileModelsAreAdditive?: boolean; modelManagement?: ProviderModelManagement },
 ): AgentModelDefinition[] {
+  const management = options?.modelManagement;
   const baseModels = runtimeModels.map((model) => mapModel(provider, model));
+  const additions = filterProviderModels(additionalModels, management);
+  // Decide replacement before filtering: excluding all configured models must not restore discovery.
   if (profileModels.length > 0 && options?.profileModelsAreAdditive !== true) {
-    return mergeModelAdditions(
-      provider,
-      profileModels.map((model) => mapModel(provider, model)),
-      additionalModels,
+    return applyProviderModelManagement(
+      mergeModelAdditions(
+        provider,
+        filterProviderModels(profileModels, management).map((model) => mapModel(provider, model)),
+        additions,
+      ),
+      management,
     );
   }
 
-  return mergeModelAdditions(provider, baseModels, [...profileModels, ...additionalModels]);
+  return applyProviderModelManagement(
+    mergeModelAdditions(provider, filterProviderModels(baseModels, management), [
+      ...filterProviderModels(profileModels, management),
+      ...additions,
+    ]),
+    management,
+  );
 }
 
 function mergeModelAdditions(
@@ -571,6 +586,7 @@ function wrapClientProvider(
   profileModelsAreAdditive: boolean,
   configuredOptions: ProviderOptions | undefined,
   supportsLaunchWrap: boolean,
+  modelManagement?: ProviderModelManagement,
 ): AgentClient {
   const listImportableSessions = inner.listImportableSessions?.bind(inner);
   const importSession = inner.importSession?.bind(inner);
@@ -633,6 +649,7 @@ function wrapClientProvider(
         ...catalog,
         models: mergeModels(provider, profileModels, additionalModels, catalog.models, {
           profileModelsAreAdditive,
+          modelManagement,
         }),
         modes: catalog.modes,
       };
@@ -720,9 +737,6 @@ function createRegistryEntry(
     resolved.additionalModels,
   );
   const hasReplacementModels = profileModels.length > 0 && !resolved.profileModelsAreAdditive;
-  const replacementModels = hasReplacementModels
-    ? profileModels.map((model) => mapModel(provider, model))
-    : [];
 
   const decorateModes = (modes: AgentMode[]): AgentMode[] =>
     modes.map((mode) => {
@@ -744,7 +758,9 @@ function createRegistryEntry(
     if (hasReplacementModels) {
       return {
         ...catalog,
-        models: mergeModelAdditions(provider, replacementModels, additionalModels),
+        models: mergeModels(provider, profileModels, additionalModels, catalog.models, {
+          modelManagement: resolved.modelManagement,
+        }),
         modes: decorateModes(hasStaticModes ? resolved.definition.modes : catalog.modes),
       };
     }
@@ -752,6 +768,7 @@ function createRegistryEntry(
       ...catalog,
       models: mergeModels(provider, profileModels, additionalModels, catalog.models, {
         profileModelsAreAdditive: resolved.profileModelsAreAdditive,
+        modelManagement: resolved.modelManagement,
       }),
       modes: decorateModes(catalog.modes),
     };
@@ -844,6 +861,7 @@ function createResolvedProviderClient(
     resolved.profileModelsAreAdditive,
     resolved.providerOptions,
     resolved.contract.supportsLaunchWrap === true,
+    resolved.modelManagement,
   );
 }
 
@@ -1128,6 +1146,7 @@ function addDerivedProviders(
   options: Pick<BuildProviderRegistryOptions, "managedProcesses" | "openCodeBridge">,
 ): void {
   for (const [providerId, override] of Object.entries(providerOverrides)) {
+    if (override.excluded === true) continue;
     if (resolvedProviders.has(providerId) || BUILTIN_PROVIDER_IDS.includes(providerId)) {
       continue;
     }
@@ -1209,10 +1228,15 @@ export function buildProviderRegistry(
   });
 
   return Object.fromEntries(
-    [...resolvedProviders.entries()].map(([provider, resolved]) => [
-      provider,
-      createRegistryEntry(logger, provider, resolved),
-    ]),
+    [...resolvedProviders.entries()]
+      .filter(([provider]) => providerOverrides[provider]?.excluded !== true)
+      .map(([provider, resolved]) => [
+        provider,
+        createRegistryEntry(logger, provider, {
+          ...resolved,
+          modelManagement: providerOverrides[provider],
+        }),
+      ]),
   ) as Record<AgentProvider, ProviderDefinition>;
 }
 

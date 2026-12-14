@@ -11,6 +11,23 @@ function outboundMessage(type: SessionOutboundMessage["type"]): SessionOutboundM
 }
 
 describe("SessionAuthorization scope restrictions", () => {
+  test.each([
+    { permissions: ["workspace.read"], allowed: false },
+    { permissions: ["workspace.write"], allowed: true },
+    { permissions: ["hub.execute"], allowed: true },
+  ] as const)(
+    "queue reorder requires write authority ($permissions)",
+    ({ permissions, allowed }) => {
+      const authorization = new SessionAuthorization([...permissions]);
+      expect(authorization.allowsInbound(inboundMessage("agent.queue.reorder.request"))).toBe(
+        allowed,
+      );
+      expect(authorization.allowsOutbound(outboundMessage("agent.queue.reorder.response"))).toBe(
+        allowed,
+      );
+    },
+  );
+
   test("wildcard scopes never elevate permissions", () => {
     const authorization = new SessionAuthorization(["hub.execute"], ["*"]);
     expect(authorization.allowsInbound(inboundMessage("hub.execution.agent.create.request"))).toBe(

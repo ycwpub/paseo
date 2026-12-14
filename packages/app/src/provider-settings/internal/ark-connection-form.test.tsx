@@ -15,8 +15,13 @@ vi.mock("@/runtime/host-runtime", () => ({
   useHostRuntimeIsConnected: () => true,
 }));
 vi.mock("@tanstack/react-query", () => ({
-  useQueryClient: () => ({ invalidateQueries: state.invalidate }),
+  useQueryClient: () => ({ invalidateQueries: state.invalidate, setQueryData: vi.fn() }),
 }));
+vi.mock("@/hooks/use-daemon-config", () => ({
+  useDaemonConfig: () => ({ config: { providers: {}, arkConnections: {} } }),
+}));
+vi.mock("@/runtime/host-features", () => ({ useHostFeature: () => true }));
+vi.mock("@/contexts/toast-api-context", () => ({ useToast: () => ({ error: vi.fn() }) }));
 vi.mock("@/hooks/use-providers-snapshot", () => ({
   useProvidersSnapshot: () => ({ refresh: state.refresh }),
 }));
@@ -51,6 +56,32 @@ const existingConnection: ArkConnection = {
     source: "response",
   },
 };
+function expectConnection(
+  action: string,
+  connection: Omit<ArkConnection, "id"> & { id?: string },
+  modelId = connection.endpoint,
+) {
+  expect(state.manage).toHaveBeenCalledWith(
+    expect.objectContaining({
+      action,
+      connection: expect.objectContaining({
+        ...connection,
+        defaultModelId: modelId,
+        models: {
+          [modelId]: expect.objectContaining({
+            endpoint: connection.endpoint,
+            name: connection.name,
+            contextWindow: connection.contextWindow,
+            agents: connection.agents,
+          }),
+        },
+      }),
+    }),
+  );
+  expect(state.manage.mock.calls.at(-1)?.[0].connection.models[modelId].metadata).toEqual(
+    connection.metadata,
+  );
+}
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => {
@@ -91,16 +122,13 @@ describe("Ark form behavior", () => {
   it("uses approved defaults and checks without testing the model", async () => {
     const hook = setup();
     await act(() => hook.result.current.run("check"));
-    expect(state.manage).toHaveBeenCalledWith({
-      action: "check",
-      connection: {
-        endpoint: "ep-example",
-        api_key: "ARK_API_KEY",
-        base_url: "https://ark-cn-beijing.bytedance.net/api/v3",
-        wire_api: "responses",
-        agents: ["codex"],
-        addTerminal: false,
-      },
+    expectConnection("check", {
+      endpoint: "ep-example",
+      api_key: "ARK_API_KEY",
+      base_url: "https://ark-cn-beijing.bytedance.net/api/v3",
+      wire_api: "responses",
+      agents: ["codex"],
+      addTerminal: false,
     });
     expect(state.refresh).not.toHaveBeenCalled();
     expect(hook.result.current.diagnostic?.verified).toBe(true);
@@ -113,7 +141,7 @@ describe("Ark form behavior", () => {
     expect(hook.result.current.fieldErrors.api_key).toBe("arkConnections.validation.api_key");
     act(() => {
       hook.result.current.change("api_key", "ARK_API_KEY");
-      hook.result.current.change("endpoint", "model-name");
+      hook.result.current.change("endpoint", "bad endpoint");
     });
     await act(() => hook.result.current.run("test"));
     expect(hook.result.current.fieldErrors.endpoint).toBe("arkConnections.validation.endpoint");
@@ -168,6 +196,7 @@ describe("Ark form behavior", () => {
     act(() => {
       running = hook.result.current.run("save");
     });
+    act(() => hook.result.current.close());
     hook.rerender({ visible: false });
     await act(async () => {
       pending.resolve({ ...result, saved: true });
@@ -215,10 +244,8 @@ describe("Ark form behavior", () => {
     act(() => hook.result.current.change("name", "Renamed"));
     state.manage.mockResolvedValueOnce({ ...result, saved: true });
     await act(() => hook.result.current.run("save"));
-    expect(state.manage).toHaveBeenCalledWith({
-      action: "save",
-      connection: { ...existingConnection, name: "Renamed" },
-    });
+    expectConnection("save", { ...existingConnection, name: "Renamed" });
+    expect(state.manage.mock.calls[0][0].expectedConnection).toEqual(existingConnection);
     expect(hook.onSaved).toHaveBeenCalledWith(expect.objectContaining({ saved: true }));
   });
 
@@ -229,10 +256,7 @@ describe("Ark form behavior", () => {
     const hook = setup({ ...existingConnection, contextWindow: 128000 });
     act(() => hook.result.current.change("contextWindow", value));
     await act(() => hook.result.current.run("save"));
-    expect(state.manage).toHaveBeenCalledWith({
-      action: "save",
-      connection: { ...existingConnection, contextWindow },
-    });
+    expectConnection("save", { ...existingConnection, contextWindow });
   });
 
   it.each([
@@ -243,10 +267,11 @@ describe("Ark form behavior", () => {
     const hook = setup(existingConnection);
     act(() => hook.result.current.change(field, value));
     await act(() => hook.result.current.run("save"));
-    expect(state.manage).toHaveBeenCalledWith({
-      action: "save",
-      connection: { ...existingConnection, [field]: value, metadata: undefined },
-    });
+    expectConnection(
+      "save",
+      { ...existingConnection, [field]: value, metadata: undefined },
+      existingConnection.endpoint,
+    );
   });
 
   it("does not report success when save returns saved false", async () => {
@@ -265,6 +290,18 @@ describe("Ark form behavior", () => {
     state.manage.mockRejectedValueOnce(new Error(message));
     await act(() => hook.result.current.run("save"));
     expect(hook.result.current.error).toBe("arkConnections.errors.conflict");
+    expect(hook.result.current.values.endpoint).toBe("ep-example");
+    expect(hook.result.current.values.api_key).toBe("ARK_API_KEY");
+    expect(hook.onSaved).not.toHaveBeenCalled();
+  });
+
+  it("localizes identity conflicts and preserves inputs", async () => {
+    const hook = setup();
+    state.manage.mockRejectedValueOnce(
+      new Error("Ark service identity conflicts with another connection; reload and retry"),
+    );
+    await act(() => hook.result.current.run("save"));
+    expect(hook.result.current.error).toBe("arkConnections.errors.identityConflict");
     expect(hook.result.current.values.endpoint).toBe("ep-example");
     expect(hook.result.current.values.api_key).toBe("ARK_API_KEY");
     expect(hook.onSaved).not.toHaveBeenCalled();

@@ -5,6 +5,7 @@ import { SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/contexts/toast-api-context";
 import { ArkConnectionSheet } from "./ark-connection-sheet";
+import { savedArkProviderId } from "./model-management-state";
 
 /** A managed connection entry composed into the native provider catalog. */
 export function ArkCatalogEntry({
@@ -33,7 +34,7 @@ export function ArkCatalogEntry({
           t(result.diagnostic?.verified ? "arkConnections.saved" : "arkConnections.savedUntested"),
           { variant: "success" },
         );
-      const provider = result.providerIds[0];
+      const provider = savedArkProviderId(result);
       if (provider) add(provider);
     },
     [add, close, t, toast],

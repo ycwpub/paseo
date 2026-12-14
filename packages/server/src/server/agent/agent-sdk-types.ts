@@ -813,6 +813,8 @@ export interface AgentLaunchContext {
   mcpServerOwners?: Record<string, string>;
   agentId?: string;
   env?: Record<string, string>;
+  /** Import-only revalidation before the writable native session opens. Never persisted. */
+  prepareModel?: (modelId?: string) => Promise<void>;
   /** Internal launch boundary: call after inheritance, settings and wrapping, before every spawn. */
   finalizeEnv?: import("./agent-launch-environment.js").FinalizeAgentEnvironment;
   /** Runtime-only native document selectors, never persisted in provider config. */

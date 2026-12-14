@@ -1,4 +1,5 @@
 import { useAddHost } from "@/hosts/add-host";
+import { hasCurrentModel } from "@/provider-settings/internal/current-model-selection";
 import type { CreateWorkspaceRequestOptions } from "@getpaseo/client/internal/daemon-client";
 import type { AgentSnapshotPayload, CreationSnapshot } from "@getpaseo/protocol/messages";
 import { prepareImageAttachmentsForSend } from "@/attachments/service";
@@ -524,7 +525,7 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
     throw new Error(input.labels.composerStateRequired);
   }
   const provider = composerState.selectedProvider;
-  if (!provider) {
+  if (!provider || !hasCurrentModel(composerState)) {
     throw new Error(input.labels.selectModel);
   }
   const attachmentSubmitFormat = resolveComposerAttachmentSubmitFormat({

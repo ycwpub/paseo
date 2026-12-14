@@ -127,6 +127,10 @@ import { AGENT_LIFECYCLE_STATUSES } from "./agent-lifecycle.js";
 import { MAX_EXPLICIT_AGENT_TITLE_CHARS } from "./agent-title-limits.js";
 import { AgentProviderSchema } from "./provider-manifest.js";
 import { ProviderPaseoToolsPolicySchema } from "./provider-config.js";
+import {
+  ProviderModelManagementShape,
+  ProviderModelExclusionPatchShape,
+} from "./provider-model-management.js";
 import { TOOL_CALL_ICON_NAMES } from "./agent-types.js";
 import { ConfiguredAgentHooksSchema } from "./agent-hook-config.js";
 import { WORKSPACE_LABEL_COLORS } from "./workspace-labels.js";
@@ -350,8 +354,10 @@ const MutableDaemonProviderModelSchema = z
 
 const MutableDaemonProviderConfigSchema = z
   .object({
+    ...ProviderModelManagementShape,
     paseoTools: ProviderPaseoToolsPolicySchema.optional(),
     enabled: z.boolean().optional(),
+    models: z.array(MutableDaemonProviderModelSchema).optional(),
     additionalModels: z.array(MutableDaemonProviderModelSchema).optional(),
     shownModels: z.array(z.string()).optional(),
   })
@@ -562,7 +568,15 @@ export const MutableDaemonConfigPatchSchema = z
     knowledge: PaseoHostKnowledgeSchema.optional(),
     instructionTemplates: z.array(PaseoInstructionTemplateSchema).optional(),
     providers: z
-      .record(z.string(), MutableDaemonProviderConfigSchema.partial().passthrough())
+      .record(
+        z.string(),
+        MutableDaemonProviderConfigSchema.partial()
+          .extend({
+            ...ProviderModelExclusionPatchShape,
+            addAdditionalModels: z.array(MutableDaemonProviderModelSchema).optional(),
+          })
+          .passthrough(),
+      )
       .optional(),
     removeProviders: z.array(z.string().min(1)).optional(),
     arkConnections: ArkConnectionsPatchSchema.optional(),
@@ -5161,6 +5175,8 @@ export const ServerInfoStatusPayloadSchema = z
         commitBaseClassification: z.boolean().optional(),
         // COMPAT(providerRemoval): added in v0.1.105, drop the gate when floor >= v0.1.105.
         providerRemoval: z.boolean().optional(),
+        // COMPAT(modelProviderManagement): added after v0.19.2; keep optional while older hosts omit it.
+        modelProviderManagement: z.boolean().optional(),
         // COMPAT(hopliteProvider): added after v0.11.2, remove after 2027-04-15 once host floor includes the bundled adapter.
         hopliteProvider: z.boolean().optional(),
         // COMPAT(fxProvider): added after v0.15.3, remove after 2027-05-09 once host floor includes the bundled adapter.

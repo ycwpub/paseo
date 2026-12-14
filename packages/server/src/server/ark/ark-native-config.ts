@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { ArkAgent, ArkConnection } from "@getpaseo/protocol/ark-models";
+import { resolveArkModel } from "./ark-model-resolver.js";
 
 export const ARK_LOCAL_TOKEN_ENV = "PASEO_ARK_LOCAL_TOKEN";
 export const ARK_AGENT_LABELS: Record<ArkAgent, string> = {
@@ -68,6 +69,7 @@ export interface ArkNativeRuntime {
   token: string;
   home: string;
   binary: string;
+  modelId?: string;
 }
 export interface ArkNativeLaunch {
   command: string;
@@ -80,6 +82,13 @@ export function buildArkNativeLaunch(
   agent: ArkAgent,
   runtime: ArkNativeRuntime,
 ): ArkNativeLaunch {
+  const selection = resolveArkModel({
+    connections: { [connection.id]: connection },
+    connectionId: connection.id,
+    agent,
+    modelId: runtime.modelId,
+  });
+  connection = selection.connection;
   const env: NodeJS.ProcessEnv = {
     [ARK_LOCAL_TOKEN_ENV]: runtime.token,
     NO_PROXY: "127.0.0.1,localhost,::1",
@@ -124,6 +133,7 @@ export function buildArkNativeLaunch(
       args.push("-c", `${key}=${toml}`);
     }
   } else if (agent === "claude") {
+    args.push("--model", connection.endpoint);
     Object.assign(env, {
       ANTHROPIC_BASE_URL: runtime.baseUrl.replace(/\/v1\/?$/, ""),
       ANTHROPIC_AUTH_TOKEN: runtime.token,
@@ -147,15 +157,31 @@ export function buildArkNativeLaunch(
           npm: "@ai-sdk/openai-compatible",
           name: "Paseo Ark",
           options: { baseURL: runtime.baseUrl, apiKey: runtime.token },
-          models: {
-            [connection.endpoint]: {
-              name: connection.name ?? connection.endpoint,
-              limit: {
-                context: arkContextWindow(connection),
-                output: Math.min(8192, arkContextWindow(connection)),
+          models: Object.fromEntries(
+            [
+              ...new Set([
+                connection.endpoint,
+                selection.modelId,
+                ...(connection.legacyAliases?.modelRefs ?? [])
+                  .filter(
+                    (ref) =>
+                      ref.targetModelId === selection.modelId &&
+                      (ref.agent === undefined || ref.agent === agent),
+                  )
+                  .map((ref) => ref.modelId.replace(/^paseo-ark\//, "")),
+              ]),
+            ].map((id) => [
+              id,
+              {
+                id: connection.endpoint,
+                name: connection.name ?? connection.endpoint,
+                limit: {
+                  context: arkContextWindow(connection),
+                  output: Math.min(8192, arkContextWindow(connection)),
+                },
               },
-            },
-          },
+            ]),
+          ),
         },
       },
     });

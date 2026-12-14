@@ -7,7 +7,7 @@ const connection: ArkConnection = {
   api_key: "EXAMPLE_ARK_KEY",
   base_url: "https://example.com/v3",
   wire_api: "responses",
-  agents: ["codex"],
+  agents: ["codex", "claude", "traecli", "opencode"],
   addTerminal: false,
   contextWindow: 200000,
 };
@@ -44,3 +44,38 @@ test("TRAE and OpenCode use managed native configuration and local proxy credent
   expect(config.provider["paseo-ark"].options.baseURL).toBe(runtime.baseUrl);
   expect(config.provider["paseo-ark"].options.apiKey).toBe("local-token");
 });
+test.each(["codex", "claude", "traecli", "opencode"] as const)(
+  "%s native configuration projects the selected model and its budget",
+  (agent) => {
+    const multi = {
+      ...connection,
+      models: {
+        first: { endpoint: "ep-first" },
+        second: {
+          endpoint: "ep-SECOND",
+          contextWindow: 64000,
+          metadata: { reasoningEfforts: ["high"] },
+        },
+      },
+      defaultModelId: "first",
+    };
+    const launch = buildArkNativeLaunch(multi, agent, { ...runtime, modelId: "second" });
+    if (agent === "codex" || agent === "traecli") {
+      expect(launch.args).toContain('model="ep-SECOND"');
+      expect(launch.args.filter((arg) => arg.startsWith("model="))).toEqual(['model="ep-SECOND"']);
+    } else if (agent === "claude") {
+      expect(launch.args).toEqual(["--model", "ep-SECOND"]);
+      expect(launch.env.ANTHROPIC_MODEL).toBe("ep-SECOND");
+      expect(launch.env.ANTHROPIC_DEFAULT_OPUS_MODEL).toBe("ep-SECOND");
+    } else {
+      const config = JSON.parse(launch.env.OPENCODE_CONFIG_CONTENT!);
+      expect(config.model).toBe("paseo-ark/ep-SECOND");
+      expect(config.provider["paseo-ark"].models["ep-SECOND"].limit.context).toBe(64000);
+      expect(config.provider["paseo-ark"].models.second.id).toBe("ep-SECOND");
+    }
+    if (agent === "codex") {
+      expect(launch.args).toContain("model_context_window=64000");
+      expect(launch.args).toContain('model_reasoning_effort="high"');
+    }
+  },
+);

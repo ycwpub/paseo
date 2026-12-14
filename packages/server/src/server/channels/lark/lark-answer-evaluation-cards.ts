@@ -7,7 +7,11 @@ import type {
 } from "./lark-answer-evaluation-service.js";
 import type { StoredLarkChannelConfig } from "./lark-channel-store.js";
 import type { LarkInteractionBinding } from "./lark-interaction-service.js";
-import type { LarkCardAction, LarkCardActionResult } from "./lark-transport-types.js";
+import type {
+  LarkCardAction,
+  LarkCardActionResult,
+  LarkDeliveryGuard,
+} from "./lark-transport-types.js";
 import type { LarkVoiceSummaryBinding, LarkVoiceSummaryJob } from "./lark-voice-summary-service.js";
 import { voiceSummaryCardResult } from "./lark-voice-summary-projection.js";
 import { describeLarkApiError } from "./lark-api-request.js";
@@ -50,6 +54,7 @@ interface Ports {
     binding: LarkAnswerCardBinding,
     card: unknown,
     deliveryId: string,
+    guard?: LarkDeliveryGuard,
   ): Promise<{ messageId: string | null }>;
   publishVoice(
     binding: LarkAnswerCardBinding,
@@ -269,6 +274,7 @@ export class LarkAnswerEvaluationCards {
   async publish(
     original: LarkAnswerCardBinding,
     answer: LarkAnswerEvaluationTarget,
+    guard?: LarkDeliveryGuard,
   ): Promise<void> {
     this.prune();
     const binding: LarkAnswerCardBinding = {
@@ -356,10 +362,10 @@ export class LarkAnswerEvaluationCards {
     };
     this.entries.set(key, entry);
     this.nonces.set(entry.nonce, entry);
-    await this.sendEntry(entry);
+    await this.sendEntry(entry, guard);
   }
 
-  private async sendEntry(entry: Entry): Promise<void> {
+  private async sendEntry(entry: Entry, guard?: LarkDeliveryGuard): Promise<void> {
     const recordDelivery = (
       status: "sending" | "sent" | "failed" | "unknown" | "unavailable",
       errorCode: number | null = null,
@@ -380,9 +386,10 @@ export class LarkAnswerEvaluationCards {
     try {
       recordDelivery("sending");
       attempted = true;
-      const sent = await this.ports.send(entry.binding, answerCard(entry), entry.deliveryId);
+      const sent = await this.ports.send(entry.binding, answerCard(entry), entry.deliveryId, guard);
       if (!sent.messageId) throw new Error("Answer evaluation message unavailable");
       entry.messageId = sent.messageId;
+      guard?.assertActive();
       if (!this.assert(entry)) throw new Error("Answer evaluation conversation expired");
       recordDelivery("sent");
     } catch (error) {

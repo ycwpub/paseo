@@ -1,6 +1,8 @@
 import type { SessionInboundMessage, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import type { LarkCommandConfig } from "@getpaseo/protocol/channel/lark/command-types";
 import type { LarkCommandRuntime } from "./lark-command-runtime.js";
+import { commandIdentityKey } from "./lark-command-config.js";
+import { larkTaskIdentityKey } from "@getpaseo/protocol/channel/lark/task-identity";
 
 export type LarkCommandSessionRequest = Extract<
   SessionInboundMessage,
@@ -55,7 +57,7 @@ export async function handleLarkCommandSessionRequest(
   } catch (cause) {
     error = cause instanceof Error ? cause.message : String(cause);
   }
-  const { configs, executions } = authoritativeLists(message, runtime);
+  const { configs, executions } = await authoritativeLists(message, runtime);
   const base = { requestId: message.requestId, error };
   switch (message.type) {
     case "channel.lark.command.list.request":
@@ -94,23 +96,21 @@ export async function handleLarkCommandSessionRequest(
   }
 }
 
-function authoritativeLists(
+async function authoritativeLists(
   message: LarkCommandSessionRequest,
   runtime: LarkCommandRuntime | null,
 ) {
-  const configs =
-    runtime?.store
-      .list()
-      .filter(
-        (entry) =>
-          message.type !== "channel.lark.command.list.request" ||
-          !message.botId ||
-          entry.botId === message.botId,
-      ) ?? [];
+  const configs = ((await runtime?.listConfigs()) ?? []).filter(
+    (entry) =>
+      message.type !== "channel.lark.command.list.request" ||
+      ((!message.botId || commandIdentityKey(entry) === `bot:${message.botId}`) &&
+        (!message.identity || commandIdentityKey(entry) === larkTaskIdentityKey(message.identity))),
+  );
   const executions =
     runtime?.store.listExecutions({
       configId: "configId" in message ? message.configId : undefined,
       botId: "botId" in message ? message.botId : undefined,
+      identity: "identity" in message ? message.identity : undefined,
     }) ?? [];
   return { configs, executions };
 }

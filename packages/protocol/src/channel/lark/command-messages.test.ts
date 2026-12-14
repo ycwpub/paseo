@@ -1,7 +1,13 @@
 import { createRequire } from "node:module";
 import { expect, test } from "vitest";
 import * as commands from "./command-messages.js";
-import { LarkCommandConfigSchema, LarkCommandExecutionSchema } from "./command-types.js";
+import {
+  LarkCommandConfigCreateInputSchema,
+  LarkCommandConfigSchema,
+  LarkCommandExecutionCreateInputSchema,
+  LarkCommandExecutionSchema,
+  LarkCommandExecutionUpdateInputSchema,
+} from "./command-types.js";
 import {
   ServerInfoStatusPayloadSchema,
   SessionEventSubscriptionSchema,
@@ -53,6 +59,169 @@ const execution = {
   createdAt: "now",
   updatedAt: "now",
 };
+
+const userIdentity = { type: "user", accountId: "account" };
+const commandSettings = {
+  identity: userIdentity,
+  targetMode: "inherit",
+  replyMode: "quote",
+  replyMentionSender: false,
+  voiceMessageEnabled: true,
+  answerEvaluationEnabled: false,
+  autoArchiveAgent: true,
+  autoDeleteAgent: false,
+  autoArchiveDays: 0,
+};
+const userInput = {
+  name: input.name,
+  description: input.description,
+  command: input.command,
+  enabled: input.enabled,
+  target: input.target,
+  prompt: input.prompt,
+  ...commandSettings,
+};
+const identitySnapshot = {
+  read: userIdentity,
+  reply: userIdentity,
+  configUpdatedAt: "now",
+  readAccountVersion: 1,
+  replyAccountVersion: 2,
+  readUserId: "reader",
+  replyUserId: "replier",
+  readRegion: "feishu",
+  replyRegion: "lark",
+};
+const identityDelivery = {
+  requestId: "delivery",
+  chatId: "chat",
+  body: "Answer",
+  status: "sent",
+  messageId: "reply",
+  error: null,
+};
+
+test("accepts legacy bot configs and user identity configs without botId", () => {
+  expect(LarkCommandConfigCreateInputSchema.parse(input)).toEqual(input);
+  expect(LarkCommandConfigCreateInputSchema.parse(userInput)).toEqual(userInput);
+});
+
+test("preserves inheritance, reply and retention settings in Session create and partial update", () => {
+  const create = {
+    type: "channel.lark.command.create.request",
+    requestId: "req",
+    config: { ...input, ...commandSettings },
+  };
+  expect(SessionInboundMessageSchema.parse(create)).toEqual(create);
+  const update = {
+    type: "channel.lark.command.update.request",
+    requestId: "req",
+    id: "config",
+    config: { ...commandSettings, targetMode: "custom", autoArchiveDays: Number.MAX_SAFE_INTEGER },
+  };
+  expect(SessionInboundMessageSchema.parse(update)).toEqual(update);
+});
+
+test.each([-1, 0.5, Number.MAX_SAFE_INTEGER + 1, Infinity, NaN])(
+  "rejects invalid archive days %s",
+  (autoArchiveDays) => {
+    expect(
+      LarkCommandConfigCreateInputSchema.safeParse({ ...input, autoArchiveDays }).success,
+    ).toBe(false);
+  },
+);
+
+test("requires a structural target and validates identity and optional command settings", () => {
+  expect(
+    LarkCommandConfigCreateInputSchema.safeParse({ ...userInput, target: undefined }).success,
+  ).toBe(false);
+  const inherited = { ...userInput, target: { kind: "workspace", cwd: null, workspaceId: null } };
+  expect(LarkCommandConfigCreateInputSchema.parse(inherited)).toEqual(inherited);
+  for (const invalid of [
+    { botId: "" },
+    { identity: { type: "user", accountId: "" } },
+    { identity: { type: "bot", botId: "" } },
+    { identity: { type: "future" } },
+    { targetMode: "future" },
+    { replyMode: "future" },
+    { replyMentionSender: "false" },
+    { voiceMessageEnabled: "true" },
+    { answerEvaluationEnabled: "false" },
+    { autoArchiveAgent: "true" },
+    { autoDeleteAgent: "false" },
+  ]) {
+    expect(LarkCommandConfigCreateInputSchema.safeParse({ ...input, ...invalid }).success).toBe(
+      false,
+    );
+  }
+});
+
+test.each([userIdentity, { type: "bot", botId: "bot" }])(
+  "preserves $type identity filters through both Session list requests",
+  (identity) => {
+    for (const operation of ["list", "execution.list"]) {
+      const request = {
+        type: `channel.lark.command.${operation}.request`,
+        requestId: "req",
+        botId: "bot",
+        ...(operation === "execution.list" ? { configId: "config" } : {}),
+        identity,
+      };
+      expect(SessionInboundMessageSchema.parse(request)).toEqual(request);
+      expect(
+        SessionInboundMessageSchema.safeParse({
+          ...request,
+          identity: { type: "user", accountId: "" },
+        }).success,
+      ).toBe(false);
+    }
+  },
+);
+
+test("preserves execution identity snapshots and delivery through creation and Session lists", () => {
+  const identified = { ...execution, identity: identitySnapshot, identityDelivery };
+  expect(LarkCommandExecutionSchema.parse(identified)).toEqual(identified);
+  expect(LarkCommandExecutionCreateInputSchema.parse(identified)).toMatchObject({
+    identity: identitySnapshot,
+    identityDelivery,
+  });
+  const response = {
+    type: "channel.lark.command.execution.list.response",
+    payload: { requestId: "req", executions: [identified], error: null },
+  };
+  expect(SessionOutboundMessageSchema.parse(response)).toEqual(response);
+});
+
+test("preserves delivery in partial execution updates", () => {
+  const update = { status: "completed", identityDelivery };
+  expect(LarkCommandExecutionUpdateInputSchema.parse(update)).toEqual(update);
+  expect(LarkCommandExecutionUpdateInputSchema.parse({ identityDelivery })).toEqual({
+    identityDelivery,
+  });
+  expect(LarkCommandExecutionUpdateInputSchema.parse({ status: "running" })).toEqual({
+    status: "running",
+  });
+  expect(
+    LarkCommandExecutionUpdateInputSchema.safeParse({
+      identityDelivery: { ...identityDelivery, status: "future" },
+    }).success,
+  ).toBe(false);
+});
+
+test("validates execution identities using the existing structural schemas", () => {
+  expect(
+    LarkCommandExecutionSchema.safeParse({
+      ...execution,
+      identity: { ...identitySnapshot, readAccountVersion: 0 },
+    }).success,
+  ).toBe(false);
+  expect(
+    LarkCommandExecutionSchema.safeParse({
+      ...execution,
+      identityDelivery: { ...identityDelivery, requestId: "" },
+    }).success,
+  ).toBe(false);
+});
 
 test("registers command changes as owned session events", () => {
   expect(SessionEventSubscriptionSchema.safeParse("channel.lark.command.changed").success).toBe(
@@ -168,6 +337,72 @@ test("adds an optional capability without requiring it from old hosts", () => {
   expect(
     ServerInfoStatusPayloadSchema.parse({ ...info, features: { larkCommandTasks: true } }),
   ).toMatchObject({ features: { larkCommandTasks: true } });
+});
+
+test("preserves optional user command and inheritance features while tolerating unknown features", () => {
+  const info = { status: "server_info", serverId: "server", hostname: null, version: null };
+  const features = { larkUserCommandTasks: true, larkCommandConfigInheritance: false };
+  expect(
+    ServerInfoStatusPayloadSchema.parse({
+      ...info,
+      features: { ...features, futureFeature: true },
+    }),
+  ).toEqual({ ...info, features });
+  const message = { type: "status", payload: { ...info, features } };
+  expect(SessionOutboundMessageSchema.parse(message)).toEqual(message);
+  expect(ServerInfoStatusPayloadSchema.parse({ ...info, features: {} })).toEqual({
+    ...info,
+    features: {},
+  });
+});
+
+test("built AOT preserves user command settings, execution identity and delivery", () => {
+  const require = createRequire(import.meta.url);
+  const {
+    validateWSOutboundMessage,
+  }: typeof import("../../validation/ws-outbound.js") = require("../../../dist/validation/ws-outbound.js");
+  const userConfig = { ...userInput, id: "config", createdAt: "now", updatedAt: "now" };
+  const identified = {
+    ...execution,
+    configurationSnapshot: userConfig,
+    identity: identitySnapshot,
+    identityDelivery,
+  };
+  const messages = [
+    { type: "channel.lark.command.changed", payload: { configs: [userConfig] } },
+    {
+      type: "channel.lark.command.execution.list.response",
+      payload: { requestId: "req", error: null, executions: [identified] },
+    },
+    {
+      type: "status",
+      payload: {
+        status: "server_info",
+        serverId: "server",
+        hostname: null,
+        version: null,
+        features: { larkUserCommandTasks: true, larkCommandConfigInheritance: true },
+      },
+    },
+  ];
+  for (const message of messages) {
+    const envelope = { type: "session", message };
+    const parsed = validateWSOutboundMessage(envelope);
+    expect(parsed.success && parsed.data).toEqual(envelope);
+  }
+  expect(
+    validateWSOutboundMessage({
+      type: "session",
+      message: {
+        type: "channel.lark.command.execution.list.response",
+        payload: {
+          requestId: "req",
+          error: null,
+          executions: [{ ...identified, identityDelivery: { ...identityDelivery, chatId: "" } }],
+        },
+      },
+    }).success,
+  ).toBe(false);
 });
 
 test("validates command pushes and evolving execution lists through built AOT", () => {

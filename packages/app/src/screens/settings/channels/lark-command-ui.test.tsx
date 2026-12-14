@@ -1,18 +1,23 @@
 /** @vitest-environment jsdom */
-/* eslint-disable react-perf/jsx-no-new-function-as-prop -- Test-only DOM event adapters. */
+/* eslint-disable react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-new-object-as-prop -- Test-only DOM event adapters and immutable test snapshots. */
 import React, { type ReactNode } from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LarkCommandSection } from "./lark-command-section";
 import { LarkCommandEditor } from "./lark-command-editor";
 import { LarkCommandExecutionList } from "./lark-command-execution-list";
+import { LarkUserIdentityPanel } from "./lark-user-identity-panel";
 import { buildLarkCommandInput, createLarkCommandForm } from "./lark-command-form";
+import type { LarkChannelBotStatus } from "@getpaseo/protocol/messages";
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 const state = vi.hoisted(() => ({
   commands: {
+    inheritanceSupported: true,
+    userSupported: true,
     supported: true,
     connected: true,
+    upgradeHint: "当前主机不支持指令任务，请升级并重启 daemon。",
     configs: [] as unknown[],
     isLoading: false,
     isMutating: false,
@@ -35,11 +40,16 @@ const state = vi.hoisted(() => ({
   },
   confirm: vi.fn(),
   client: { createDirectorylessProject: vi.fn(), removeProject: vi.fn() },
+  accounts: [{ id: "account", name: "个人账号", state: "connected", error: null }],
+  executionQuery: vi.fn(),
 }));
 vi.mock("./use-lark-commands", async (original) => ({
   ...(await original<object>()),
   useLarkCommands: () => state.commands,
-  useLarkCommandExecutions: () => state.tasks,
+  useLarkCommandExecutions: (...args: unknown[]) => {
+    state.executionQuery(...args);
+    return state.tasks;
+  },
 }));
 vi.mock("react-native", () => ({
   Platform: { OS: "web", select: (values: { web?: unknown }) => values.web },
@@ -167,6 +177,14 @@ vi.mock("@/hooks/use-providers-snapshot", () => ({
   }),
 }));
 vi.mock("@/runtime/host-features", () => ({ useHostFeature: () => true }));
+vi.mock("./use-lark-user-identity", () => ({
+  useLarkUserIdentity: () => ({
+    accounts: state.accounts,
+    loading: false,
+    connected: true,
+    error: null,
+  }),
+}));
 vi.mock("@/runtime/host-runtime", () => ({ useHostRuntimeClient: () => state.client }));
 vi.mock("@/stores/session-store", () => ({
   useSessionStore: (selector: (state: unknown) => unknown) =>
@@ -185,6 +203,7 @@ const config = {
   ...buildLarkCommandInput(
     {
       ...createLarkCommandForm(null, "bot"),
+      targetMode: "custom",
       name: "日报",
       command: "/c1",
       provider: "codex",
@@ -200,8 +219,34 @@ const config = {
   createdAt: "now",
   updatedAt: "now",
 };
+const bot: LarkChannelBotStatus = {
+  id: "bot",
+  name: "bot",
+  connectionStatus: "connected",
+  enabled: true,
+  error: null,
+  appId: "app",
+  hasAppSecret: true,
+  hasEncryptKey: false,
+  hasVerificationToken: false,
+  domain: "feishu",
+  substitute: { enabled: false, openId: null, name: null },
+  bot: null,
+  pendingPairings: [],
+  authorizedUsers: [],
+  target: config.target,
+  replyMode: "thread",
+  replyMentionSender: true,
+  voiceMessageEnabled: false,
+  answerEvaluationEnabled: true,
+  autoArchiveAgent: false,
+  autoDeleteAgent: false,
+  autoArchiveDays: 1,
+};
 beforeEach(() => {
   Object.assign(state.commands, {
+    inheritanceSupported: true,
+    userSupported: true,
     supported: true,
     connected: true,
     configs: [config],
@@ -209,6 +254,9 @@ beforeEach(() => {
     isMutating: false,
     error: null,
   });
+  state.accounts = [{ id: "account", name: "个人账号", state: "connected", error: null }];
+  state.tasks.executions = [];
+  state.tasks.error = null;
   state.confirm.mockResolvedValue(true);
   state.commands.create.mockResolvedValue({});
   state.commands.update.mockResolvedValue({});
@@ -221,16 +269,51 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 describe("Lark command management UI", () => {
-  it("offers only concrete models and shows a Chinese placeholder before selection", () => {
+  it("shows an identity conversion error without discarding input when the inherited bot is deleted", () => {
+    const inherited = { ...config, targetMode: "inherit" as const };
+    render(
+      <LarkCommandEditor
+        serverId="host"
+        bots={[]}
+        config={inherited}
+        onSaved={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText("描述"), { target: { value: "Unsaved description" } });
+    fireEvent.change(screen.getByLabelText("执行身份"), { target: { value: "user:account" } });
+    expect(screen.getByText("所选机器人已删除，无法复制默认配置，请重新选择机器人")).toBeTruthy();
+    expect((screen.getByLabelText("描述") as HTMLInputElement).value).toBe("Unsaved description");
+    expect(screen.getByText("连接状态：机器人未连接")).toBeTruthy();
+    expect(state.commands.create).not.toHaveBeenCalled();
+    expect(state.commands.update).not.toHaveBeenCalled();
+  });
+  it("creates and saves a personal command with no bot and hides bot evaluation", async () => {
+    const saved = vi.fn();
+    render(<LarkCommandEditor serverId="host" bots={[]} onSaved={saved} onCancel={vi.fn()} />);
+    expect((screen.getByLabelText("执行身份") as HTMLSelectElement).value).toBe("user:account");
+    expect(screen.queryByLabelText("回答评价")).toBeNull();
+    fireEvent.change(screen.getByLabelText("配置名称"), { target: { value: "个人日报" } });
+    fireEvent.change(screen.getByLabelText("指令名"), { target: { value: "/report" } });
+    fireEvent.change(screen.getByLabelText("已有项目"), { target: { value: "/project" } });
+    fireEvent.click(screen.getByText("保存指令任务"));
+    await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+    expect(state.commands.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        identity: { type: "user", accountId: "account" },
+        targetMode: "custom",
+        target: expect.objectContaining({ provider: "claude", model: null }),
+      }),
+    );
+  });
+  it("offers model defaults without overwriting assistant or team defaults", () => {
     render(<LarkCommandEditor serverId="host" bots={[]} onSaved={vi.fn()} onCancel={vi.fn()} />);
     const model = screen.getByLabelText("模型") as HTMLSelectElement;
     expect(model.value).toBe("");
-    expect(model.selectedOptions[0].textContent).toBe("选择模型");
-    expect(screen.queryByRole("option", { name: "Provider 默认模型" })).toBeNull();
+    expect(model.selectedOptions[0].textContent).toMatch(/默认/);
     fireEvent.change(screen.getByLabelText("Provider"), { target: { value: "codex" } });
     expect(model.value).toBe("");
-    expect(model.selectedOptions[0].textContent).toBe("选择模型");
-    expect(screen.queryByRole("option", { name: "Provider 默认模型" })).toBeNull();
+    expect(model.selectedOptions[0].textContent).toMatch(/默认/);
     expect(screen.getByRole("option", { name: "M" })).toBeTruthy();
   });
   it("mounts list actions, confirms deletion and saves authoritative enabled value", async () => {
@@ -287,7 +370,7 @@ describe("Lark command management UI", () => {
     render(
       <LarkCommandEditor
         serverId="host"
-        bots={[]}
+        bots={[bot]}
         config={config}
         onSaved={saved}
         onCancel={vi.fn()}
@@ -295,11 +378,6 @@ describe("Lark command management UI", () => {
     );
     fireEvent.change(screen.getByLabelText("Provider"), { target: { value: "claude" } });
     expect((screen.getByLabelText("模型") as HTMLSelectElement).value).toBe("");
-    fireEvent.click(screen.getByText("保存指令任务"));
-    await waitFor(() => expect(screen.getByText("请选择具体模型")).toBeTruthy());
-    expect(saved).not.toHaveBeenCalled();
-    expect(state.commands.update).not.toHaveBeenCalled();
-    expect(state.client.createDirectorylessProject).not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText("模型"), { target: { value: "claude-model" } });
     fireEvent.click(screen.getByText("保存指令任务"));
     await waitFor(() => expect(saved).toHaveBeenCalledOnce());
@@ -328,7 +406,7 @@ describe("Lark command management UI", () => {
     render(
       <LarkCommandEditor
         serverId="host"
-        bots={[]}
+        bots={[bot]}
         config={config}
         onSaved={saved}
         onCancel={vi.fn()}
@@ -361,7 +439,7 @@ describe("Lark command management UI", () => {
       />,
     );
     expect(screen.getByText(/已停用/)).toBeTruthy();
-    expect(screen.getByText(/模型：Provider 默认模型/)).toBeTruthy();
+    expect(screen.getByText(/模型：默认/)).toBeTruthy();
     state.commands.configs = [];
     view.rerender(
       <LarkCommandSection
@@ -398,7 +476,7 @@ describe("Lark command management UI", () => {
     render(
       <LarkCommandEditor
         serverId="host"
-        bots={[]}
+        bots={[bot]}
         config={config}
         onSaved={saved}
         onCancel={vi.fn()}
@@ -408,6 +486,220 @@ describe("Lark command management UI", () => {
     await waitFor(() => expect(screen.getByText(expected)).toBeTruthy());
     expect(saved).not.toHaveBeenCalled();
     expect(screen.queryByText(/Too big|connection refused/)).toBeNull();
+  });
+  it("shows inherited current values and identity-scoped task count in the list", () => {
+    state.commands.configs = [{ ...config, targetMode: "inherit" }];
+    state.tasks.executions = [{ id: "execution" }];
+    render(
+      <LarkCommandSection
+        serverId="host"
+        bots={[{ ...bot, target: { ...bot.target, model: "latest" } }]}
+        onCreate={vi.fn()}
+        onEdit={vi.fn()}
+        onOpenTasks={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/继承机器人当前配置/)).toBeTruthy();
+    expect(screen.getByText(/模型：latest/)).toBeTruthy();
+    expect(screen.getByText(/任务数：1/)).toBeTruthy();
+  });
+  it("shows personal account state and preserves same-name configs across identities", () => {
+    state.accounts[0].state = "disconnected";
+    state.commands.configs = [
+      config,
+      {
+        ...config,
+        id: "personal",
+        botId: undefined,
+        identity: { type: "user", accountId: "account" },
+      },
+    ];
+    render(
+      <LarkCommandSection
+        serverId="host"
+        bots={[bot]}
+        onCreate={vi.fn()}
+        onEdit={vi.fn()}
+        onOpenTasks={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByText("日报 · /c1")).toHaveLength(2);
+    expect(screen.getByText(/个人账号：个人账号.*未连接/)).toBeTruthy();
+  });
+  it("filters list counts and actions by the selected identity", () => {
+    state.commands.configs = [
+      config,
+      {
+        ...config,
+        id: "personal",
+        name: "个人日报",
+        botId: undefined,
+        identity: { type: "user", accountId: "account" },
+      },
+    ];
+    render(
+      <LarkCommandSection
+        serverId="host"
+        bots={[bot]}
+        onCreate={vi.fn()}
+        onEdit={vi.fn()}
+        onOpenTasks={vi.fn()}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText("筛选执行身份"), { target: { value: "user:account" } });
+    expect(screen.getByRole("heading", { name: "指令任务（1）" })).toBeTruthy();
+    expect(screen.queryByText("日报 · /c1")).toBeNull();
+    expect(screen.getByText("个人日报 · /c1")).toBeTruthy();
+  });
+  it("opens a command from a disconnected personal account without any bot", () => {
+    state.accounts[0].state = "disconnected";
+    const create = vi.fn();
+    render(<LarkUserIdentityPanel serverId="host" onAdd={vi.fn()} onCreateCommand={create} />);
+    fireEvent.click(screen.getByText("新增指令任务"));
+    expect(create).toHaveBeenCalledWith({ type: "user", accountId: "account" });
+  });
+  it("starts a personal command from its account entry even when bots exist", () => {
+    render(
+      <LarkCommandEditor
+        serverId="host"
+        bots={[bot]}
+        initialIdentity={{ type: "user", accountId: "account" }}
+        onSaved={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect((screen.getByLabelText("执行身份") as HTMLSelectElement).value).toBe("user:account");
+    expect(screen.queryByLabelText("回答评价")).toBeNull();
+  });
+  it("saves a disabled disconnected personal config and refuses enable without losing edits", async () => {
+    state.accounts[0].state = "disconnected";
+    const saved = vi.fn();
+    render(<LarkCommandEditor serverId="host" bots={[]} onSaved={saved} onCancel={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("配置名称"), { target: { value: "离线日报" } });
+    fireEvent.change(screen.getByLabelText("指令名"), { target: { value: "/offline" } });
+    fireEvent.change(screen.getByLabelText("已有项目"), { target: { value: "/project" } });
+    const enabled = screen.getByLabelText("启用指令任务") as HTMLInputElement;
+    expect(enabled.checked).toBe(false);
+    fireEvent.click(enabled);
+    fireEvent.click(screen.getByText("保存指令任务"));
+    await waitFor(() => expect(screen.getByText(/个人账号未连接，请重新登录后启用/)).toBeTruthy());
+    expect(state.commands.create).not.toHaveBeenCalled();
+    fireEvent.click(enabled);
+    fireEvent.click(screen.getByText("保存指令任务"));
+    await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+    expect(state.commands.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "离线日报",
+        enabled: false,
+        identity: { type: "user", accountId: "account" },
+      }),
+    );
+  });
+  it("gates new identity and inheritance options independently while legacy bot custom saves", async () => {
+    state.commands.userSupported = false;
+    state.commands.inheritanceSupported = false;
+    const saved = vi.fn();
+    render(
+      <LarkCommandEditor
+        serverId="host"
+        bots={[bot]}
+        config={config}
+        onSaved={saved}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole("option", { name: "个人账号 · 个人账号" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "继承机器人当前配置" })).toBeNull();
+    expect(screen.getByText(/仍可使用独立配置/)).toBeTruthy();
+    fireEvent.click(screen.getByText("保存指令任务"));
+    await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+  });
+  it("preserves unsupported personal configuration with an explicit upgrade error", async () => {
+    state.commands.userSupported = false;
+    const personal = {
+      ...config,
+      identity: { type: "user" as const, accountId: "account" },
+      botId: undefined,
+    };
+    render(
+      <LarkCommandEditor
+        serverId="host"
+        bots={[]}
+        config={personal}
+        onSaved={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByText("保存指令任务"));
+    await waitFor(() =>
+      expect(screen.getAllByText(/不支持个人账号指令任务/).length).toBeGreaterThan(0),
+    );
+    expect((screen.getByLabelText("配置名称") as HTMLInputElement).value).toBe("日报");
+    expect(state.commands.update).not.toHaveBeenCalled();
+  });
+  it("keeps edited input while inherited previews follow a changed bot and saves without a model", async () => {
+    const saved = vi.fn();
+    const props = { serverId: "host", bots: [bot], onSaved: saved, onCancel: vi.fn() };
+    const view = render(<LarkCommandEditor {...props} />);
+    fireEvent.change(screen.getByLabelText("配置名称"), { target: { value: "实时日报" } });
+    fireEvent.change(screen.getByLabelText("指令名"), { target: { value: "/live" } });
+    view.rerender(
+      <LarkCommandEditor
+        {...props}
+        bots={[{ ...bot, target: { ...bot.target, model: "live-model" } }]}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText(/模型：live-model/)).toBeTruthy());
+    expect((screen.getByLabelText("配置名称") as HTMLInputElement).value).toBe("实时日报");
+    fireEvent.click(screen.getByText("保存指令任务"));
+    await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+    expect(state.commands.create).toHaveBeenCalledWith(
+      expect.objectContaining({ targetMode: "inherit" }),
+    );
+  });
+  it("shows unknown delivery evidence and scopes bulk pause and delete to the personal config", async () => {
+    const personal = {
+      ...config,
+      identity: { type: "user" as const, accountId: "account" },
+      botId: undefined,
+    };
+    const execution = {
+      id: "running",
+      configId: config.id,
+      configurationSnapshot: personal,
+      status: "running",
+      request: "需求",
+      attachments: [],
+      identityDelivery: {
+        requestId: "request",
+        chatId: "destination",
+        body: "回答内容",
+        status: "unknown",
+        error: "发送结果不确定",
+      },
+    };
+    state.tasks.executions = [
+      execution,
+      { ...execution, id: "done", status: "completed", identityDelivery: undefined },
+    ];
+    render(<LarkCommandExecutionList serverId="host" config={personal} />);
+    expect(state.executionQuery).toHaveBeenCalledWith("host", "config", {
+      type: "user",
+      accountId: "account",
+    });
+    expect(screen.getByText(/发送结果待核对/)).toBeTruthy();
+    expect(screen.getByText(/destination/)).toBeTruthy();
+    expect(screen.getByText(/不提供重发/)).toBeTruthy();
+    expect(screen.getByText(/回答内容/)).toBeTruthy();
+    fireEvent.click(screen.getByText("暂停全部执行中任务"));
+    await waitFor(() => expect(state.tasks.pause).toHaveBeenCalledWith(["running"]));
+    fireEvent.click(screen.getByText("删除全部记录"));
+    await waitFor(() => expect(state.tasks.remove).toHaveBeenCalledWith(["running", "done"]));
+    expect(state.confirm).toHaveBeenCalled();
+  });
+  it("reports the real connected bot status in the editor", () => {
+    render(<LarkCommandEditor serverId="host" bots={[bot]} onSaved={vi.fn()} onCancel={vi.fn()} />);
+    expect(screen.getByText("连接状态：机器人已连接")).toBeTruthy();
   });
   it("shows execution source, request, status, agent, result and error with scoped actions", async () => {
     state.tasks.executions = [

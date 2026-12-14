@@ -21,6 +21,7 @@ import {
 } from "@getpaseo/protocol/channel/lark/voice-summary-rpc-schemas";
 import { ensurePrivateFile, writePrivateFileAtomicSync } from "../../private-files.js";
 import { parsePcm16MonoWav, parsePcmRateFromFormat } from "../../speech/audio.js";
+import type { LarkDeliveryGuard } from "./lark-transport-types.js";
 
 export type { LarkVoiceSummaryStatus };
 
@@ -423,6 +424,7 @@ export interface LarkVoicePreparation {
 
 export interface LarkVoiceSummaryInput {
   binding: LarkVoiceSummaryBinding;
+  guard?: LarkDeliveryGuard;
   /** Explicit user retry only; unknown/delivered operations can never be replayed. */
   retry?: boolean;
   prepare?: LarkVoicePreparation;
@@ -569,6 +571,7 @@ export class LarkVoiceSummaryService {
 
   private admit(input: LarkVoiceSummaryInput): Promise<LarkVoiceSummaryJob> {
     if (this.stopped) throw new Error("Lark voice summary service stopped");
+    input.guard?.assertActive();
     const binding = BindingSchema.parse(input.binding);
     const actionId = binding.actionId;
     const inflight = this.inflight.get(actionId);
@@ -615,16 +618,28 @@ export class LarkVoiceSummaryService {
       reject = fail;
     });
     this.inflight.set(actionId, task);
+    const releaseCancellation = this.followCancellation(actionId, input.guard?.signal);
     // Active/inflight ownership is installed before observers can query or cancel.
     this.emit(job);
-    void this.run(job, active, input.synthesize, input.upload, input.prepare).then(resolve, reject);
+    void this.run(job, active, input.synthesize, input.upload, input.prepare, input.guard).then(
+      resolve,
+      reject,
+    );
     void task
       .finally(() => {
+        releaseCancellation();
         if (this.inflight.get(actionId) === task) this.inflight.delete(actionId);
         this.active.delete(actionId);
       })
       .catch(() => {});
     return task;
+  }
+
+  private followCancellation(actionId: string, signal?: AbortSignal): () => void {
+    const cancel = () => this.cancel(actionId);
+    signal?.addEventListener("abort", cancel, { once: true });
+    if (signal?.aborted) cancel();
+    return () => signal?.removeEventListener("abort", cancel);
   }
 
   cancel(actionId: string): LarkVoiceSummaryJob {
@@ -700,21 +715,25 @@ export class LarkVoiceSummaryService {
     synthesize: (text: string, signal: AbortSignal) => Promise<LarkVoiceSynthesis | null>,
     upload: (audio: Buffer, format: string, signal: AbortSignal) => Promise<string>,
     prepare?: LarkVoicePreparation,
+    guard?: LarkDeliveryGuard,
   ): Promise<LarkVoiceSummaryJob> {
     let tempDir: string | null = null;
     let ownedPreparation: Promise<unknown> | undefined;
     const signal = active.controller.signal;
+    const assertActive = () => guard?.assertActive();
     const timer = setTimeout(() => {
       active.controller.abort(new Error("Voice job deadline exceeded"));
       active.stream?.destroy();
     }, this.deadlineMs);
     try {
+      assertActive();
       let text = job.binding.summaryText;
       if (prepare) {
         this.assertOriginalInput(text);
         const prepared = await this.prepareText(job, signal, prepare, (settlement) => {
           ownedPreparation = settlement;
         });
+        assertActive();
         if (prepared === null) {
           this.update(job.actionId, { status: "unavailable", error: "preparation_unavailable" });
           return this.clone(job.actionId);
@@ -722,6 +741,7 @@ export class LarkVoiceSummaryService {
         text = prepared;
       }
       signal.throwIfAborted();
+      assertActive();
       this.update(job.actionId, { status: "synthesizing" });
       signal.throwIfAborted();
       const pending = synthesize(text, signal);
@@ -733,12 +753,13 @@ export class LarkVoiceSummaryService {
         () => {},
       );
       const synthesis = await abortable(pending, signal);
+      active.stream = synthesis?.stream;
       signal.throwIfAborted();
+      assertActive();
       if (!synthesis) {
         this.update(job.actionId, { status: "unavailable" });
         return this.clone(job.actionId);
       }
-      active.stream = synthesis.stream;
       if (!normalizeAudioFormat(synthesis.format)) throw new Error("Unsupported audio format");
       if (RAW_PCM_FORMATS.has(synthesis.format.toLowerCase().split(";")[0].trim())) {
         pcmRate(synthesis.format);
@@ -756,6 +777,7 @@ export class LarkVoiceSummaryService {
       );
       const tempFile = path.join(tempDir, "audio");
       await collectToTempFile(synthesis.stream, tempFile, this.maxAudioBytes, signal);
+      assertActive();
       const raw = readFileSync(tempFile);
       const input = encoderInput(raw, synthesis.format);
       writeFileSync(tempFile, input.bytes, { mode: 0o600 });
@@ -768,6 +790,7 @@ export class LarkVoiceSummaryService {
         signal,
       );
       signal.throwIfAborted();
+      assertActive();
       // Once this durable intent exists, no failure/cancel path can authorize a replay.
       this.update(job.actionId, {
         status: "unknown",
@@ -775,6 +798,7 @@ export class LarkVoiceSummaryService {
         audioBytes: audio.length,
       });
       signal.throwIfAborted();
+      assertActive();
       const remote = upload(audio, "opus", signal);
       void remote.then(
         (receipt) => {
@@ -790,6 +814,7 @@ export class LarkVoiceSummaryService {
         () => {},
       );
       const replyTarget = await abortable(remote, signal);
+      assertActive();
       if (!replyTarget) throw new Error("Voice delivery receipt missing");
       this.confirmReceipt(job, replyTarget);
       return this.clone(job.actionId);

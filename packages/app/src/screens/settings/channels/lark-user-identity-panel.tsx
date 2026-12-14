@@ -8,6 +8,7 @@ import { SettingsSection } from "@/components/settings/headings/settings-section
 import { settingsStyles } from "@/styles/settings";
 import { useLarkUserIdentity } from "./use-lark-user-identity";
 import type { LarkUserAccount } from "@getpaseo/protocol/channel/lark/user-identity";
+import type { LarkTaskIdentity } from "@getpaseo/protocol/channel/lark/task-identity";
 
 const accountStatuses: Record<LarkUserAccount["state"], string> = {
   disconnected: "已退出",
@@ -21,13 +22,16 @@ const accountStatuses: Record<LarkUserAccount["state"], string> = {
 export function LarkUserIdentityPanel({
   serverId,
   onAdd,
+  onCreateCommand,
 }: {
   serverId: string;
   onAdd: () => void;
+  onCreateCommand?: (identity: LarkTaskIdentity) => void;
 }) {
   const supported = useHostFeature(serverId, "larkUserIdentity"),
     data = useLarkUserIdentity(serverId, supported);
   const [error, setError] = useState<string | null>(null);
+  const commandsSupported = useHostFeature(serverId, "larkUserCommandTasks");
   if (!supported)
     return <Text style={settingsStyles.rowHint}>更新 Paseo daemon 后可使用用户身份替身。</Text>;
   const failed = (e: unknown) => setError(e instanceof Error ? e.message : "操作失败");
@@ -58,6 +62,16 @@ export function LarkUserIdentityPanel({
                   <Text style={settingsStyles.rowError}>{account.error}</Text>
                 ) : null}
               </View>
+              {commandsSupported && onCreateCommand ? (
+                <Button
+                  variant="outline"
+                  disabled={!data.connected || data.busy}
+                  testID={`lark-personal-create-command-${account.id}`}
+                  onPress={() => onCreateCommand({ type: "user", accountId: account.id })}
+                >
+                  新增指令任务
+                </Button>
+              ) : null}
               <Button
                 variant="outline"
                 disabled={data.busy || account.state === "disconnected"}

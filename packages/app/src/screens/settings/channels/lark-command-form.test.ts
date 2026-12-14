@@ -3,12 +3,16 @@ import {
   createLarkCommandForm,
   buildLarkCommandInput,
   changeLarkCommandProvider,
+  changeLarkCommandTargetMode,
+  effectiveLarkCommandConfig,
+  openLarkCommandForm,
   saveLarkCommandForm,
 } from "./lark-command-form";
 
 function valid() {
   return {
     ...createLarkCommandForm(null, "bot"),
+    targetMode: "custom" as const,
     name: "日报",
     command: "/report",
     provider: "codex",
@@ -17,12 +21,140 @@ function valid() {
   };
 }
 describe("Lark command form", () => {
+  it("seeds edit displays from the snapshot without requiring live options", () => {
+    const config = {
+      ...buildLarkCommandInput(valid(), "project"),
+      id: "edit",
+      createdAt: "now",
+      updatedAt: "now",
+    };
+    const model = openLarkCommandForm({ config, botId: "bot", bots: [] });
+    expect(model.getState().displays).toMatchObject({
+      project: { label: "/project" },
+      provider: { label: "codex" },
+      model: { label: "m" },
+      identity: { label: "bot:bot" },
+    });
+    model.applyBots([
+      { id: "bot", target: { kind: "workspace", cwd: "/other", workspaceId: null } },
+    ]);
+    expect(model.getState().displays.project?.label).toBe("/project");
+  });
+  it("defaults new bot commands to inheritance without requiring independent targets", () => {
+    const form = { ...createLarkCommandForm(null, "bot"), name: "日报", command: "/report" };
+    expect(form).toMatchObject({ targetMode: "inherit", identity: { type: "bot", botId: "bot" } });
+    expect(buildLarkCommandInput(form, null)).toMatchObject({ targetMode: "inherit" });
+  });
+  it("creates user commands without a bot and preserves assistant defaults", () => {
+    const form = createLarkCommandForm(null, "", { type: "user", accountId: "account" });
+    expect(form.targetMode).toBe("custom");
+    const input = buildLarkCommandInput(
+      {
+        ...form,
+        name: "日报",
+        command: "/report",
+        cwd: "/project",
+        target: { kind: "assistant", assistantId: "assistant", cwd: "/project", workspaceId: null },
+      },
+      "project",
+    );
+    expect(input).toMatchObject({
+      identity: { type: "user", accountId: "account" },
+      targetMode: "custom",
+      target: { provider: null, model: null },
+    });
+    expect(input.botId).toBeUndefined();
+    expect(input.answerEvaluationEnabled).toBeUndefined();
+  });
+  it("copies current bot defaults on inherit to custom and uses the latest bot on return", () => {
+    const bot = {
+      id: "bot",
+      target: {
+        kind: "team" as const,
+        teamId: "team",
+        cwd: "/bot",
+        projectId: "bp",
+        workspaceId: null,
+        provider: "claude",
+        model: null,
+        modeId: "admin",
+        thinkingOptionId: "high",
+      },
+      replyMode: "quote" as const,
+      replyMentionSender: false,
+      voiceMessageEnabled: true,
+      answerEvaluationEnabled: true,
+      autoArchiveAgent: true,
+      autoDeleteAgent: false,
+      autoArchiveDays: 0,
+    };
+    const inherited = createLarkCommandForm(null, "bot");
+    const custom = changeLarkCommandTargetMode(inherited, "custom", [bot]);
+    expect(custom).toMatchObject({
+      targetMode: "custom",
+      cwd: "/bot",
+      provider: "claude",
+      model: null,
+      target: bot.target,
+      replyMode: "quote",
+      replyMentionSender: false,
+      voiceMessageEnabled: true,
+      answerEvaluationEnabled: true,
+      autoArchiveAgent: true,
+      autoArchiveDays: 0,
+    });
+    const latest = {
+      ...bot,
+      target: { ...bot.target, model: "new" },
+      replyMode: "direct" as const,
+    };
+    const back = changeLarkCommandTargetMode(custom, "inherit", [latest]);
+    expect(effectiveLarkCommandConfig(back, [latest])).toMatchObject({
+      target: latest.target,
+      replyMode: "direct",
+    });
+    expect(custom.model).toBeNull();
+    expect(
+      createLarkCommandForm(
+        {
+          ...buildLarkCommandInput(valid(), "project"),
+          targetMode: undefined,
+          id: "legacy",
+          createdAt: "now",
+          updatedAt: "now",
+        },
+        "bot",
+      ).targetMode,
+    ).toBe("custom");
+  });
+  it("owns form displays and input across late bot snapshots and fresh reopens", () => {
+    const model = openLarkCommandForm({ config: null, botId: "bot", bots: [] });
+    model.setField("name", "未保存输入");
+    model.setProject("/project", { label: "原项目" }, "project");
+    model.applyBots([{ id: "bot", target: { kind: "workspace", cwd: "/new", workspaceId: null } }]);
+    expect(model.getState().form.name).toBe("未保存输入");
+    expect(model.getState().displays.project).toEqual({ label: "原项目" });
+    model.setTargetMode("custom");
+    expect(model.getState().form.cwd).toBe("/new");
+    model.setIdentity({ type: "user", accountId: "account" }, { label: "本人" });
+    expect(model.getState().form.targetMode).toBe("custom");
+    model.close();
+    expect(openLarkCommandForm({ config: null, botId: "bot", bots: [] }).getState().form.name).toBe(
+      "",
+    );
+  });
   it.each([null, "", "   "])(
-    "requires a concrete model before creating a Project: %s",
+    "preserves default models when creating a Project: %s",
     async (model) => {
       const form = { ...valid(), model };
-      expect(() => buildLarkCommandInput(form, "project")).toThrow("请选择具体模型");
-      const client = { createDirectorylessProject: vi.fn(), removeProject: vi.fn() };
+      expect(buildLarkCommandInput(form, "project").target.model).toBeNull();
+      const client = {
+        createDirectorylessProject: vi.fn().mockResolvedValue({
+          error: null,
+          project: { projectId: "created", projectRootPath: "/created" },
+        }),
+        removeProject: vi.fn(),
+      };
       const registerProject = vi.fn();
       const persist = vi.fn();
       await expect(
@@ -35,10 +167,11 @@ describe("Lark command form", () => {
           unregisterProject: vi.fn(),
           persist,
         }),
-      ).rejects.toThrow("请选择具体模型");
-      expect(client.createDirectorylessProject).not.toHaveBeenCalled();
-      expect(registerProject).not.toHaveBeenCalled();
-      expect(persist).not.toHaveBeenCalled();
+      ).resolves.toBeUndefined();
+      expect(client.createDirectorylessProject).toHaveBeenCalledOnce();
+      expect(persist).toHaveBeenCalledWith(
+        expect.objectContaining({ target: expect.objectContaining({ model: null }) }),
+      );
     },
   );
   it.each([
@@ -153,10 +286,10 @@ describe("Lark command form", () => {
       expect(persist).not.toHaveBeenCalled();
     },
   );
-  it("requires explicit bot, provider and project independently of bot defaults", () => {
+  it("requires identity and project while allowing Provider defaults", () => {
     expect(() => buildLarkCommandInput(createLarkCommandForm(null, ""), "project")).toThrow("名称");
-    expect(() => buildLarkCommandInput({ ...valid(), provider: "" }, "project")).toThrow(
-      "Provider",
+    expect(buildLarkCommandInput({ ...valid(), provider: "" }, "project").target.provider).toBe(
+      "claude",
     );
     expect(() => buildLarkCommandInput({ ...valid(), cwd: "" }, null)).toThrow("项目");
     expect(() => buildLarkCommandInput({ ...valid(), command: "hello world" }, "project")).toThrow(

@@ -1,24 +1,34 @@
 # `feature_paseo` Development Standard
 
-## 2026-12-14 lark-command-tasks (Tasks 1-3)
+## 2026-12-14 lark-command-identities
 
-飞书指令配置与执行快照采用独立纯结构协议和私有原子 JSON 存储，
-配置按机器人规范化并占用指令名，删除配置保留执行历史。资源契约使用
+飞书机器人与用户身份指令共用纯结构协议、私有原子 JSON 存储和管理界面。
+指令名按身份唯一，不同身份可注册同名指令；删除配置保留执行历史。资源契约使用
 `channel.lark.command.*`，配置变更推送完整权威列表；客户端提供强类型资源方法。
 独立模块位于 `protocol/channel/lark/command-*`、server `lark-command-*` 和
 `client/lark-command-rpc-client.ts`。独立 Session handler 接入配置和记录 RPC；
-router/ingress 在替身、群处理器和默认路由前独占已启用指令，沿用身份、授权与去重。
-runtime/native runner 使用明确 Project/模型及原生 AgentManager，按任务、原话题和配置版本
-隔离会话；暂停或删除阻止在途输出，删除配置保留历史，help 不创建 Agent 或扣除轮次。
-共享 service/Session/bootstrap/websocket 只负责接线；`larkCommandTasks` 仅在实现可用时宣告。
-Task 3 管理 UI 已实现：飞书渠道页薄挂载独立 `lark-command-section`、`lark-command-editor`、
-`lark-command-form`、`use-lark-commands` 与 `lark-command-execution-list`。
-命令目标独立配置 Project、Provider、模型、权限、智能等级和提示词；失败保存撤销本次新建 Project。
+机器人新指令默认持续沿用关联机器人的执行配置，旧未标记模式的指令保留自定义目标。
+继承任务在接收时保存目标、回复及归档删除设置，机器人后续修改只影响新任务。
+自定义目标沿用助手、团队和 Provider 的默认解析，不强制选择具体模型。
+用户指令不依赖机器人，仅接收所选账号本人发送的斜杠指令，无需 @。
+本人判断使用个人协议真实发送者 ID 与账号用户 ID 精确比较；他人、来源不明、
+未知、停用或已删除的斜杠指令终止后续个人任务路由，普通消息保持原行为。
+用户入口在本人消息过滤前接入既有 observer，实时与补拉共用去重；替身历史扫描不触发指令。
+runtime/native runner 使用原生 AgentManager，按身份、任务、话题及有效目标版本隔离会话。
+个人附件与回复使用账号协议，数字资源 ID 不交给机器人接口；发送前复验账号和凭证版本。
+个人附件当前支持已确认的 key-only 图片及源消息带可信 URL 的文件；纯 key 文件端点
+尚未证实，下载会明确失败。受控协议和隔离服务验收不代表真实飞书平台收发验收。
+发送超时或中断保留请求与消息账本并标记结果待核对，禁止自动重发。
+暂停或删除阻止在途输出，help 不创建 Agent 或扣除轮次，用户回答不使用机器人评价卡片。
+共享 service/Session/bootstrap/websocket 只负责接线；`larkCommandTasks`、
+`larkUserCommandTasks` 和 `larkCommandConfigInheritance` 分别声明已实现能力。
+渠道页和个人身份页薄挂载独立指令管理组件；身份、目标模式、回复与保留设置共用编辑页，
+失败保存撤销本次新建 Project。旧宿主保留机器人管理，新增能力不足时显示中文升级提示。
 配置 Hook 先注册事件监听、保留 `observeEvents`，等待 `ready` 后才读取初始列表；全量推送
 （包括空列表）替换共享缓存，取消较旧的列表请求；重连/重开重新订阅读取，卸载释放。
 执行记录当前没有独立推送合同，使用类型化列表接口在打开、重连和操作后刷新，并每 5 秒更新。
-Task 3 定向回归 91 项通过；真实浏览器、跨客户端推送投递和正式版交付由父任务继续验收。
-本子任务不提交、安装或操作生产环境；证据见 `lark-command-task3-verification-20261214.md`。
+验收要求和实施顺序见 [指令身份实施计划](superpowers/plans/2026-12-14-lark-command-identities.md)。
+个人平台收发与隔离协议验证分别记录；共享文件冻结上限保持 492，禁止源码 overlay。
 
 ## 2026-12-13 lark-topic-dialogue-limit
 

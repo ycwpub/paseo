@@ -2018,13 +2018,21 @@ describe("LarkChannelService", () => {
       error: "99991679: missing im:message permission",
       result: "native answer",
       agentId: "agent-created",
+      identityDelivery: {
+        chatId: "oc_1",
+        body: "native answer",
+        status: "unknown",
+        error: "发送结果待核对；不会自动重发。",
+      },
     });
-    expect(h.adapter.replyInThread).toHaveBeenCalledTimes(2);
-    expect(h.adapter.replyInThread).toHaveBeenLastCalledWith(
+    expect(h.adapter.replyInThread).toHaveBeenCalledOnce();
+    expect(h.adapter.replyInThread).toHaveBeenCalledWith(
       expect.anything(),
       "om-source",
-      expect.stringContaining("99991679: missing im:message permission"),
+      expect.stringContaining("native answer"),
     );
+    expect(h.adapter.replyToMessageInThread).not.toHaveBeenCalled();
+    expect(h.adapter.sendText).not.toHaveBeenCalled();
     expect(h.agentManager.runAgent).toHaveBeenCalledOnce();
     expect(h.createAgent).toHaveBeenCalledOnce();
   });
@@ -2197,13 +2205,20 @@ describe("LarkChannelService", () => {
 
   test("command CRUD rejects nonexistent bots and publishes no invalid config", async () => {
     const h = await commandHarness();
+    const storedConfigs = structuredClone(h.service.commandTasks.store.list());
     await expect(
       h.service.commandTasks.create({ ...h.config, botId: "missing", command: "c2" }),
     ).rejects.toThrow();
+    const host = asInternals<{
+      host: import("./lark-channel-service.js").LarkChannelServiceHost;
+    }>(h.service).host;
+    vi.mocked(host.getCommandProject!).mockResolvedValueOnce(null);
     await expect(
-      h.service.commandTasks.update(h.config.id, { target: { ...h.config.target, model: null } }),
-    ).rejects.toThrow();
-    expect(h.service.commandTasks.store.list()).toEqual([h.config]);
+      h.service.commandTasks.update(h.config.id, {
+        target: { ...h.config.target, projectId: "missing-project" },
+      }),
+    ).rejects.toThrow("指令任务 Project 不可用");
+    expect(h.service.commandTasks.store.list()).toEqual(storedConfigs);
     expect(h.emitCommandConfigsChanged).toHaveBeenCalledOnce();
     expect(h.service.supportsCommandTasks()).toBe(true);
     expect((await createHarness()).service.supportsCommandTasks()).toBe(false);
@@ -2259,10 +2274,13 @@ describe("LarkChannelService", () => {
     resolve({ finalText: "old credential answer", canceled: false });
     await incoming;
     expect(h.adapter.replyInThread).not.toHaveBeenCalled();
+    expect(h.adapter.replyToMessageInThread).not.toHaveBeenCalled();
+    expect(h.adapter.sendText).not.toHaveBeenCalled();
+    expect(h.agentManager.cancelAgentRun).toHaveBeenCalledWith("agent-created");
     expect(h.createAgent).toHaveBeenCalledOnce();
     expect(h.service.commandTasks.store.listExecutions()[0]).toMatchObject({
-      status: "failed",
-      error: expect.stringContaining("配置已变更"),
+      status: "cancelled",
+      error: expect.stringContaining("机器人凭证已变更"),
     });
   });
 

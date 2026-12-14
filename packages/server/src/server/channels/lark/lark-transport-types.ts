@@ -14,6 +14,12 @@ export interface LarkDeliveryTarget {
   replyInThread?: boolean;
 }
 
+/** Retained only for automatic publication, never for historical card authorization. */
+export interface LarkDeliveryGuard {
+  signal?: AbortSignal;
+  assertActive(): void;
+}
+
 export interface LarkMessagePayload {
   msgType: "text" | "interactive" | "audio" | "file" | "post";
   content: string;

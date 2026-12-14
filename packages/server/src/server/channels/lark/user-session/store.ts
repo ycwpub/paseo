@@ -33,6 +33,17 @@ const StoreSchema = z.object({
   modes: z.array(LarkUserModeSchema),
   tasks: z.array(LarkUserTaskSchema.extend({ hidden: z.boolean().optional() })),
   cursors: z.record(z.string(), z.number()),
+  commandStartTimes: z
+    .record(
+      z.string(),
+      z.object({ version: z.number(), startedAt: z.number().nonnegative().optional() }),
+    )
+    .default({}),
+  commandEchoes: z
+    .array(
+      z.object({ accountId: z.string(), requestId: z.string(), messageId: z.string().optional() }),
+    )
+    .default([]),
 });
 type State = z.infer<typeof StoreSchema>;
 export class LarkUserStore {
@@ -44,11 +55,17 @@ export class LarkUserStore {
     modes: [],
     tasks: [],
     cursors: {},
+    commandStartTimes: {},
+    commandEchoes: [],
   };
   private tail: Promise<unknown> = Promise.resolve();
   private echoIds = new Set<string>();
   private rebuildEchoIndex() {
     this.echoIds.clear();
+    for (const echo of this.state.commandEchoes) {
+      this.echoIds.add(`${echo.accountId}:cid:${echo.requestId}`);
+      if (echo.messageId) this.echoIds.add(`${echo.accountId}:message:${echo.messageId}`);
+    }
     for (const task of this.state.tasks) {
       if (task.delivery?.messageId)
         this.echoIds.add(`${task.accountId}:message:${task.delivery.messageId}`);
@@ -61,6 +78,14 @@ export class LarkUserStore {
       this.echoIds.has(`${accountId}:message:${messageId}`) ||
       (!!cid && this.echoIds.has(`${accountId}:cid:${cid}`))
     );
+  }
+  async recordCommandEcho(accountId: string, requestId: string, messageId?: string) {
+    await this.change((state) => {
+      state.commandEchoes = state.commandEchoes.filter(
+        (echo) => echo.accountId !== accountId || echo.requestId !== requestId,
+      );
+      state.commandEchoes.push({ accountId, requestId, ...(messageId ? { messageId } : {}) });
+    });
   }
   protectedAgent(agentId: string) {
     return this.state.tasks.some(
@@ -142,6 +167,18 @@ export class LarkUserStore {
         state.cursors[accountId] = value;
     });
   }
+  async ensureCommandStartTime(accountId: string, version: number, startedAt: number) {
+    return this.change((state) => {
+      if (state.accounts.find((account) => account.id === accountId)?.version !== version)
+        throw new LarkUserError("个人账号凭证已变化，请重新连接。");
+      const current = state.commandStartTimes[accountId];
+      if (current?.version === version && current.startedAt !== undefined) return current.startedAt;
+      // Legacy cursors already completed a sync; keep its overlap closed to old commands.
+      if (!current) startedAt = state.cursors[accountId] || startedAt;
+      state.commandStartTimes[accountId] = { version, startedAt };
+      return startedAt;
+    });
+  }
   async connect(input: {
     credentials: LarkUserCredentials;
     account: LarkAvatarAccount;
@@ -160,6 +197,7 @@ export class LarkUserStore {
       });
       state.accounts = state.accounts.filter((a) => a.id !== id).concat(account);
       state.credentials[id] = CredentialsSchema.parse(input.credentials);
+      state.commandStartTimes[id] = { version: account.version };
       // A new login is explicit; previously enabled modes remain paused until re-enabled.
       for (const mode of state.modes) if (mode.accountId === id) mode.enabled = false;
       return account;

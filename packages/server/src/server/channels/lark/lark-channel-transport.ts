@@ -14,6 +14,7 @@ import {
 } from "./lark-conversation-transport.js";
 import { safeLarkTransportError } from "./lark-sdk-logger.js";
 import type {
+  LarkDeliveryGuard,
   LarkDeliveryTarget,
   LarkMessageDeletedEvent,
   LarkMessagePayload,
@@ -23,6 +24,7 @@ import type { TextToSpeechProvider } from "../../speech/speech-provider.js";
 import type { LarkAnswerEvaluationRecord } from "./lark-answer-evaluation-service.js";
 import type { LarkHandoffRecord } from "./lark-human-handoff-service.js";
 import type { LarkVoicePreparation } from "./lark-voice-summary-service.js";
+import type { LarkCommandDeliveryObserver } from "./lark-command-delivery-bindings.js";
 
 interface InvocationReply {
   context: LarkInvocationContext;
@@ -35,9 +37,12 @@ interface InvocationReply {
   finishing: boolean;
   canceled: boolean;
   deliveryDeferred: boolean;
+  permissionWhileDeferred: boolean;
   deliveryChatId?: string;
   replyInThread?: boolean;
   stagedEvents?: AgentManagerEvent[];
+  deliveryObserver?: LarkCommandDeliveryObserver;
+  deliveryGuard?: LarkDeliveryGuard;
 }
 
 export interface LarkTransportRegistration {
@@ -131,7 +136,13 @@ export class LarkChannelTransport {
       },
       resolveBindings: (agentId) => {
         const reply = this.invocations.get(agentId);
-        if (!reply || reply.finishing || reply.deliveryDeferred || !this.isLive(reply)) return [];
+        if (
+          !reply ||
+          reply.finishing ||
+          (reply.deliveryDeferred && !reply.permissionWhileDeferred) ||
+          !this.isLive(reply)
+        )
+          return [];
         const config = options.config(reply.context.receivingBotId);
         const userOpenId = options.authorizedOpenId(reply.context, reply.owner);
         return config &&
@@ -163,6 +174,8 @@ export class LarkChannelTransport {
     deliveryDeferred = false,
     replyMode?: LarkReplyMode,
     replyInThread?: boolean,
+    permissionWhileDeferred = false,
+    deliveryGuard?: LarkDeliveryGuard,
   ): boolean {
     const registration = this.stage(
       context,
@@ -174,6 +187,8 @@ export class LarkChannelTransport {
       deliveryDeferred,
       replyMode,
       replyInThread,
+      permissionWhileDeferred,
+      deliveryGuard,
     );
     if (!registration) return false;
     void registration.commit({ acceptSameTurn: false });
@@ -191,6 +206,8 @@ export class LarkChannelTransport {
     deliveryDeferred = false,
     replyMode?: LarkReplyMode,
     replyInThread?: boolean,
+    permissionWhileDeferred = false,
+    deliveryGuard?: LarkDeliveryGuard,
   ): LarkTransportRegistration | null {
     if (!context.agentId || this.closed) return null;
     for (const [agentId, entry] of this.invocations) {
@@ -211,6 +228,8 @@ export class LarkChannelTransport {
       finishing: false,
       canceled: false,
       deliveryDeferred,
+      permissionWhileDeferred,
+      deliveryGuard,
       replyInThread: resolveReplyInThread(mode, replyInThread),
       stagedEvents: [],
       // Registration precedes the new prompt, so the foreground turn still belongs to its predecessor.
@@ -362,10 +381,21 @@ export class LarkChannelTransport {
     return (
       !this.closed &&
       !reply.canceled &&
+      !reply.deliveryGuard?.signal?.aborted &&
       reply.context.expiresAt > Date.now() &&
       (this.options.canDeliver?.(reply.context) ?? true) &&
       !this.conversation?.isSourceRevoked(this.target(reply))
     );
+  }
+
+  private publicationGuard(reply: InvocationReply): LarkDeliveryGuard {
+    return {
+      signal: reply.deliveryGuard?.signal,
+      assertActive: () => {
+        reply.deliveryGuard?.assertActive();
+        if (!this.isLive(reply)) throw new Error("Lark automatic publication cancelled");
+      },
+    };
   }
 
   sourceRevoked(
@@ -466,6 +496,7 @@ export class LarkChannelTransport {
     destination?: { chatId: string; replyMessageId: string },
     answerEvaluationEnabled = true,
     voiceMessageEnabled?: boolean,
+    deliveryObserver?: LarkCommandDeliveryObserver,
   ): Promise<{ messageId: string | null; threadId: string | null } | null | undefined> {
     const reply = this.invocations.get(agentId);
     if (reply?.stagedEvents) return null;
@@ -477,6 +508,7 @@ export class LarkChannelTransport {
       return context && this.sourceRevoked(context) ? null : undefined;
     }
     reply.finishing = true;
+    reply.deliveryObserver = deliveryObserver;
     reply.deliveryDeferred = false;
     if (destination) {
       reply.deliveryChatId = destination.chatId;
@@ -505,7 +537,8 @@ export class LarkChannelTransport {
 
   private async prepareDelivery(reply: InvocationReply, body: string): Promise<boolean> {
     if (!this.isLive(reply)) return false;
-    return (await this.options.prepareDelivery?.(reply.context, body)) ?? true;
+    const prepared = (await this.options.prepareDelivery?.(reply.context, body)) ?? true;
+    return prepared && this.isLive(reply);
   }
 
   private async deliverFinal(
@@ -529,11 +562,15 @@ export class LarkChannelTransport {
       };
       if (!reply.deliveries.some((item) => item.target.deliveryId === target.deliveryId))
         reply.deliveries.push({ target, payload });
-      const receipt = await this.conversation.send(target, config, payload);
-      if (!this.isLive(reply)) {
-        await this.conversation.revoke(target, config);
-        return null;
-      }
+      const receipt = await this.conversation.send(
+        target,
+        config,
+        payload,
+        undefined,
+        (uuid) => this.prepareFinalSend(reply, uuid),
+        () => reply.deliveryObserver?.sending(),
+      );
+      if (!(await this.acceptFinalReceipt(reply, target, config, receipt.messageId))) return null;
       if (!first && receipt.messageId)
         await this.options.onStreamDelivered?.(reply.context, {
           messageId: receipt.messageId,
@@ -552,9 +589,28 @@ export class LarkChannelTransport {
         text,
         answerEvaluationEnabled,
       );
+      if (!this.isLive(reply)) return null;
       if (voiceMessageEnabled) await this.publishVoiceSummary(reply, text, config);
     }
     return first ?? null;
+  }
+
+  private async prepareFinalSend(reply: InvocationReply, uuid: string): Promise<void> {
+    if (!this.isLive(reply)) throw new Error("Lark final delivery cancelled before send");
+    await reply.deliveryObserver?.started(uuid);
+    if (!this.isLive(reply)) throw new Error("Lark final delivery cancelled before send");
+  }
+
+  private async acceptFinalReceipt(
+    reply: InvocationReply,
+    target: LarkDeliveryTarget,
+    config: StoredLarkChannelConfig,
+    messageId: string | null,
+  ): Promise<boolean> {
+    if (messageId) await reply.deliveryObserver?.received(messageId);
+    if (this.isLive(reply)) return true;
+    if (!reply.permissionWhileDeferred) await this.conversation.revoke(target, config);
+    return false;
   }
 
   /** 最终回答投递成功后发布评价卡片；发送失败记录安全错误供诊断。 */
@@ -592,6 +648,7 @@ export class LarkChannelTransport {
           answerText: text,
           cardEnabled: answerEvaluationEnabled,
         },
+        this.publicationGuard(reply),
       );
     } catch (error) {
       this.options.logger.warn(
@@ -648,6 +705,7 @@ export class LarkChannelTransport {
           summaryText: text,
           expiresAt,
         },
+        this.publicationGuard(reply),
       );
     } catch {
       this.options.logger.warn({ agentId: context.agentId }, "Lark voice summary unavailable");
@@ -697,6 +755,7 @@ export class LarkChannelTransport {
       finishing: true,
       canceled: false,
       deliveryDeferred: false,
+      permissionWhileDeferred: false,
     };
     const config = this.options.config(input.invocation.receivingBotId);
     if (!config?.enabled || config.appId !== input.invocation.receivingAppId || !this.isLive(reply))
@@ -806,6 +865,7 @@ export class LarkChannelTransport {
   async release(agentId: string, sourceMessageId?: string): Promise<void> {
     const reply = this.invocations.get(agentId);
     if (!reply || (sourceMessageId && reply.context.messageId !== sourceMessageId)) return;
+    reply.canceled = true;
     this.invocations.delete(agentId);
   }
 

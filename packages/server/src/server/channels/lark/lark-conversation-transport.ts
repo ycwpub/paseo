@@ -47,6 +47,7 @@ import { LarkCardStream } from "./lark-card-stream.js";
 import {
   larkTextCard,
   type LarkDeliveryTarget,
+  type LarkDeliveryGuard,
   type LarkMessagePayload,
   type LarkMessageDeletedEvent,
   type LarkReactionEvent,
@@ -183,6 +184,11 @@ export class LarkConversationTransport {
             content: JSON.stringify(card),
             replyMessageId: binding.replyMessageId,
           },
+          undefined,
+          () => {
+            if (!this.findBinding(binding))
+              throw new Error("Lark interaction binding expired before send");
+          },
         );
       },
       isAuthorized: (binding) => Boolean(this.findBinding(binding)),
@@ -254,7 +260,7 @@ export class LarkConversationTransport {
             const receipt = this.getReceiptSync(target);
             return receipt?.status === "sent" && receipt.messageId === messageId;
           },
-          send: (binding, card, deliveryId) => {
+          send: (binding, card, deliveryId, guard) => {
             const config = binding.config;
             if (!config) throw new Error("Answer evaluation conversation expired");
             return this.send(
@@ -272,6 +278,10 @@ export class LarkConversationTransport {
                 content: JSON.stringify(card),
                 replyMessageId: binding.replyMessageId,
               },
+              guard?.signal,
+              undefined,
+              undefined,
+              guard,
             );
           },
           publishVoice: async (binding, answerText, actionId, answerId, operator, expiresAt) => {
@@ -646,9 +656,11 @@ export class LarkConversationTransport {
   publishAnswerEvaluation(
     binding: LarkAnswerCardBinding,
     answer: LarkAnswerEvaluationTarget,
+    guard?: LarkDeliveryGuard,
   ): Promise<void> {
+    guard?.assertActive();
     if (!this.answers) return Promise.resolve();
-    return this.answers.publish(binding, answer);
+    return this.answers.publish(binding, answer, guard);
   }
 
   /** 发布转人工确认卡片；未启用或失败时保持静默。 */
@@ -681,8 +693,9 @@ export class LarkConversationTransport {
       summaryText: string;
       expiresAt?: number;
     },
+    guard?: LarkDeliveryGuard,
   ): Promise<LarkVoiceSummaryJob | null> {
-    return this.requestVoiceSummary(binding, input, false);
+    return this.requestVoiceSummary(binding, input, false, false, guard);
   }
 
   beginVoiceSummary(
@@ -698,7 +711,9 @@ export class LarkConversationTransport {
     input: LarkVoiceSummaryBinding,
     timely: boolean,
     retry = false,
+    guard?: LarkDeliveryGuard,
   ): Promise<LarkVoiceSummaryJob | null> {
+    guard?.assertActive();
     if (this.closed) return Promise.reject(new Error("Lark conversation transport closed"));
     if (!this.voice) return Promise.resolve(null);
     const target: LarkDeliveryTarget = {
@@ -727,6 +742,7 @@ export class LarkConversationTransport {
     const preparation = this.options.resolveVoicePreparation?.(binding.agentId);
     const prepare: LarkVoicePreparation | undefined = preparation
       ? (voiceBinding, signal) => {
+          guard?.assertActive();
           const pending = preparation(voiceBinding, signal);
           if (preparation.cancellationSettlesResources) {
             owned.add(pending);
@@ -744,6 +760,7 @@ export class LarkConversationTransport {
     if (prepare) prepare.cancellationSettlesResources = preparation?.cancellationSettlesResources;
     const task = this.voice[timely ? "begin" : "start"]({
       retry,
+      guard,
       binding: {
         actionId: input.actionId,
         answerId: input.answerId,
@@ -756,6 +773,7 @@ export class LarkConversationTransport {
       prepare,
       resolveReceipt: () => this.getReceiptSync(target)?.messageId ?? null,
       synthesize: async (text, signal) => {
+        guard?.assertActive();
         const tts = this.options.resolveTts?.();
         if (!tts) return null;
         const synthesis = tts.synthesizeSpeech(text, signal);
@@ -774,6 +792,7 @@ export class LarkConversationTransport {
       },
       upload: async (audio, format, signal) => {
         signal.throwIfAborted();
+        guard?.assertActive();
         const upload = this.options.adapter.uploadFile;
         if (!upload) throw new Error("Lark adapter does not support voice upload");
         if (format !== "opus") throw new Error("Lark voice requires encoded Opus");
@@ -784,6 +803,7 @@ export class LarkConversationTransport {
           signal,
         });
         signal.throwIfAborted();
+        guard?.assertActive();
         const receipt = await this.send(
           target,
           binding.config,
@@ -793,7 +813,11 @@ export class LarkConversationTransport {
             replyMessageId: binding.replyMessageId,
           },
           signal,
+          undefined,
+          undefined,
+          guard,
         );
+        guard?.assertActive();
         if (!receipt.messageId) throw new Error("Lark voice summary reply is missing message_id");
         return receipt.messageId;
       },
@@ -814,22 +838,33 @@ export class LarkConversationTransport {
     config: StoredLarkChannelConfig,
     payload: LarkMessagePayload,
     signal?: AbortSignal,
+    beforeSend?: (uuid: string) => void | Promise<void>,
+    onSend?: () => void,
+    guard?: LarkDeliveryGuard,
   ): Promise<LarkDeliveryReceipt> {
     this.assertOwner(target, config);
     signal?.throwIfAborted();
+    guard?.assertActive();
     const send = this.options.adapter.sendMessage;
     if (!send) throw new Error("Lark adapter does not support durable delivery");
     return this.deliveries.send(
       target,
       payload,
-      (uuid) =>
-        send.call(this.options.adapter, config, {
+      async (uuid) => {
+        signal?.throwIfAborted();
+        guard?.assertActive();
+        await beforeSend?.(uuid);
+        signal?.throwIfAborted();
+        guard?.assertActive();
+        onSend?.();
+        return send.call(this.options.adapter, config, {
           ...payload,
           chatId: target.chatId,
           uuid,
           ...(target.replyInThread === undefined ? {} : { replyInThread: target.replyInThread }),
           ...(signal ? { signal } : {}),
-        }),
+        });
+      },
       signal,
     );
   }

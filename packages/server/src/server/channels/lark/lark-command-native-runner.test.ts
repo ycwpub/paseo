@@ -14,6 +14,7 @@ import {
   type TestAgentClientOptions,
 } from "../../test-utils/fake-agent-client.js";
 import { LarkCommandStore } from "./lark-command-store.js";
+import { LarkChannelStore } from "./lark-channel-store.js";
 import { LarkCommandRuntime } from "./lark-command-runtime.js";
 import {
   larkCommandNativeRunner,
@@ -42,6 +43,9 @@ async function fixture(options: TestAgentClientOptions = {}) {
     registry: storage,
     logger,
   });
+  const bots = await LarkChannelStore.open({ paseoHome: home, logger });
+  const configuredBot = await bots.configure({ appId: "test-app", appSecret: "test-secret" });
+  const commandBot = { ...(await bots.setEnabled(configuredBot.id, true)), id: "bot" };
   const agentIds: string[] = [];
   cleanups.push(async () => {
     await Promise.all(agentIds.map((id) => manager.closeAgent(id)));
@@ -59,6 +63,7 @@ async function fixture(options: TestAgentClientOptions = {}) {
   }) as unknown as BoundCreateAgentCommand;
   const host: LarkCommandNativeHost = {
     paseoHome: home,
+    getBot: (id) => (id === commandBot.id ? commandBot : null),
     manager,
     createAgent,
     getProject: vi.fn(async () => ({ rootPath: home, archivedAt: null })) as never,

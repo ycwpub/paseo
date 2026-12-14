@@ -18,6 +18,16 @@ import {
 } from "@getpaseo/protocol/channel/lark/command-types";
 import { StoreOperations, pathExists, writePrivateBinaryAtomic } from "../async-storage.js";
 import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../../private-files.js";
+import {
+  larkTaskIdentityKey,
+  type LarkTaskIdentity,
+} from "@getpaseo/protocol/channel/lark/task-identity";
+import {
+  commandIdentity,
+  commandIdentityKey,
+  commandSourceKey,
+  mergeLarkCommandConfigUpdate,
+} from "./lark-command-config.js";
 
 const ConfigFileSchema = z.object({
   version: z.literal(1),
@@ -32,6 +42,7 @@ const ExecutionFileSchema = z.object({
 export interface ListLarkCommandExecutionsInput {
   configId?: string;
   botId?: string;
+  identity?: LarkTaskIdentity;
 }
 
 export interface MutateLarkCommandExecutionsInput {
@@ -47,11 +58,12 @@ export class LarkCommandStoreError extends Error {
       | "duplicate_command"
       | "config_not_found",
     public readonly command: string,
+    identityType: LarkTaskIdentity["type"] = "bot",
   ) {
     const messages = {
       invalid_command: "指令格式无效：请使用字母开头的 1 至 32 个字母、数字、下划线或短横线",
       reserved_command: "/help 是保留指令，请使用其他指令名",
-      duplicate_command: `同一机器人已存在 /${command} 指令任务（停用任务也占用指令名）`,
+      duplicate_command: `同一${identityType === "user" ? "个人账号" : "机器人"}已存在 /${command} 指令任务（停用任务也占用指令名）`,
       config_not_found: "指令任务不存在，请返回列表重新选择",
     };
     super(messages[reason]);
@@ -144,7 +156,7 @@ export class LarkCommandStore {
       this.ensureLoaded();
       const parsed = LarkCommandConfigCreateInputSchema.parse(input);
       const command = normalizeCommand(parsed.command);
-      this.assertUnique({ botId: parsed.botId, command });
+      this.assertUnique({ ...parsed, command });
       const config = LarkCommandConfigSchema.parse({
         ...parsed,
         command,
@@ -157,12 +169,25 @@ export class LarkCommandStore {
     });
   }
 
-  private assertUnique(input: { botId: string; command: string; id?: string }): void {
+  private assertUnique(input: {
+    botId?: string;
+    identity?: LarkTaskIdentity;
+    command: string;
+    id?: string;
+  }): void {
+    const identity = commandIdentityKey(input);
     const duplicate = this.configs.some(
       (entry) =>
-        entry.id !== input.id && entry.botId === input.botId && entry.command === input.command,
+        entry.id !== input.id &&
+        commandIdentityKey(entry) === identity &&
+        entry.command === input.command,
     );
-    if (duplicate) throw new LarkCommandStoreError("duplicate_command", input.command);
+    if (duplicate)
+      throw new LarkCommandStoreError(
+        "duplicate_command",
+        input.command,
+        commandIdentity(input).type,
+      );
   }
 
   async update(
@@ -176,12 +201,8 @@ export class LarkCommandStore {
       const current = this.get(id);
       if (!current) return null;
       const parsed = LarkCommandConfigUpdateInputSchema.parse(input);
-      const changes = Object.fromEntries(
-        Object.entries(parsed).filter(([, value]) => value !== undefined),
-      );
       const updated = LarkCommandConfigSchema.parse({
-        ...current,
-        ...changes,
+        ...mergeLarkCommandConfigUpdate(current, parsed),
         id,
         createdAt: current.createdAt,
         updatedAt: now,
@@ -214,8 +235,12 @@ export class LarkCommandStore {
     const executions = this.executions.filter((entry) => {
       const matchesConfig = input.configId === undefined || entry.configId === input.configId;
       const matchesBot =
-        input.botId === undefined || entry.configurationSnapshot.botId === input.botId;
-      return matchesConfig && matchesBot;
+        input.botId === undefined ||
+        commandIdentityKey(entry.configurationSnapshot) === `bot:${input.botId}`;
+      const matchesIdentity =
+        !input.identity ||
+        commandIdentityKey(entry.configurationSnapshot) === larkTaskIdentityKey(input.identity);
+      return matchesConfig && matchesBot && matchesIdentity;
     });
     return structuredClone(executions).sort((left, right) =>
       right.createdAt.localeCompare(left.createdAt),
@@ -270,10 +295,11 @@ export class LarkCommandStore {
       }
       const existing = this.executions.find(
         (entry) =>
-          entry.configurationSnapshot.botId === config.botId &&
+          commandIdentityKey(entry.configurationSnapshot) === commandIdentityKey(config) &&
+          entry.configId === config.id &&
           entry.messageId === parsed.messageId,
       );
-      const source = JSON.stringify([config.botId, parsed.messageId]);
+      const source = commandSourceKey(config, parsed.messageId);
       if (claimSource && (existing || this.sources.has(source))) return null;
       if (existing) return structuredClone(existing);
       const execution = LarkCommandExecutionSchema.parse({
@@ -381,7 +407,7 @@ export class LarkCommandStore {
             ...this.sources,
             ...this.executions
               .filter((entry) => deletedIds.includes(entry.id))
-              .map((entry) => JSON.stringify([entry.configurationSnapshot.botId, entry.messageId])),
+              .map((entry) => commandSourceKey(entry.configurationSnapshot, entry.messageId)),
           ]),
         );
       return deletedIds;

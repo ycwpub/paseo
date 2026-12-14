@@ -22,6 +22,112 @@ const config = {
   prompt: "Read only",
 };
 
+test.each([
+  { type: "user", accountId: "account" },
+  { type: "bot", botId: "bot" },
+] as const)("forwards $type identity filters for configs and executions", async (identity) => {
+  const send = vi.fn<FeatureRpcRequest>(async () => ({
+    requestId: "req",
+    configs: [],
+    executions: [],
+    error: null,
+  }));
+  const client = new LarkCommandRpcClient(send);
+  const options = { requestId: "req", signal: new AbortController().signal, identity };
+  await client.list(options);
+  await client.listExecutions({ ...options, configId: "config" });
+  expect(send.mock.calls).toEqual([
+    [
+      {
+        requestId: options.requestId,
+        signal: options.signal,
+        message: { type: "channel.lark.command.list.request", identity },
+        responseType: "channel.lark.command.list.response",
+      },
+    ],
+    [
+      {
+        requestId: options.requestId,
+        signal: options.signal,
+        message: {
+          type: "channel.lark.command.execution.list.request",
+          configId: "config",
+          identity,
+        },
+        responseType: "channel.lark.command.execution.list.response",
+      },
+    ],
+  ]);
+});
+
+test("creates and updates user commands without botId while preserving optional settings", async () => {
+  const settings = {
+    identity: { type: "user" as const, accountId: "account" },
+    targetMode: "inherit" as const,
+    replyMode: "quote" as const,
+    replyMentionSender: false,
+    voiceMessageEnabled: true,
+    answerEvaluationEnabled: false,
+    autoArchiveAgent: true,
+    autoDeleteAgent: false,
+    autoArchiveDays: 0,
+  };
+  const userConfig = {
+    name: config.name,
+    description: config.description,
+    command: config.command,
+    enabled: config.enabled,
+    target: config.target,
+    prompt: config.prompt,
+    ...settings,
+  };
+  const stored = { ...userConfig, id: "config", createdAt: "now", updatedAt: "now" };
+  const payload = { requestId: "req", config: stored, configs: [stored], error: null };
+  const send = vi.fn<FeatureRpcRequest>(async () => payload);
+  const client = new LarkCommandRpcClient(send);
+  const options = { requestId: "req", signal: new AbortController().signal };
+  expect(await client.create(userConfig, options)).toEqual(payload);
+  expect(await client.update("config", settings, options)).toEqual(payload);
+  expect(send.mock.calls).toEqual([
+    [
+      {
+        ...options,
+        message: { type: "channel.lark.command.create.request", config: userConfig },
+        responseType: "channel.lark.command.create.response",
+      },
+    ],
+    [
+      {
+        ...options,
+        message: { type: "channel.lark.command.update.request", id: "config", config: settings },
+        responseType: "channel.lark.command.update.response",
+      },
+    ],
+  ]);
+});
+
+test("keeps default list options free of optional filters", async () => {
+  const send = vi.fn<FeatureRpcRequest>(async () => ({
+    requestId: "req",
+    configs: [],
+    executions: [],
+    error: null,
+  }));
+  const client = new LarkCommandRpcClient(send);
+  await client.list();
+  await client.listExecutions();
+  expect(send.mock.calls).toEqual(
+    ["list", "execution.list"].map((operation) => [
+      {
+        requestId: undefined,
+        signal: undefined,
+        message: { type: `channel.lark.command.${operation}.request` },
+        responseType: `channel.lark.command.${operation}.response`,
+      },
+    ]),
+  );
+});
+
 test("forwards all paired command requests with request IDs and abort signals", async () => {
   const send = vi.fn<FeatureRpcRequest>(async () => ({
     requestId: "req",

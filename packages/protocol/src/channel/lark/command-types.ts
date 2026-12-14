@@ -1,13 +1,28 @@
 import { z } from "zod";
 import { LarkChannelTargetSchema } from "./types.js";
+import { LarkReplyModeSchema } from "./reply-mode.js";
+import {
+  LarkTaskIdentitySchema,
+  LarkTaskIdentitySnapshotSchema,
+  LarkTaskIdentityDeliverySchema,
+} from "./task-identity.js";
 
 export const LarkCommandConfigCreateInputSchema = z.object({
   name: z.string().min(1).max(200),
   description: z.string().max(2000),
-  botId: z.string().min(1),
+  botId: z.string().min(1).optional(),
+  identity: LarkTaskIdentitySchema.optional(),
   command: z.string().min(1),
   enabled: z.boolean(),
   target: LarkChannelTargetSchema,
+  targetMode: z.enum(["inherit", "custom"]).optional(),
+  replyMode: LarkReplyModeSchema.optional(),
+  replyMentionSender: z.boolean().optional(),
+  voiceMessageEnabled: z.boolean().optional(),
+  answerEvaluationEnabled: z.boolean().optional(),
+  autoArchiveAgent: z.boolean().optional(),
+  autoDeleteAgent: z.boolean().optional(),
+  autoArchiveDays: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
   prompt: z.string().max(64000),
 });
 export type LarkCommandConfigCreateInput = z.infer<typeof LarkCommandConfigCreateInputSchema>;
@@ -43,6 +58,8 @@ export const LarkCommandExecutionCreateInputSchema = z.object({
   threadId: z.string().nullable(),
   senderOpenId: z.string().nullable(),
   senderName: z.string().nullable(),
+  identity: LarkTaskIdentitySnapshotSchema.optional(),
+  identityDelivery: LarkTaskIdentityDeliverySchema.optional(),
 });
 export type LarkCommandExecutionCreateInput = z.infer<typeof LarkCommandExecutionCreateInputSchema>;
 
@@ -64,6 +81,7 @@ export const LarkCommandExecutionUpdateInputSchema = z.object({
   startedAt: z.string().nullable().optional(),
   completedAt: z.string().nullable().optional(),
   replyMessageId: z.string().nullable().optional(),
+  identityDelivery: LarkTaskIdentityDeliverySchema.optional(),
 });
 export type LarkCommandExecutionUpdateInput = z.infer<typeof LarkCommandExecutionUpdateInputSchema>;
 

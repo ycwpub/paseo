@@ -12,6 +12,15 @@ import { confirmDialog } from "@/utils/confirm-dialog";
 import { LarkTaskWorkspaceAction } from "./lark-task-workspace-action";
 import { LARK_COMMAND_UPGRADE_HINT, useLarkCommandExecutions } from "./use-lark-commands";
 import { larkCommandErrorMessage } from "./lark-command-error";
+import { larkCommandIdentity } from "./lark-command-form";
+
+const DELIVERY_STATUS = {
+  review: "待审核",
+  sending: "发送中",
+  sent: "已发送",
+  unknown: "发送结果待核对",
+  discarded: "已丢弃",
+};
 
 const STATUS: Record<LarkCommandExecution["status"], string> = {
   pending: "待执行",
@@ -71,6 +80,28 @@ function ExecutionRow({
       <Text style={settingsStyles.rowHint} selectable>
         结果：{execution.result ?? "暂无结果"}
       </Text>
+      {execution.identityDelivery ? (
+        <View testID={`lark-command-delivery-${execution.id}`}>
+          <Text style={settingsStyles.rowHint} selectable>
+            投递：{DELIVERY_STATUS[execution.identityDelivery.status]} · 回答会话：
+            {execution.identityDelivery.chatId} · 请求：{execution.identityDelivery.requestId}
+          </Text>
+          <Text style={settingsStyles.rowHint} selectable>
+            {execution.identityDelivery.body}
+          </Text>
+          {execution.identityDelivery.error ? (
+            <Text style={settingsStyles.rowError}>
+              {larkCommandErrorMessage(execution.identityDelivery.error)}
+            </Text>
+          ) : null}
+          {execution.identityDelivery.status === "unknown" ||
+          execution.identityDelivery.status === "sending" ? (
+            <Text style={settingsStyles.rowHint}>
+              请先在飞书核对发送结果；此任务不提供重发操作，以免重复发送。
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
       {execution.error ? (
         <Text style={settingsStyles.rowError} selectable>
           错误：{larkCommandErrorMessage(execution.error)}
@@ -87,7 +118,7 @@ function ExecutionRow({
         >
           暂停
         </Button>
-        <Button size="sm" variant="destructive" onPress={remove} disabled={disabled}>
+        <Button size="sm" variant="outline" onPress={remove} disabled={disabled}>
           删除记录
         </Button>
       </View>
@@ -101,7 +132,13 @@ export function LarkCommandExecutionList(props: {
 }) {
   if (!props.config)
     return <Text style={settingsStyles.rowHint}>指令任务不存在，请返回列表重新选择。</Text>;
-  return <LoadedCommandExecutionList serverId={props.serverId} config={props.config} />;
+  return (
+    <LoadedCommandExecutionList
+      key={`${props.serverId}:${props.config.id}`}
+      serverId={props.serverId}
+      config={props.config}
+    />
+  );
 }
 
 function LoadedCommandExecutionList({
@@ -111,7 +148,7 @@ function LoadedCommandExecutionList({
   serverId: string;
   config: LarkCommandConfig;
 }) {
-  const tasks = useLarkCommandExecutions(serverId, config.id);
+  const tasks = useLarkCommandExecutions(serverId, config.id, larkCommandIdentity(config));
   const [error, setError] = useState<string | null>(null);
   const pause = useCallback(
     (id: string) => {
@@ -141,11 +178,36 @@ function LoadedCommandExecutionList({
   const refresh = useCallback(() => {
     void tasks.refresh();
   }, [tasks]);
+  const pauseAll = useCallback(() => {
+    setError(null);
+    const ids = tasks.executions
+      .filter((task) => task.status === "pending" || task.status === "running")
+      .map((task) => task.id);
+    if (ids.length)
+      void tasks.pause(ids).catch((reason) => setError(larkCommandErrorMessage(reason)));
+  }, [tasks]);
+  const removeAll = useCallback(() => {
+    setError(null);
+    const ids = tasks.executions.map((task) => task.id);
+    void (async () => {
+      if (
+        ids.length &&
+        (await confirmDialog({
+          title: "删除全部执行记录",
+          message: `删除「${config.name}」的 ${ids.length} 条记录将停止仍在执行的任务；不会删除 Agent。`,
+          confirmLabel: "删除记录",
+          cancelLabel: "取消",
+          destructive: true,
+        }))
+      )
+        await tasks.remove(ids);
+    })().catch((reason) => setError(larkCommandErrorMessage(reason)));
+  }, [tasks, config.name]);
   const disabled = !tasks.connected || tasks.isMutating;
   return (
     <SettingsSection title={`指令任务执行记录 · ${config.name}`}>
       {!tasks.supported ? (
-        <Text style={settingsStyles.rowHint}>{LARK_COMMAND_UPGRADE_HINT}</Text>
+        <Text style={settingsStyles.rowHint}>{tasks.upgradeHint ?? LARK_COMMAND_UPGRADE_HINT}</Text>
       ) : (
         <>
           <Text style={settingsStyles.rowHint}>
@@ -154,6 +216,29 @@ function LoadedCommandExecutionList({
           <Button variant="outline" onPress={refresh} disabled={disabled}>
             刷新任务
           </Button>
+          <View style={styles.actions}>
+            <Button
+              variant="outline"
+              onPress={pauseAll}
+              testID="lark-command-pause-all"
+              disabled={
+                disabled ||
+                !tasks.executions.some(
+                  (task) => task.status === "pending" || task.status === "running",
+                )
+              }
+            >
+              暂停全部执行中任务
+            </Button>
+            <Button
+              variant="outline"
+              onPress={removeAll}
+              testID="lark-command-delete-all"
+              disabled={disabled || tasks.executions.length === 0}
+            >
+              删除全部记录
+            </Button>
+          </View>
           {!tasks.connected ? (
             <Text style={settingsStyles.rowHint}>主机未连接，请连接后重试。</Text>
           ) : null}

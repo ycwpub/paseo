@@ -37,10 +37,13 @@ export interface PersonalMessageObservation {
   version: number;
   message: LarkIncomingMessage;
   source: LarkUserTask["source"];
+  commandEligible?: boolean;
 }
 interface Connection {
   client: LarkProtocolClientLike;
   version: number;
+  startedAt: number;
+  commandStartTime: number;
   syncing?: Promise<void>;
 }
 interface DirectoryResult {
@@ -183,9 +186,26 @@ export class LarkUserRuntime {
     for (const account of this.store.snapshot().accounts) {
       const credentials = this.store.credentials(account.id);
       if (!credentials || this.connections.has(account.id) || account.state === "expired") continue;
+      const startedAt = Date.now();
+      const commandStartTime = await this.store.ensureCommandStartTime(
+        account.id,
+        account.version,
+        startedAt,
+      );
+      if (
+        !this.running ||
+        this.connections.has(account.id) ||
+        this.store.account(account.id)?.version !== account.version
+      )
+        continue;
       const client =
         this.options.createClient?.(credentials) ?? new LarkProtocolClient({ credentials });
-      const connection: Connection = { client, version: account.version };
+      const connection: Connection = {
+        client,
+        version: account.version,
+        startedAt,
+        commandStartTime,
+      };
       this.connections.set(account.id, connection);
       await this.store.setStatus(account.id, account.version, "connecting");
       client.start({
@@ -218,14 +238,14 @@ export class LarkUserRuntime {
     const until = Date.now();
     connection.syncing = (async () => {
       try {
-        const cursor = this.store.cursor(accountId) || until;
+        const cursor = this.store.cursor(accountId) || connection.startedAt;
         const modes = this.store
           .snapshot()
           .modes.filter(
             (mode) => mode.accountId === accountId && mode.enabled && !this.migrated(mode.id),
           );
         const chatIds =
-          modes.length && modes.every((mode) => mode.listenChats.length)
+          !this.observer && modes.length && modes.every((mode) => mode.listenChats.length)
             ? [...new Set(modes.flatMap((mode) => mode.listenChats))]
             : undefined;
         await connection.client.syncRecent!(Math.max(0, cursor - 30_000), {
@@ -484,13 +504,17 @@ export class LarkUserRuntime {
       !this.store.credentials(accountId)
     )
       return false;
+    let admitted = await this.observeIncoming(
+      { accountId, version, message: input, source },
+      modeId,
+    );
+    if (admitted) return true;
     if (
       ![2, 4, 14].includes(input.type) ||
       this.isUnavailableSource(input) ||
       this.store.isEcho(accountId, input.messageId, input.cid)
     )
       return false;
-    let admitted = (await this.observer?.({ accountId, version, message: input, source })) ?? false;
     if (input.fromId === account.userId) return admitted;
     const modes = this.store
       .snapshot()
@@ -548,6 +572,20 @@ export class LarkUserRuntime {
       }
     }
     return admitted;
+  }
+  private async observeIncoming(
+    input: PersonalMessageObservation,
+    modeId?: string,
+  ): Promise<boolean> {
+    if (modeId) return false;
+    // Only commands exclude first-connect history; the shared substitute observer still sees it.
+    const commandStartTime = this.connections.get(input.accountId)?.commandStartTime ?? 0;
+    return (
+      (await this.observer?.({
+        ...input,
+        commandEligible: millis(input.message.createTime) >= commandStartTime,
+      })) ?? false
+    );
   }
   private enqueueTask(task: LarkUserTask) {
     this.track(

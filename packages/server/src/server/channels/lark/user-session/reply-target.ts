@@ -7,8 +7,11 @@ type ReplyTarget = Pick<
 >;
 
 function replyTarget(
-  mode: LarkUserMode,
-  message: LarkUserTask["message"],
+  mode: Pick<LarkUserMode, "replyMode">,
+  message: Pick<
+    LarkUserTask["message"],
+    "messageId" | "chatId" | "chatType" | "rootId" | "threadId" | "raw"
+  >,
   topicGroup: boolean,
 ): ReplyTarget {
   // Main-chat quotes carry rootId too; an independent threadId identifies a thread reply.
@@ -25,8 +28,11 @@ function replyTarget(
 }
 
 export async function resolvePersonalReplyTarget(
-  mode: LarkUserMode,
-  message: LarkUserTask["message"],
+  mode: Pick<LarkUserMode, "replyMode">,
+  message: Pick<
+    LarkUserTask["message"],
+    "messageId" | "chatId" | "chatType" | "rootId" | "threadId" | "raw"
+  >,
   client: LarkProtocolClientLike,
 ): Promise<ReplyTarget> {
   const chat =

@@ -1,0 +1,360 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { Readable } from "node:stream";
+import pino from "pino";
+import { expect, test, vi } from "vitest";
+import { LarkCommandIdentityTransport } from "./lark-command-identity-transport.js";
+import { LarkCommandRuntime } from "./lark-command-runtime.js";
+import { LarkCommandStore } from "./lark-command-store.js";
+import { LarkUserStore } from "./user-session/store.js";
+import { LarkUserRuntime } from "./user-session/runtime.js";
+import type { LarkProtocolClientLike } from "./user-session/protocol/client.js";
+import type { LarkIncomingMessage } from "./user-session/protocol/proto.js";
+import { handleLarkUserCommandIncoming } from "./lark-user-command-ingress.js";
+
+async function harness() {
+  const home = await mkdtemp(path.join(os.tmpdir(), "command-user-transport-"));
+  const users = new LarkUserStore(home);
+  await users.initialize();
+  const account = await users.connect({
+    account: { userId: "123", name: "Self" },
+    credentials: {
+      userId: "123",
+      region: "feishu",
+      cookies: {},
+      savedAt: Date.now(),
+      deviceId: "device",
+      appKey: "app",
+      csrfToken: "csrf",
+      webAppId: "web",
+    },
+  });
+  const source: LarkIncomingMessage = {
+    messageId: "100",
+    chatId: "200",
+    fromId: "123",
+    type: 2,
+    chatType: 1,
+    content: "/c1 request",
+    rootId: "",
+    parentId: "",
+    threadId: "",
+    position: 1,
+    cid: "",
+    atUserIds: [],
+    atMe: false,
+    createTime: Date.now(),
+    raw: { fromType: 1 },
+  };
+  const client: LarkProtocolClientLike = {
+    start: () => {},
+    stop: () => {},
+    reconnect: () => {},
+    sendText: vi.fn(async () => ({ messageId: "300" })),
+    messagesByIds: vi.fn(async () => [source]),
+    downloadResource: vi.fn(async () => Readable.from([Buffer.from("personal attachment")])),
+  };
+  const personal = new LarkUserRuntime({
+    store: users,
+    createClient: () => client,
+    run: vi.fn(async () => ({ agentId: "substitute", text: "bad" })),
+  });
+  await personal.start();
+  const commands = await LarkCommandStore.open(home);
+  const botSend = vi.fn(async () => "bot-sent");
+  const transport = new LarkCommandIdentityTransport({
+    store: commands,
+    users,
+    personal,
+    paseoHome: home,
+    logger: pino({ level: "silent" }),
+    botConfig: () => null,
+    botSend,
+  });
+  const run = vi.fn(async () => ({ agentId: "agent", text: "answer" }));
+  const runtime = new LarkCommandRuntime({
+    store: commands,
+    validate: async () => {},
+    changed: () => {},
+    captureIdentity: (config) => transport.capture(config),
+    verifyIdentity: (execution) => transport.verify(execution),
+    run,
+    cancel: async () => {},
+    reply: (execution, event, text, admission) =>
+      transport.reply(execution, event, text, admission),
+  });
+  await runtime.initialize();
+  const config = await runtime.create({
+    identity: { type: "user", accountId: account.id },
+    command: "c1",
+    name: "Task",
+    description: "",
+    enabled: true,
+    prompt: "",
+    target: { kind: "workspace", cwd: home, workspaceId: null, projectId: "project" },
+  });
+  const observe = async (input: { message: LarkIncomingMessage }) =>
+    transport.isEcho(account.id, input.message.messageId, input.message.cid) ||
+    handleLarkUserCommandIncoming({
+      accountId: account.id,
+      userId: account.userId,
+      message: input.message,
+      configs: commands.list(),
+      execute: (entry, event) => runtime.execute(entry, event),
+      reply: (event, text) => transport.replyUsage(account.id, account.version, event, text),
+    });
+  personal.observeMessages(observe, () => false);
+  return {
+    home,
+    users,
+    account,
+    source,
+    client,
+    personal,
+    commands,
+    transport,
+    runtime,
+    config,
+    run,
+    botSend,
+    close: async () => {
+      await runtime.stop();
+      await personal.stop();
+      await rm(home, { recursive: true, force: true });
+    },
+  };
+}
+test("personal realtime/backfill dedup, original send and durable echo do not use bot", async () => {
+  const h = await harness();
+  try {
+    await h.personal.receive(h.account.id, h.account.version, h.source, "realtime");
+    await h.personal.receive(h.account.id, h.account.version, h.source, "backfill");
+    expect(h.run).toHaveBeenCalledOnce();
+    expect(h.botSend).not.toHaveBeenCalled();
+    const execution = h.commands.listExecutions()[0]!;
+    expect(execution).toMatchObject({
+      status: "completed",
+      identity: { readAccountVersion: 1, readUserId: "123", replyUserId: "123" },
+      identityDelivery: { status: "sent", messageId: "300" },
+    });
+    expect(h.client.sendText).toHaveBeenCalledWith(
+      expect.objectContaining({
+        chatId: "200",
+        text: "answer",
+        requestId: execution.identityDelivery!.requestId,
+      }),
+    );
+    expect(h.transport.isEcho(h.account.id, "300", "")).toBe(true);
+    const reloaded = await LarkCommandStore.open(h.home);
+    const restored = new LarkCommandIdentityTransport({
+      store: reloaded,
+      users: h.users,
+      personal: h.personal,
+      paseoHome: h.home,
+      logger: pino({ level: "silent" }),
+      botConfig: () => null,
+      botSend: h.botSend,
+    });
+    expect(restored.isEcho(h.account.id, "300", "")).toBe(true);
+    expect(restored.isEcho(h.account.id, "other", execution.identityDelivery!.requestId)).toBe(
+      true,
+    );
+  } finally {
+    await h.close();
+  }
+});
+test("timeout records unknown delivery before send and never automatically resends", async () => {
+  const h = await harness();
+  try {
+    vi.mocked(h.client.sendText).mockImplementation(async () => {
+      expect(h.commands.listExecutions()[0]?.identityDelivery?.status).toBe("sending");
+      throw new Error("timeout");
+    });
+    await h.personal.receive(h.account.id, h.account.version, h.source, "realtime");
+    expect(h.client.sendText).toHaveBeenCalledOnce();
+    expect(h.commands.listExecutions()[0]).toMatchObject({
+      status: "failed",
+      identityDelivery: { status: "unknown" },
+      result: "answer",
+    });
+  } finally {
+    await h.close();
+  }
+});
+test.each(["sender", "chat", "recall", "logout", "version"])(
+  "source %s drift during model blocks all late sends",
+  async (drift) => {
+    const h = await harness();
+    try {
+      h.run.mockImplementation(async () => {
+        if (drift === "sender") h.source.fromId = "456";
+        if (drift === "chat") h.source.chatId = "999";
+        if (drift === "recall") h.source.raw.status = 2;
+        if (drift === "logout") await h.users.disconnect(h.account.id);
+        if (drift === "version")
+          await h.users.connect({
+            account: { userId: "123", name: "Self" },
+            credentials: h.users.credentials(h.account.id)!,
+          });
+        return { agentId: "agent", text: "answer" };
+      });
+      await h.personal.receive(h.account.id, h.account.version, h.source, "realtime");
+      expect(h.client.sendText).not.toHaveBeenCalled();
+      expect(h.botSend).not.toHaveBeenCalled();
+    } finally {
+      await h.close();
+    }
+  },
+);
+test("handled other-person slash stops legacy substitute routing; manual scans bypass command observer", async () => {
+  const h = await harness();
+  try {
+    await h.users.saveMode({
+      identityType: "user",
+      accountId: h.account.id,
+      name: "Legacy",
+      enabled: true,
+      listenScope: "both",
+      listenChats: [],
+      triggerPrefix: "/",
+      customPrompt: "",
+      sendMode: "review",
+      target: h.config.target,
+      activeTimeRanges: [],
+      autoArchiveAgent: false,
+      autoDeleteAgent: false,
+      contextMessages: 10,
+      replyMode: "thread",
+      replyInTopic: true,
+      replySignature: "",
+      taskListScope: "processed",
+    });
+    expect(
+      await h.personal.receive(
+        h.account.id,
+        h.account.version,
+        { ...h.source, fromId: "456" },
+        "realtime",
+      ),
+    ).toBe(true);
+    expect(h.users.tasks()).toEqual([]);
+    expect(h.commands.listExecutions()).toEqual([]);
+    await h.personal.receive(h.account.id, h.account.version, h.source, "backfill", "manual-mode");
+    expect(h.commands.listExecutions()).toEqual([]);
+  } finally {
+    await h.close();
+  }
+});
+test("personal attachment download uses personal protocol only", async () => {
+  const h = await harness();
+  try {
+    await h.personal.receive(h.account.id, h.account.version, h.source, "realtime");
+    const execution = h.commands.listExecutions()[0]!;
+    const result = await h.transport.attachments(execution, {
+      eventId: "100",
+      messageId: "100",
+      chatId: "200",
+      openId: "123",
+      displayName: "Self",
+      topicName: "",
+      unionId: null,
+      text: "",
+      rootMessageId: null,
+      threadId: null,
+      createTime: Date.now(),
+      resources: [{ type: "file", key: "numeric-resource-123", name: "a.txt" }],
+    });
+    expect(result.statuses[0]?.status).toBe("downloaded");
+    expect(h.client.downloadResource).toHaveBeenCalledWith(
+      expect.objectContaining({ key: "numeric-resource-123", messageId: "100" }),
+    );
+    expect(h.botSend).not.toHaveBeenCalled();
+  } finally {
+    await h.close();
+  }
+});
+test("queued account revisions cancel before model; recovery never resends unknown work", async () => {
+  const h = await harness();
+  try {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    h.run.mockImplementation(async () => {
+      await gate;
+      return { agentId: "agent", text: "answer" };
+    });
+    const first = h.personal.receive(h.account.id, h.account.version, h.source, "realtime");
+    await vi.waitFor(() => expect(h.run).toHaveBeenCalledOnce());
+    const secondSource = { ...h.source, messageId: "101" };
+    vi.mocked(h.client.messagesByIds!).mockImplementation(async (ids) =>
+      ids[0] === "101" ? [secondSource] : [h.source],
+    );
+    const second = h.personal.receive(h.account.id, h.account.version, secondSource, "backfill");
+    await vi.waitFor(() => expect(h.commands.listExecutions()).toHaveLength(2));
+    await h.users.disconnect(h.account.id);
+    release();
+    await Promise.all([first, second]);
+    expect(h.run).toHaveBeenCalledOnce();
+    expect(h.client.sendText).not.toHaveBeenCalled();
+    expect(h.commands.listExecutions().every((execution) => execution.status === "cancelled")).toBe(
+      true,
+    );
+  } finally {
+    await h.close();
+  }
+});
+test("initial connection uses a bounded cursor, deleted executions keep echoes, usage echoes reload", async () => {
+  const h = await harness();
+  try {
+    h.client.syncRecent = vi.fn<NonNullable<LarkProtocolClientLike["syncRecent"]>>(async () => 0);
+    const before = Date.now();
+    await h.personal.sync(h.account.id);
+    expect(vi.mocked(h.client.syncRecent!).mock.calls[0]![0]).toBeGreaterThanOrEqual(
+      before - 30_000,
+    );
+    await h.personal.receive(
+      h.account.id,
+      h.account.version,
+      { ...h.source, content: "/help" },
+      "realtime",
+    );
+    expect(h.commands.listExecutions()).toEqual([]);
+    const restored = new LarkUserStore(h.home);
+    await restored.initialize();
+    expect(restored.isEcho(h.account.id, "300", "")).toBe(true);
+    await h.personal.receive(h.account.id, h.account.version, h.source, "realtime");
+    const execution = h.commands.listExecutions()[0]!;
+    await h.runtime.mutateExecutions("delete", { executionIds: [execution.id] });
+    expect(h.transport.isEcho(h.account.id, "300", execution.identityDelivery!.requestId)).toBe(
+      true,
+    );
+  } finally {
+    await h.close();
+  }
+});
+test.each([6, 14])(
+  "unavailable slash type %s is exclusively consumed before legacy routing",
+  async (type) => {
+    const h = await harness();
+    try {
+      expect(
+        await h.personal.receive(
+          h.account.id,
+          h.account.version,
+          {
+            ...h.source,
+            type,
+            raw: { fromType: 1, ...(type === 14 ? { cardStreaming: true } : {}) },
+          },
+          "realtime",
+        ),
+      ).toBe(true);
+      expect(h.run).not.toHaveBeenCalled();
+      expect(h.client.sendText).not.toHaveBeenCalled();
+    } finally {
+      await h.close();
+    }
+  },
+);

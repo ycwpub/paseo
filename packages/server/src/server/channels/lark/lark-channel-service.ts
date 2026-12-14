@@ -1,8 +1,13 @@
 import path from "node:path";
 import { LarkCommandStore } from "./lark-command-store.js";
+import { LarkCommandDeliveryBindings } from "./lark-command-delivery-bindings.js";
 import { LarkCommandRuntime } from "./lark-command-runtime.js";
 import { larkCommandNativeRunner } from "./lark-command-native-runner.js";
 import { handleLarkCommandIncoming } from "./lark-command-ingress.js";
+import { commandIdentity, effectiveLarkCommandConfig } from "./lark-command-config.js";
+import { handleLarkUserCommandIncoming } from "./lark-user-command-ingress.js";
+import { LarkCommandIdentityTransport } from "./lark-command-identity-transport.js";
+import { commandArchiveProtected, commandRetention } from "./lark-command-retention.js";
 import { ensureUnarchivedAgentLoaded } from "../../agent/agent-loading.js";
 import type { ProjectRegistry } from "../../workspace-registry.js";
 import type { ProviderSnapshotManager } from "../../agent/provider-snapshot-manager.js";
@@ -904,6 +909,7 @@ export class LarkChannelService {
 
   private readonly paseoHome: string;
   readonly commandTasks: LarkCommandRuntime;
+  private readonly commandIdentityTransport: LarkCommandIdentityTransport;
   private readonly commandTransports = new Map<
     string,
     { config: StoredLarkChannelConfig; mention: LarkReplyMentionOptions }
@@ -985,6 +991,7 @@ export class LarkChannelService {
   private initialized = false;
   private initialization: Promise<void> | null = null;
   private readonly transport: LarkChannelTransport;
+  private readonly commandDeliveryBindings = new LarkCommandDeliveryBindings();
   private readonly unsubscribeVoiceChanges: () => void;
   private voiceStopped = false;
   private reconnectEventCutoff: number | null = null;
@@ -1027,6 +1034,7 @@ export class LarkChannelService {
     /** 解析 TTS provider；返回 null 时语音总结落 unavailable。 */
     resolveTts?: () => TextToSpeechProvider | null;
     resolveVoicePreparation?: LarkChannelTransportOptions["resolveVoicePreparation"];
+    userClient?: ConstructorParameters<typeof LarkUserIdentityService>[1]["createClient"];
   }) {
     this.paseoHome = options.paseoHome ?? path.dirname(path.dirname(options.store.getFilePath()));
     this.store = options.store;
@@ -1058,6 +1066,7 @@ export class LarkChannelService {
         : options.createAgent({ ...input, config });
     };
     this.userIdentity = new LarkUserIdentityService(this.paseoHome, {
+      createClient: options.userClient,
       run: personalAgentRunner({
         createAgent: this.createAgent,
         manager: this.agentManager,
@@ -1116,6 +1125,7 @@ export class LarkChannelService {
     };
     const commandRunner = larkCommandNativeRunner({
       paseoHome: this.paseoHome,
+      getBot: (botId) => this.store.getBot(botId),
       getProject: this.host.getCommandProject,
       getWorkspace: this.host.getCommandWorkspace,
       getProvider: this.host.getCommandProvider,
@@ -1130,57 +1140,199 @@ export class LarkChannelService {
           logger: this.logger,
         }),
       resolve: (command, prompt, labels) => {
-        const config = this.store.getBot(command.botId)?.config;
-        return config
-          ? this.resolveTarget(
-              { ...config, target: command.target },
-              {} as NormalizedLarkMessageEvent,
-              prompt,
-              labels,
-            )
-          : null;
+        return this.resolveTarget(
+          {
+            enabled: true,
+            appId: null,
+            appSecret: null,
+            encryptKey: null,
+            verificationToken: null,
+            domain: "feishu",
+            target: command.target,
+            substitute: { enabled: false, openId: null, name: null },
+          },
+          {} as NormalizedLarkMessageEvent,
+          prompt,
+          labels,
+        );
       },
       attachments: (input) =>
-        prepareLarkSourceAttachments({
-          paseoHome: this.paseoHome,
-          config: commandTransport(
-            input.execution.configurationSnapshot.botId,
-            input.event.messageId,
-          ).config,
-          adapter: this.adapter,
-          event: input.event,
-          logger: this.logger,
-        }),
+        this.commandIdentityTransport.attachments(input.execution, input.event),
     });
-    this.commandTasks = new LarkCommandRuntime({
-      store: new LarkCommandStore(this.paseoHome),
-      validate: async (command) => {
-        this.requireStoredBot(command.botId);
-        await commandRunner.validate(command);
+    const commandStore = new LarkCommandStore(this.paseoHome);
+    this.commandIdentityTransport = new LarkCommandIdentityTransport({
+      store: commandStore,
+      users: this.userIdentity.store,
+      personal: this.userIdentity.runtime,
+      paseoHome: this.paseoHome,
+      logger: this.logger,
+      botConfig: (botId) => this.store.getBot(botId)?.config ?? null,
+      botAttachments: (execution, event) => {
+        const identity = commandIdentity(execution.configurationSnapshot);
+        if (identity.type !== "bot") throw new Error("机器人指令身份无效");
+        return prepareLarkSourceAttachments({
+          paseoHome: this.paseoHome,
+          config: commandTransport(identity.botId, event.messageId).config,
+          adapter: this.adapter,
+          event,
+          logger: this.logger,
+        });
       },
-      changed: (configs) => this.host.emitCommandConfigsChanged?.(configs),
-      run: commandRunner.run,
-      cancel: async (agentId) => {
-        await this.agentManager.cancelAgentRun(agentId);
-      },
-      reply: async (execution, event, text, admission) => {
-        const binding = commandTransport(execution.configurationSnapshot.botId, event.messageId);
+      botSend: async (execution, event, text, admission, observer) => {
+        const identity = commandIdentity(execution.configurationSnapshot);
+        if (identity.type !== "bot") throw new Error("机器人指令身份无效");
+        const binding = commandTransport(identity.botId, event.messageId);
+        const config = execution.configurationSnapshot;
+        const mention = config.replyMentionSender === false ? null : binding.mention;
+        if (execution.agentId && this.adapter.sendMessage) {
+          try {
+            const sent = await this.transport.complete(
+              execution.agentId,
+              prefixLarkReplyMention(text, mention),
+              event.messageId,
+              undefined,
+              config.answerEvaluationEnabled === true,
+              config.voiceMessageEnabled === true,
+              observer,
+            );
+            return sent?.messageId ?? null;
+          } finally {
+            await this.transport.release(execution.agentId, event.messageId);
+            this.commandDeliveryBindings.release(execution.agentId);
+          }
+        }
         return (
           (
-            await this.sendThreadTextSafe(
-              execution.configurationSnapshot.botId,
-              binding.config,
-              event.messageId,
-              text,
-              {
-                admission,
-                throwOnError: true,
-                mention: binding.mention,
-                createThreadOnFirstReply: !event.threadId && !event.rootMessageId,
-              },
-            )
+            await this.sendThreadTextSafe(identity.botId, binding.config, event.messageId, text, {
+              admission,
+              throwOnError: true,
+              mention,
+              directChatId:
+                effectiveLarkReplyMode(config.replyMode, event) === "direct"
+                  ? event.chatId
+                  : undefined,
+              createThreadOnFirstReply:
+                config.replyMode !== "quote" && !event.threadId && !event.rootMessageId,
+            })
           )?.messageId ?? null
         );
+      },
+    });
+    this.commandTasks = new LarkCommandRuntime({
+      store: commandStore,
+      resolveConfig: (command) => {
+        const identity = commandIdentity(command);
+        return commandRunner.resolveConfig(
+          effectiveLarkCommandConfig(
+            command,
+            identity.type === "bot" ? this.store.getBot(identity.botId)?.config : null,
+          ),
+        );
+      },
+      captureIdentity: (command) => this.commandIdentityTransport.capture(command),
+      verifyIdentity: (execution) => this.commandIdentityTransport.verify(execution),
+      validate: async (command) => {
+        const identity = commandIdentity(command);
+        const bot = identity.type === "bot" ? this.requireStoredBot(identity.botId).config : null;
+        if (identity.type === "user") {
+          if (!this.userIdentity.store.account(identity.accountId))
+            throw new Error("请选择个人账号");
+          if (command.enabled) this.userIdentity.runtime.requireConnection(identity.accountId);
+        }
+        await commandRunner.validate(effectiveLarkCommandConfig(command, bot));
+      },
+      changed: (configs) => this.host.emitCommandConfigsChanged?.(configs),
+      run: (input) =>
+        commandRunner.run({
+          ...input,
+          onAgent: async (agentId) => {
+            await input.onAgent(agentId);
+            const identity = commandIdentity(input.execution.configurationSnapshot);
+            if (identity.type !== "bot" || !this.adapter.sendMessage) return;
+            const bot = commandTransport(identity.botId, input.event.messageId).config;
+            const event = input.event;
+            const context = await input.admission.wait(
+              this.invocationContexts.create({
+                receivingBotId: identity.botId,
+                receivingAppId: bot.appId!,
+                historyBotId: identity.botId,
+                historyAppId: bot.appId!,
+                userId: event.openId,
+                userOpenId: event.openId,
+                chatId: event.chatId,
+                threadId: event.threadId,
+                rootMessageId: event.rootMessageId,
+                parentMessageId: event.parentMessageId ?? null,
+                messageId: event.messageId,
+                quotedMessageId: null,
+                beforeTime: event.createTime,
+              }),
+            );
+            const bound = await input.admission.wait(
+              this.invocationContexts.bind(
+                context,
+                agentId,
+                input.execution.configurationSnapshot.target.cwd!,
+              ),
+            );
+            input.admission.assertActive();
+            const canDeliver = () => {
+              if (input.admission.signal.aborted || this.voiceStopped) return false;
+              const config = this.commandTasks.store.get(input.execution.configId);
+              const execution = this.commandTasks.store.getExecution(input.execution.id);
+              if (
+                !config?.enabled ||
+                config.updatedAt !== input.execution.configurationSnapshot.updatedAt ||
+                !execution ||
+                execution.status === "cancelled"
+              )
+                return false;
+              try {
+                commandTransport(identity.botId, event.messageId);
+                return true;
+              } catch {
+                return false;
+              }
+            };
+            this.commandDeliveryBindings.bind(agentId, event.messageId, canDeliver);
+            if (
+              !this.transport.register(
+                bound,
+                event.messageId,
+                "sender",
+                undefined,
+                true,
+                input.execution.configurationSnapshot.replyMode,
+                input.execution.configurationSnapshot.replyMode !== "quote",
+                true,
+                {
+                  signal: input.admission.signal,
+                  assertActive: () => {
+                    input.admission.assertActive();
+                    if (!canDeliver()) throw new Error("Command publication authority changed");
+                  },
+                },
+              )
+            )
+              throw new Error("指令回复投递注册失败");
+          },
+        }),
+      cancel: async (agentId) => {
+        try {
+          await this.agentManager.cancelAgentRun(agentId);
+        } finally {
+          await this.transport.release(agentId);
+          this.commandDeliveryBindings.release(agentId);
+        }
+      },
+      reply: (execution, event, text, admission) =>
+        this.commandIdentityTransport.reply(execution, event, text, admission),
+      release: async (agentId, sourceMessageId) => {
+        try {
+          await this.transport.release(agentId, sourceMessageId);
+        } finally {
+          this.commandDeliveryBindings.release(agentId, sourceMessageId);
+        }
       },
       onError: (error) => this.logger.error({ err: error }, "Lark command task failed"),
     });
@@ -1300,6 +1452,8 @@ export class LarkChannelService {
       prepareDelivery: (context, body) => this.prepareIdentityTransportDelivery(context, body),
       deliveryFailed: (context) => this.failIdentityTransportDelivery(context),
       canDeliver: (context) => {
+        const command = this.commandDeliveryBindings.canDeliver(context);
+        if (command !== undefined) return command;
         const labels = context.agentId ? this.agentManager.getAgent(context.agentId)?.labels : null;
         const substitute = labels?.["lark.substituteTaskId"]
           ? this.substituteTaskStore.get(labels["lark.substituteTaskId"]!)
@@ -3383,6 +3537,7 @@ export class LarkChannelService {
   }
 
   resolveTaskRetentionPolicy(record: StoredAgentRecord, projectId: string) {
+    if (record.labels["lark.commandConfigId"]) return commandRetention(record, projectId);
     if (record.labels["lark.userModeId"])
       return personalRetention(this.userIdentity.store, record, projectId, this.paseoHome);
     const botId = record.labels["lark.botId"];
@@ -3432,6 +3587,7 @@ export class LarkChannelService {
 
   /** Includes reply delivery and durable failures, which can outlive the provider run. */
   isProjectAutoArchiveProtected(agentId: string): boolean {
+    if (commandArchiveProtected(this.commandTasks.store.listExecutions(), agentId)) return true;
     if (this.userIdentity.store.protectedAgent(agentId)) return true;
     if (
       this.replyDeliveries.has(agentId) ||
@@ -3736,6 +3892,28 @@ export class LarkChannelService {
   }
 
   private async observePersonalTaskMessage(input: PersonalMessageObservation): Promise<boolean> {
+    if (
+      this.commandIdentityTransport.isEcho(
+        input.accountId,
+        input.message.messageId,
+        input.message.cid,
+      )
+    )
+      return true;
+    const commandAccount = this.userIdentity.store.account(input.accountId);
+    if (
+      input.commandEligible !== false &&
+      (await handleLarkUserCommandIncoming({
+        accountId: input.accountId,
+        userId: commandAccount?.userId ?? "",
+        message: input.message,
+        configs: this.commandTasks.store.list(),
+        execute: (command, event) => this.commandTasks.execute(command, event),
+        reply: (event, text) =>
+          this.commandIdentityTransport.replyUsage(input.accountId, input.version, event, text),
+      }))
+    )
+      return true;
     if (this.ignoresPersonalTaskObservation(input)) return false;
     const identity = { type: "user" as const, accountId: input.accountId };
     const event = personalTaskEvent(input.message);
@@ -3803,6 +3981,8 @@ export class LarkChannelService {
 
   private ignoresPersonalTaskObservation(input: PersonalMessageObservation): boolean {
     return (
+      ![2, 4, 14].includes(input.message.type) ||
+      input.message.raw.status === 2 ||
       input.message.raw.cardStreaming === true ||
       this.isPersonalTaskEcho(input.accountId, input.message.messageId, input.message.cid)
     );
@@ -4878,6 +5058,8 @@ export class LarkChannelService {
     context: LarkInvocationContext,
     body: string,
   ): Promise<boolean> {
+    const command = this.commandDeliveryBindings.canDeliver(context);
+    if (command !== undefined) return command;
     const binding = this.identityTransportTask(context);
     if (!binding?.task.identity) return true;
     if (

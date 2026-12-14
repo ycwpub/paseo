@@ -8,6 +8,16 @@ import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
 import { LarkCommandStore, type MutateLarkCommandExecutionsInput } from "./lark-command-store.js";
 import { PromptAdmission } from "../../agent/prompt-admission.js";
 import { LarkSubstituteBotLoopGuard } from "./lark-substitute-bot-loop-guard.js";
+import {
+  commandIdentity,
+  commandIdentityKey,
+  commandSourceKey,
+  mergeLarkCommandConfigUpdate,
+} from "./lark-command-config.js";
+import {
+  larkTaskIdentityKey,
+  type LarkTaskIdentitySnapshot,
+} from "@getpaseo/protocol/channel/lark/task-identity";
 
 export interface LarkCommandRunInput {
   execution: LarkCommandExecution;
@@ -18,10 +28,21 @@ export interface LarkCommandRunInput {
 }
 export interface LarkCommandRuntimeOptions {
   store: LarkCommandStore;
+  resolveConfig?: (config: LarkCommandConfig) => Promise<LarkCommandConfig>;
+  captureIdentity?: (
+    config: LarkCommandConfig,
+  ) => LarkTaskIdentitySnapshot | Promise<LarkTaskIdentitySnapshot>;
+  verifyIdentity?: (
+    execution: Pick<
+      LarkCommandExecution,
+      "identity" | "senderOpenId" | "chatId" | "messageId" | "configurationSnapshot"
+    >,
+  ) => void | Promise<void>;
   validate: (config: LarkCommandConfigCreateInput) => Promise<void>;
   changed: (configs: LarkCommandConfig[]) => void;
   run: (input: LarkCommandRunInput) => Promise<{ agentId: string; text: string }>;
   cancel: (agentId: string) => Promise<void>;
+  release?: (agentId: string, sourceMessageId: string) => Promise<void>;
   reply: (
     execution: LarkCommandExecution,
     event: NormalizedLarkMessageEvent,
@@ -44,11 +65,12 @@ function sessionKey(
 ): string {
   const config = execution.configurationSnapshot;
   return JSON.stringify([
-    config.botId,
+    commandIdentityKey(config),
     config.id,
     execution.chatId,
     chatType === "p2p" ? "private" : execution.rootId || execution.threadId || execution.messageId,
-    config.updatedAt,
+    execution.identity?.configUpdatedAt ?? config.updatedAt,
+    execution.identity?.readAccountVersion ?? execution.identity?.readBotCredentialFingerprint,
     config.target,
     config.prompt,
   ]);
@@ -67,9 +89,19 @@ export class LarkCommandRuntime {
   async initialize() {
     await this.store.initialize();
     for (const execution of this.store.listExecutions()) {
-      this.sources.add(
-        JSON.stringify([execution.configurationSnapshot.botId, execution.messageId]),
-      );
+      this.sources.add(commandSourceKey(execution.configurationSnapshot, execution.messageId));
+      if (execution.identityDelivery?.status === "sending")
+        await this.store.updateExecution(
+          execution.id,
+          {
+            identityDelivery: {
+              ...execution.identityDelivery,
+              status: "unknown",
+              error: "发送期间服务退出，请核对结果；不会自动重发。",
+            },
+          },
+          this.now(),
+        );
       if (execution.status === "pending" || execution.status === "running")
         await this.store.updateExecution(
           execution.id,
@@ -81,28 +113,68 @@ export class LarkCommandRuntime {
   private now() {
     return new Date().toISOString();
   }
+  async listConfigs(): Promise<LarkCommandConfig[]> {
+    return Promise.all(
+      this.store.list().map(async (config) => {
+        try {
+          return await this.resolveConfig(config);
+        } catch {
+          return config;
+        }
+      }),
+    );
+  }
+  private resolveConfig(config: LarkCommandConfig): Promise<LarkCommandConfig> {
+    return this.options.resolveConfig?.(config) ?? Promise.resolve(config);
+  }
+  private async changed() {
+    this.options.changed(await this.listConfigs());
+  }
+  private async verifyIdentity(
+    execution: Pick<
+      LarkCommandExecution,
+      "identity" | "senderOpenId" | "chatId" | "messageId" | "configurationSnapshot"
+    >,
+  ) {
+    const selected = commandIdentity(execution.configurationSnapshot);
+    if (selected.type === "user") {
+      const snapshot = execution.identity;
+      if (
+        !snapshot ||
+        !this.options.verifyIdentity ||
+        !snapshot.readUserId ||
+        execution.senderOpenId !== snapshot.readUserId ||
+        snapshot.replyUserId !== snapshot.readUserId ||
+        !snapshot.readAccountVersion ||
+        snapshot.replyAccountVersion !== snapshot.readAccountVersion ||
+        !snapshot.readRegion ||
+        snapshot.readRegion !== snapshot.replyRegion ||
+        larkTaskIdentityKey(snapshot.read) !== larkTaskIdentityKey(selected) ||
+        larkTaskIdentityKey(snapshot.reply) !== larkTaskIdentityKey(selected)
+      )
+        throw new Error("用户指令仅允许该登录账号本人发送");
+    }
+    await this.options.verifyIdentity?.(execution);
+  }
   async create(input: LarkCommandConfigCreateInput) {
     input = structuredClone(input);
     await this.options.validate(input);
     const config = await this.store.create(input, this.now());
-    this.options.changed(this.store.list());
-    return config;
+    await this.changed();
+    return this.resolveConfig(config);
   }
   async update(id: string, input: LarkCommandConfigUpdateInput) {
     input = structuredClone(input);
     const current = this.store.get(id);
     if (!current || this.deleted.has(id)) return null;
-    await this.options.validate({
-      ...current,
-      ...Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined)),
-    });
+    await this.options.validate(mergeLarkCommandConfigUpdate(current, input));
     if (this.deleted.has(id)) return null;
     const revision = new Date(
       Math.max(Date.now(), Date.parse(this.store.get(id)?.updatedAt ?? current.updatedAt) + 1),
     ).toISOString();
     const config = await this.store.update(id, input, revision);
-    if (config) this.options.changed(this.store.list());
-    return config;
+    if (config) await this.changed();
+    return config ? this.resolveConfig(config) : null;
   }
   async delete(id: string) {
     if (!this.store.get(id)) return false;
@@ -122,14 +194,37 @@ export class LarkCommandRuntime {
       );
     const deleted = await this.store.delete(id);
     await cancellation;
-    if (deleted) this.options.changed(this.store.list());
+    if (deleted) await this.changed();
     return deleted;
   }
   async execute(config: LarkCommandConfig, event: NormalizedLarkMessageEvent): Promise<void> {
-    config = structuredClone(config);
     event = structuredClone(event);
     if (this.stopped || this.deleted.has(config.id)) return;
-    const source = JSON.stringify([config.botId, event.messageId]);
+    const current = this.store.get(config.id);
+    if (!current?.enabled) return;
+    let identity: LarkTaskIdentitySnapshot | undefined;
+    try {
+      config = structuredClone(await this.resolveConfig(current));
+      identity = await this.options.captureIdentity?.(config);
+      await this.verifyIdentity({
+        identity,
+        senderOpenId: event.openId,
+        chatId: event.chatId,
+        messageId: event.messageId,
+        configurationSnapshot: config,
+      });
+    } catch {
+      return;
+    }
+    const latest = this.store.get(config.id);
+    if (
+      this.stopped ||
+      this.deleted.has(config.id) ||
+      !latest?.enabled ||
+      latest.updatedAt !== current.updatedAt
+    )
+      return;
+    const source = commandSourceKey(config, event.messageId);
     if (this.sources.has(source)) return;
     this.sources.add(source);
     const execution = await this.store.admitExecution(
@@ -152,6 +247,7 @@ export class LarkCommandRuntime {
         threadId: event.threadId,
         senderOpenId: event.openId,
         senderName: event.displayName || null,
+        identity,
       },
       this.now(),
       config,
@@ -172,16 +268,20 @@ export class LarkCommandRuntime {
     job.done = (this.queues.get(key) ?? Promise.resolve())
       .catch(() => {})
       .then(() => this.process(job, key))
-      .finally(() => {
-        admission.dispose();
-        this.jobs.delete(execution.id);
-        if (this.queues.get(key) === job.done) this.queues.delete(key);
+      .finally(async () => {
+        try {
+          if (job.agentId) await this.options.release?.(job.agentId, event.messageId);
+        } finally {
+          admission.dispose();
+          this.jobs.delete(execution.id);
+          if (this.queues.get(key) === job.done) this.queues.delete(key);
+        }
       });
     this.queues.set(key, job.done);
     void job.done.catch((error) => this.options.onError?.(error));
     await job.done;
   }
-  private assertReplyAuthority(job: CommandJob) {
+  private async assertReplyAuthority(job: CommandJob) {
     const execution = this.store.getExecution(job.execution.id);
     if (
       this.stopped ||
@@ -193,12 +293,34 @@ export class LarkCommandRuntime {
     )
       job.admission.abort(new Error("指令执行已取消"));
     job.admission.assertActive();
+    try {
+      await this.verifyIdentity(job.execution);
+    } catch (error) {
+      job.admission.abort(error);
+    }
+    job.admission.assertActive();
+  }
+  private previousAgentId(
+    execution: LarkCommandExecution,
+    event: NormalizedLarkMessageEvent,
+    key: string,
+  ): string | null {
+    // Only the last successful turn can donate its session; cancelled/failed turns poison reuse.
+    const previous = this.store
+      .listExecutions()
+      .filter(
+        (entry) =>
+          entry.id !== execution.id && entry.startedAt && sessionKey(entry, event.chatType) === key,
+      )
+      .sort((a, b) => b.startedAt!.localeCompare(a.startedAt!))[0];
+    return previous?.status === "completed" ? previous.agentId : null;
   }
   private async process(job: CommandJob, key: string) {
     const { execution, event, admission } = job;
     if (this.store.getExecution(execution.id)?.status !== "pending") return;
     try {
       admission.assertActive();
+      await this.assertReplyAuthority(job);
       await this.store.updateExecution(
         execution.id,
         { status: "running", startedAt: this.now() },
@@ -206,21 +328,14 @@ export class LarkCommandRuntime {
       );
       admission.assertActive();
       const claim = this.loopGuard.claimBotReply(event, Date.now(), {
-        botId: JSON.stringify([execution.configurationSnapshot.botId, execution.configId]),
+        botId: JSON.stringify([
+          commandIdentityKey(execution.configurationSnapshot),
+          execution.configId,
+        ]),
         claimId: execution.id,
       });
       if (!claim.allowed) throw new Error("指令话题对话已达到最大轮次");
-      // Only the last successful turn can donate its session; cancelled/failed turns poison reuse.
-      const previous = this.store
-        .listExecutions()
-        .filter(
-          (entry) =>
-            entry.id !== execution.id &&
-            entry.startedAt &&
-            sessionKey(entry, event.chatType) === key,
-        )
-        .sort((a, b) => b.startedAt!.localeCompare(a.startedAt!))[0];
-      const agentId = previous?.status === "completed" ? previous.agentId : null;
+      const agentId = this.previousAgentId(execution, event, key);
       const result = await admission.wait(
         this.options.run({
           execution,
@@ -244,9 +359,11 @@ export class LarkCommandRuntime {
         { agentId: result.agentId, result: result.text },
         this.now(),
       );
-      this.assertReplyAuthority(job);
-      const replyMessageId = await this.options.reply(execution, event, result.text, admission);
-      this.assertReplyAuthority(job);
+      await this.assertReplyAuthority(job);
+      const replyMessageId = await admission.wait(
+        this.options.reply(execution, event, result.text, admission),
+      );
+      await this.assertReplyAuthority(job);
       if (!replyMessageId) throw new Error("指令结果发送失败");
       await this.store.updateExecution(
         execution.id,
@@ -285,14 +402,16 @@ export class LarkCommandRuntime {
         this.now(),
       );
       try {
-        this.assertReplyAuthority(job);
+        const delivery = this.store.getExecution(execution.id)?.identityDelivery;
+        if (delivery && ["sending", "unknown", "sent"].includes(delivery.status)) return;
+        await this.assertReplyAuthority(job);
         const replyMessageId = await this.options.reply(
           execution,
           event,
           `指令执行失败：${message}`,
           admission,
         );
-        this.assertReplyAuthority(job);
+        await this.assertReplyAuthority(job);
         await this.store.updateExecution(execution.id, { replyMessageId }, this.now());
       } catch (cause) {
         if (!admission.signal.aborted) this.options.onError?.(cause);

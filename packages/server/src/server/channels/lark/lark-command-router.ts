@@ -1,5 +1,6 @@
 import type { LarkCommandConfig } from "@getpaseo/protocol/channel/lark/command-types";
 import type { LarkBotMentionIdentity, NormalizedLarkMessageEvent } from "./lark-message-format.js";
+import { commandIdentityKey } from "./lark-command-config.js";
 
 export type LarkCommandRoute =
   | { kind: "help" }
@@ -41,7 +42,8 @@ export function routeLarkCommand(
   const command = match[1]!.toLowerCase();
   if (command === "help") return { kind: "help" };
   const config = configs.find(
-    (entry) => entry.botId === botId && entry.command === command && entry.enabled,
+    (entry) =>
+      commandIdentityKey(entry) === `bot:${botId}` && entry.command === command && entry.enabled,
   );
   if (!config) return null;
   const request = (match[2] ?? "").trim();
@@ -49,7 +51,7 @@ export function routeLarkCommand(
 }
 export function formatLarkCommandHelp(botId: string, configs: LarkCommandConfig[]): string {
   const entries = configs
-    .filter((config) => config.botId === botId)
+    .filter((config) => commandIdentityKey(config) === `bot:${botId}`)
     .sort((a, b) => a.command.localeCompare(b.command));
   return entries.length
     ? `可用指令：\n${entries.map((config) => `/${config.command} ${config.name}：${config.description}${config.enabled ? "" : "（已停用）"}`).join("\n")}\n@机器人 /指令 你的请求`

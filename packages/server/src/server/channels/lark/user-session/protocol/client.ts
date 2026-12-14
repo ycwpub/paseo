@@ -1,5 +1,6 @@
 import { crc32 } from "node:zlib";
 import { randomUUID } from "node:crypto";
+import type { Readable } from "node:stream";
 import { WebSocket } from "ws";
 import type { LarkAvatarCredentials } from "../types.js";
 import type {
@@ -61,6 +62,10 @@ import { LarkThreadBackfill } from "./thread-backfill.js";
 import { LarkCardBackfill } from "./card-backfill.js";
 import { LarkStreamingCardMessages } from "./streaming-card-messages.js";
 import { LarkPrivateChatNames } from "./private-chat-names.js";
+import {
+  downloadPersonalResource,
+  type PersonalResourceRequest,
+} from "./personal-resource-download.js";
 
 type Fetch = typeof globalThis.fetch;
 
@@ -108,6 +113,7 @@ export interface LarkUploadedFile {
 }
 
 export interface LarkProtocolClientLike {
+  downloadResource?(input: PersonalResourceRequest): Promise<Readable>;
   start(handlers: LarkProtocolClientHandlers): void;
   stop(): void | Promise<void>;
   reconnect(): void;
@@ -255,6 +261,7 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
   private ws?: WebSocket;
   private heartbeat?: NodeJS.Timeout;
   private running = false;
+  private downloadLifetime = new AbortController();
   private retryDelay = 2_000;
   private lastStatus?: string;
   private readonly threadBackfill = new LarkThreadBackfill(
@@ -288,6 +295,7 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
 
   start(handlers: LarkProtocolClientHandlers): void {
     if (this.running) return;
+    if (this.downloadLifetime.signal.aborted) this.downloadLifetime = new AbortController();
     this.handlers = handlers;
     this.streamingCards.start();
     this.running = true;
@@ -296,6 +304,7 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
 
   stop(): void {
     this.running = false;
+    this.downloadLifetime.abort(new Error("个人账号连接已停止，附件下载已取消"));
     this.streamingCards.stop();
     this.clearHeartbeat();
     const ws = this.ws;
@@ -505,19 +514,24 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     return this.handlers?.onMessage(message);
   }
 
-  private async pullMessagesByIds(messageIds: string[]): Promise<LarkIncomingMessage[]> {
+  private async pullMessagesByIds(
+    messageIds: string[],
+    signal?: AbortSignal,
+  ): Promise<LarkIncomingMessage[]> {
     const payload = await this.gatewayRequest(
       CMD_PULL_MESSAGES,
       encodePullMessagesByIdsRequest(messageIds),
+      undefined,
+      signal,
     );
     return decodePullMessagesByIdsResponse(payload);
   }
 
   /** 只读：按消息 ID 批量取消息，用于把外部传入的 om_* / 消息 ID 解析成会话内的 root。 */
-  async messagesByIds(messageIds: string[]): Promise<LarkIncomingMessage[]> {
+  async messagesByIds(messageIds: string[], signal?: AbortSignal): Promise<LarkIncomingMessage[]> {
     const ids = messageIds.map((id) => id.trim()).filter(Boolean);
     if (!ids.length) return [];
-    const messages = await this.pullMessagesByIds(ids);
+    const messages = await this.pullMessagesByIds(ids, signal);
     await this.cardBackfill.enrich(messages);
     return messages;
   }
@@ -1180,6 +1194,18 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
       "LARK_FORWARD_REJECTED",
       "飞书网关没有返回有效的转发消息 ID，卡片可能未发出",
     );
+  }
+
+  async downloadResource(input: PersonalResourceRequest): Promise<Readable> {
+    return downloadPersonalResource(input, {
+      messagesByIds: (ids, signal) => this.messagesByIds(ids, signal),
+      fetcher: this.fetcher,
+      jar: this.jar,
+      region: this.region,
+      userId: this.credentials.userId,
+      userAgent: USER_AGENT,
+      lifetime: this.downloadLifetime.signal,
+    });
   }
 
   private async fileHostPost(

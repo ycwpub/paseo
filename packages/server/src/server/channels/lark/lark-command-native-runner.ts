@@ -5,6 +5,7 @@ import type { AgentManager } from "../../agent/agent-manager.js";
 import { AgentNotFoundError } from "../../agent/agent-loading.js";
 import type { AgentStorage } from "../../agent/agent-storage.js";
 import type { ProviderSnapshotManager } from "../../agent/provider-snapshot-manager.js";
+import type { AgentModelDefinition } from "../../agent/agent-sdk-types.js";
 import type { ProjectRegistry, WorkspaceRegistry } from "../../workspace-registry.js";
 import type { LarkCommandConfigCreateInput } from "@getpaseo/protocol/channel/lark/command-types";
 import type { LarkCommandRunInput } from "./lark-command-runtime.js";
@@ -12,6 +13,10 @@ import type { PreparedLarkSourceAttachments } from "./lark-source-attachments.js
 import { withLarkImagePrompt } from "./lark-source-attachments.js";
 import { formatLarkAttachmentsHint } from "./lark-message-format.js";
 import { resolveManagedProjectStorageRoot } from "../../project/project-storage-paths.js";
+import { commandIdentity, commandIdentityKey } from "./lark-command-config.js";
+import { createLarkAgentBotLabels } from "./lark-agent-bot-binding.js";
+import { requireLarkTaskBotIdentity } from "./lark-task-bot-identity.js";
+import type { StoredLarkChannelBot } from "./lark-channel-store.js";
 
 export interface LarkCommandNativeTarget {
   provider: string;
@@ -26,6 +31,7 @@ export interface LarkCommandNativeTarget {
 }
 export interface LarkCommandNativeHost {
   paseoHome: string;
+  getBot?: (botId: string) => StoredLarkChannelBot | null;
   getProject?: ProjectRegistry["get"];
   getWorkspace?: WorkspaceRegistry["get"];
   getProvider?: ProviderSnapshotManager["getProvider"];
@@ -41,9 +47,16 @@ export interface LarkCommandNativeHost {
   ensureLoaded: (agentId: string) => Promise<unknown>;
   attachments: (input: LarkCommandRunInput) => Promise<PreparedLarkSourceAttachments>;
 }
+function defaultThinkingOptionId(model?: AgentModelDefinition): string | null {
+  return (
+    model?.defaultThinkingOptionId ??
+    model?.thinkingOptions?.find((option) => option.isDefault)?.id ??
+    null
+  );
+}
 export function larkCommandNativeRunner(host: LarkCommandNativeHost) {
   async function effectiveTarget(target: LarkCommandNativeTarget) {
-    if (target.modeId && target.thinkingOptionId) return target;
+    if (target.model && target.modeId && target.thinkingOptionId) return target;
     if (!host.getProvider) throw new Error("指令任务 Provider 默认配置不可用");
     const provider = await host.getProvider({
       provider: target.provider,
@@ -52,15 +65,14 @@ export function larkCommandNativeRunner(host: LarkCommandNativeHost) {
     });
     if (!provider.enabled || provider.status !== "ready")
       throw new Error("指令任务 Provider 默认配置不可用");
-    const model = provider.models?.find((candidate) => candidate.id === target.model);
+    const model = target.model
+      ? provider.models?.find((candidate) => candidate.id === target.model)
+      : provider.models?.find((candidate) => candidate.isDefault);
     return {
       ...target,
+      model: target.model ?? model?.id ?? null,
       modeId: target.modeId ?? provider.defaultModeId ?? null,
-      thinkingOptionId:
-        target.thinkingOptionId ??
-        model?.defaultThinkingOptionId ??
-        model?.thinkingOptions?.find((option) => option.isDefault)?.id ??
-        null,
+      thinkingOptionId: target.thinkingOptionId ?? defaultThinkingOptionId(model),
     };
   }
   async function workspaceMatches(workspaceId: string, target: LarkCommandNativeTarget) {
@@ -82,11 +94,10 @@ export function larkCommandNativeRunner(host: LarkCommandNativeHost) {
   ) {
     if (
       !target?.provider ||
-      !target.model ||
       !config.target.projectId ||
       target.projectId !== config.target.projectId
     )
-      throw new Error("指令任务需要明确的 Project、Provider 和模型");
+      throw new Error("指令任务需要有效的 Project 和 Provider");
     if (!host.getProject || !host.validateAgentConfiguration)
       throw new Error("指令任务目标验证不可用");
     const project = await host.getProject(target.projectId);
@@ -102,7 +113,7 @@ export function larkCommandNativeRunner(host: LarkCommandNativeHost) {
     const issues = await host.validateAgentConfiguration({
       provider: target.provider,
       cwd: target.cwd,
-      model: target.model,
+      ...(target.model ? { model: target.model } : {}),
       ...(target.modeId ? { modeId: target.modeId } : {}),
       ...(target.thinkingOptionId ? { thinkingOptionId: target.thinkingOptionId } : {}),
     });
@@ -165,6 +176,25 @@ export function larkCommandNativeRunner(host: LarkCommandNativeHost) {
   }
   return {
     validate,
+    async resolveConfig<T extends LarkCommandConfigCreateInput>(config: T): Promise<T> {
+      const resolved = host.resolve(config, "", {});
+      await validateTarget(config, resolved);
+      const target = await effectiveTarget(resolved!);
+      await validateTarget(config, target);
+      return structuredClone({
+        ...config,
+        target: {
+          ...config.target,
+          provider: target.provider,
+          model: target.model,
+          modeId: target.modeId,
+          thinkingOptionId: target.thinkingOptionId,
+          cwd: target.cwd,
+          projectId: target.projectId,
+          workspaceId: target.workspaceId,
+        },
+      });
+    },
     async run(input: LarkCommandRunInput) {
       const { admission, execution, event } = input;
       const config = execution.configurationSnapshot;
@@ -179,11 +209,29 @@ export function larkCommandNativeRunner(host: LarkCommandNativeHost) {
       const prompt = [event.text, formatLarkAttachmentsHint(source.attachments)]
         .filter(Boolean)
         .join("\n\n");
+      const identity = commandIdentity(config);
+      const botLabels =
+        identity.type === "bot"
+          ? createLarkAgentBotLabels(
+              requireLarkTaskBotIdentity({
+                task: { botId: identity.botId },
+                configuredBotId: identity.botId,
+                bot: host.getBot?.(identity.botId) ?? null,
+              }),
+            )
+          : {};
       const resolvedTarget = host.resolve(config, prompt, {
         channel: "lark",
         "lark.commandConfigId": config.id,
         "lark.commandExecutionId": execution.id,
-        "lark.botId": config.botId,
+        "lark.commandIdentity": commandIdentityKey(config),
+        ...botLabels,
+        "lark.commandRetention": JSON.stringify({
+          projectId: config.target.projectId,
+          autoArchiveAgent: config.autoArchiveAgent ?? false,
+          autoDeleteAgent: config.autoDeleteAgent ?? false,
+          autoArchiveDays: config.autoArchiveDays ?? 1,
+        }),
         "lark.chatId": event.chatId,
       });
       if (!resolvedTarget) throw new Error("指令任务 Agent 目标不可用");
@@ -202,7 +250,7 @@ export function larkCommandNativeRunner(host: LarkCommandNativeHost) {
           title: `指令：${config.name}`,
           labels: target.labels,
           config: {
-            model: target.model!,
+            ...(target.model ? { model: target.model } : {}),
             ...(target.modeId ? { modeId: target.modeId } : {}),
             ...(target.thinkingOptionId ? { thinkingOptionId: target.thinkingOptionId } : {}),
             systemPrompt: ["只生成指令任务的回答，不要调用消息工具发送回复。", config.prompt]

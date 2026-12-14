@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LarkTaskIdentitySchema } from "./task-identity.js";
 import {
   LarkCommandConfigCreateInputSchema,
   LarkCommandConfigUpdateInputSchema,
@@ -29,6 +30,7 @@ export const LarkCommandListRequestSchema = z.object({
   type: z.literal("channel.lark.command.list.request"),
   requestId: z.string(),
   botId: z.string().min(1).optional(),
+  identity: LarkTaskIdentitySchema.optional(),
 });
 export const LarkCommandListResponseSchema = z.object({
   type: z.literal("channel.lark.command.list.response"),
@@ -72,6 +74,7 @@ export const LarkCommandExecutionListRequestSchema = z.object({
   requestId: z.string(),
   configId: z.string().min(1).optional(),
   botId: z.string().min(1).optional(),
+  identity: LarkTaskIdentitySchema.optional(),
 });
 export const LarkCommandExecutionListResponseSchema = z.object({
   type: z.literal("channel.lark.command.execution.list.response"),

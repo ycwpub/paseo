@@ -5224,6 +5224,8 @@ export const ServerInfoStatusPayloadSchema = z
         larkVoiceSummaries: z.boolean().optional(),
         // COMPAT(larkCommandTasks): added in v0.19.2; old hosts cannot parse command RPCs.
         larkCommandTasks: z.boolean().optional(),
+        larkUserCommandTasks: z.boolean().optional(),
+        larkCommandConfigInheritance: z.boolean().optional(),
         // COMPAT(wecomChannel): 企业微信（aibot）渠道配置 RPC；旧 daemon 无法解析。
         wecomChannel: z.boolean().optional(),
         wecomBotApplication: z.boolean().optional(),

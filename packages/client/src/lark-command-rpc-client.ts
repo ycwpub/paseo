@@ -3,6 +3,7 @@ import type {
   LarkCommandConfigCreateInput,
   LarkCommandConfigUpdateInput,
 } from "@getpaseo/protocol/channel/lark/command-types";
+import type { LarkTaskIdentity } from "@getpaseo/protocol/channel/lark/task-identity";
 import {
   LarkCommandListResponseSchema,
   LarkCommandCreateResponseSchema,
@@ -20,12 +21,14 @@ export interface LarkCommandRequestOptions {
 }
 export interface ListLarkCommandsOptions extends LarkCommandRequestOptions {
   botId?: string;
+  identity?: LarkTaskIdentity;
 }
 export interface LarkCommandExecutionRequestOptions extends LarkCommandRequestOptions {
   configId?: string;
 }
 export interface ListLarkCommandExecutionsOptions extends LarkCommandExecutionRequestOptions {
   botId?: string;
+  identity?: LarkTaskIdentity;
 }
 
 export class LarkCommandRpcClient {
@@ -39,6 +42,7 @@ export class LarkCommandRpcClient {
         message: {
           type: "channel.lark.command.list.request",
           ...(options.botId === undefined ? {} : { botId: options.botId }),
+          ...(options.identity === undefined ? {} : { identity: options.identity }),
         },
         responseType: "channel.lark.command.list.response",
       },
@@ -88,6 +92,7 @@ export class LarkCommandRpcClient {
           type: "channel.lark.command.execution.list.request",
           ...(options.configId === undefined ? {} : { configId: options.configId }),
           ...(options.botId === undefined ? {} : { botId: options.botId }),
+          ...(options.identity === undefined ? {} : { identity: options.identity }),
         },
         responseType: "channel.lark.command.execution.list.response",
       },

@@ -9,18 +9,45 @@ import { useReplicaQuery, useFetchQuery } from "@/data/query";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { larkCommandErrorMessage } from "./lark-command-error";
+import {
+  larkTaskIdentityKey,
+  type LarkTaskIdentity,
+} from "@getpaseo/protocol/channel/lark/task-identity";
+import { larkCommandIdentity, larkCommandIdentityFromKey } from "./lark-command-form";
 
 export const LARK_COMMAND_UPGRADE_HINT = "当前主机不支持指令任务，请升级并重启 daemon。";
-export function larkCommandsQueryKey(serverId: string) {
-  return ["lark-command-configs", serverId] as const;
+export const LARK_USER_COMMAND_UPGRADE_HINT =
+  "当前主机不支持个人账号指令任务，请升级并重启 daemon。";
+export const LARK_COMMAND_INHERIT_UPGRADE_HINT =
+  "当前主机不支持继承机器人配置，请升级并重启 daemon；仍可使用独立配置。";
+export function larkCommandsQueryKey(serverId: string, identity?: LarkTaskIdentity) {
+  return [
+    "lark-command-configs",
+    serverId,
+    identity ? larkTaskIdentityKey(identity) : "all",
+  ] as const;
 }
-export function larkCommandExecutionsQueryKey(serverId: string, configId: string) {
-  return ["lark-command-executions", serverId, configId] as const;
+export function larkCommandExecutionsQueryKey(
+  serverId: string,
+  configId: string,
+  identity?: LarkTaskIdentity,
+) {
+  return [
+    "lark-command-executions",
+    serverId,
+    configId,
+    identity ? larkTaskIdentityKey(identity) : "all",
+  ] as const;
 }
 
-function useCommandConnection(serverId: string, key: QueryKey) {
+function useCommandConnection(serverId: string, key: QueryKey, identity?: LarkTaskIdentity) {
   const client = useHostRuntimeClient(serverId);
-  const supported = useHostFeature(serverId, "larkCommandTasks");
+  const baseSupported = useHostFeature(serverId, "larkCommandTasks");
+  const userSupported = useHostFeature(serverId, "larkUserCommandTasks");
+  const inheritanceSupported = useHostFeature(serverId, "larkCommandConfigInheritance");
+  const supported = baseSupported && (identity?.type !== "user" || userSupported);
+  const upgradeHint =
+    identity?.type === "user" ? LARK_USER_COMMAND_UPGRADE_HINT : LARK_COMMAND_UPGRADE_HINT;
   const connected = useHostRuntimeIsConnected(serverId) && Boolean(client);
   const enabled = supported && connected;
   const queryClient = useQueryClient();
@@ -48,7 +75,7 @@ function useCommandConnection(serverId: string, key: QueryKey) {
       apply: (result: T) => void,
       ready = true,
     ) => {
-      if (!supported) throw new Error(LARK_COMMAND_UPGRADE_HINT);
+      if (!supported) throw new Error(upgradeHint);
       if (!client || !enabled || !owner.active) throw new Error("主机未连接，请连接后重试");
       if (!ready) throw new Error("指令任务事件订阅尚未就绪，请重新连接主机后重试");
       if (owner.pending) throw new Error("操作进行中，请稍候");
@@ -80,11 +107,14 @@ function useCommandConnection(serverId: string, key: QueryKey) {
           );
       }
     },
-    [client, supported, enabled, owner, queryClient, key],
+    [client, supported, upgradeHint, enabled, owner, queryClient, key],
   );
   return {
     client,
     supported,
+    userSupported,
+    inheritanceSupported,
+    upgradeHint,
     connected,
     enabled,
     queryClient,
@@ -95,9 +125,20 @@ function useCommandConnection(serverId: string, key: QueryKey) {
   };
 }
 
-export function useLarkCommands(serverId: string) {
-  const key = useMemo(() => larkCommandsQueryKey(serverId), [serverId]);
-  const connection = useCommandConnection(serverId, key);
+export function useLarkCommands(serverId: string, identity?: LarkTaskIdentity) {
+  const identityKey = identity ? larkTaskIdentityKey(identity) : "all";
+  const filter = useMemo(() => larkCommandIdentityFromKey(identityKey), [identityKey]);
+  const key = useMemo(() => larkCommandsQueryKey(serverId, filter), [serverId, filter]);
+  const select = useCallback(
+    (configs: LarkCommandConfig[]) =>
+      filter
+        ? configs.filter(
+            (config) => larkTaskIdentityKey(larkCommandIdentity(config)) === identityKey,
+          )
+        : configs,
+    [filter, identityKey],
+  );
+  const connection = useCommandConnection(serverId, key, filter);
   const { client, enabled, owner, queryClient, operate } = connection;
   const [readyOwner, setReadyOwner] = useState<typeof owner | null>(null);
   const [subscriptionError, setSubscriptionError] = useState<{
@@ -113,9 +154,14 @@ export function useLarkCommands(serverId: string) {
     queryFn: async ({ signal }) => {
       if (!client) throw new Error("主机未连接");
       if (!ready) throw new Error("指令任务事件订阅尚未就绪");
-      const result = await client.listLarkCommands({ signal });
+      const result = await client.listLarkCommands({
+        signal,
+        ...(filter
+          ? { identity: filter, ...(filter.type === "bot" ? { botId: filter.botId } : {}) }
+          : {}),
+      });
       if (result.error) throw new Error(result.error);
-      return result.configs;
+      return select(result.configs);
     },
   });
   useEffect(() => {
@@ -125,7 +171,7 @@ export function useLarkCommands(serverId: string) {
       owner.revision += 1;
       // Cancel before replacement so a pre-push list cannot resurrect deleted configurations.
       void queryClient.cancelQueries({ queryKey: key });
-      queryClient.setQueryData(key, message.payload.configs);
+      queryClient.setQueryData(key, select(message.payload.configs));
     });
     const observation = client.observeEvents(["channel.lark.command.changed"]);
     void observation.ready
@@ -147,13 +193,17 @@ export function useLarkCommands(serverId: string) {
       unsubscribe();
       void observation.release().catch(() => undefined);
     };
-  }, [client, enabled, owner, queryClient, key]);
+  }, [client, enabled, owner, queryClient, key, select]);
   const apply = useCallback(
-    (result: { configs: LarkCommandConfig[] }) => queryClient.setQueryData(key, result.configs),
-    [queryClient, key],
+    (result: { configs: LarkCommandConfig[] }) =>
+      queryClient.setQueryData(key, select(result.configs)),
+    [queryClient, key, select],
   );
   return {
     supported: connection.supported,
+    userSupported: connection.userSupported,
+    inheritanceSupported: connection.inheritanceSupported,
+    upgradeHint: connection.upgradeHint,
     connected: connection.connected,
     configs: query.data ?? [],
     isLoading: (enabled && !ready && subscriptionError?.owner !== owner) || query.isLoading,
@@ -171,12 +221,18 @@ export function useLarkCommands(serverId: string) {
   };
 }
 
-export function useLarkCommandExecutions(serverId: string, configId: string) {
+export function useLarkCommandExecutions(
+  serverId: string,
+  configId: string,
+  identity?: LarkTaskIdentity,
+) {
+  const identityKey = identity ? larkTaskIdentityKey(identity) : "all";
   const key = useMemo(
-    () => larkCommandExecutionsQueryKey(serverId, configId),
-    [serverId, configId],
+    () =>
+      larkCommandExecutionsQueryKey(serverId, configId, larkCommandIdentityFromKey(identityKey)),
+    [serverId, configId, identityKey],
   );
-  const connection = useCommandConnection(serverId, key);
+  const connection = useCommandConnection(serverId, key, identity);
   const { client, enabled, queryClient, operate } = connection;
   const query = useFetchQuery({
     queryKey: key,
@@ -186,13 +242,18 @@ export function useLarkCommandExecutions(serverId: string, configId: string) {
     refetchInterval: 5000,
     queryFn: async ({ signal }) => {
       if (!client) throw new Error("主机未连接");
-      const result = await client.listLarkCommandExecutions({ configId, signal });
+      const result = await client.listLarkCommandExecutions({
+        configId,
+        signal,
+        ...(identity ? { identity } : {}),
+      });
       if (result.error) throw new Error(result.error);
       return result.executions;
     },
   });
   return {
     supported: connection.supported,
+    upgradeHint: connection.upgradeHint,
     connected: connection.connected,
     executions: query.isPlaceholderData ? [] : (query.data ?? []),
     isLoading: query.isLoading,

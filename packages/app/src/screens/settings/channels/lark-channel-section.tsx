@@ -86,6 +86,7 @@ import {
 } from "./lark-project-binding";
 import { LarkSubstituteModeSection } from "./lark-substitute-mode-section";
 import type { LarkCommandConfig } from "@getpaseo/protocol/channel/lark/command-types";
+import type { LarkTaskIdentity } from "@getpaseo/protocol/channel/lark/task-identity";
 import { LarkCommandSection } from "./lark-command-section";
 import { LarkCommandEditor, LarkCommandEditPage } from "./lark-command-editor";
 import { LarkCommandExecutionList } from "./lark-command-execution-list";
@@ -1627,6 +1628,9 @@ function LarkChannelLoadedContent({
   const [formRevision, setFormRevision] = useState(0);
   const [page, setPage] = useState<LarkChannelPage>("overview");
   const [selectedCommand, setSelectedCommand] = useState<LarkCommandConfig | null>(null);
+  const [initialCommandIdentity, setInitialCommandIdentity] = useState<
+    LarkTaskIdentity | undefined
+  >();
   const [personalChatBack, setPersonalChatBack] = useState<(() => void) | null>(null);
   const handlePersonalChatDirectoryChange = useCallback((onBack: (() => void) | null) => {
     setPersonalChatBack(() => onBack);
@@ -1822,6 +1826,12 @@ function LarkChannelLoadedContent({
   }, []);
   const handleCreateCommand = useCallback(() => {
     setSelectedCommand(null);
+    setInitialCommandIdentity(undefined);
+    setPage("command-create");
+  }, []);
+  const handleCreatePersonalCommand = useCallback((identity: LarkTaskIdentity) => {
+    setSelectedCommand(null);
+    setInitialCommandIdentity(identity);
     setPage("command-create");
   }, []);
   const handleEditCommand = useCallback((config: LarkCommandConfig) => {
@@ -2250,7 +2260,11 @@ function LarkChannelLoadedContent({
           onEdit={handleEditBot}
           onAdd={handleAddBot}
         />
-        <LarkUserIdentityPanel serverId={serverId} onAdd={handleAddPersonalAccount} />
+        <LarkUserIdentityPanel
+          serverId={serverId}
+          onAdd={handleAddPersonalAccount}
+          onCreateCommand={handleCreatePersonalCommand}
+        />
         <LarkContactDirectoryEntry
           bots={botStatuses}
           directory={directory}
@@ -2394,6 +2408,7 @@ function LarkChannelLoadedContent({
         key="create-command"
         serverId={serverId}
         bots={botStatuses}
+        initialIdentity={initialCommandIdentity}
         onSaved={handleCommandSaved}
         onCancel={handleDetailBack}
       />

@@ -55,6 +55,27 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 describe("Lark command queries", () => {
+  it("isolates identity list caches and applies the same filter to authoritative pushes", async () => {
+    const h = harness();
+    const user = { type: "user" as const, accountId: "account" };
+    const bot = { type: "bot" as const, botId: "bot" };
+    const configs = [
+      { id: "user", identity: user },
+      { id: "bot", botId: "bot" },
+    ];
+    runtime.client.listLarkCommands.mockResolvedValue({ configs, error: null });
+    const a = renderHook(() => useLarkCommands("host", user), { wrapper: h.wrapper });
+    const b = renderHook(() => useLarkCommands("host", bot), { wrapper: h.wrapper });
+    await waitFor(() => expect(a.result.current.configs).toEqual([configs[0]]));
+    expect(b.result.current.configs).toEqual([configs[1]]);
+    expect(larkCommandsQueryKey("host", user)).not.toEqual(larkCommandsQueryKey("host", bot));
+    await act(async () => {
+      for (const call of runtime.client.on.mock.calls)
+        call[1]({ payload: { configs: [configs[1]] } });
+    });
+    await waitFor(() => expect(a.result.current.configs).toEqual([]));
+    expect(b.result.current.configs).toEqual([configs[1]]);
+  });
   it("localizes serialized validation errors and rejected RPCs in mutation and list state", async () => {
     const h = harness();
     const hook = renderHook(() => useLarkCommands("host"), { wrapper: h.wrapper });

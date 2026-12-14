@@ -32,9 +32,11 @@ import { LarkSubstituteTaskStore } from "./lark-substitute-task-store.js";
 import type { LarkGroupMessageProcessorTaskStore } from "./lark-group-message-processor-task-store.js";
 import type { LarkUserOAuthService } from "./lark-user-oauth-service.js";
 import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
+import type { readPersonalTaskHistory } from "./lark-task-identity-adapter.js";
 import {
   DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS,
   type LarkGroupMessageProcessorCreateInput,
+  type LarkSubstituteMode,
   type LarkUserOAuthStatus,
 } from "@getpaseo/protocol/messages";
 import type { LarkCardEventHandlers, LarkSendMessageInput } from "./lark-transport-types.js";
@@ -1379,6 +1381,91 @@ describe("LarkChannelService", () => {
       userOAuthService,
     };
   }
+
+  test.each(["p2p", "group", "group-read-failure"] as const)(
+    "personal task history preserves conversation scope: %s",
+    async (kind) => {
+      const h = await createHarness({ withPrivatePoller: true });
+      const chatType = kind === "p2p" ? "p2p" : "group";
+      const messageId = "900001";
+      const message = {
+        messageId,
+        chatId: "123",
+        fromId: "456",
+        type: 4,
+        chatType: chatType === "p2p" ? 1 : 3,
+        content: "Source context",
+        createTime: Date.now(),
+        position: 1427,
+        threadId: messageId,
+        rootId: null,
+        parentId: null,
+        atUserIds: [],
+        atMe: false,
+        cid: messageId,
+        raw: {},
+      };
+      const recentHistory = vi.fn(async () => [message]);
+      const threadHistory = vi.fn(async (_chat: string, _thread: string, before: number) => {
+        if (kind !== "group") throw new Error("话题详情未读取成功，请重试。");
+        return before === Number.MAX_SAFE_INTEGER ? [message] : [];
+      });
+      const service = asInternals<{
+        userIdentity: {
+          runtime: {
+            requireConnection: () => { client: Parameters<typeof readPersonalTaskHistory>[0] };
+          };
+        };
+        taskHistory: (
+          config: LarkSubstituteMode,
+          event: NormalizedLarkMessageEvent,
+          window: { start: Date; end: Date },
+        ) => Promise<NormalizedLarkMessageEvent[]>;
+      }>(h.service);
+      vi.spyOn(service.userIdentity.runtime, "requireConnection").mockReturnValue({
+        client: { recentHistory, threadHistory },
+      });
+      const event = {
+        ...transportIncoming(),
+        messageId,
+        chatId: message.chatId,
+        chatType,
+        threadId: messageId,
+        rootMessageId: null,
+        rawMessage: message,
+      };
+      const reading = service.taskHistory(
+        {
+          botId: h.botId,
+          readIdentity: { type: "user", accountId: "personal-test" },
+        } as LarkSubstituteMode,
+        event,
+        { start: new Date(message.createTime - 1000), end: new Date(message.createTime + 1000) },
+      );
+      if (kind === "group-read-failure") {
+        await expect(reading).rejects.toThrow("话题详情未读取成功");
+      } else {
+        expect((await reading).map((item) => item.messageId)).toEqual([messageId]);
+      }
+      if (kind === "p2p") {
+        expect(recentHistory).toHaveBeenCalledWith(
+          message.chatId,
+          message.createTime - 1000,
+          undefined,
+        );
+        expect(threadHistory).not.toHaveBeenCalled();
+      } else {
+        expect(threadHistory).toHaveBeenCalledWith(
+          message.chatId,
+          messageId,
+          Number.MAX_SAFE_INTEGER,
+          50,
+          undefined,
+        );
+        expect(recentHistory).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   test.each(["success", "success-context", "denied", "changed-user", "changed-context"] as const)(
     "private image source reaches native Agent input or fails explicitly: %s",

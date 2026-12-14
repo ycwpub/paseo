@@ -1,5 +1,15 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-14 lark-private-history-context
+
+个人替身私聊任务按源会话读取历史，忽略协议中以消息自身 ID 填充的伪话题 ID；
+群聊继续按原话题读取并保留读取失败。已有失败任务的明确重试共用修复后的入口。
+`lark-channel-service.ts` 仅调整历史读取接线；独立
+`lark-substitute-task-failure-display.ts` 将已知详情读取错误标为“历史消息读取”，
+任务列表传入原错误并提示重试与检查源会话可见性。所属文档同步说明私聊语义。
+验收覆盖私聊/群聊范围、图片上下文、零窗口及重试，界面包含原任务 ID 的实际重试动作；
+真实只读验证确认原失败源消息可读取，不创建 Agent 或发送回复。
+
 ## 2026-12-14 lark-personal-bounded-backfill
 
 个人账号后台补拉按群分轮推进旧根索引，每轮最多四页索引和四批根元数据；各根

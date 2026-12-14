@@ -442,6 +442,27 @@ describe("LarkSubstituteTaskListPage", () => {
     );
   });
 
+  test("历史消息读取失败显示重试建议并保留任务重试入口", async () => {
+    taskState.current.tasks = [
+      {
+        ...task("failed-history", "failed", "private_scan"),
+        failureStage: "processing",
+        error: "话题详情未读取成功，请重试。",
+      },
+    ];
+
+    renderTaskList();
+
+    expect(screen.getByText("失败阶段：历史消息读取")).toBeTruthy();
+    expect(screen.getByText(/历史消息读取失败，请点击“重试任务”/)).toBeTruthy();
+    expect(screen.queryByText(/请检查 Provider/)).toBeNull();
+    expect(screen.queryByText("权限链接：")).toBeNull();
+    fireEvent.click(screen.getAllByRole("button", { name: "重试任务" })[1]!);
+    await waitFor(() => {
+      expect(taskState.current.retryTasks).toHaveBeenCalledWith(["failed-history"]);
+    });
+  });
+
   test("非用户 OAuth 错误不展示授权链接", () => {
     taskState.current.tasks = [
       {

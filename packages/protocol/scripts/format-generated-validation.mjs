@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
+export { refineRecords } from "./refined-record-validation.mjs";
 
 /** Keep generation stable across typechecks, builds and the repository format check. */
 export function formatGeneratedValidation(packageRoot) {

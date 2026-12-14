@@ -70,7 +70,8 @@ import {
   readProjectDirectoryAgentConfig,
   type ProjectAwareAgentSessionConfig,
 } from "../project-directory-agent-config.js";
-import { importSessionFromPersistence } from "../provider-session-import.js";
+import { importSessionFromPersistence } from "../ark-session-import.js";
+import { arkNativeModelId, arkNativeModelOverride } from "../../ark/ark-agent-model.js";
 import { isDefaultAgentCreateConfigUnattended } from "../create-agent-mode.js";
 import { CodexNativeAccounting } from "../../usage/codex-native-accounting.js";
 import type { NativeUsageSample } from "../../usage/native-usage-sample.js";
@@ -4811,7 +4812,8 @@ export class CodexAppServerAgentSession implements AgentSession {
             this.config.daemonAppendSystemPrompt,
           )
         : (match.developer_instructions ?? null);
-    if (this.config.model) settings.model = this.config.model;
+    if (this.config.model)
+      settings.model = arkNativeModelId(this.config.model, this.harnessEnvironment);
     const thinkingOptionId = normalizeCodexThinkingOptionId(this.config.thinkingOptionId);
     if (thinkingOptionId) settings.reasoning_effort = thinkingOptionId;
     return { mode: match.mode ?? "code", settings, name: match.name };
@@ -5149,6 +5151,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       threadId: this.currentThreadId,
       cwd: this.config.cwd ?? null,
       excludeTurns: true,
+      ...arkNativeModelOverride(this.config.model, this.harnessEnvironment),
     };
     const developerInstructions = this.threadDeveloperInstructions();
     if (developerInstructions) {
@@ -5326,7 +5329,10 @@ export class CodexAppServerAgentSession implements AgentSession {
     const { approvalPolicy, sandboxPolicyType } = this.applyTurnWorkflowPolicy(params, preset);
 
     // Omitting model on a live thread inherits its last override, not the provider default.
-    const model = this.config.model ?? resolvedDefault?.model;
+    const model = arkNativeModelId(
+      this.config.model ?? resolvedDefault?.model,
+      this.harnessEnvironment,
+    );
     if (model) params.model = model;
     const thinkingOptionId = normalizeCodexThinkingOptionId(this.config.thinkingOptionId);
     if (thinkingOptionId) {
@@ -5884,6 +5890,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   async setModel(modelId: string | null): Promise<void> {
+    arkNativeModelId(modelId, this.harnessEnvironment);
     this.retireOrdinaryContinuation("model changed");
     this.configRevision += 1;
     this.config.model = modelId ?? undefined;
@@ -7316,7 +7323,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     const innerConfig = await this.buildCodexInnerConfig();
     const developerInstructions = this.threadDeveloperInstructions();
     const params: Record<string, unknown> = {
-      model,
+      model: arkNativeModelId(model, this.harnessEnvironment),
       cwd: this.config.cwd ?? null,
       ...(approvalPolicy && this.providerOptions.approval_policy === undefined
         ? { approvalPolicy }

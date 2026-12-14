@@ -34,6 +34,10 @@ import {
 } from "./create-agent-mode.js";
 import { ProviderCatalogCache } from "./provider-catalog-cache.js";
 import {
+  selectableProviderEntries,
+  selectableProviderSnapshot,
+} from "./provider-model-management.js";
+import {
   raceProviderRefreshAbort,
   runProviderRefreshWithDeadline,
 } from "./provider-refresh-deadline.js";
@@ -395,7 +399,7 @@ export class ProviderSnapshotManager {
 
   getSnapshot(cwd?: string): ProviderSnapshot {
     const target = resolveProviderSnapshotTarget(cwd);
-    return this.getSnapshotForTarget(target);
+    return selectableProviderSnapshot(this.getSnapshotForTarget(target), this.providerOverrides);
   }
 
   async refreshSnapshotForCwd(options: ProviderSnapshotRefreshOptions): Promise<void> {
@@ -765,7 +769,7 @@ export class ProviderSnapshotManager {
   }
 
   async listProviders(input: ProviderSnapshotReadOptions = {}): Promise<ProviderSnapshotEntry[]> {
-    return this.readProviders(input);
+    return selectableProviderEntries(await this.readProviders(input), this.providerOverrides);
   }
 
   async getProvider(input: ProviderSnapshotProviderOptions): Promise<ProviderSnapshotEntry> {
@@ -1705,15 +1709,26 @@ export class ProviderSnapshotManager {
         );
       });
       const previous = target.snapshot;
-      if (sameSnapshotRecords(previous.records, records)) continue;
       const current = { cwd, records };
+      const selectable = selectableProviderSnapshot(current, this.providerOverrides);
+      if (
+        sameSnapshotRecords(previous.records, records) &&
+        sameSnapshotRecords(
+          selectableProviderSnapshot(previous, this.providerOverrides).records,
+          selectable.records,
+        )
+      )
+        continue;
       target.snapshot = current;
       transitions.push({ previous, current });
     }
     for (const transition of transitions) {
       for (const listener of this.events.listeners("change")) {
         try {
-          listener(transition);
+          listener({
+            previous: selectableProviderSnapshot(transition.previous, this.providerOverrides),
+            current: selectableProviderSnapshot(transition.current, this.providerOverrides),
+          });
         } catch (error) {
           this.logger.error(
             { err: error, cwd: transition.current.cwd },
@@ -1737,6 +1752,7 @@ export class ProviderSnapshotManager {
           ),
         },
       };
+      selectableProviderSnapshot(target.snapshot, this.providerOverrides);
       this.targets.set(cwd, target);
     }
     return target;

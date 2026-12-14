@@ -1,5 +1,21 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-15 provider-model-management
+
+方舟连接支持独立 Provider 名称和多个稳定 ID 模型；普通 Provider 支持模型名称、
+排除与加回、Provider tombstone。设置页和共用选择器接入独立管理组件，New Task
+创建前拒绝已移除模型；旧宿主由 `modelProviderManagement` 门控并显示升级提示。
+普通模型变更在 config-store 队列内按当前配置执行原子操作，保留并发修改与元数据。
+原生 Agent 的创建、恢复、导入、切换和重载共用所选模型准备，保存原 ID 与命令别名；
+导入适配由 `agent/ark-session-import.ts` 负责。运行时租约绑定连接、模型和 Agent，
+删除默认仅影响 Paseo，显式 Agent 清理只处理停止且哈希匹配的托管文件，不杀进程，
+不写全局原生配置；普通 Provider 明确不支持原生同步。
+协议生成器通过独立 refined-record helper 保留 Zod 校验和 issue 路径；
+归档历史、队列授权、目录命令及原生模型测试按功能归属维护，不复制共享实现。
+冻结上限仍为 492，最终目标及历史预算条款不变，禁止 overlay 或修改分类器。
+本地协议/进程夹具与 Chromium 验收不代表真实厂商或方舟服务验收。详见
+[Provider 与模型管理](product-extensions/provider-model-management.md)。
+
 ## 2026-12-14 lark-scan-targets
 
 个人替身的本次手动扫描支持指定群聊和私聊会话 ID，最多 100 个，与已有来源和名单取

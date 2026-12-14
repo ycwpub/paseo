@@ -6,6 +6,7 @@ import type { ArkConnection, ArkConnectionResult } from "@getpaseo/protocol/ark-
 import { ArkConnectionSheet } from "./ark-connection-sheet";
 import { ArkConnections } from "./ark-connections";
 import { arkConnectionTranslations } from "@/i18n/resources/ark-connections";
+import { modelManagementEnglish, modelManagementChinese } from "@/i18n/resources/model-management";
 
 const state = vi.hoisted(() => ({
   manage: vi.fn(),
@@ -22,8 +23,12 @@ vi.mock("@/runtime/host-runtime", () => ({
   useHosts: () => [{ serverId: "remote", label: "Linux development" }],
 }));
 vi.mock("@tanstack/react-query", () => ({
-  useQueryClient: () => ({ invalidateQueries: state.invalidate }),
+  useQueryClient: () => ({ invalidateQueries: state.invalidate, setQueryData: vi.fn() }),
 }));
+vi.mock("@/runtime/host-features", () => ({ useHostFeature: () => true }));
+vi.mock("@/styles/settings", () => ({ settingsStyles: {} }));
+vi.mock("./management-styles", () => ({ managementStyles: {} }));
+vi.mock("lucide-react-native", () => ({ Pencil: () => null, Trash2: () => null }));
 vi.mock("@/hooks/use-providers-snapshot", () => ({
   useProvidersSnapshot: () => ({ refresh: state.refresh }),
 }));
@@ -31,12 +36,17 @@ vi.mock("@/hooks/use-daemon-config", () => ({
   useDaemonConfig: () => ({ config: state.config, isLoading: false }),
 }));
 vi.mock("@/utils/confirm-dialog", () => ({ confirmDialog: state.confirm }));
-vi.mock("@/contexts/toast-api-context", () => ({ useToast: () => ({ show: state.success }) }));
+vi.mock("@/contexts/toast-api-context", () => ({
+  useToast: () => ({ show: state.success, error: vi.fn() }),
+}));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (key: string, args?: Record<string, unknown>) => {
-      const path = key.replace(/^arkConnections\./, "").split(".");
-      let value: unknown = arkConnectionTranslations[state.language];
+      const path = key.split(".");
+      let value: unknown = {
+        arkConnections: arkConnectionTranslations[state.language],
+        ...(state.language === "en" ? modelManagementEnglish : modelManagementChinese),
+      };
       for (const part of path) value = (value as Record<string, unknown>)?.[part];
       return typeof value === "string"
         ? value.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(args?.[name] ?? ""))
@@ -306,6 +316,7 @@ it("check reports model not tested when verified is false", async () => {
 it("lists managed connections and opens edits with the stable connection id", async () => {
   state.config = { arkConnections: { [connection.id]: connection } };
   render(<ArkConnections serverId="remote" />);
+  fireEvent.click(screen.getByTestId("ark-details-ark-existing"));
   fireEvent.click(screen.getByTestId("ark-edit-ark-existing"));
   expect((screen.getByTestId("ark-endpoint") as HTMLInputElement).value).toBe("ep-example");
   fireEvent.click(screen.getByTestId("ark-check"));
@@ -321,10 +332,17 @@ it("confirms removal and refreshes both config and providers without generic pro
     diagnostic: undefined,
   });
   render(<ArkConnections serverId="remote" />);
-  fireEvent.click(screen.getByTestId("ark-remove-ark-existing"));
+  fireEvent.click(screen.getByTestId("ark-details-ark-existing"));
+  fireEvent.click(screen.getByTestId("delete-provider-ark-existing"));
+  expect(screen.getByTestId("management-delete-agent").getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(screen.getByTestId("management-delete-confirm"));
   await waitFor(() => expect(state.refresh).toHaveBeenCalledOnce());
-  expect(state.confirm).toHaveBeenCalledWith(expect.objectContaining({ destructive: true }));
-  expect(state.manage).toHaveBeenCalledWith({ action: "remove", connectionId: "ark-existing" });
+  expect(state.confirm).not.toHaveBeenCalled();
+  expect(state.manage).toHaveBeenCalledWith({
+    action: "remove",
+    connectionId: "ark-existing",
+    scope: "paseo",
+  });
   expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ["daemon-config", "remote"] });
 });
 
@@ -332,7 +350,9 @@ it("does not remove when confirmation is cancelled", async () => {
   state.config = { arkConnections: { [connection.id]: connection } };
   state.confirm.mockResolvedValue(false);
   render(<ArkConnections serverId="remote" />);
-  fireEvent.click(screen.getByTestId("ark-remove-ark-existing"));
+  fireEvent.click(screen.getByTestId("ark-details-ark-existing"));
+  fireEvent.click(screen.getByTestId("delete-provider-ark-existing"));
+  fireEvent.click(screen.getByTestId("management-delete-cancel"));
   await act(async () => {});
   expect(state.manage).not.toHaveBeenCalled();
   expect(state.refresh).not.toHaveBeenCalled();
@@ -365,10 +385,10 @@ it("preserves a managed connection and shows localized failure when removal fail
   state.config = { arkConnections: { [connection.id]: connection } };
   state.manage.mockRejectedValueOnce(new Error("Unsupported ark_connection_request"));
   render(<ArkConnections serverId="remote" />);
-  fireEvent.click(screen.getByTestId("ark-remove-ark-existing"));
-  await waitFor(() =>
-    expect(screen.getByTestId("ark-connections-error").textContent).toContain("更新主机"),
-  );
+  fireEvent.click(screen.getByTestId("ark-details-ark-existing"));
+  fireEvent.click(screen.getByTestId("delete-provider-ark-existing"));
+  fireEvent.click(screen.getByTestId("management-delete-confirm"));
+  await waitFor(() => expect(screen.getByText(/更新主机/)).toBeTruthy());
   expect(screen.getByTestId("ark-edit-ark-existing")).toBeTruthy();
   expect(state.refresh).not.toHaveBeenCalled();
 });
@@ -382,7 +402,9 @@ it("ignores late removal UI effects after unmount while refreshing a persisted r
     }),
   );
   const view = render(<ArkConnections serverId="remote" />);
-  fireEvent.click(screen.getByTestId("ark-remove-ark-existing"));
+  fireEvent.click(screen.getByTestId("ark-details-ark-existing"));
+  fireEvent.click(screen.getByTestId("delete-provider-ark-existing"));
+  fireEvent.click(screen.getByTestId("management-delete-confirm"));
   await waitFor(() => expect(state.manage).toHaveBeenCalledOnce());
   view.unmount();
   await act(async () => {

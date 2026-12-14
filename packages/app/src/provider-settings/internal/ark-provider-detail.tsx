@@ -1,0 +1,165 @@
+import { useCallback, useContext, useMemo, useState } from "react";
+import { Text, View } from "react-native";
+import { useTranslation } from "react-i18next";
+import type { ArkConnection, ArkConnectionResult } from "@getpaseo/protocol/ark-models";
+import { normalizeArkConnection } from "@getpaseo/protocol/ark-model-normalization";
+import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
+import { Button } from "@/components/ui/button";
+import { ArkConnectionSheet } from "./ark-connection-sheet";
+import { ManagedModelRow } from "./managed-model-actions";
+import { ManagedProviderActions } from "./managed-provider-actions";
+import { managementStyles } from "./management-styles";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { ArkOperationContext, useArkOperationScope } from "./model-management-state";
+import { ProviderNotice } from "./provider-notice";
+import {
+  ModelManagementUpgrade,
+  useModelManagementCapability,
+} from "./model-management-capability";
+
+export function ArkProviderDetailSheet({
+  serverId,
+  connection,
+  onClose,
+  onSaved,
+}: {
+  serverId: string;
+  connection: ArkConnection;
+  onClose: () => void;
+  onSaved?: (result: ArkConnectionResult) => void;
+}) {
+  const { t } = useTranslation();
+  const { config } = useDaemonConfig(serverId);
+  const operation = useArkOperationScope();
+  const [selection, setSelection] = useState(connection);
+  const selected =
+    config?.arkConnections[selection.id] ?? (!config || operation.active ? selection : undefined);
+  const saved = useCallback(
+    (result: ArkConnectionResult) => {
+      const next = result.connectionId ? result.connections[result.connectionId] : undefined;
+      if (next) setSelection(next);
+      onSaved?.(result);
+    },
+    [onSaved],
+  );
+  const label = (selected ?? selection).providerName ?? selection.id;
+  const header = useMemo(() => ({ title: label }), [label]);
+  return (
+    <AdaptiveModalSheet
+      visible
+      onClose={onClose}
+      header={header}
+      desktopMaxWidth={720}
+      testID={`ark-provider-detail-${selection.id}`}
+    >
+      <ArkOperationContext.Provider value={operation}>
+        {selected ? (
+          <ArkProviderDetail
+            serverId={serverId}
+            connection={selected}
+            onDeleted={onClose}
+            onSaved={saved}
+          />
+        ) : (
+          <ProviderNotice
+            message={t("settings.providers.detail.notOnHost")}
+            testID="provider-detail-missing"
+          />
+        )}
+      </ArkOperationContext.Provider>
+    </AdaptiveModalSheet>
+  );
+}
+
+export function ArkProviderDetail({
+  serverId,
+  connection,
+  onDeleted,
+  onSaved,
+  deleteRequested,
+  onDeleteClosed,
+  onDeleteOpened,
+}: {
+  serverId: string;
+  connection: ArkConnection;
+  onDeleted?: () => void;
+  onSaved?: (result: ArkConnectionResult) => void;
+  deleteRequested?: boolean;
+  onDeleteClosed?: () => void;
+  onDeleteOpened?: () => void;
+}) {
+  const { t } = useTranslation();
+  const supported = useModelManagementCapability(serverId);
+  const { config } = useDaemonConfig(serverId);
+  const operation = useContext(ArkOperationContext);
+  const [editor, setEditor] = useState<"edit" | "add-model" | null>(null);
+  const add = useCallback(() => setEditor("add-model"), []);
+  const edit = useCallback(() => setEditor("edit"), []);
+  const closeEditor = useCallback(() => setEditor(null), []);
+  const normalized = normalizeArkConnection(connection);
+  const models = Object.entries(normalized.models);
+  const label = connection.providerName ?? connection.id;
+  const saved = useCallback(
+    (result: ArkConnectionResult) => {
+      setEditor(null);
+      onSaved?.(result);
+    },
+    [onSaved],
+  );
+  if (config && !config.arkConnections[connection.id] && !operation?.active)
+    return (
+      <ProviderNotice
+        message={t("settings.providers.detail.notOnHost")}
+        testID="provider-detail-missing"
+      />
+    );
+  if (!supported) return <ModelManagementUpgrade />;
+  return (
+    <View style={managementStyles.body}>
+      <Text>{connection.id}</Text>
+      <Text>
+        {connection.base_url} · {connection.wire_api}
+      </Text>
+      <Text>{connection.agents.join(", ")}</Text>
+      <ManagedProviderActions
+        serverId={serverId}
+        provider={connection.id}
+        arkProvider
+        label={label}
+        onDeleted={onDeleted}
+        deleteRequested={deleteRequested}
+        onDeleteClosed={onDeleteClosed}
+        onDeleteOpened={onDeleteOpened}
+      />
+      <View style={managementStyles.actions}>
+        <Button variant="outline" onPress={add} testID={`ark-add-model-${connection.id}`}>
+          {t("modelManagement.addModel")}
+        </Button>
+        <Button variant="outline" onPress={edit} testID={`ark-edit-${connection.id}`}>
+          {t("arkConnections.edit")}
+        </Button>
+      </View>
+      <Text>{t("modelManagement.models")}</Text>
+      {models.map(([id, model]) => (
+        <ManagedModelRow
+          key={id}
+          serverId={serverId}
+          provider={connection.id}
+          arkProvider
+          id={id}
+          label={model.name ?? model.endpoint}
+          endpoint={model.endpoint}
+        />
+      ))}
+      {!models.length ? <Text>{t("modelManagement.empty")}</Text> : null}
+      <ArkConnectionSheet
+        serverId={serverId}
+        visible={editor !== null}
+        connection={connection}
+        mode={editor ?? undefined}
+        onClose={closeEditor}
+        onSaved={saved}
+      />
+    </View>
+  );
+}

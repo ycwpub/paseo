@@ -10,6 +10,199 @@ import { validateWSOutboundMessage } from "./validation/ws-outbound.js";
 const connection = { endpoint: "ep-model-1", api_key: "ARK_API_KEY", agents: ["codex"] };
 
 describe("Ark config and messages", () => {
+  it("roundtrips an optional expected connection without requiring it from older clients", () => {
+    const expectedConnection = {
+      ...connection,
+      id: "ark-a",
+      models: { a: { endpoint: "ep-a" }, b: { endpoint: "ep-b" } },
+      defaultModelId: "a",
+    };
+    const request = {
+      type: "ark_connection_request",
+      requestId: "baseline",
+      operation: { action: "save", connection: expectedConnection, expectedConnection },
+    };
+    const parsed = SessionInboundMessageSchema.parse(request);
+    expect(parsed).toMatchObject(request);
+    expect(
+      SessionInboundMessageSchema.safeParse({
+        ...request,
+        operation: { action: "save", connection: expectedConnection },
+      }).success,
+    ).toBe(true);
+    expect(
+      SessionInboundMessageSchema.safeParse({
+        ...request,
+        operation: {
+          ...request.operation,
+          expectedConnection: { ...expectedConnection, id: "../bad" },
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("rejects mismatched connection ids through generated outbound validation", () => {
+    const message = {
+      type: "ark_connection_response",
+      payload: {
+        requestId: "mismatch",
+        error: null,
+        result: {
+          connections: { "ark-a": { ...connection, id: "ark-b" } },
+          providerIds: [],
+          saved: true,
+        },
+      },
+    };
+    expect(SessionOutboundMessageSchema.safeParse(message).success).toBe(false);
+    const result = validateWSOutboundMessage({ type: "session", message });
+    expect(result.success).toBe(false);
+    if (!result.success)
+      expect(result.error.issues).toContainEqual(
+        expect.objectContaining({
+          code: "custom",
+          path: ["message", "payload", "result", "connections", "ark-a", "id"],
+        }),
+      );
+  });
+
+  it.each(["get_daemon_config_response", "set_daemon_config_response"])(
+    "enforces connection ids and preserves defaults in generated %s",
+    (type) => {
+      const message = {
+        type,
+        payload: {
+          requestId: "config",
+          config: {
+            mcp: { injectIntoAgents: true },
+            arkConnections: { "ark-a": { ...connection, id: "ark-b" } },
+          },
+        },
+      };
+      expect(SessionOutboundMessageSchema.safeParse(message).success).toBe(false);
+      const mismatch = validateWSOutboundMessage({ type: "session", message });
+      expect(mismatch.success).toBe(false);
+      if (!mismatch.success)
+        expect(mismatch.error.issues).toContainEqual(
+          expect.objectContaining({
+            code: "custom",
+            path: ["message", "payload", "config", "arkConnections", "ark-a", "id"],
+          }),
+        );
+      const valid = {
+        ...message,
+        payload: {
+          ...message.payload,
+          config: {
+            ...message.payload.config,
+            arkConnections: { "ark-a": { ...connection, id: "ark-a" } },
+          },
+        },
+      };
+      expect(validateWSOutboundMessage({ type: "session", message: valid })).toMatchObject({
+        success: true,
+        data: { type: "session", message: SessionOutboundMessageSchema.parse(valid) },
+      });
+      expect(valid.payload.config.arkConnections["ark-a"]).toEqual({
+        ...connection,
+        id: "ark-a",
+      });
+    },
+  );
+
+  it("roundtrips multi-model config and response through Zod and generated validators", () => {
+    const provider = {
+      ...connection,
+      id: "ark-a",
+      providerName: "Provider label",
+      base_url: "https://example.com/API/v1/",
+      wire_api: "responses",
+      addTerminal: false,
+      models: {
+        primary: { endpoint: "Raw/Model.V1", name: "Model label", agents: ["codex"] },
+        secondary: { endpoint: "raw/Model.V1" },
+      },
+      defaultModelId: "primary",
+      legacyAliases: {
+        connectionIds: ["ark-old"],
+        providerIds: ["ark-old-codex"],
+        modelRefs: [
+          {
+            connectionId: "ark-old",
+            providerId: "ark-old-codex",
+            agent: "codex",
+            modelId: "ep-old",
+            targetModelId: "primary",
+            isDefault: true,
+          },
+        ],
+      },
+    };
+    const config = { arkConnections: { "ark-a": provider } };
+    expect(MutableDaemonConfigPatchSchema.parse(config)).toEqual(config);
+    const message = {
+      type: "ark_connection_response",
+      payload: {
+        requestId: "multi",
+        error: null,
+        result: {
+          connections: config.arkConnections,
+          providerIds: ["ark-a-codex"],
+          saved: true,
+          reused: true,
+          connectionId: "ark-a",
+          cleanup: { scope: "paseo", removedModelIds: ["old"] },
+        },
+      },
+    };
+    expect(SessionOutboundMessageSchema.parse(message)).toEqual(message);
+    expect(validateWSOutboundMessage({ type: "session", message })).toMatchObject({
+      success: true,
+      data: { type: "session", message },
+    });
+  });
+
+  it("accepts future keys and empty providers throughout Ark wire containers", () => {
+    const provider = {
+      id: "ark-empty",
+      endpoint: "",
+      api_key: "KEY",
+      base_url: "https://example.com",
+      wire_api: "responses",
+      agents: [],
+      addTerminal: false,
+      models: {},
+      future: true,
+    };
+    const message = {
+      type: "ark_connection_response",
+      payload: {
+        requestId: "empty",
+        error: null,
+        result: {
+          connections: { "ark-empty": provider },
+          providerIds: [],
+          saved: true,
+          future: true,
+        },
+      },
+    };
+    expect(SessionOutboundMessageSchema.safeParse(message).success).toBe(true);
+    expect(validateWSOutboundMessage({ type: "session", message }).success).toBe(true);
+    const request = {
+      type: "ark_connection_request",
+      requestId: "rename",
+      operation: {
+        action: "rename-model",
+        connectionId: "ark-empty",
+        modelId: "local-id",
+        name: "Renamed",
+        future: true,
+      },
+    };
+    expect(SessionInboundMessageSchema.safeParse(request).success).toBe(true);
+  });
+
   it("defaults saved connections to an empty record", () => {
     expect(
       MutableDaemonConfigSchema.parse({ mcp: { injectIntoAgents: true } }).arkConnections,

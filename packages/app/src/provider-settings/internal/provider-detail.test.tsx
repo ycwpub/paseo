@@ -74,7 +74,14 @@ vi.mock("./provider-config", () => ({
   readCatalogProviderInstallGuide: () => null,
   useProviderConfigActions: () => ({ setEnabled: vi.fn() }),
 }));
+vi.mock("./managed-provider-models", () => ({ ManagedProviderModels: () => null }));
 vi.mock("./provider-models", () => ({ ProviderModels: () => null }));
+vi.mock("@/runtime/host-features", () => ({ useHostFeature: () => true }));
+vi.mock("./managed-provider-actions", () => ({ ManagedProviderActions: () => null }));
+vi.mock("./ark-provider-detail", () => ({ ArkProviderDetail: () => null }));
+vi.mock("@/hooks/use-daemon-config", () => ({
+  useDaemonConfig: () => ({ config: { providers: {}, arkConnections: {} } }),
+}));
 vi.mock("./diagnostic-sheet", () => ({ DiagnosticSheet: () => null }));
 vi.mock("./provider-refresh", () => ({
   ProviderRefreshButton: () => null,

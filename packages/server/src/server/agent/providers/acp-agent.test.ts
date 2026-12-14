@@ -162,6 +162,61 @@ interface ACPConfiguredOverrideInternals {
   applyConfiguredOverrides(): Promise<void>;
 }
 
+test.each(["model", "config"])(
+  "Ark TRAE %s selection sends the endpoint and keeps the original alias",
+  async (method) => {
+    const session = createSession({
+      launchEnv: {
+        PASEO_ARK_AGENT_MODEL: JSON.stringify({
+          modelId: "second",
+          requestedModelId: "old-second",
+          endpoint: "ep-SECOND",
+        }),
+      },
+    });
+    const internals = session as unknown as ACPConfiguredOverrideInternals;
+    internals.sessionId = "native";
+    const sendModel = vi.fn(async () => undefined);
+    const sendConfig = vi.fn(async () => ({}));
+    internals.connection = {
+      setSessionMode: vi.fn(),
+      setSessionConfigOption: sendConfig,
+      ...(method === "model" ? { unstable_setSessionModel: sendModel } : {}),
+    };
+    internals.applySessionState({
+      models: {
+        currentModelId: "ep-SECOND",
+        availableModels: [{ modelId: "ep-SECOND", name: "Second" }],
+      },
+      configOptions: [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: "ep-SECOND",
+          options: [{ value: "ep-SECOND", name: "Second" }],
+        },
+      ],
+    });
+    expect((await session.getRuntimeInfo()).model).toBe("old-second");
+    await session.setModel("old-second");
+    expect(method === "model" ? sendModel : sendConfig).toHaveBeenCalledWith(
+      expect.objectContaining(
+        method === "model" ? { modelId: "ep-SECOND" } : { value: "ep-SECOND" },
+      ),
+    );
+    expect((await session.getRuntimeInfo()).model).toBe("old-second");
+    (
+      session as unknown as {
+        handleConfigOptionUpdate(update: { configOptions: SessionConfigOption[] }): unknown;
+      }
+    ).handleConfigOptionUpdate({ configOptions: internals.configOptions });
+    expect((await session.getRuntimeInfo()).model).toBe("old-second");
+    await expect(session.setModel("third")).rejects.toThrow(/reopen/);
+  },
+);
+
 function createSession(
   options: {
     terminateProcess?: ProcessTerminator;

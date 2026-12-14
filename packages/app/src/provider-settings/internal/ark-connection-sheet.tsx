@@ -17,12 +17,17 @@ import { Field, FormTextInput } from "@/components/ui/form-field";
 import { SelectField } from "@/components/ui/select-field";
 import { useHosts } from "@/runtime/host-runtime";
 import { arkWarningKey, useArkConnectionForm } from "./ark-connection-form";
+import type { ArkEditorMode } from "./ark-multi-form";
+import { ArkProviderTarget } from "./ark-provider-target";
+import { ModelManagementUpgrade } from "./model-management-capability";
 import { OVERLAY_SHEET_FRAME, type ProviderSheetFrame } from "./sheet-frame";
 
 export interface ArkConnectionSheetProps {
   serverId: string;
   visible: boolean;
   connection?: ArkConnection;
+  mode?: ArkEditorMode;
+  modelId?: string;
   onClose: () => void;
   onSaved: (result: ArkConnectionResult, refreshFailed?: boolean) => void;
   frame?: ProviderSheetFrame;
@@ -31,7 +36,10 @@ export interface ArkConnectionSheetProps {
 export function ArkConnectionSheet(props: ArkConnectionSheetProps) {
   // Each opening owns its inputs and async lifetime, including externally dismissed sheets.
   return props.visible ? (
-    <ArkConnectionEditor key={`${props.serverId}:${props.connection?.id ?? "new"}`} {...props} />
+    <ArkConnectionEditor
+      key={`${props.serverId}:${props.connection?.id ?? "new"}:${props.mode ?? "edit"}:${props.modelId ?? ""}`}
+      {...props}
+    />
   ) : null;
 }
 
@@ -39,6 +47,8 @@ function ArkConnectionEditor({
   serverId,
   visible,
   connection,
+  mode,
+  modelId,
   onClose,
   onSaved,
   frame = OVERLAY_SHEET_FRAME,
@@ -46,7 +56,7 @@ function ArkConnectionEditor({
   const { t } = useTranslation();
   const hosts = useHosts();
   const host = hosts.find((entry) => entry.serverId === serverId)?.label ?? serverId;
-  const form = useArkConnectionForm({ serverId, visible, connection, onSaved });
+  const form = useArkConnectionForm({ serverId, visible, connection, mode, modelId, onSaved });
   const { values, change, fieldErrors, busy, diagnostic, error, run, close } = form;
   const handleClose = useCallback(() => {
     close();
@@ -73,6 +83,7 @@ function ArkConnectionEditor({
       api_key: (value: string) => change("api_key", value),
       base_url: (value: string) => change("base_url", value),
       name: (value: string) => change("name", value),
+      providerName: (value: string) => change("providerName", value),
       contextWindow: (value: string) => change("contextWindow", value),
     }),
     [change],
@@ -107,6 +118,7 @@ function ArkConnectionEditor({
     void run("save");
   }, [run]);
 
+  if (!form.supported) return <ModelManagementUpgrade />;
   return (
     <AdaptiveModalSheet
       header={header}
@@ -121,6 +133,27 @@ function ArkConnectionEditor({
       <View style={styles.form}>
         <Text style={styles.label}>{t("arkConnections.host", { host })}</Text>
         <Text style={styles.hint}>{t("arkConnections.hostHint")}</Text>
+        <ArkProviderTarget
+          serverId={serverId}
+          target={form.providerTarget}
+          locked={Boolean(connection)}
+          select={form.selectProvider}
+          disabled={busy !== null}
+        />
+        <Field label={t("modelManagement.providerName")} error={fieldErrors.providerName}>
+          <FormTextInput
+            value={values.providerName}
+            onChangeText={textChanges.providerName}
+            editable={
+              busy !== "save" &&
+              mode !== "add-model" &&
+              (Boolean(connection) || form.providerTarget.id === "new")
+            }
+            invalid={Boolean(fieldErrors.providerName)}
+            accessibilityLabel={t("modelManagement.providerName")}
+            testID="ark-providerName"
+          />
+        </Field>
         {(["endpoint", "api_key", "base_url"] as const).map((field) => (
           <Field
             key={field}

@@ -102,6 +102,119 @@ test("Ark shares the existing Project listener and authorizes every fixed upstre
   expect(JSON.parse(upstream.mock.calls[0]?.[1]?.body as string).model).toBe("ep-fixed");
   expect(JSON.stringify(authorize.mock.calls)).not.toContain("upstream-secret");
 });
+test("strict leases pin the selected local model and reject another model or Agent", async () => {
+  const { gateway, port, upstream } = await setup();
+  const models: ArkConnection = {
+    ...connection,
+    models: {
+      first: { endpoint: "ep-first" },
+      second: { endpoint: "ep-SECOND", agents: ["codex"] },
+    },
+    defaultModelId: "first",
+  };
+  const lease = gateway.issue({
+    connection: models,
+    modelId: "second",
+    agent: "codex",
+    workspaceId: "workspace-a",
+    port,
+    apiKey: "secret",
+  });
+  const managed = await acquireArkManagedTransport(lease.env, models.id, "codex", ["second"]);
+  expect(managed.connection.endpoint).toBe("ep-SECOND");
+  await expect(
+    acquireArkManagedTransport(lease.env, models.id, "codex", ["first"]),
+  ).rejects.toThrow("does not match");
+  await expect(
+    acquireArkManagedTransport(lease.env, models.id, "claude", ["second"]),
+  ).rejects.toThrow("does not match");
+  await expect(
+    acquireArkManagedTransport({ ...lease.env, PASEO_ARK_MODEL_ID: "first" }, models.id, "codex"),
+  ).rejects.toThrow("does not match");
+  expect(
+    (
+      await fetch(`${managed.baseUrl}/responses`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${managed.token}` },
+        body: JSON.stringify({ model: "first", input: "hi" }),
+      })
+    ).status,
+  ).toBe(200);
+  expect(JSON.parse(upstream.mock.calls[0]![1]!.body as string).model).toBe("ep-SECOND");
+  await managed.close();
+});
+test("strict Claude lease accepts its prepared endpoint but still pins the canonical model", async () => {
+  const { gateway, port, upstream } = await setup();
+  const models: ArkConnection = {
+    ...connection,
+    agents: ["claude", "codex"],
+    models: {
+      first: { endpoint: "ep-SECOND" },
+      "ep-SECOND": { endpoint: "ep-OTHER" },
+      third: { endpoint: "ep-THIRD" },
+    },
+    defaultModelId: "first",
+  };
+  const lease = gateway.issue({
+    connection: models,
+    modelId: "first",
+    agent: "claude",
+    workspaceId: "workspace-a",
+    port,
+    apiKey: "secret",
+  });
+  const env = { ...lease.env, PASEO_ARK_MODEL_ID: "first" };
+  const managed = await acquireArkManagedTransport(env, models.id, "claude", ["ep-SECOND"]);
+  expect(managed).toMatchObject({ modelId: "first", connection: { endpoint: "ep-SECOND" } });
+  for (const modelIds of [["ep-OTHER"], ["third"], ["missing"]]) {
+    await expect(acquireArkManagedTransport(env, models.id, "claude", modelIds)).rejects.toThrow(
+      "does not match",
+    );
+  }
+  for (const canonicalModelId of ["ep-SECOND", "third", "missing"]) {
+    await expect(
+      acquireArkManagedTransport(
+        { ...env, PASEO_ARK_MODEL_ID: canonicalModelId },
+        models.id,
+        "claude",
+        ["ep-SECOND"],
+      ),
+    ).rejects.toThrow("does not match");
+  }
+  await expect(
+    acquireArkManagedTransport(lease.env, models.id, "claude", ["ep-SECOND"]),
+  ).rejects.toThrow("does not match");
+  await expect(acquireArkManagedTransport(env, models.id, "codex", ["first"])).rejects.toThrow(
+    "does not match",
+  );
+  expect(upstream).not.toHaveBeenCalled();
+  await managed.close();
+});
+
+test("disabled empty provider reports no models without issuing a lease", async () => {
+  const credential = vi.fn(async () => ({ value: "secret", status: "found" as const }));
+  const { gateway } = await setup({ credential });
+  const config = MutableDaemonConfigSchema.parse({
+    mcp: { injectIntoAgents: false },
+    arkConnections: { [connection.id]: { ...connection, models: {} } },
+    providers: {
+      "ark-example-codex": {
+        enabled: false,
+        env: { [ARK_CONNECTION_MARKER]: connection.id, [ARK_AGENT_MARKER]: "codex" },
+      },
+    },
+  });
+  await expect(
+    gateway.prepareProvider({
+      home: "/tmp/fixture",
+      config,
+      providerId: "ark-example-codex",
+      networkEnv: {},
+    }),
+  ).rejects.toThrow("no models");
+  expect(credential).not.toHaveBeenCalled();
+});
+
 test("Project authorizer denial means zero upstream calls, with sanitized errors", async () => {
   const { post, authorize, upstream } = await setup();
   authorize.mockRejectedValue(new Error("Denied upstream-secret"));
@@ -262,7 +375,10 @@ test("daemon preparation resolves fresh saved bindings only in strict mode, not 
     workspaceId: "workspace-a",
     networkEnv: { PASEO_PROJECT_NETWORK_ISOLATION: "1", PASEO_PROJECT_PROXY_PORT: String(port) },
   };
-  expect(await preparing.prepareProvider({ ...input, networkEnv: {} })).toBeUndefined();
+  expect(await preparing.prepareProvider({ ...input, networkEnv: {} })).toEqual({
+    PASEO_ARK_MODEL_ID: "ep-fixed",
+    PASEO_ARK_AGENT_MODEL: JSON.stringify({ modelId: "ep-fixed", endpoint: "ep-fixed" }),
+  });
   expect(
     await preparing.prepareTerminal({ ...input, command: "/bin/bash", args: [] }),
   ).toBeUndefined();
@@ -286,6 +402,91 @@ test("daemon preparation resolves fresh saved bindings only in strict mode, not 
   config.providers["ark-example-codex"]!.command = ["/bin/other"];
   await expect(preparing.prepareProvider(input)).rejects.toThrow("binding changed");
 });
+test("preparation selects legacy provider and terminal models without changing saved commands", async () => {
+  const credential = vi.fn(async () => ({ value: "secret", status: "found" as const }));
+  const { port, gateway } = await setup({ credential });
+  const home = "/tmp/ark-fixture",
+    oldId = "ark-z-old",
+    providerId = `${oldId}-codex`;
+  const command = arkLaunchCommand(home, oldId, "codex");
+  const config = MutableDaemonConfigSchema.parse({
+    mcp: { injectIntoAgents: false },
+    arkConnections: {
+      [connection.id]: {
+        ...connection,
+        models: { local: { endpoint: "ep-first" } },
+        defaultModelId: "local",
+      },
+      [oldId]: {
+        ...connection,
+        id: oldId,
+        models: { local: { endpoint: "ep-SECOND" } },
+        defaultModelId: "local",
+      },
+    },
+    providers: {
+      [providerId]: {
+        command,
+        models: [{ id: "local", isDefault: true }],
+        env: { [ARK_CONNECTION_MARKER]: oldId, [ARK_AGENT_MARKER]: "codex" },
+      },
+    },
+    terminalProfiles: [
+      {
+        id: "old-terminal",
+        name: "Old",
+        command: command[0],
+        args: command.slice(1),
+        arkConnectionId: oldId,
+      },
+    ],
+  });
+  const input = {
+    home,
+    config,
+    providerId,
+    modelId: "local",
+    workspaceId: "workspace-a",
+    networkEnv: {},
+  };
+  const localEnv = await gateway.prepareProvider(input);
+  expect(localEnv).toEqual({
+    PASEO_ARK_MODEL_ID: "local~ep-SECOND",
+    PASEO_ARK_AGENT_MODEL: JSON.stringify({
+      modelId: "local~ep-SECOND",
+      endpoint: "ep-SECOND",
+      requestedModelId: "local",
+    }),
+  });
+  expect(credential).not.toHaveBeenCalled();
+  const strict = {
+    ...input,
+    networkEnv: { PASEO_PROJECT_NETWORK_ISOLATION: "1", PASEO_PROJECT_PROXY_PORT: String(port) },
+  };
+  const env = await gateway.prepareProvider(strict);
+  expect(
+    (await acquireArkManagedTransport(env!, oldId, "codex", ["local"])).connection.endpoint,
+  ).toBe("ep-SECOND");
+  const terminalEnv = await gateway.prepareTerminal({
+    ...strict,
+    command: command[0],
+    args: [...command.slice(1), "-c", 'model="local"'],
+  });
+  expect(terminalEnv).toHaveProperty("PASEO_ARK_MODEL_ID", "local~ep-SECOND");
+  expect(
+    (await acquireArkManagedTransport(terminalEnv!, oldId, "codex", ["local"])).connection.endpoint,
+  ).toBe("ep-SECOND");
+  await expect(
+    gateway.prepareTerminal({
+      ...strict,
+      command: command[0],
+      args: [...command.slice(1), "--model", "local", "-m", "missing"],
+    }),
+  ).rejects.toThrow("model");
+  expect(config.providers[providerId]!.command).toEqual(command);
+  expect(config.terminalProfiles![0]!.args).toEqual(command.slice(1));
+});
+
 test("client disconnect cancels upstream work", async () => {
   const { lease, upstream } = await setup();
   let signal: AbortSignal | undefined;

@@ -158,6 +158,7 @@ const d29: DefaultsNode = {
 const d30: DefaultsNode = {
   k: "o",
   p: {
+    endpoint: { k: "d", v: "" },
     base_url: { k: "d", v: "https://ark-cn-beijing.bytedance.net/api/v3" },
     wire_api: { k: "d", v: "responses" },
     addTerminal: { k: "d", v: false },
@@ -1494,5 +1495,8 @@ export const SESSION_INBOUND_DEFAULTS: Readonly<Record<string, DefaultsNode>> = 
   "channel.lark.group_processor.update.request": d92,
   "plugin.http.config.save.request": d85,
   "cli_tools.save.request": d87,
-  ark_connection_request: { k: "o", p: { operation: { k: "o", p: { connection: d30 } } } },
+  ark_connection_request: {
+    k: "o",
+    p: { operation: { k: "o", p: { connection: d30, expectedConnection: d30 } } },
+  },
 };

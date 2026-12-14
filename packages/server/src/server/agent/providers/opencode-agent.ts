@@ -1,5 +1,6 @@
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../option-controls.js";
+import { arkAgentModel, arkLocalModelId, arkNativeModelId } from "../../ark/ark-agent-model.js";
 import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
 import {
   createOpencodeClient,
@@ -72,7 +73,7 @@ import {
   RecoveryNativeAck,
 } from "../recovery-native-ack.js";
 import type { RecoveryStartContext } from "../agent-sdk-types.js";
-import { importSessionFromPersistence } from "../provider-session-import.js";
+import { importSessionFromPersistence } from "../ark-session-import.js";
 import {
   raceProviderRefreshAbort,
   runProviderRefreshActivity,
@@ -89,7 +90,6 @@ import {
 } from "../provider-launch-config.js";
 import { withTimeout } from "../../../utils/promise-timeout.js";
 import { execCommand } from "../../../utils/spawn.js";
-import type { LaunchWrap } from "../../../utils/launch-wrap.js";
 import { mapOpencodeToolCall } from "./opencode/tool-call-mapper.js";
 import {
   OPENCODE_EVENT_STREAM_READY_TIMEOUT_MS,
@@ -1654,14 +1654,6 @@ export class OpenCodeAgentClient implements AgentClient {
     });
   }
 
-  /** A wrapped session gets its own server, so it never shares one that runs outside its wrap. */
-  private acquireWrappedServer(
-    wrap: LaunchWrap,
-    env: Record<string, string> = {},
-  ): Promise<OpenCodeServerAcquisition> {
-    return this.serverManager.acquireDedicated({ env, wrap });
-  }
-
   private bindBridgeSession(
     sessionId: string,
     launchContext?: AgentLaunchContext,
@@ -1749,11 +1741,11 @@ export class OpenCodeAgentClient implements AgentClient {
   }
 
   async importSession(input: ImportProviderSessionInput, context: ImportProviderSessionContext) {
-    const wrap = context.launchContext?.wrap;
-    // A wrapped import reads the session behind its wrap too, so it never starts a server outside it.
-    const acquisition = wrap
-      ? await this.acquireWrappedServer(wrap, context.launchContext?.env)
-      : await this.serverManager.acquireCurrent();
+    // Read imported history behind the same launch contract as its resumed writer.
+    const acquisition = await this.acquireServer(
+      context.config as OpenCodeAgentConfig,
+      context.launchContext,
+    );
     const { url } = acquisition.server;
     const client = this.createOpenCodeClient({
       baseUrl: url,
@@ -1771,7 +1763,10 @@ export class OpenCodeAgentClient implements AgentClient {
       const session = sessionResponse.data;
       const messages = await readOpenCodeSessionMessagesFromSdk(client, session);
       const modeId = resolveOpenCodePersistedSessionModeId(session, messages);
-      const model = resolveOpenCodePersistedSessionModel(session, messages);
+      const model =
+        context.storedConfig.model ??
+        context.config.model ??
+        resolveOpenCodePersistedSessionModel(session, messages);
       return await importSessionFromPersistence({
         provider: "opencode",
         request: input,
@@ -3644,9 +3639,10 @@ class OpenCodeAgentSession implements AgentSession {
   }
 
   async setModel(modelId: string | null): Promise<void> {
-    await this.reconnectIfServerExited();
     const normalizedModelId =
       typeof modelId === "string" && modelId.trim().length > 0 ? modelId : null;
+    arkNativeModelId(normalizedModelId, this.harnessEnvironment);
+    await this.reconnectIfServerExited();
     let variant = this.config.thinkingOptionId;
     if (!normalizedModelId) {
       variant = undefined;
@@ -5436,6 +5432,11 @@ class OpenCodeAgentSession implements AgentSession {
   }
 
   private parseModel(model?: string): { providerID: string; modelID: string } | undefined {
+    const selection = arkAgentModel(this.harnessEnvironment);
+    if (selection) {
+      arkNativeModelId(model, this.harnessEnvironment);
+      return { providerID: "paseo-ark", modelID: selection.modelId };
+    }
     if (!model) {
       return undefined;
     }
@@ -5759,6 +5760,7 @@ class OpenCodeAgentSession implements AgentSession {
     if (info.role === "assistant") model = resolveOpenCodeModelLookupKeyFromAssistantMessage(info);
     if (info.role === "user" && info.model)
       model = buildOpenCodeModelLookupKey(info.model.providerID, info.model.modelID);
+    model = arkLocalModelId(model, this.harnessEnvironment) ?? undefined;
     if (!model || model === this.config.model) return false;
     this.config.model = model;
     this.selectedModelContextWindowMaxTokens =

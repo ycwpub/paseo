@@ -197,6 +197,7 @@ import {
   RewindNotAppliedError,
 } from "../../agent-sdk-types.js";
 import { finalizeAgentEnvironment } from "../../agent-launch-environment.js";
+import { arkNativeModelId, arkLocalModelId } from "../../../ark/ark-agent-model.js";
 import { claudeProviderWait } from "../../native-wait.js";
 import {
   readProjectDirectoryAgentConfig,
@@ -205,7 +206,7 @@ import {
   type ProjectDirectoryAgentConfig,
 } from "../../project-directory-agent-config.js";
 import { createSourcedReasoningTimelineItem } from "@getpaseo/protocol/reasoning-timeline-source";
-import { importSessionFromPersistence } from "../../provider-session-import.js";
+import { importSessionFromPersistence } from "../../ark-session-import.js";
 import { runProviderRefreshActivity } from "../../provider-refresh-deadline.js";
 import {
   buildProviderUsageLaunch,
@@ -3462,9 +3463,10 @@ class ClaudeAgentSession implements AgentSession {
   async setModel(modelId: string | null): Promise<{ model: string | null }> {
     const normalizedModelId =
       typeof modelId === "string" && modelId.trim().length > 0 ? modelId.trim() : null;
+    const nativeModelId = arkNativeModelId(normalizedModelId, this.harnessEnvironment);
     const activeQuery = await this.ensureQuery();
     const previousUltracode = this.resolveUltracodeSetting();
-    await activeQuery.setModel(normalizedModelId ?? undefined);
+    await activeQuery.setModel(nativeModelId);
     this.config.model = normalizedModelId ?? undefined;
     this.reconcileThinkingOptionForModel(normalizedModelId);
     const ultracode = this.resolveUltracodeSetting();
@@ -4799,9 +4801,9 @@ class ClaudeAgentSession implements AgentSession {
     }
 
     if (this.config.model) {
-      base.model = this.config.model;
+      base.model = arkNativeModelId(this.config.model, this.harnessEnvironment);
     }
-    this.lastOptionsModel = base.model ?? null;
+    this.lastOptionsModel = arkLocalModelId(base.model, this.harnessEnvironment) ?? null;
     if (this.claudeSessionId && !this.pendingFreshSessionId) {
       base.resume = this.claudeSessionId;
     }
@@ -6467,7 +6469,10 @@ class ClaudeAgentSession implements AgentSession {
       if (message.model !== this.lastRuntimeModel && runtimeContextWindowMaxTokens !== undefined) {
         this.contextUsage.setInitialContextWindowMaxTokens(runtimeContextWindowMaxTokens);
       }
-      const normalizedRuntimeModel = normalizeClaudeRuntimeModelId(message.model);
+      const normalizedRuntimeModel = arkLocalModelId(
+        normalizeClaudeRuntimeModelId(message.model),
+        this.harnessEnvironment,
+      );
       this.logger.debug(
         { runtimeModel: message.model, normalizedRuntimeModel },
         "Captured runtime model from SDK init",

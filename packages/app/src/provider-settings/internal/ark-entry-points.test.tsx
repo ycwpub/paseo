@@ -72,6 +72,10 @@ vi.mock("@/hooks/use-providers-snapshot", () => ({
     isLoading: false,
   }),
 }));
+vi.mock("@/hooks/use-daemon-config", () => ({
+  useDaemonConfig: () => ({ config: { providers: {}, arkConnections: {} } }),
+}));
+vi.mock("./model-management-capability", () => ({ useModelManagementCapability: () => true }));
 vi.mock("@/runtime/host-runtime", () => ({ useHostRuntimeIsConnected: () => true }));
 vi.mock("@/components/provider-installation", () => ({ useProviderInstallation: () => ({}) }));
 vi.mock("@/components/ui/skeleton", () => ({

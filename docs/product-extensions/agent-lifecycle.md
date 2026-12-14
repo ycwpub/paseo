@@ -14,6 +14,12 @@ Each live agent in `AgentManager` carries a `lastStatus` of `initializing`, `idl
 
 ## Runtime residency
 
+Ark model selection is prepared on create, resume, import, switch and reload. Imports retain saved
+IDs/metadata and validate discovered models before writable resume; unknown selections reject
+before closing the prior runtime. Each native child owns a pinned model snapshot and private files
+until exit. Deletion does not kill it or modify global CLI configuration. See
+[provider/model management](./provider-model-management.md#runtime-selection-and-leases).
+
 An unarchived agent may be `closed` without being deleted or archived. Closing releases its provider
 processes and subscriptions while retaining its Paseo identity, persistence handle, timeline,
 workspace, labels, title, usage, attention, timestamps, and parent relationship. Opening or prompting

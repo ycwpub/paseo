@@ -2296,7 +2296,15 @@ async function assemblePaseoDaemon({
     };
   };
   agentManager.setProjectToolAuditLaunchContextFactory(
-    async ({ agentId, provider, providerId, workspaceId, cwd, managedDelegatedEgress }) => {
+    async ({
+      agentId,
+      provider,
+      providerId,
+      modelId,
+      workspaceId,
+      cwd,
+      managedDelegatedEgress,
+    }) => {
       const workspace = workspaceId ? await workspaceRegistry.get(workspaceId) : null;
       const project =
         workspace && !workspace.archivedAt ? await projectRegistry.get(workspace.projectId) : null;
@@ -2330,22 +2338,41 @@ async function assemblePaseoDaemon({
       const managedModel = managedDelegatedEgress
         ? await prepareManagedClaudeModel(provider, workspaceId, networkEnv)
         : undefined;
-      const arkTransportEnv = await arkGateway.prepareProvider({
+      const arkPreparation = {
         home: config.paseoHome,
         config: daemonConfigStore.get(),
         providerId: provider,
+        modelId,
         workspaceId,
         agentId,
         networkEnv,
-      });
+      };
+      let arkTransportEnv = await arkGateway.prepareProvider(arkPreparation);
+      const env = {
+        ...auditContext.env,
+        ...configuredAgentHooks?.env,
+        ...networkEnv,
+        ...arkTransportEnv,
+      };
       return {
         ...auditContext,
-        env: {
-          ...auditContext.env,
-          ...configuredAgentHooks?.env,
-          ...networkEnv,
-          ...arkTransportEnv,
-        },
+        env,
+        ...(arkTransportEnv
+          ? {
+              prepareModel: async (selectedModelId?: string) => {
+                const importedModelId = selectedModelId?.startsWith("paseo-ark/")
+                  ? selectedModelId.slice("paseo-ark/".length)
+                  : selectedModelId;
+                const next = await arkGateway.prepareProvider({
+                  ...arkPreparation,
+                  modelId: importedModelId,
+                });
+                arkGateway.releasePreparedProvider(arkTransportEnv);
+                arkTransportEnv = next;
+                Object.assign(env, next);
+              },
+            }
+          : {}),
         ...(configuredAgentHooks ? { configuredAgentHooks } : {}),
         managedModel,
       };

@@ -10,6 +10,7 @@ import {
   type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { ManagedModelPickerRow } from "@/provider-settings/internal/managed-model-actions";
 import {
   FlatList,
   Pressable,
@@ -32,15 +33,7 @@ import {
 } from "@/components/ui/independent-scroll-boundary";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import {
-  AlertTriangle,
-  Check,
-  ChevronRight,
-  Pencil,
-  Plus,
-  Search,
-  Settings,
-} from "lucide-react-native";
+import { AlertTriangle, Check, ChevronRight, Pencil, Plus, Search } from "lucide-react-native";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
 import {
   AgentProfileGlyph,
@@ -49,11 +42,7 @@ import {
   type AgentProfilePickerRow as AgentProfilePickerRowModel,
   type AgentProfileSeed,
 } from "@/agent-profiles";
-import {
-  SheetHeaderIconButton,
-  type SheetHeader,
-  type SheetKeyboard,
-} from "@/components/adaptive-modal-sheet";
+import { type SheetHeader, type SheetKeyboard } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useRevealActiveFlatListRow, useRevealActiveItem } from "@/components/ui/scroll-reveal";
@@ -77,8 +66,7 @@ import {
   type ProviderSelectionModelRow,
   type ProviderSelectorProvider,
 } from "@/provider-selection/provider-selection";
-import { useProviderSettingsStore } from "@/stores/provider-settings-store";
-import { useCurrentOverlayLayer } from "@/lib/overlay-root";
+import { ModelBrowserProviderActions } from "@/provider-settings/internal/model-browser-management";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import {
   focusCameFromKeyboard,
@@ -120,32 +108,6 @@ const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const ThemedPencil = withUnistyles(Pencil);
 const ThemedPlus = withUnistyles(Plus);
 const ThemedSearch = withUnistyles(Search);
-
-function ProviderSettingsAction({
-  label,
-  provider,
-  serverId,
-}: {
-  label: string;
-  provider: string;
-  serverId: string | null;
-}) {
-  const overlayParentLayer = useCurrentOverlayLayer();
-  const handlePress = useCallback(() => {
-    if (!serverId) return;
-    useProviderSettingsStore.getState().open({ serverId, provider, overlayParentLayer });
-  }, [overlayParentLayer, provider, serverId]);
-
-  return (
-    <SheetHeaderIconButton
-      icon={Settings}
-      label={label}
-      onPress={handlePress}
-      disabled={!serverId}
-      testID={`selector-header-settings-${provider}`}
-    />
-  );
-}
 
 /**
  * An icon button that explains itself in a tooltip on desktop hover. Tooltips
@@ -516,13 +478,13 @@ export function useModelBrowser({
         />
       ),
       back: singleProviderView ? undefined : { onPress: () => showAll(view.providerId) },
-      actions: (
-        <ProviderSettingsAction
+      actions: serverId ? (
+        <ModelBrowserProviderActions
           serverId={serverId}
-          provider={view.providerId}
-          label={t("modelSelector.openProviderSettings", { provider: view.providerLabel })}
+          providerId={view.providerId}
+          providerLabel={view.providerLabel}
         />
-      ),
+      ) : null,
       search: {
         onChange: handleSearchQueryChange,
         onFocus: () => setIsSearchFocused(true),
@@ -1081,19 +1043,26 @@ function SelectableModelRow({
     onActivateKey(rowKey);
   }, [onActivateKey, rowKey]);
   return (
-    <ModelRow
-      row={row}
+    <ManagedModelPickerRow
       serverId={serverId}
-      isSelected={isSelected}
-      isActive={activeKey === rowKey}
-      showProviderLabel={showProviderLabel}
-      onPress={handlePress}
-      onFocus={handleFocus}
-      profiledRows={profiledRows}
-      onCreateProfile={onCreateProfile}
-      onEditProfile={onEditProfile}
-      onEditProfiles={onEditProfiles}
-    />
+      provider={row.provider}
+      modelId={row.modelId}
+      label={row.modelLabel}
+    >
+      <ModelRow
+        row={row}
+        serverId={serverId}
+        isSelected={isSelected}
+        isActive={activeKey === rowKey}
+        showProviderLabel={showProviderLabel}
+        onPress={handlePress}
+        onFocus={handleFocus}
+        profiledRows={profiledRows}
+        onCreateProfile={onCreateProfile}
+        onEditProfile={onEditProfile}
+        onEditProfiles={onEditProfiles}
+      />
+    </ManagedModelPickerRow>
   );
 }
 

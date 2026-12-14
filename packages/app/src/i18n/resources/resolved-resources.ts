@@ -13,13 +13,14 @@ import { ptBR as ptBRBase } from "./pt-BR";
 import { ru as ruBase } from "./ru";
 import { toolCatalogSettingsResource } from "./tool-catalog-settings";
 import { zhCN as zhCNBase } from "./zh-CN";
+import { modelManagementEnglish, modelManagementChinese } from "./model-management";
 
 export const en = mergeTranslationResources(
   mergeTranslationResources(
     enBase,
     mergeTranslationResources(featureTranslationAdditions.en, toolCatalogSettingsResource("en")),
   ),
-  englishTranslationOverrides,
+  mergeTranslationResources(englishTranslationOverrides, modelManagementEnglish),
 );
 
 export const ar = completeTranslationResource(
@@ -105,6 +106,6 @@ export const zhCN = completeTranslationResource(
         toolCatalogSettingsResource("zh-CN"),
       ),
     ),
-    chineseTranslationOverrides,
+    mergeTranslationResources(chineseTranslationOverrides, modelManagementChinese),
   ),
 );

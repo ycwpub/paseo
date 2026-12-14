@@ -122,11 +122,8 @@ describe("Ark connections", () => {
   });
 
   it.each([
-    { agents: [] },
     { agents: ["codex", "codex"] },
     { agents: ["unknown"] },
-    { endpoint: "model" },
-    { endpoint: "ep-" },
     { endpoint: "ep-a\n" },
     { id: "../ark-model" },
     { id: "ark-UPPER" },
@@ -136,10 +133,135 @@ describe("Ark connections", () => {
     { wire_api: "chat" },
     { metadata: { source: "network" } },
     { metadata: { inputModalities: ["unknown"] } },
-    { metadata: { api_key: "sk-secret" } },
-    { key: "sk-secret" },
   ])("rejects invalid connection fields %j", (patch) => {
     expect(ArkConnectionInputSchema.safeParse({ ...input, ...patch }).success).toBe(false);
+  });
+});
+
+describe("multi-model provider wire contracts", () => {
+  it("keeps all reachable Ark wire schemas free of normalization and strict objects", () => {
+    const visited = new Set<unknown>();
+    function inspect(schema: unknown) {
+      if (!schema || typeof schema !== "object" || visited.has(schema)) return;
+      visited.add(schema);
+      const def = (schema as { _zod?: { def: Record<string, unknown> } })._zod?.def;
+      if (!def) return;
+      expect(["pipe", "transform", "preprocess", "catch"]).not.toContain(def.type);
+      if (def.type === "object") expect(def.catchall).toBeUndefined();
+      for (const value of Object.values(def)) {
+        if (Array.isArray(value)) value.forEach(inspect);
+        else if (value && typeof value === "object" && !("_zod" in value))
+          Object.values(value).forEach(inspect);
+        else inspect(value);
+      }
+    }
+    [
+      ArkConnectionsSchema,
+      ArkConnectionsPatchSchema,
+      ArkConnectionOperationSchema,
+      ArkConnectionResultSchema,
+    ].forEach(inspect);
+  });
+
+  it("retains optional provider and model fields without changing model IDs", () => {
+    const connection = {
+      ...input,
+      providerName: "Company API",
+      models: {
+        primary: {
+          endpoint: "Qwen/Model.V2",
+          name: "Primary model",
+          contextWindow: 64000,
+          metadata: { source: "manual", model: "Qwen" },
+          agents: ["codex", "opencode"],
+        },
+        secondary: { endpoint: "qwen/Model.V2", agents: [] },
+      },
+      defaultModelId: "primary",
+      legacyAliases: {
+        connectionIds: ["ark-old"],
+        providerIds: ["ark-old-codex"],
+        modelRefs: [{ connectionId: "ark-old", modelId: "ep-old", targetModelId: "primary" }],
+      },
+    };
+    expect(ArkConnectionInputSchema.parse(connection)).toMatchObject(connection);
+  });
+
+  it("represents an empty provider and accepts a raw default endpoint", () => {
+    expect(
+      ArkConnectionInputSchema.parse({ api_key: "KEY", agents: [], models: {} }),
+    ).toMatchObject({ endpoint: "", agents: [], models: {} });
+    expect(ArkConnectionInputSchema.parse({ ...input, endpoint: "gpt-4.1" }).endpoint).toBe(
+      "gpt-4.1",
+    );
+  });
+
+  it("ignores unknown peer fields throughout the wire payload", () => {
+    const parsed = ArkConnectionInputSchema.parse({
+      ...input,
+      future: true,
+      metadata: { model: "Model", future: true },
+      models: { main: { endpoint: "Model", future: true } },
+    });
+    expect(parsed).not.toHaveProperty("future");
+    expect(parsed.metadata).toEqual({ model: "Model" });
+    expect(parsed).toHaveProperty("models.main.endpoint", "Model");
+  });
+
+  it.each(["rename-provider", "rename-model"])("accepts local %s operations", (action) => {
+    const operation = { action, connectionId: "ark-model-1", modelId: "main", name: "New label" };
+    expect(ArkConnectionOperationSchema.parse(operation)).toEqual(operation);
+    expect(ArkConnectionOperationSchema.safeParse({ action, name: "Name" }).success).toBe(false);
+    expect(
+      ArkConnectionOperationSchema.safeParse({ action, connectionId: "ark-model-1" }).success,
+    ).toBe(false);
+  });
+
+  it("accepts optional target and deletion scope without defaulting old operations", () => {
+    const legacy = { action: "remove", connectionId: "ark-model-1" };
+    expect(ArkConnectionOperationSchema.parse(legacy)).toEqual(legacy);
+    const targeted = { ...legacy, modelId: "main", scope: "agent", agent: "codex" };
+    expect(ArkConnectionOperationSchema.parse(targeted)).toEqual(targeted);
+    expect(ArkConnectionOperationSchema.parse({ ...legacy, scope: "paseo" })).toEqual({
+      ...legacy,
+      scope: "paseo",
+    });
+    expect(ArkConnectionOperationSchema.safeParse({ ...legacy, scope: "agent" }).success).toBe(
+      false,
+    );
+    expect(ArkConnectionOperationSchema.safeParse({ ...legacy, scope: "all" }).success).toBe(false);
+    expect(
+      ArkConnectionOperationSchema.safeParse({
+        action: "rename-model",
+        connectionId: "ark-model-1",
+        name: "Label",
+      }).success,
+    ).toBe(false);
+    expect(
+      ArkConnectionOperationSchema.parse({ action: "test", connection: input, modelId: "main" }),
+    ).toHaveProperty("modelId", "main");
+  });
+
+  it("retains reuse and cleanup results as optional data", () => {
+    const result = {
+      connections: {},
+      providerIds: [],
+      saved: true,
+      reused: true,
+      connectionId: "ark-model-1",
+      cleanup: {
+        scope: "agent",
+        agent: "codex",
+        removedProviderIds: ["ark-model-1-codex"],
+        removedModelIds: ["main"],
+        removedTerminalIds: [],
+        warnings: ["Unmanaged entry retained"],
+      },
+    };
+    expect(ArkConnectionResultSchema.parse(result)).toEqual(result);
+    expect(
+      ArkConnectionResultSchema.parse({ connections: {}, providerIds: [], saved: false }),
+    ).not.toHaveProperty("reused");
   });
 });
 

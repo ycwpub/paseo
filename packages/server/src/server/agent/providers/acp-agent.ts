@@ -1,4 +1,5 @@
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
+import { arkAgentModel, arkNativeModelId, arkLocalModelId } from "../../ark/ark-agent-model.js";
 import {
   createBoundedNdJsonStream,
   type ProviderStreamLimitError,
@@ -123,7 +124,7 @@ import {
   isDefaultAgentCreateConfigUnattended,
   resolveDefaultAgentCreateConfig,
 } from "../create-agent-mode.js";
-import { importSessionFromPersistence } from "../provider-session-import.js";
+import { importSessionFromPersistence } from "../ark-session-import.js";
 import { StaleProviderSessionError } from "../stale-provider-session-error.js";
 import {
   checkProviderLaunchAvailable,
@@ -2721,11 +2722,14 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
   private resolveModelSelection(modelId: string): ACPModelSelection {
     const selection = resolveACPModelSelection({
-      modelId,
+      modelId: arkNativeModelId(modelId, this.harnessEnvironment)!,
       availableModels: this.availableModels,
       configOptions: this.configOptions,
     });
-    if (selection.availableModel || !this.configuredModelIds.has(modelId)) {
+    if (
+      selection.availableModel ||
+      (!arkAgentModel(this.harnessEnvironment) && !this.configuredModelIds.has(modelId))
+    ) {
       return selection;
     }
     // A model the user added in provider config is applied even when the agent does not advertise it.
@@ -2743,6 +2747,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       throw new Error("ACP session not initialized");
     }
 
+    const nativeModelId = arkNativeModelId(modelId, this.harnessEnvironment)!;
     if (selection.hasAvailableModels && !selection.availableModel) {
       this.warnInvalidSelection(
         modelId,
@@ -2760,7 +2765,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       try {
         await this.connection.unstable_setSessionModel({
           sessionId: this.sessionId,
-          modelId,
+          modelId: nativeModelId,
         });
         this.currentModel = modelId;
         this.pushEvent({
@@ -2796,16 +2801,20 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       connection.setSessionConfigOption({
         sessionId,
         configId: modelOption.id,
-        value: modelId,
+        value: nativeModelId,
       }),
     );
-    this.currentModel = this.applyConfigOptionResponse({
-      response,
-      configId: modelOption.id,
-      category: "model",
-      requestedValue: modelId,
-      label: "model",
-    });
+    this.currentModel =
+      arkLocalModelId(
+        this.applyConfigOptionResponse({
+          response,
+          configId: modelOption.id,
+          category: "model",
+          requestedValue: nativeModelId,
+          label: "model",
+        }),
+        this.harnessEnvironment,
+      ) ?? null;
     this.reportFeatureChanges(before);
     this.pushEvent({
       type: "model_changed",
@@ -3739,7 +3748,10 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
     this.availableModels = transformed.models?.availableModels ?? null;
     this.currentModel =
-      transformed.models?.currentModelId ?? deriveCurrentConfigValue(this.configOptions, "model");
+      arkLocalModelId(
+        transformed.models?.currentModelId ?? deriveCurrentConfigValue(this.configOptions, "model"),
+        this.harnessEnvironment,
+      ) ?? null;
     this.thinkingOptionId =
       deriveCurrentConfigValue(this.configOptions, "thought_level") ?? this.thinkingOptionId;
   }
@@ -4087,7 +4099,10 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.configOptions = this.transformConfigOptions(update.configOptions);
     const modeInfo = this.modesFromConfig();
     const nextMode = modeInfo.currentModeId;
-    const nextModel = deriveCurrentConfigValue(this.configOptions, "model");
+    const nextModel = arkLocalModelId(
+      deriveCurrentConfigValue(this.configOptions, "model"),
+      this.harnessEnvironment,
+    );
     const nextThinkingOptionId = deriveCurrentConfigValue(this.configOptions, "thought_level");
 
     this.availableModes = modeInfo.modes;

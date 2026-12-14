@@ -10,6 +10,12 @@ import { resolveArkCredential } from "./ark-credentials.js";
 import { ARK_AGENT_MARKER, ARK_CONNECTION_MARKER, arkLaunchCommand } from "./ark-launch-command.js";
 import { ARK_PROJECT_ENV, ARK_PROJECT_PATH } from "./ark-managed-transport.js";
 import { createArkProxyHandler } from "./ark-proxy.js";
+import { ARK_AGENT_MODEL_ENV } from "./ark-agent-model.js";
+import {
+  ARK_SELECTED_MODEL_ENV,
+  extractArkModelArguments,
+  resolveArkModel,
+} from "./ark-model-resolver.js";
 
 const MAX_LEASES = 128;
 const LEASE_LIFETIME_MS = 60 * 60 * 1000;
@@ -18,6 +24,7 @@ interface ActiveLease {
   port: number;
   agent: ArkAgent;
   connection: ArkConnection;
+  modelId: string;
   expiresAt: number;
   timer: NodeJS.Timeout;
   handler: ReturnType<typeof createArkProxyHandler>;
@@ -40,6 +47,7 @@ export class ArkProjectGateway {
 
   issue(input: {
     connection: ArkConnection;
+    modelId?: string;
     agent: ArkAgent;
     workspaceId: string;
     agentId?: string;
@@ -57,10 +65,16 @@ export class ArkProjectGateway {
     )
       throw new Error("Managed Ark Project transport is unavailable");
     if (this.leases.size >= MAX_LEASES) throw new Error("Managed Ark Project lease limit reached");
+    const selection = resolveArkModel({
+      connections: { [input.connection.id]: input.connection },
+      connectionId: input.connection.id,
+      agent: input.agent,
+      modelId: input.modelId,
+    });
     const id = randomBytes(16).toString("hex");
     const handler = createArkProxyHandler({
       baseUrl: input.connection.base_url,
-      endpoint: input.connection.endpoint,
+      endpoint: selection.connection.endpoint,
       wireApi: input.connection.wire_api,
       apiKey: input.apiKey,
       fetchImplementation: async (url, init) => {
@@ -86,7 +100,8 @@ export class ArkProjectGateway {
       workspaceId: input.workspaceId,
       port: input.port,
       agent: input.agent,
-      connection: structuredClone(input.connection),
+      connection: structuredClone(selection.connection),
+      modelId: selection.modelId,
       expiresAt: Date.now() + LEASE_LIFETIME_MS,
       timer,
       handler,
@@ -103,10 +118,16 @@ export class ArkProjectGateway {
     };
   }
 
+  releasePreparedProvider(env: Record<string, string> | undefined): void {
+    const id = env?.[ARK_PROJECT_ENV.lease];
+    if (id && this.leases.get(id)?.handler.token === env?.[ARK_PROJECT_ENV.token]) this.revoke(id);
+  }
+
   async prepareProvider(input: {
     home: string;
     config: MutableDaemonConfig;
     providerId: string;
+    modelId?: string | null;
     workspaceId?: string;
     agentId?: string;
     networkEnv: Record<string, string>;
@@ -117,17 +138,30 @@ export class ArkProjectGateway {
         ? (provider.env as Record<string, unknown>)
         : undefined;
     const marker = env?.[ARK_CONNECTION_MARKER];
-    if (!marker || input.networkEnv.PASEO_PROJECT_NETWORK_ISOLATION !== "1") return undefined;
+    if (!marker) return undefined;
     const agent = ArkAgentSchema.parse(env?.[ARK_AGENT_MARKER]);
-    const connection = input.config.arkConnections[String(marker)];
     const expected = arkLaunchCommand(input.home, String(marker), agent);
+    const models = (provider as { models?: { id: string; isDefault?: boolean }[] }).models;
+    const selection = resolveArkModel({
+      connections: input.config.arkConnections,
+      connectionId: String(marker),
+      providerId: input.providerId,
+      agent,
+      modelId: input.modelId ?? models?.find((model) => model.isDefault)?.id,
+    });
     if (
-      !connection ||
       provider?.enabled === false ||
       !isDeepStrictEqual(provider?.command, [...expected, ...(agent === "traecli" ? ["acp"] : [])])
     )
       throw new Error("Ark provider binding changed; reload configuration");
-    return this.prepareConnection({ ...input, connection, agent });
+    return {
+      ...(await this.prepareSelection({ ...input, ...selection, agent })),
+      [ARK_AGENT_MODEL_ENV]: JSON.stringify({
+        modelId: selection.modelId,
+        endpoint: selection.connection.endpoint,
+        ...(input.modelId ? { requestedModelId: input.modelId } : {}),
+      }),
+    };
   }
 
   async prepareTerminal(input: {
@@ -138,28 +172,50 @@ export class ArkProjectGateway {
     args?: string[];
     networkEnv: Record<string, string>;
   }): Promise<Record<string, string> | undefined> {
-    if (input.networkEnv.PASEO_PROJECT_NETWORK_ISOLATION !== "1") return undefined;
+    const requested = [input.command, ...(input.args ?? [])];
     const profile = input.config.terminalProfiles?.find(
       (entry) =>
         entry.arkConnectionId &&
         entry.command === input.command &&
-        isDeepStrictEqual(entry.args ?? [], input.args ?? []),
+        (entry.args ?? []).every((arg, index) => arg === input.args?.[index]),
     );
     if (typeof profile?.arkConnectionId !== "string") return undefined;
-    const connection = input.config.arkConnections[profile.arkConnectionId];
-    const agent = connection?.agents.find((candidate) =>
-      isDeepStrictEqual(
-        [input.command, ...(input.args ?? [])],
-        arkLaunchCommand(input.home, connection.id, candidate),
-      ),
+    const connectionId = profile.arkConnectionId;
+    const agent = ArkAgentSchema.options.find((candidate) => {
+      const expected = arkLaunchCommand(input.home, profile.arkConnectionId as string, candidate);
+      return expected.every((arg, index) => arg === requested[index]);
+    });
+    if (!agent) throw new Error("Ark terminal binding changed; reload configuration");
+    const forwarded = extractArkModelArguments(
+      (input.args ?? []).slice((input.args ?? []).indexOf("--") + 1),
     );
-    if (!connection || !agent)
-      throw new Error("Ark terminal binding changed; reload configuration");
-    return this.prepareConnection({ ...input, connection, agent });
+    const selections = (forwarded.modelIds.length ? forwarded.modelIds : [undefined]).map(
+      (modelId) =>
+        resolveArkModel({
+          connections: input.config.arkConnections,
+          connectionId,
+          agent,
+          modelId,
+        }),
+    );
+    const selection = selections[0]!;
+    if (selections.some((entry) => entry.modelId !== selection.modelId))
+      throw new Error("Conflicting Ark model arguments");
+    return this.prepareSelection({ ...input, ...selection, agent });
+  }
+
+  private async prepareSelection(input: Parameters<ArkProjectGateway["prepareConnection"]>[0]) {
+    return {
+      [ARK_SELECTED_MODEL_ENV]: input.modelId,
+      ...(input.networkEnv.PASEO_PROJECT_NETWORK_ISOLATION === "1"
+        ? await this.prepareConnection(input)
+        : {}),
+    };
   }
 
   private async prepareConnection(input: {
     connection: ArkConnection;
+    modelId: string;
     agent: ArkAgent;
     workspaceId?: string;
     agentId?: string;
@@ -234,7 +290,13 @@ export class ArkProjectGateway {
     if (route === "/config" && !url.search) {
       if (request.method === "GET") {
         response.setHeader("content-type", "application/json");
-        response.end(JSON.stringify({ connection: lease.connection, agent: lease.agent }));
+        response.end(
+          JSON.stringify({
+            connection: lease.connection,
+            modelId: lease.modelId,
+            agent: lease.agent,
+          }),
+        );
       } else if (request.method === "DELETE") {
         this.revoke(match[1]!);
         response.writeHead(204).end();

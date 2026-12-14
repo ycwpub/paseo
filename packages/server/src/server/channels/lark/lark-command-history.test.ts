@@ -14,7 +14,9 @@ import { LarkCommandIdentityTransport } from "./lark-command-identity-transport.
 import { PromptAdmission } from "../../agent/prompt-admission.js";
 import pino from "pino";
 
-async function fixture() {
+async function fixture(
+  scope: { rootId: string | null; threadId: string | null } = { rootId: null, threadId: null },
+) {
   const home = await mkdtemp(path.join(os.tmpdir(), "command-history-"));
   const users = new LarkUserStore(home);
   const account = await users.connect({
@@ -80,8 +82,7 @@ async function fixture() {
       attachments: [],
       chatId: "200",
       chatName: null,
-      rootId: null,
-      threadId: null,
+      ...scope,
       senderOpenId: "123",
       senderName: "Self",
       identity,
@@ -104,8 +105,8 @@ async function fixture() {
       historyAppId: "",
       userId: "123",
       chatId: "200",
-      threadId: null,
-      rootMessageId: null,
+      threadId: scope.threadId,
+      rootMessageId: scope.rootId,
       parentMessageId: null,
       messageId: "100",
       quotedMessageId: null,
@@ -119,6 +120,7 @@ async function fixture() {
     stop: vi.fn(),
     reconnect: vi.fn(),
     sendText: vi.fn(),
+    threadHistory: vi.fn(async () => []),
     messagesByIds: vi.fn(async () => [source]),
     history: vi.fn(async () => [
       {
@@ -218,17 +220,18 @@ test.each(["agent", "paused", "deleted", "configuration", "account", "source", "
   },
 );
 
-test.each(["private", "group", "topic"])(
+test.each(["private", "group", "topic", "private-topic"])(
   "automatic %s prompt contains full history and a working invocation",
   async (kind) => {
-    const h = await fixture();
+    const topic = kind === "topic" || kind === "private-topic";
+    const h = await fixture(topic ? { rootId: "10", threadId: "10" } : undefined);
     const admission = new PromptAdmission(10_000);
     try {
-      if (kind !== "private") {
+      if (kind === "group" || kind === "topic") {
         h.source.chatType = 2;
         h.source.threadId = "";
       }
-      if (kind === "topic") {
+      if (topic) {
         h.source.threadId = "10";
         h.source.rootId = "10";
         h.source.parentId = "10";
@@ -286,11 +289,22 @@ test.each(["private", "group", "topic"])(
       const current = h.contexts.getCurrentLarkInvocationContext("agent")!;
       expect(prompt).toContain(`--invocation ${current.invocationId}`);
       expect(prompt).toContain(current.personalCommandExecutionId);
-      expect(prompt).toContain(
-        kind === "topic" ? "卡片内容超过摘要".repeat(100) : "完整历史".repeat(200),
+      expect(prompt).toContain("<lark_command_current_target>\n");
+      const target = JSON.parse(
+        prompt
+          .split("<lark_command_current_target>\n")[1]!
+          .split("\n</lark_command_current_target>")[0]!,
       );
-      expect(current.historyScope).toBe(kind === "topic" ? "topic" : "chat");
-      if (kind === "topic") {
+      expect(target).toMatchObject({
+        request: "question",
+        sourceMessageId: "100",
+        rootMessageId: topic ? "10" : null,
+      });
+      expect(prompt).toContain("长期记忆仅作辅助参考");
+      expect(prompt).toContain("无法唯一确定");
+      expect(prompt).toContain(topic ? "卡片内容超过摘要".repeat(100) : "完整历史".repeat(200));
+      expect(current.historyScope).toBe(topic ? "topic" : "chat");
+      if (topic) {
         expect(prompt).toContain("根消息正文");
         expect(h.client.history).not.toHaveBeenCalled();
       }
@@ -301,6 +315,52 @@ test.each(["private", "group", "topic"])(
       );
       expect(result.index?.messages.some((message) => message.messageId === "90")).toBe(true);
       expect(h.botFactory).not.toHaveBeenCalled();
+    } finally {
+      admission.dispose();
+      await rm(h.home, { recursive: true, force: true });
+    }
+  },
+);
+
+test.each(["lost", "different", "appeared"])(
+  "frozen personal scope rejects %s topic before chat reads in prompt and CLI",
+  async (change) => {
+    const frozen = change === "appeared" ? null : "10";
+    const h = await fixture({ rootId: frozen, threadId: frozen });
+    const admission = new PromptAdmission(10_000);
+    try {
+      if (change !== "lost")
+        Object.assign(h.source, { rootId: "20", threadId: "20", parentId: "20" });
+      const identities = new LarkCommandIdentityTransport({
+        store: h.commands,
+        users: h.users,
+        personal: {
+          requireConnection: () => ({ account: h.users.account(h.account.id)!, client: h.client }),
+        },
+        paseoHome: h.home,
+        logger: pino({ level: "silent" }),
+        botConfig: () => null,
+        botSend: async () => null,
+      });
+      await expect(
+        prepareLarkCommandHistory({
+          run: {
+            execution: h.execution,
+            event: { messageId: "100", chatId: "200" } as never,
+            agentId: null,
+            admission,
+            onAgent: async () => {},
+          },
+          agentId: "agent",
+          prompt: "这个问题回答一下",
+          contexts: h.contexts,
+          identities,
+          botHistory: h.botFactory,
+        }),
+      ).rejects.toThrow("指令历史读取失败");
+      await expect(runLocalLarkHistory(h.query, h.botFactory, h.factory)).rejects.toThrow();
+      expect(h.client.history).not.toHaveBeenCalled();
+      expect(h.client.threadHistory).not.toHaveBeenCalled();
     } finally {
       admission.dispose();
       await rm(h.home, { recursive: true, force: true });

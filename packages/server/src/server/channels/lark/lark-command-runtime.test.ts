@@ -231,7 +231,7 @@ test("private commands serialize and reuse chat/task context while target versio
   await vi.waitFor(() => expect(h.calls).toHaveLength(1));
   const second = h.runtime.execute(
     h.config,
-    event("private-second", { chatType: "p2p", rootMessageId: "new-root", threadId: "new-thread" }),
+    event("private-second", { chatType: "p2p", rootMessageId: null, threadId: null }),
   );
   await vi.waitFor(() => expect(h.store.listExecutions()).toHaveLength(2));
   const callsBeforeRelease = h.calls.length;
@@ -243,6 +243,56 @@ test("private commands serialize and reuse chat/task context while target versio
     target: { ...configInput.target, model: "new-model" },
   });
   await h.runtime.execute(updated!, event("new-target", { chatType: "p2p" }));
+  expect(h.calls[2]!.agentId).toBeNull();
+});
+
+test("real private topics isolate Agent reuse from each other and ordinary chat", async () => {
+  const h = await fixture();
+  for (const [id, root] of [
+    ["a", "10"],
+    ["b", "20"],
+    ["c", "10"],
+    ["d", null],
+  ] as const) {
+    await h.runtime.execute(
+      h.config,
+      event(id, { chatType: "p2p", rootMessageId: root, threadId: root }),
+    );
+  }
+  expect(h.calls.map((call) => call.agentId)).toEqual([null, null, "agent-1", null]);
+});
+
+test("independent private threads isolate reuse without root metadata", async () => {
+  const h = await fixture();
+  for (const [id, thread] of [
+    ["a", "10"],
+    ["b", "20"],
+    ["c", "10"],
+  ] as const) {
+    await h.runtime.execute(
+      h.config,
+      event(id, { chatType: "p2p", rootMessageId: null, threadId: thread }),
+    );
+  }
+  expect(h.calls.map((call) => call.agentId)).toEqual([null, null, "agent-1"]);
+});
+
+test("an Agent previously shared across private topics cannot donate its mixed context", async () => {
+  const h = await fixture();
+  await h.runtime.execute(
+    h.config,
+    event("a", { chatType: "p2p", rootMessageId: "10", threadId: "10" }),
+  );
+  await h.runtime.execute(
+    h.config,
+    event("b", { chatType: "p2p", rootMessageId: "20", threadId: "20" }),
+  );
+  const second = h.store.listExecutions().find((entry) => entry.messageId === "b")!;
+  await h.store.updateExecution(second.id, { agentId: "agent-1" }, new Date().toISOString());
+  await h.runtime.execute(
+    h.config,
+    event("c", { chatType: "p2p", rootMessageId: "10", threadId: "10" }),
+  );
   expect(h.calls[2]!.agentId).toBeNull();
 });
 test.each(["pause", "delete", "config"] as const)(
@@ -451,7 +501,7 @@ test.each(["before", "after"] as const)(
     await next.execute(h.config, event("crash"));
     expect(writes).toHaveLength(1);
     expect(writes[0]).toMatchObject({
-      sources: [JSON.stringify(["bot", "crash"])],
+      sources: [JSON.stringify(["bot:bot", h.config.id, "crash"])],
       executions: [expect.objectContaining({ status: "pending", messageId: "crash" })],
     });
     expect(next.store.listExecutions()).toHaveLength(1);

@@ -4,9 +4,14 @@ import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
 import { personalTaskEvent } from "./lark-task-identity-adapter.js";
 import { personalCommandHuman, personalCommandResources } from "./lark-user-command-source.js";
 import { commandIdentityKey } from "./lark-command-config.js";
+import { personalCommandHistoryScope } from "./lark-command-personal-history.js";
 
 export function personalCommandEvent(message: LarkIncomingMessage): NormalizedLarkMessageEvent {
   const event = personalTaskEvent(message);
+  const scope = personalCommandHistoryScope(message);
+  event.rootMessageId = scope.rootMessageId;
+  event.threadId = scope.threadId;
+  event.parentMessageId = scope.parentMessageId;
   event.resources = personalCommandResources(message).map(({ url: _url, ...resource }) => resource);
   return event;
 }

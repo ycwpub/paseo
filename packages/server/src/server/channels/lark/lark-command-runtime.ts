@@ -74,7 +74,9 @@ function sessionKey(
     commandIdentityKey(config),
     config.id,
     execution.chatId,
-    chatType === "p2p" ? "private" : execution.rootId || execution.threadId || execution.messageId,
+    execution.rootId || execution.threadId
+      ? ["topic", execution.rootId || execution.threadId]
+      : ["chat", chatType === "p2p" ? "private" : execution.messageId],
     execution.identity?.configUpdatedAt ?? config.updatedAt,
     execution.identity?.readAccountVersion ?? execution.identity?.readBotCredentialFingerprint,
     config.target,
@@ -423,14 +425,25 @@ export class LarkCommandRuntime {
     key: string,
   ): string | null {
     // Only the last successful turn can donate its session; cancelled/failed turns poison reuse.
-    const previous = this.store
-      .listExecutions()
+    const executions = this.store.listExecutions();
+    const previous = executions
       .filter(
         (entry) =>
           entry.id !== execution.id && entry.startedAt && sessionKey(entry, event.chatType) === key,
       )
       .sort((a, b) => b.startedAt!.localeCompare(a.startedAt!))[0];
-    return previous?.status === "completed" ? previous.agentId : null;
+    if (previous?.status !== "completed" || !previous.agentId) return null;
+    // Older private-chat sessions may already contain turns from several real topics.
+    if (
+      executions.some(
+        (entry) =>
+          entry.agentId === previous.agentId &&
+          entry.startedAt &&
+          sessionKey(entry, event.chatType) !== key,
+      )
+    )
+      return null;
+    return previous.agentId;
   }
   private async process(job: CommandJob, key: string) {
     const { execution, event, admission } = job;

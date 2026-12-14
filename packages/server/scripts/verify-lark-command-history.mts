@@ -3,19 +3,21 @@ import assert from "node:assert/strict";
 import { commandQualityFixture } from "../src/server/channels/lark/lark-command-quality-fixture.js";
 import { personalCommandEvent } from "../src/server/channels/lark/lark-user-command-ingress.js";
 
-for (const kind of ["topic", "group", "private"])
+for (const kind of ["topic", "group", "private", "private-topic"])
   test(`real service personal ${kind} history`, async () => {
     const now = Date.now();
+    const topic = kind === "topic" || kind === "private-topic";
+    const chatThread = kind === "private" ? "100" : "";
     const source = {
       messageId: "100",
       chatId: "200",
       fromId: "123",
       type: 2,
-      chatType: kind === "private" ? 1 : 2,
+      chatType: kind.startsWith("private") ? 1 : 2,
       content: "/ai 问题",
-      rootId: kind === "topic" ? "10" : "",
-      parentId: kind === "topic" ? "10" : "",
-      threadId: ({ topic: "10", private: "100", group: "" } as Record<string, string>)[kind]!,
+      rootId: topic ? "10" : "",
+      parentId: topic ? "10" : "",
+      threadId: topic ? "10" : chatThread,
       position: 2,
       cid: "",
       atUserIds: [],
@@ -98,8 +100,11 @@ for (const kind of ["topic", "group", "private"])
       assert.ok(prompt.includes(prior.content));
       const context = h.service.getCurrentLarkInvocationContext(h.created[0]!)!;
       assert.ok(prompt.includes(`--invocation ${context.invocationId}`));
+      assert.ok(prompt.includes("<lark_command_current_target>"));
+      assert.ok(prompt.includes("长期记忆仅作辅助参考"));
+      assert.equal(context.historyScope, topic ? "topic" : "chat");
       assert.equal(context.personalCommandExecutionId, execution.id);
-      if (kind === "topic") {
+      if (topic) {
         assert.ok(prompt.includes(root.content));
         assert.equal(client.history.mock.callCount(), 0);
       } else assert.equal(client.threadHistory.mock.callCount(), 0);
@@ -152,6 +157,7 @@ test("real service bot history includes root and bound invocation", async () => 
     assert.ok(prompt.includes("机器人完整历史".repeat(100)));
     assert.ok(prompt.includes("话题根消息"));
     assert.ok(prompt.includes(`--invocation ${context.invocationId}`));
+    assert.ok(prompt.includes("<lark_command_current_target>"));
     assert.equal(context.historyBotId, h.botId);
     assert.equal(history.mock.callCount(), 1);
     assert.equal(list.mock.calls[0]!.arguments[0].threadId, "thread");

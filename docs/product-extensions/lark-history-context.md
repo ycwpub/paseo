@@ -74,8 +74,23 @@ The local CLI verifies the originating execution, Agent, current enabled
 configuration, account version, user, region and original source message. It
 reads the stored account without running daemon recovery or starting an event
 subscription. It checks durable authority again after network reads. Private
-chats ignore protocol pseudo-topic IDs; group topics retain the source root and
-topic, with independent pagination for replies and root messages.
+chats ignore only a self-ID thread with no root or parent. Real private and group
+topics retain their root and thread, with independent pagination for replies and
+root messages. Reloaded source roots/threads must match the frozen execution;
+missing, changed or newly appearing topics reject the read. A parent without a
+resolved topic cannot fall back to chat history. The prompt and later CLI share
+the validated scope.
+
+Agent reuse follows the actual root/thread even in private chats. Ordinary private
+messages without a topic still share their command/chat session. An Agent with
+stored turns in multiple scopes cannot donate its existing context.
+
+The final `lark_command_current_target` block records the frozen request, source
+ID and candidate quote/parent/root anchors. Historical messages and memory remain
+references. For a request such as “这个问题回答一下”, the Agent must confirm a
+unique anchored question or ask for the missing question. Prompt instructions do
+not guarantee model interpretation; validate ambiguous references with actual
+provider interactions before claiming that outcome.
 
 Run the real AgentManager/channel wiring checks with
 `npm run test:lark-command-history --workspace=@getpaseo/server`. This bounded

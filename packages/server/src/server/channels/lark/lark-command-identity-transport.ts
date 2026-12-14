@@ -23,7 +23,10 @@ import { writePrivateBinaryAtomic } from "../async-storage.js";
 import { resolvePersonalReplyTarget } from "./user-session/reply-target.js";
 import { larkBotCredentialFingerprint } from "./lark-bot-permission-binding.js";
 import type { LarkCommandDeliveryObserver } from "./lark-command-delivery-bindings.js";
-import { createPersonalCommandHistoryTransport } from "./lark-command-personal-history.js";
+import {
+  createPersonalCommandHistoryTransport,
+  validatePersonalCommandHistoryScope,
+} from "./lark-command-personal-history.js";
 
 type CommandAuthority = Pick<
   LarkCommandExecution,
@@ -184,12 +187,19 @@ export class LarkCommandIdentityTransport {
     };
     const { client } = assertActive();
     const source = await this.personalSource(execution);
+    const scope = validatePersonalCommandHistoryScope(source, execution);
     assertActive();
     return {
       source,
-      transport: createPersonalCommandHistoryTransport(client, source, () => {
-        if (assertActive().client !== client) throw new Error("个人账号连接已变更");
-      }),
+      scope,
+      transport: createPersonalCommandHistoryTransport(
+        client,
+        source,
+        () => {
+          if (assertActive().client !== client) throw new Error("个人账号连接已变更");
+        },
+        scope,
+      ),
     };
   }
   isEcho(accountId: string, messageId: string, cid: string) {

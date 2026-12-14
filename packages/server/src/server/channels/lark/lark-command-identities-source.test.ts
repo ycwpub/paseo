@@ -61,6 +61,17 @@ test("real decoded rich-text attachment enters the command without bot keys", ()
     expect.objectContaining({ type: "image", key: "789" }),
   ]);
 });
+
+test.each([
+  { rootId: "", parentId: "", threadId: "123", root: null, thread: null },
+  { rootId: "10", parentId: "10", threadId: "10", root: "10", thread: "10" },
+  { rootId: "", parentId: "", threadId: "10", root: null, thread: "10" },
+])("private command admission normalizes only a self-ID pseudo topic: %j", (topic) => {
+  expect(personalCommandEvent({ ...source, chatType: 1, ...topic })).toMatchObject({
+    rootMessageId: topic.root,
+    threadId: topic.thread,
+  });
+});
 test("personal download resolves key from the authenticated source and streams with own cookies", async () => {
   const h = client();
   const stream = await h.protocol.downloadResource({ messageId: "123", key: "789", type: "image" });

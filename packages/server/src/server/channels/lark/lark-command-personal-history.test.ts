@@ -4,6 +4,7 @@ import type { LarkProtocolClientLike } from "./user-session/protocol/client.js";
 import {
   createPersonalCommandHistoryTransport,
   personalCommandHistoryScope,
+  validatePersonalCommandHistoryScope,
 } from "./lark-command-personal-history.js";
 import { LarkInvocationHistoryReader } from "./lark-invocation-history.js";
 import type { LarkInvocationContext } from "./lark-invocation-context.js";
@@ -129,6 +130,48 @@ test("topic read failure never reads the group", async () => {
   expect(protocol.history).not.toHaveBeenCalled();
 });
 
+test.each([
+  { rootId: "10", threadId: "10", parentId: "10" },
+  { rootId: "", threadId: "10", parentId: "" },
+  { rootId: "10", threadId: "100", parentId: "10" },
+])("private real topic is preserved: %j", async (topic) => {
+  const source = message({ chatType: 1, ...topic });
+  const protocol = client({
+    messagesByIds: vi.fn(async () => [message({ messageId: "10", createTime: now - 100 })]),
+    threadHistory: vi.fn(async () => [message({ messageId: "90", position: 4, ...topic })]),
+  });
+  expect(personalCommandHistoryScope(source)).toEqual({
+    threadId: topic.threadId,
+    rootMessageId: topic.rootId || null,
+    parentMessageId: topic.parentId || null,
+  });
+  expect((await reader(source, protocol).index()).messages.some((m) => m.messageId === "90")).toBe(
+    true,
+  );
+  expect(protocol.history).not.toHaveBeenCalled();
+});
+
+test("private parent without a resolved topic cannot read chat history", async () => {
+  const protocol = client();
+  await expect(
+    reader(message({ chatType: 1, rootId: "", threadId: "", parentId: "10" }), protocol).index(),
+  ).rejects.toThrow("history_scope_unresolved");
+  expect(protocol.history).not.toHaveBeenCalled();
+});
+
+test("a legacy frozen self-ID private thread is normalized without discarding a real topic", () => {
+  const source = message({ chatType: 1, rootId: "", parentId: "", threadId: "100" });
+  const execution = { messageId: "100", chatId: "200", rootId: null, threadId: "100" };
+  expect(validatePersonalCommandHistoryScope(source, execution)).toEqual({
+    threadId: null,
+    rootMessageId: null,
+    parentMessageId: null,
+  });
+  expect(() =>
+    validatePersonalCommandHistoryScope({ ...source, threadId: "10" }, execution),
+  ).toThrow("冻结执行不匹配");
+});
+
 test("pagination keeps positions within the original topic", async () => {
   const protocol = client({
     threadHistory: vi.fn(async (_chat, _thread, position) => [
@@ -195,7 +238,7 @@ test("streaming messages are omitted and a changed account interrupts the read",
       return [];
     }),
   });
-  const source = message({ chatType: 1 });
+  const source = message({ chatType: 1, rootId: "", threadId: "100", parentId: "" });
   const transport = createPersonalCommandHistoryTransport(protocol, source, () => {
     if (!active) throw new Error("account changed");
   });

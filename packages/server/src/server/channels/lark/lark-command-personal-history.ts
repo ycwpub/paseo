@@ -2,14 +2,45 @@ import type { LarkIncomingMessage } from "./user-session/protocol/proto.js";
 import type { LarkProtocolClientLike } from "./user-session/protocol/client.js";
 import type { LarkHistoryTransport } from "./lark-invocation-history.js";
 import { personalCommandResources } from "./lark-user-command-source.js";
+import type { LarkCommandExecution } from "@getpaseo/protocol/channel/lark/command-types";
 
-export function personalCommandHistoryScope(source: LarkIncomingMessage) {
-  const privateChat = source.chatType === 1;
+export function personalCommandHistoryScope(
+  source: Pick<LarkIncomingMessage, "chatType" | "messageId" | "threadId" | "rootId" | "parentId">,
+) {
+  // Some private messages carry their own ID as a protocol placeholder.
+  const pseudoTopic =
+    source.chatType === 1 &&
+    source.threadId === source.messageId &&
+    !source.rootId &&
+    !source.parentId;
   return {
-    threadId: privateChat ? null : source.threadId || source.rootId || null,
-    rootMessageId: privateChat ? null : source.rootId || null,
-    parentMessageId: privateChat ? null : source.parentId || null,
+    threadId: pseudoTopic ? null : source.threadId || source.rootId || null,
+    rootMessageId: source.rootId || null,
+    parentMessageId: source.parentId || null,
   };
+}
+
+export function validatePersonalCommandHistoryScope(
+  source: LarkIncomingMessage,
+  execution: Pick<LarkCommandExecution, "messageId" | "chatId" | "rootId" | "threadId">,
+) {
+  const scope = personalCommandHistoryScope(source);
+  if (!scope.threadId && scope.parentMessageId) throw new Error("history_scope_unresolved");
+  const frozen = personalCommandHistoryScope({
+    chatType: source.chatType,
+    messageId: execution.messageId,
+    rootId: execution.rootId || "",
+    threadId: execution.threadId || "",
+    parentId: source.parentId,
+  });
+  if (
+    source.messageId !== execution.messageId ||
+    source.chatId !== execution.chatId ||
+    scope.rootMessageId !== frozen.rootMessageId ||
+    scope.threadId !== frozen.threadId
+  )
+    throw new Error("个人历史范围与冻结执行不匹配");
+  return scope;
 }
 
 function createdAt(message: LarkIncomingMessage): number {
@@ -44,8 +75,8 @@ export function createPersonalCommandHistoryTransport(
   client: LarkProtocolClientLike,
   source: LarkIncomingMessage,
   assertActive: () => void | Promise<void> = () => {},
+  scope = personalCommandHistoryScope(source),
 ): LarkHistoryTransport {
-  const scope = personalCommandHistoryScope(source);
   const cached = new Map<string, LarkIncomingMessage>([[source.messageId, source]]);
   const cutoff = createdAt(source);
   function inScope(message: LarkIncomingMessage) {
@@ -62,6 +93,7 @@ export function createPersonalCommandHistoryTransport(
     );
   }
   async function getMessage(messageId: string) {
+    if (!scope.threadId && scope.parentMessageId) throw new Error("history_scope_unresolved");
     await assertActive();
     let message = cached.get(messageId);
     if (!message) {
@@ -152,6 +184,7 @@ export function createPersonalCommandHistoryTransport(
   }
   return {
     async list(input) {
+      if (!scope.threadId && scope.parentMessageId) throw new Error("history_scope_unresolved");
       await assertActive();
       if (
         input.chatId !== source.chatId ||

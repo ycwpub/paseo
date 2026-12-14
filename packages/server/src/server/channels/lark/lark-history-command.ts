@@ -27,7 +27,7 @@ import { LarkUserStore } from "./user-session/store.js";
 import { LarkProtocolClient, type LarkProtocolClientLike } from "./user-session/protocol/client.js";
 import type { LarkUserCredentials } from "./user-session/types.js";
 import { commandIdentity } from "./lark-command-config.js";
-import { personalCommandHistoryScope } from "./lark-command-personal-history.js";
+import type { personalCommandHistoryScope } from "./lark-command-personal-history.js";
 
 const QuerySchema = z.object({
   paseoHome: z.string().min(1),
@@ -153,7 +153,7 @@ async function readPersonalHistory(
       },
     });
     const history = await identity.personalHistory(execution);
-    assertPersonalHistoryScope(context, history.source);
+    assertPersonalHistoryScope(context, history.source, history.scope);
     const result = await readHistory(query, context, history.transport);
     await assertPersonalHistoryCurrent(query, execution, users, selected.accountId);
     return result;
@@ -165,8 +165,8 @@ async function readPersonalHistory(
 function assertPersonalHistoryScope(
   context: LarkInvocationContext,
   source: LarkIncomingMessage,
+  scope: ReturnType<typeof personalCommandHistoryScope>,
 ): void {
-  const scope = personalCommandHistoryScope(source);
   const beforeTime = source.createTime < 1e12 ? source.createTime * 1000 : source.createTime;
   if (
     scope.threadId !== context.threadId ||

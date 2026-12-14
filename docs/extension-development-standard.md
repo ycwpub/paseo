@@ -1412,6 +1412,18 @@ AI 黑白名单由所选模型、权限级别、智能等级、助手或团队�
 `lark-task-message-content.tsx`、`lark-task-message-body.ts` 与对应任务列表；验收见
 [群消息自动处理](product-extensions/lark-group-message-processors.md)。
 
+### Lark first group message rules
+
+个人账号与机器人账号的替身规则共享群首条正文读取口径：读取账号可见的最早文本、
+富文本或卡片正文，跳过系统通知、撤回、空正文及未完成的流式卡片。首条正文不匹配时
+不继续寻找后面的匹配消息，历史读取失败时不放行。个人账号按消息位置向前分页，
+机器人按时间升序扩大读取前缀，并保留机器人不在群时的同 App 用户 OAuth 回退。
+一次名单判断复用读取结果，私聊与未提及被替身用户的群消息不读取群首条。
+
+接线点：`lark-channel-service.ts` 的身份任务首次入队、重试与原机器人名单匹配，
+独立 `lark-first-group-message.ts` 读取实现和 `product-extensions/lark-rule-trees.md`。
+验收覆盖两种身份的监听、扫描、重试、跨页、读取失败、首条不匹配、私聊和 OAuth 回退。
+
 ### Lark message rule inputs
 
 替身与群消息处理器的七种非 AI 消息规则共享取值配置，默认使用消息正文，

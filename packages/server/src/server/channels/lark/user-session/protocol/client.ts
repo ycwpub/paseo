@@ -63,6 +63,7 @@ import type { ThreadBackfillStateStore } from "./thread-backfill-store.js";
 import { LarkCardBackfill } from "./card-backfill.js";
 import { LarkStreamingCardMessages } from "./streaming-card-messages.js";
 import { LarkPrivateChatNames } from "./private-chat-names.js";
+import { readPrivateScanHistory, type PrivateScanHistory } from "./private-scan-history.js";
 import {
   downloadPersonalResource,
   type PersonalResourceRequest,
@@ -192,6 +193,13 @@ export interface LarkProtocolClientLike {
     sinceMs: number,
     signal?: AbortSignal,
   ): Promise<LarkIncomingMessage[]>;
+  privateScanHistory?(
+    chatId: string,
+    startMs: number,
+    endMs: number,
+    nowMs: number,
+    signal?: AbortSignal,
+  ): Promise<PrivateScanHistory>;
   threadHistory?(
     chatId: string,
     threadId: string,
@@ -947,6 +955,38 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
         : await this.threadBackfill.collect(chat, sinceMs, signal);
     await this.cardBackfill.enrich(messages, signal);
     return messages;
+  }
+
+  async privateScanHistory(
+    chatId: string,
+    startMs: number,
+    endMs: number,
+    nowMs: number,
+    signal?: AbortSignal,
+  ): Promise<PrivateScanHistory> {
+    const chat = (await this.lookup([chatId], [], signal)).chats.get(chatId);
+    if (!chat || chat.type !== 1)
+      throw new LarkProtocolError("LARK_CHAT_INCOMPLETE", "指定私聊详情未读取成功，请重试。");
+    const result = await readPrivateScanHistory({
+      lastPosition: chat.lastMessagePosition,
+      startMs,
+      endMs,
+      nowMs,
+      ownerId: this.credentials.userId,
+      signal,
+      read: async (start, end) => {
+        const positions = Array.from({ length: end - start + 1 }, (_, index) => start + index);
+        const payload = await this.gatewayRequest(
+          CMD_PULL_MESSAGES_BY_POSITIONS,
+          encodePullMessagesByPositionsRequest(chatId, positions),
+          undefined,
+          signal,
+        );
+        return decodePullMessagesByPositionsResponse(payload);
+      },
+    });
+    await this.cardBackfill.enrich(result.messages, signal);
+    return result;
   }
 
   async sendText(input: {

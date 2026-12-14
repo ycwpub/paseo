@@ -21,6 +21,7 @@ export function useLarkSubstituteTasks(
   const connected = useHostRuntimeIsConnected(serverId);
   const supportsUnifiedTasks = useHostFeature(serverId, "larkUnifiedTasks");
   const supportsPersonalScanJobs = useHostFeature(serverId, "larkPersonalSubstituteScanJobs");
+  const supportsScanTargets = useHostFeature(serverId, "larkPersonalSubstituteScanTargets");
   const scanController = useRef<AbortController | null>(null);
   const [scanProgress, setScanProgress] = useState<LarkSubstituteScanJob | null>(null);
   useEffect(() => {
@@ -52,6 +53,8 @@ export function useLarkSubstituteTasks(
   const scanMutation = useMutation({
     mutationFn: async (scanRange: LarkSubstituteTaskScanRange) => {
       if (!client) throw new Error("主机未连接");
+      if (scanRange.targets && (!personal || !supportsScanTargets))
+        throw new Error("当前主机不支持指定会话扫描，请更新主机");
       if (scanController.current) throw new Error("当前替身正在扫描");
       const controller = new AbortController();
       scanController.current = controller;
@@ -118,6 +121,7 @@ export function useLarkSubstituteTasks(
 
   return {
     supportsUnifiedTasks,
+    supportsScanTargets,
     reviewTask: async (taskId: string, decision: "save" | "send" | "discard", body?: string) => {
       if (!client) throw new Error("主机未连接");
       return mutation.mutateAsync(async () => {

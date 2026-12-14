@@ -7,7 +7,11 @@ import { getLarkAudienceRuleTree } from "@getpaseo/protocol/channel/lark/rule-tr
 import { getLarkRuleTreeChatIds } from "@getpaseo/protocol/channel/lark/trigger-rules";
 import type { LarkAvailableChat, LarkProtocolClientLike } from "./user-session/protocol/client.js";
 import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
-import { readPersonalTaskHistory, taskAuthorityConfig } from "./lark-task-identity-adapter.js";
+import {
+  personalTaskEvent,
+  readPersonalTaskHistory,
+  taskAuthorityConfig,
+} from "./lark-task-identity-adapter.js";
 import { personalScanChatMayMatch } from "./lark-personal-scan-scope.js";
 
 export interface PersonalSubstituteScanProgress {
@@ -27,7 +31,10 @@ export interface PersonalSubstituteScanInput {
   progress?: (progress: PersonalSubstituteScanProgress) => void;
   current: () => boolean;
   excludes: (event: NormalizedLarkMessageEvent) => boolean;
-  admit: (event: NormalizedLarkMessageEvent) => Promise<unknown>;
+  admit: (
+    event: NormalizedLarkMessageEvent,
+    beforeEnqueue?: () => Promise<boolean>,
+  ) => Promise<unknown>;
 }
 
 export async function scanPersonalSubstitute(input: PersonalSubstituteScanInput): Promise<void> {
@@ -48,7 +55,17 @@ export async function scanPersonalSubstitute(input: PersonalSubstituteScanInput)
   check();
   const allow = getLarkAudienceRuleTree(mode, "allow");
   const deny = getLarkAudienceRuleTree(mode, "deny");
-  const ids = getLarkRuleTreeChatIds(allow);
+  const allowedIds = getLarkRuleTreeChatIds(allow);
+  const targets = input.range?.targets;
+  const ids = targets
+    ? targets
+        .filter(
+          (target) =>
+            (target.kind === "private" ? privateEnabled : groupEnabled) &&
+            (!allowedIds || allowedIds.includes(target.chatId)),
+        )
+        .map((target) => target.chatId)
+    : allowedIds;
   if (ids?.length === 0) return;
   const lookback =
     input.range?.lookbackMinutes ??
@@ -71,39 +88,56 @@ export async function scanPersonalSubstitute(input: PersonalSubstituteScanInput)
     processed = 0;
   const failures: unknown[] = [];
   input.progress?.({ stage: "messages", processed, total: chats.length });
+  const scanChat = async (chat: LarkAvailableChat) => {
+    check();
+    const scan = chat.type === 1 ? mode.privateScan : group;
+    const start = new Date(now - (input.range?.lookbackMinutes ?? scan.lookbackMinutes) * 60000);
+    const end = now - (input.range?.excludeRecentMinutes ?? scan.excludeRecentMinutes) * 60000;
+    // Private replies are assessed across the whole conversation, through now.
+    const privateWindow =
+      chat.type === 1 && client.privateScanHistory
+        ? await client.privateScanHistory(chat.id, start.getTime(), end, now, signal)
+        : null;
+    const history = privateWindow
+      ? privateWindow.messages.map((message) => personalTaskEvent(message))
+      : await readPersonalTaskHistory(
+          client,
+          chat.id,
+          { start, end: new Date(chat.type === 1 ? now : end) },
+          { signal, all: true },
+        );
+    check();
+    let latestReply: Promise<number | null> | undefined;
+    for (const event of history) {
+      check();
+      if (event.createTime! > end || input.excludes(event)) continue;
+      if (
+        !privateWindow &&
+        chat.type === 1 &&
+        history.some(
+          (reply) => reply.openId === input.ownerId && reply.createTime! >= event.createTime!,
+        )
+      )
+        continue;
+      await input.admit(
+        { ...event, topicName: chat.name },
+        privateWindow
+          ? async () => {
+              check();
+              const replyTime = await (latestReply ??= privateWindow.latestOwnerReplyTime());
+              check();
+              return replyTime === null || replyTime < event.createTime!;
+            }
+          : undefined,
+      );
+    }
+  };
   await Promise.all(
     Array.from({ length: Math.min(3, chats.length) }, async () => {
       while (next < chats.length && failures.length === 0) {
         const chat = chats[next++]!;
         try {
-          check();
-          const scan = chat.type === 1 ? mode.privateScan : group;
-          const start = new Date(
-            now - (input.range?.lookbackMinutes ?? scan.lookbackMinutes) * 60000,
-          );
-          const end =
-            now - (input.range?.excludeRecentMinutes ?? scan.excludeRecentMinutes) * 60000;
-          // Private replies are assessed across the whole conversation, through now.
-          // Selecting the first message's thread would reread history and miss other replies.
-          const history = await readPersonalTaskHistory(
-            client,
-            chat.id,
-            { start, end: new Date(chat.type === 1 ? now : end) },
-            { signal, all: true },
-          );
-          check();
-          for (const event of history) {
-            check();
-            if (event.createTime! > end || input.excludes(event)) continue;
-            if (
-              chat.type === 1 &&
-              history.some(
-                (reply) => reply.openId === input.ownerId && reply.createTime! >= event.createTime!,
-              )
-            )
-              continue;
-            await input.admit({ ...event, topicName: chat.name });
-          }
+          await scanChat(chat);
           input.progress?.({ stage: "messages", processed: ++processed, total: chats.length });
         } catch (error) {
           failures.push(error);
@@ -125,6 +159,7 @@ async function discoverScanChats(
 ): Promise<LarkAvailableChat[]> {
   const { client, now } = input;
   let discovered: LarkAvailableChat[];
+  if (input.range?.targets && !client.lookup) throw new Error("个人连接不支持指定会话扫描");
   if (ids && client.lookup) {
     discovered = [];
     for (let offset = 0; offset < ids.length; offset += 50) {
@@ -135,6 +170,9 @@ async function discoverScanChats(
       for (const id of batch) {
         const chat = result.chats.get(id);
         if (!chat) throw new Error("指定会话详情未读取成功，请重试");
+        const target = input.range?.targets?.find((value) => value.chatId === id);
+        if (target && (chat.type === 1) !== (target.kind === "private"))
+          throw new Error(`指定会话 ${id} 的类型与群聊/私聊选择不一致`);
         discovered.push({ ...chat, updateTime: 0 });
       }
       input.progress?.({ stage: "directory", processed: discovered.length, total: ids.length });

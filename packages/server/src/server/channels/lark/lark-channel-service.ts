@@ -4077,6 +4077,7 @@ export class LarkChannelService {
     mode: LarkSubstituteMode,
     event: NormalizedLarkMessageEvent,
     source: "listener" | "scan",
+    beforeEnqueue?: () => Promise<boolean>,
   ): Promise<boolean> {
     mode = taskAuthorityConfig(mode);
     if (this.ignoresIdentitySubstituteSource(mode, event)) return false;
@@ -4100,6 +4101,7 @@ export class LarkChannelService {
       directory,
       authorizedUser: authorized,
       onRejected: async (rejected, reason) => {
+        if (!(await passesSubstituteEnqueueCheck(beforeEnqueue))) return;
         await this.substituteTaskStore.enqueue(
           {
             modeId: mode.id,
@@ -4124,6 +4126,7 @@ export class LarkChannelService {
       },
     });
     if (!matched) return false;
+    if (!(await passesSubstituteEnqueueCheck(beforeEnqueue))) return false;
     const previous = this.substituteTaskStore.getForMessage(mode.id, event.messageId);
     if (previous && read.type !== "user") return true;
     const now = new Date();
@@ -4459,7 +4462,8 @@ export class LarkChannelService {
         return JSON.stringify(this.substituteModeStore.get(mode.id)) === JSON.stringify(mode);
       },
       excludes: (event) => this.excludesPersonalTaskEvent(read.accountId, event, account.userId),
-      admit: (event) => this.admitIdentitySubstitute(mode, event, "scan"),
+      admit: (event, beforeEnqueue) =>
+        this.admitIdentitySubstitute(mode, event, "scan", beforeEnqueue),
     });
   }
 
@@ -5473,6 +5477,11 @@ export class LarkChannelService {
     const modes = (await this.listSubstituteModes()).filter(
       (mode) => mode.enabled && (!modeId || mode.id === modeId),
     );
+    if (
+      scanRange?.targets &&
+      modes.some((mode) => resolveLarkTaskIdentities(mode).read.type !== "user")
+    )
+      throw new Error("指定会话扫描需要选择个人读取身份的替身");
     const personalModes = modes.filter(
       (mode) => resolveLarkTaskIdentities(mode).read.type === "user",
     );
@@ -11645,4 +11654,8 @@ export class LarkChannelService {
     this.syncGroupMessageProcessorPolling();
     this.host.emitGroupMessageProcessorsChanged?.(this.listGroupMessageProcessors());
   }
+}
+
+async function passesSubstituteEnqueueCheck(check?: () => Promise<boolean>): Promise<boolean> {
+  return check ? check() : true;
 }

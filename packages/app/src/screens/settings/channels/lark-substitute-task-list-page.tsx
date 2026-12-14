@@ -207,13 +207,38 @@ function ScanProgress({ progress }: { progress: LarkSubstituteScanJob | null }) 
     <Text style={settingsStyles.rowHint}>
       {progress.stage === "directory" ? "正在读取会话" : "正在扫描消息"}
       {progress.pages ? ` · ${progress.pages} 页` : ""}
-      {` · ${progress.processed}/${progress.total} · 已用 ${Math.floor(progress.elapsedMs / 1000)} 秒`}
+      {progress.total > 0 ? ` · ${progress.processed}/${progress.total}` : ""}
+      {` · 已用 ${Math.floor(progress.elapsedMs / 1000)} 秒`}
     </Text>
   );
 }
 
 function usesPersonalRead(mode: LarkSubstituteMode) {
   return mode.readIdentity?.type === "user";
+}
+
+function personalReadAccountId(mode: LarkSubstituteMode) {
+  return mode.readIdentity?.type === "user" ? mode.readIdentity.accountId : null;
+}
+
+function TaskListMessages({
+  actionError,
+  scanError,
+  error,
+  scanMessage,
+}: {
+  actionError: string | null;
+  scanError: Error | null;
+  error: Error | null;
+  scanMessage: string | null;
+}) {
+  const message = actionError ?? scanError?.message ?? error?.message;
+  return (
+    <>
+      {message ? <Text style={settingsStyles.rowError}>{message}</Text> : null}
+      {scanMessage ? <Text style={styles.scanMessage}>{scanMessage}</Text> : null}
+    </>
+  );
 }
 
 export function LarkSubstituteTaskListPage({
@@ -231,6 +256,9 @@ export function LarkSubstituteTaskListPage({
   const [actionError, setActionError] = useState<string | null>(null);
   const [scanMessage, setScanMessage] = useState<string | null>(null);
   const [scanRange, setScanRange] = useState(() => getLarkSubstituteManualScanRangeDefaults(mode));
+  const [groupChatIds, setGroupChatIds] = useState("");
+  const [privateChatIds, setPrivateChatIds] = useState("");
+  const readAccountId = personalReadAccountId(mode);
   const selectedTasks = useMemo(
     () => tasks.tasks.filter((task) => selectedIds.has(task.id)),
     [selectedIds, tasks.tasks],
@@ -266,6 +294,10 @@ export function LarkSubstituteTaskListPage({
   useEffect(() => {
     setScanRange(getLarkSubstituteManualScanRangeDefaults(mode));
   }, [mode]);
+  useEffect(() => {
+    setGroupChatIds("");
+    setPrivateChatIds("");
+  }, [mode.id, readAccountId, serverId]);
   const handleToggle = useCallback((taskId: string) => {
     setSelectedIds((current) => {
       const next = new Set(current);
@@ -317,7 +349,7 @@ export function LarkSubstituteTaskListPage({
   const handleScanNow = useCallback(() => {
     setActionError(null);
     setScanMessage(null);
-    const parsed = parseLarkSubstituteManualScanRange(scanRange);
+    const parsed = parseLarkSubstituteManualScanRange(scanRange, { groupChatIds, privateChatIds });
     if (!parsed.ok) {
       setActionError(parsed.error);
       return;
@@ -329,7 +361,7 @@ export function LarkSubstituteTaskListPage({
         return undefined;
       })
       .catch((error) => setActionError(error instanceof Error ? error.message : String(error)));
-  }, [scanRange, tasks]);
+  }, [scanRange, groupChatIds, privateChatIds, tasks]);
   const handleDelete = useCallback(async () => {
     if (selectedTasks.length === 0) return;
     const confirmed = await confirmDialog({
@@ -353,6 +385,39 @@ export function LarkSubstituteTaskListPage({
     <View>
       <View style={styles.scanPanel}>
         <Text style={settingsStyles.rowTitle}>本次手动扫描</Text>
+        {usesPersonalRead(mode) ? (
+          <View style={styles.scanTargets}>
+            <View style={styles.scanControls}>
+              <View style={styles.scanTargetField}>
+                <Field label="指定群聊会话 ID">
+                  <FormTextInput
+                    value={groupChatIds}
+                    onChangeText={setGroupChatIds}
+                    placeholder="多个会话 ID 用逗号分隔"
+                    editable={!tasks.isScanning && tasks.supportsScanTargets}
+                    testID="lark-substitute-scan-group-ids"
+                  />
+                </Field>
+              </View>
+              <View style={styles.scanTargetField}>
+                <Field label="指定私聊会话 ID">
+                  <FormTextInput
+                    value={privateChatIds}
+                    onChangeText={setPrivateChatIds}
+                    placeholder="填写私聊会话 ID，非用户 ID"
+                    editable={!tasks.isScanning && tasks.supportsScanTargets}
+                    testID="lark-substitute-scan-private-ids"
+                  />
+                </Field>
+              </View>
+            </View>
+            <Text style={settingsStyles.rowHint}>
+              {tasks.supportsScanTargets
+                ? "留空扫描所有符合当前配置的会话；填写后仅扫描指定会话，仍应用已启用来源和回答规则。最多 100 个，支持逗号、空格或换行分隔。"
+                : "更新主机后可指定群聊/私聊扫描。"}
+            </Text>
+          </View>
+        ) : null}
         <View style={styles.scanControls}>
           <View style={styles.scanField}>
             <Field label="扫描范围（分钟）">
@@ -445,12 +510,12 @@ export function LarkSubstituteTaskListPage({
           </Button>
         </View>
       </View>
-      {actionError || tasks.error || tasks.scanError ? (
-        <Text style={settingsStyles.rowError}>
-          {actionError ?? tasks.scanError?.message ?? tasks.error?.message}
-        </Text>
-      ) : null}
-      {scanMessage ? <Text style={styles.scanMessage}>{scanMessage}</Text> : null}
+      <TaskListMessages
+        actionError={actionError}
+        scanError={tasks.scanError}
+        error={tasks.error}
+        scanMessage={scanMessage}
+      />
       <View style={settingsStyles.card}>
         {tasks.tasks.length > 0 ? (
           tasks.tasks.map((task) => (
@@ -481,6 +546,8 @@ export function LarkSubstituteTaskListPage({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  scanTargets: { gap: theme.spacing[2] },
+  scanTargetField: { flexBasis: 240, flexGrow: 1, minWidth: 180 },
   scanPanel: {
     backgroundColor: theme.colors.surface2,
     borderRadius: theme.borderRadius.md,

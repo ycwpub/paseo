@@ -8,6 +8,7 @@ import { LarkSubstituteTaskListPage } from "./lark-substitute-task-list-page";
 
 const state = vi.hoisted(() => ({
   capable: true,
+  targetsCapable: true,
   client: { scanLarkSubstituteTasks: vi.fn(), listLarkSubstituteTasks: vi.fn() },
 }));
 vi.mock("@/runtime/host-runtime", () => ({
@@ -16,10 +17,15 @@ vi.mock("@/runtime/host-runtime", () => ({
 }));
 vi.mock("@/runtime/host-features", () => ({
   useHostFeature: (_serverId: string, feature: string) =>
-    feature !== "larkPersonalSubstituteScanJobs" || state.capable,
+    feature === "larkPersonalSubstituteScanTargets"
+      ? state.targetsCapable
+      : feature !== "larkPersonalSubstituteScanJobs" || state.capable,
 }));
 vi.mock("@/plugins/text-assist", () => ({ HostTextAssistControl: () => null }));
 vi.mock("./lark-task-workspace-action", () => ({ LarkTaskWorkspaceAction: () => null }));
+vi.mock("./lark-task-identity-details", () => ({ LarkTaskIdentityDetails: () => null }));
+vi.mock("./lark-task-message-content", () => ({ LarkTaskMessageContent: () => null }));
+vi.mock("@/utils/confirm-dialog", () => ({ confirmDialog: vi.fn() }));
 vi.mock("./lark-user-oauth-error-action", () => ({
   LarkUserOAuthErrorAction: () => null,
   isLarkUserOAuthRequiredError: () => false,
@@ -46,6 +52,7 @@ const result = (status = "running", processed = 1) => ({
 });
 beforeEach(() => {
   state.capable = true;
+  state.targetsCapable = true;
   state.client.scanLarkSubstituteTasks.mockReset();
   state.client.listLarkSubstituteTasks.mockResolvedValue({ tasks: [], error: null });
 });
@@ -121,6 +128,74 @@ test("shows background progress beyond 60 seconds and cancels while a poll is ou
   await page.getByRole("button", { name: "立刻执行一次扫描", exact: true }).click();
   await expect
     .element(page.getByText("扫描完成：群消息扫描 0 个，私聊扫描 1 个。", { exact: true }))
+    .toBeVisible();
+});
+
+test("scans only the entered chats and locks their fields while running", async () => {
+  state.client.scanLarkSubstituteTasks.mockResolvedValue(result());
+  mount();
+  await page.getByTestId("lark-substitute-scan-private-ids").fill("7234567890123456789, 10");
+  await page.getByRole("button", { name: "立刻执行一次扫描", exact: true }).click();
+  expect(state.client.scanLarkSubstituteTasks).toHaveBeenCalledWith({
+    modeId: "mode",
+    background: true,
+    scanRange: {
+      ...range,
+      targets: [
+        { chatId: "7234567890123456789", kind: "private" },
+        { chatId: "10", kind: "private" },
+      ],
+    },
+  });
+  expect(page.getByTestId("lark-substitute-scan-private-ids").element()).toHaveProperty(
+    "readOnly",
+    true,
+  );
+  await page.getByRole("button", { name: "取消扫描", exact: true }).click();
+});
+
+test("does not start a scan for invalid explicit IDs", async () => {
+  mount();
+  await page.getByTestId("lark-substitute-scan-private-ids").fill("not-an-id");
+  await page.getByRole("button", { name: "立刻执行一次扫描", exact: true }).click();
+  await expect
+    .element(
+      page.getByText("指定会话必须填写数字会话 ID，多个 ID 用逗号、空格或换行分隔。", {
+        exact: true,
+      }),
+    )
+    .toBeVisible();
+  expect(state.client.scanLarkSubstituteTasks).not.toHaveBeenCalled();
+});
+
+test("shows read page count without an unknown denominator", async () => {
+  state.client.scanLarkSubstituteTasks.mockResolvedValue({
+    ...result(),
+    job: {
+      ...result().job,
+      stage: "directory",
+      pages: 131,
+      processed: 131,
+      total: 0,
+      elapsedMs: 104000,
+    },
+  });
+  mount();
+  await page.getByRole("button", { name: "立刻执行一次扫描", exact: true }).click();
+  await expect
+    .element(page.getByText("正在读取会话 · 131 页 · 已用 104 秒", { exact: true }))
+    .toBeVisible();
+});
+
+test("disables explicit inputs for a host without targeted scan support", async () => {
+  state.targetsCapable = false;
+  mount();
+  expect(page.getByTestId("lark-substitute-scan-private-ids").element()).toHaveProperty(
+    "readOnly",
+    true,
+  );
+  await expect
+    .element(page.getByText("更新主机后可指定群聊/私聊扫描。", { exact: true }))
     .toBeVisible();
 });
 test("cancels server work on unmount and retains the legacy host scan path", async () => {

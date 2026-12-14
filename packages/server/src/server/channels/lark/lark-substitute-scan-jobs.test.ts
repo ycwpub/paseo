@@ -72,6 +72,30 @@ it("retains the actual failure, validates mode ownership, and bounds total runti
   });
   jobs.stop();
 });
+it("retains targeted scope and rejects changes to selected chats during a running job", async () => {
+  const jobs = new LarkSubstituteScanJobs();
+  const range = {
+    lookbackMinutes: 60,
+    excludeRecentMinutes: 10,
+    targets: [{ chatId: "10", kind: "private" as const }],
+  };
+  const run = vi.fn(() => new Promise<typeof summary>(() => {}));
+  try {
+    const first = jobs.start("mode", range, run);
+    expect(jobs.start("mode", range, run).job.id).toBe(first.job.id);
+    expect(() =>
+      jobs.start("mode", { ...range, targets: [{ chatId: "11", kind: "private" }] }, run),
+    ).toThrow("正在扫描");
+    expect(() =>
+      jobs.start("mode", { lookbackMinutes: 60, excludeRecentMinutes: 10 }, run),
+    ).toThrow("正在扫描");
+    await Promise.resolve();
+    expect(run).toHaveBeenCalledTimes(1);
+  } finally {
+    jobs.stop();
+  }
+});
+
 it("rejects a conflicting range instead of silently replacing an active scan", async () => {
   const jobs = new LarkSubstituteScanJobs();
   jobs.start(

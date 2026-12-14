@@ -59,6 +59,7 @@ import {
 } from "./proto.js";
 import { getRegion } from "./region.js";
 import { LarkThreadBackfill } from "./thread-backfill.js";
+import type { ThreadBackfillStateStore } from "./thread-backfill-store.js";
 import { LarkCardBackfill } from "./card-backfill.js";
 import { LarkStreamingCardMessages } from "./streaming-card-messages.js";
 import { LarkPrivateChatNames } from "./private-chat-names.js";
@@ -264,12 +265,7 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
   private downloadLifetime = new AbortController();
   private retryDelay = 2_000;
   private lastStatus?: string;
-  private readonly threadBackfill = new LarkThreadBackfill(
-    (command, payload, signal) => this.gatewayRequest(command, payload, undefined, signal),
-    () => {
-      throw new LarkProtocolError("LARK_BACKFILL_GAP", "话题补拉返回空页，将从原游标重试");
-    },
-  );
+  private readonly threadBackfill: LarkThreadBackfill;
   private readonly cardBackfill = new LarkCardBackfill(
     (command, payload, signal) => this.gatewayRequest(command, payload, undefined, signal),
     () => {
@@ -281,11 +277,22 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     this.cardBackfill.enrich(messages),
   );
 
-  constructor(input: { credentials: LarkAvatarCredentials; fetcher?: Fetch }) {
+  constructor(input: {
+    credentials: LarkAvatarCredentials;
+    fetcher?: Fetch;
+    threadBackfillStore?: ThreadBackfillStateStore;
+  }) {
     this.credentials = input.credentials;
     this.fetcher = input.fetcher ?? fetch;
     this.jar = new CookieJar(input.credentials.cookies);
     this.region = getRegion(input.credentials.region);
+    this.threadBackfill = new LarkThreadBackfill(
+      (command, payload, signal) => this.gatewayRequest(command, payload, undefined, signal),
+      () => {
+        throw new LarkProtocolError("LARK_BACKFILL_GAP", "话题补拉返回空页，将从原游标重试");
+      },
+      input.threadBackfillStore,
+    );
     this.privateNames = new LarkPrivateChatNames(
       this.credentials.userId,
       (chat, position, signal) => this.historyMetadata(chat.id, position, 100, signal),
@@ -696,25 +703,44 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
       (chat) => chat.lastMessagePosition > 0 || (chat.lastThreadPosition ?? 0) > 0,
     );
     let delivered = 0;
+    const failures: unknown[] = [];
     for (const chat of chats) {
-      let pending: LarkIncomingMessage[];
-      if (chat.type !== 1) {
-        pending = await this.threadBackfill.collect(chat, sinceMs);
-      } else {
-        const updateTime = updated.get(chat.id);
-        if (!options.chatIds && sinceMs && updateTime && updateTime < sinceMs) continue;
-        pending = await this.collectMainMessages(chat, sinceMs);
-      }
-      await this.cardBackfill.enrich(pending);
-      for (const message of pending) {
-        const created = await this.streamingCards.accept(message, async (final) =>
-          options.onMessage
-            ? options.onMessage(final)
-            : this.handlers?.onMessage(final, { backfill: options.backfill ?? true }),
-        );
-        if (created !== false) delivered++;
+      try {
+        let pending: LarkIncomingMessage[];
+        let commit: (() => Promise<void>) | undefined;
+        if (chat.type !== 1) {
+          if (options.onMessage) pending = await this.threadBackfill.collect(chat, sinceMs);
+          else {
+            const result = await this.threadBackfill.collectIncremental(
+              chat,
+              sinceMs,
+              this.downloadLifetime.signal,
+            );
+            pending = result.messages;
+            commit = result.commit;
+          }
+        } else {
+          const updateTime = updated.get(chat.id);
+          if (!options.chatIds && sinceMs && updateTime && updateTime < sinceMs) continue;
+          pending = await this.collectMainMessages(chat, sinceMs);
+        }
+        await this.cardBackfill.enrich(pending);
+        if (!options.onMessage && pending.some((message) => message.raw.cardStreaming === true))
+          throw new LarkProtocolError("LARK_BACKFILL_GAP", "流式卡片尚未完成，将从原游标重试");
+        for (const message of pending) {
+          const created = await this.streamingCards.accept(message, async (final) =>
+            options.onMessage
+              ? options.onMessage(final)
+              : this.handlers?.onMessage(final, { backfill: options.backfill ?? true }),
+          );
+          if (created !== false) delivered++;
+        }
+        await commit?.();
+      } catch (error) {
+        failures.push(error);
       }
     }
+    if (failures.length) throw failures[0];
     return delivered;
   }
 

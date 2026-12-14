@@ -608,8 +608,53 @@ it("does not advance a failed backfill cursor and uses a 30 second overlap", asy
   s.syncRecent.mockRejectedValueOnce(new Error("Cookie secret"));
   await expect(s.runtime.sync(s.account.id)).rejects.toThrow();
   expect(s.store.cursor(s.account.id)).toBe(100000);
+  expect(s.store.account(s.account.id)).toMatchObject({
+    state: "connected",
+    error: "补拉消息失败，将从原游标重试。",
+  });
   await s.runtime.sync(s.account.id);
   expect(s.syncRecent).toHaveBeenLastCalledWith(70000, { backfill: true });
+  expect(s.store.account(s.account.id)).toMatchObject({ state: "connected", error: null });
+});
+it("does not let a late backfill result overwrite an expired connection", async () => {
+  const s = await setup();
+  await s.runtime.drain();
+  let reject!: (error: Error) => void;
+  s.syncRecent.mockImplementationOnce(
+    () =>
+      new Promise<number>((_resolve, fail) => {
+        reject = fail;
+      }),
+  );
+  const syncing = s.runtime.sync(s.account.id);
+  await vi.waitFor(() => expect(reject).toBeDefined());
+  await s.store.setStatus(s.account.id, s.account.version, "expired", "登录已失效");
+  reject(new Error("late failure"));
+  await expect(syncing).rejects.toThrow("late failure");
+  expect(s.store.account(s.account.id)).toMatchObject({ state: "expired", error: "登录已失效" });
+});
+it("does not clear a reconnect error when an earlier backfill succeeds late", async () => {
+  const s = await setup();
+  await s.runtime.drain();
+  let resolve!: (count: number) => void;
+  s.syncRecent.mockImplementationOnce(
+    () =>
+      new Promise<number>((done) => {
+        resolve = done;
+      }),
+  );
+  const syncing = s.runtime.sync(s.account.id);
+  await vi.waitFor(() => expect(resolve).toBeDefined());
+  await s.store.setStatus(s.account.id, s.account.version, "reconnecting", "连接已断开");
+  resolve(0);
+  await syncing;
+  expect(s.store.account(s.account.id)).toMatchObject({
+    state: "reconnecting",
+    error: "连接已断开",
+  });
+  await s.store.disconnect(s.account.id);
+  await s.store.setSyncError(s.account.id, s.account.version, "late stale error");
+  expect(s.store.account(s.account.id)).toMatchObject({ state: "disconnected", error: null });
 });
 it("syncs explicitly listened chats even when their feed timestamp is old", async () => {
   const s = await setup();

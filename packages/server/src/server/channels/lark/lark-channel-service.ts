@@ -1140,6 +1140,9 @@ export class LarkChannelService {
           logger: this.logger,
         }),
       resolve: (command, prompt, labels) => {
+        const identity = commandIdentity(command);
+        const bot = identity.type === "bot" ? this.store.getBot(identity.botId) : null;
+        if (identity.type === "bot" && !bot) return null;
         return this.resolveTarget(
           {
             enabled: true,
@@ -1153,7 +1156,7 @@ export class LarkChannelService {
           },
           {} as NormalizedLarkMessageEvent,
           prompt,
-          labels,
+          { ...labels, ...(bot ? createLarkAgentBotLabels(bot) : {}) },
         );
       },
       attachments: (input) =>

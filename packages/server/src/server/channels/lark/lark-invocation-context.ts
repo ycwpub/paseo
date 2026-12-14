@@ -39,10 +39,11 @@ export const LarkInvocationContextSchema = z
   .object({
     invocationId: InvocationIdSchema,
     agentId: z.string().nullable(),
-    receivingBotId: z.string().min(1),
-    receivingAppId: z.string().min(1),
-    historyBotId: z.string().min(1),
-    historyAppId: z.string().min(1),
+    personalCommandExecutionId: z.string().uuid().optional(),
+    receivingBotId: z.string(),
+    receivingAppId: z.string(),
+    historyBotId: z.string(),
+    historyAppId: z.string(),
     /** Source application's authorized user, never the message sender or relay operator. */
     historyUserOpenId: z.string().trim().min(1).max(256).optional(),
     userId: z.string().nullable(),
@@ -58,6 +59,20 @@ export const LarkInvocationContextSchema = z
     historyAnchor: LarkHistoryAnchorSchema.optional(),
     expiresAt: z.number(),
   })
+  .refine(
+    (context) => {
+      const bots = [
+        context.receivingBotId,
+        context.receivingAppId,
+        context.historyBotId,
+        context.historyAppId,
+      ];
+      return context.personalCommandExecutionId
+        ? bots.every((id) => id === "") && context.historyUserOpenId === undefined
+        : bots.every((id) => id.length > 0);
+    },
+    { message: "Lark invocation identity is invalid" },
+  )
   .refine((context) => context.historyScope === deriveLarkHistoryScope(context), {
     message: "Lark history scope does not match the event identity",
   });
@@ -240,7 +255,9 @@ export class LarkInvocationContextStore {
       "",
       "<lark_invocation_context>",
       JSON.stringify(publicContext),
-      "This immutable context belongs to this delivery only. Use the receiving/source bot shown here, never an unrelated CLI default.",
+      context.personalCommandExecutionId
+        ? "This immutable context belongs to this personal command only. History uses its bound personal account; never select a bot or unrelated CLI default."
+        : "This immutable context belongs to this delivery only. Use the receiving/source bot shown here, never an unrelated CLI default.",
       ...(context.historyAnchor
         ? [
             "messageId identifies the relayed delivery. historyAnchor preserves the original question identity and history cutoff; use it for source history reads.",

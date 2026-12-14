@@ -95,6 +95,11 @@ export class LarkUserStore {
   constructor(home: string) {
     this.filePath = path.join(home, "channels", "lark-user-identity", "private-state.json");
   }
+  /** CLI reads must not run daemon recovery or rewrite account/task state. */
+  async loadReadOnly(): Promise<void> {
+    this.state = StoreSchema.parse(JSON.parse(await readFile(this.filePath, "utf8")));
+    this.rebuildEchoIndex();
+  }
   async initialize() {
     try {
       await ensurePrivateFileAsync(this.filePath);

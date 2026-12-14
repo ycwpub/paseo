@@ -517,13 +517,68 @@ test("an Agent created after config deletion is fenced before its first native t
   expect(onStartTurn).not.toHaveBeenCalled();
   expect(h.reply).not.toHaveBeenCalled();
 });
+test("prepares a fresh history prompt for first and reused real Agent turns", async () => {
+  const onStartTurn = vi.fn();
+  const h = await fixture({ onStartTurn });
+  h.host.preparePrompt = vi.fn(async (input, agentId, prompt) => {
+    expect(h.runtime.store.getExecution(input.execution.id)?.agentId).toBe(agentId);
+    return `${prompt}\n历史正文:${input.event.messageId}\n--invocation ${input.execution.id}`;
+  });
+  await h.runtime.execute(h.config, h.event);
+  await h.runtime.execute(h.config, { ...h.event, messageId: "second" });
+  expect(h.createAgent).toHaveBeenCalledOnce();
+  expect(onStartTurn).toHaveBeenCalledTimes(2);
+  for (const [index, messageId] of ["message", "second"].entries()) {
+    expect(JSON.stringify(onStartTurn.mock.calls[index]![0])).toContain(`历史正文:${messageId}`);
+    expect(JSON.stringify(onStartTurn.mock.calls[index]![0])).toContain("--invocation");
+  }
+});
+
+test("history failure stops the real model turn", async () => {
+  const onStartTurn = vi.fn();
+  const h = await fixture({ onStartTurn });
+  h.host.preparePrompt = vi.fn(async () => {
+    throw new Error("指令历史读取失败");
+  });
+  await h.runtime.execute(h.config, h.event);
+  expect(onStartTurn).not.toHaveBeenCalled();
+  expect(h.runtime.store.listExecutions()[0]).toMatchObject({
+    status: "failed",
+    error: "指令历史读取失败",
+  });
+});
+
+test("pause while history is loading prevents model dispatch", async () => {
+  const gate = deferred();
+  const onStartTurn = vi.fn();
+  const h = await fixture({ onStartTurn });
+  h.host.preparePrompt = vi.fn(async () => {
+    await gate.promise;
+    return "历史正文";
+  });
+  const run = h.runtime.execute(h.config, h.event);
+  await vi.waitFor(() => expect(h.host.preparePrompt).toHaveBeenCalledOnce());
+  await h.runtime.mutateExecutions("pause", {
+    executionIds: [h.runtime.store.listExecutions()[0]!.id],
+  });
+  gate.resolve();
+  await run;
+  expect(onStartTurn).not.toHaveBeenCalled();
+  expect(h.runtime.store.listExecutions()[0]?.status).toBe("paused");
+});
+
 test.each(["model", "project", "archived", "cwd", "directory", "provider-options", "host"])(
   "rejects invalid %s before native Agent creation",
   async (issue) => {
     const h = await fixture();
     const config = structuredClone(h.config);
     if (config.target.kind !== "workspace") throw new Error("fixture target");
-    if (issue === "model") config.target.model = null;
+    if (issue === "model") {
+      config.target.model = "invalid-model";
+      h.host.validateAgentConfiguration = vi.fn(async () => [
+        { message: "invalid model" },
+      ]) as never;
+    }
     if (issue === "project") h.host.getProject = vi.fn(async () => null);
     if (issue === "archived")
       h.host.getProject = vi.fn(async () => ({ rootPath: h.home, archivedAt: "now" })) as never;
@@ -559,6 +614,8 @@ test("rejects a workspace owned by another Project in config validation and stal
   await expect(h.runtime.update(config.id, { target: config.target })).rejects.toThrow(
     /workspace|工作区/i,
   );
+  // Execute reads the durable configuration, not a caller's stale object.
+  await h.runtime.store.update(config.id, { target: config.target }, config.updatedAt);
   await h.runtime.execute(config, h.event);
   expect(h.runtime.store.listExecutions()[0]).toMatchObject({ status: "failed" });
   expect(h.createAgent).not.toHaveBeenCalled();
@@ -597,6 +654,7 @@ test.each(["missing", "archived", "cwd", "host"])(
     ) as never;
     if (issue === "host") h.host.getWorkspace = undefined;
     await expect(h.runner.validate(config)).rejects.toThrow();
+    await h.runtime.store.update(config.id, { target: config.target }, config.updatedAt);
     await h.runtime.execute(config, h.event);
     expect(h.runtime.store.listExecutions()[0]?.status).toBe("failed");
     expect(h.createAgent).not.toHaveBeenCalled();

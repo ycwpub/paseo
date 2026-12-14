@@ -1,5 +1,15 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-14 lark-command-history-context
+
+指令执行在模型调用前自动补入当前话题、群聊或私聊的完整历史和本轮调用标识；
+个人指令通过原执行绑定所选账号，后续历史 CLI 共用相同范围与截止时间。
+读取失败阻止模型执行，暂停期间不派发；话题根消息、分页、卡片与附件保持范围隔离。
+`lark-command-history.ts` 与 `lark-command-personal-history.ts` 负责历史准备及个人协议适配，
+native runner 和渠道 service 仅接线；本地 CLI 使用只读账号加载，避免触发恢复或订阅。
+范围、容量、身份验证和定向验收命令由
+[历史上下文文档](product-extensions/lark-history-context.md#slash-commands) 统一说明。
+
 ## 2026-12-14 lark-private-history-context
 
 个人替身私聊任务按源会话读取历史，忽略协议中以消息自身 ID 填充的伪话题 ID；

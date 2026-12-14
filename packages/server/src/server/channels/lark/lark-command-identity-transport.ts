@@ -153,6 +153,9 @@ export class LarkCommandIdentityTransport {
         throw new Error("指令任务机器人凭证已变更");
       return;
     }
+    await this.personalSource(execution);
+  }
+  private async personalSource(execution: CommandAuthority) {
     const { client } = this.userConnection(execution);
     if (!client.messagesByIds) throw new Error("个人协议源消息校验不可用");
     const messages = await client.messagesByIds([execution.messageId]);
@@ -169,6 +172,7 @@ export class LarkCommandIdentityTransport {
     )
       throw new Error("用户指令源消息不是该账号本人发送或已失效");
     this.userConnection(execution);
+    return source;
   }
   isEcho(accountId: string, messageId: string, cid: string) {
     return (
@@ -203,7 +207,10 @@ export class LarkCommandIdentityTransport {
     text: string,
     admission: PromptAdmission,
   ): Promise<string | null> {
-    await admission.wait(this.verify(execution));
+    const source =
+      commandIdentity(execution.configurationSnapshot).type === "user"
+        ? await admission.wait(this.personalSource(execution))
+        : (await admission.wait(this.verify(execution)), undefined);
     admission.assertActive();
     const previous = this.options.store.getExecution(execution.id)?.identityDelivery;
     if (previous) throw new Error("投递结果已记录，请核对结果；不会自动重发。");
@@ -287,10 +294,10 @@ export class LarkCommandIdentityTransport {
         {
           messageId: event.messageId,
           chatId: event.chatId,
-          chatType: event.chatType === "p2p" ? "private" : "group",
+          chatType: source!.chatType === 1 ? "private" : "group",
           rootId: event.rootMessageId ?? "",
           threadId: event.threadId ?? "",
-          raw: event.rawMessage ?? {},
+          raw: event.rawMessage ?? source!.raw,
         },
         client,
       ),

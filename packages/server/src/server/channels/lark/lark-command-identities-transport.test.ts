@@ -12,6 +12,8 @@ import { LarkUserRuntime } from "./user-session/runtime.js";
 import type { LarkProtocolClientLike } from "./user-session/protocol/client.js";
 import type { LarkIncomingMessage } from "./user-session/protocol/proto.js";
 import { handleLarkUserCommandIncoming } from "./lark-user-command-ingress.js";
+import { LarkCommandRecoveredDelivery } from "./lark-command-recovered-delivery.js";
+import { commandIdentityKey } from "./lark-command-config.js";
 
 async function harness() {
   const home = await mkdtemp(path.join(os.tmpdir(), "command-user-transport-"));
@@ -125,6 +127,103 @@ async function harness() {
     },
   };
 }
+test.each(["private", "topic-group"])(
+  "recovered %s answer uses the original account and durable receipt",
+  async (kind) => {
+    const h = await harness();
+    try {
+      if (kind === "topic-group") {
+        h.source.chatType = 2;
+        h.client.lookup = vi.fn(async () => ({
+          chats: new Map([["200", { id: "200", name: "Topic", type: 3, chatMode: 2 }]]),
+          users: new Map(),
+        })) as never;
+      }
+      const execution = (await h.commands.admitExecution(
+        {
+          configId: h.config.id,
+          messageId: h.source.messageId,
+          request: "1+1等于几",
+          attachments: [],
+          chatId: h.source.chatId,
+          chatName: null,
+          rootId: null,
+          threadId: null,
+          senderOpenId: h.source.fromId,
+          senderName: "Self",
+          identity: h.transport.capture(h.config),
+        },
+        new Date().toISOString(),
+        h.config,
+      ))!;
+      await h.commands.updateExecution(
+        execution.id,
+        { agentId: "recovered", status: "cancelled", error: "服务重启，执行已取消" },
+        new Date().toISOString(),
+      );
+      const agent = {
+        cwd: h.home,
+        lastTurnOutcome: "completed",
+        labels: {
+          channel: "lark",
+          "lark.commandConfigId": h.config.id,
+          "lark.commandIdentity": commandIdentityKey(h.config),
+          "lark.chatId": "200",
+          "lark.commandRetention": JSON.stringify({ projectId: "project" }),
+        },
+      };
+      const observer = new LarkCommandRecoveredDelivery({
+        runtime: h.runtime,
+        getStoredAgent: async () => agent as never,
+        manager: {
+          getAgent: () => null,
+          getTimelinePrompts: async () => ({
+            rows: [
+              {
+                turnId: "original",
+                item: {
+                  type: "user_message",
+                  text: "1+1等于几",
+                  clientMessageId: `lark-command-${execution.id}`,
+                },
+              },
+              {
+                turnId: "resumed",
+                item: {
+                  type: "user_message",
+                  clientMessageId: "recovery-record",
+                  text: "[恢复记录 record]\n[Paseo 系统断点续跑指令]\n任务 original 于 2026-12-14T08:02:39.897Z 中断。本次恢复 1/1，触发方式：自动。\n[原始请求]\n1+1等于几",
+                },
+              },
+            ],
+          }),
+          getLastAssistantMessage: async (_agentId, turnId) =>
+            turnId === "resumed" ? "1 + 1 = 2。" : "wrong turn",
+        } as never,
+      });
+      await observer.start();
+      await observer.start();
+      expect(h.client.sendText).toHaveBeenCalledOnce();
+      expect(h.client.sendText).toHaveBeenCalledWith(
+        expect.objectContaining({
+          chatId: "200",
+          text: "1 + 1 = 2。",
+          ...(kind === "topic-group" ? { rootId: "100", quote: false, threadChat: true } : {}),
+        }),
+      );
+      expect(h.commands.getExecution(execution.id)).toMatchObject({
+        status: "completed",
+        replyMessageId: "300",
+        result: "1 + 1 = 2。",
+        identityDelivery: { status: "sent", messageId: "300", chatId: "200" },
+      });
+      expect(h.run).not.toHaveBeenCalled();
+      expect(h.botSend).not.toHaveBeenCalled();
+    } finally {
+      await h.close();
+    }
+  },
+);
 test("personal realtime/backfill dedup, original send and durable echo do not use bot", async () => {
   const h = await harness();
   try {
@@ -306,10 +405,10 @@ test("queued account revisions cancel before model; recovery never resends unkno
   }
 });
 test("initial connection uses a bounded cursor, deleted executions keep echoes, usage echoes reload", async () => {
+  const before = Date.now();
   const h = await harness();
   try {
     h.client.syncRecent = vi.fn<NonNullable<LarkProtocolClientLike["syncRecent"]>>(async () => 0);
-    const before = Date.now();
     await h.personal.sync(h.account.id);
     expect(vi.mocked(h.client.syncRecent!).mock.calls[0]![0]).toBeGreaterThanOrEqual(
       before - 30_000,
@@ -335,7 +434,7 @@ test("initial connection uses a bounded cursor, deleted executions keep echoes, 
   }
 });
 test.each([6, 14])(
-  "unavailable slash type %s is exclusively consumed before legacy routing",
+  "unavailable slash type %s is rejected before observers and legacy routing",
   async (type) => {
     const h = await harness();
     try {
@@ -350,7 +449,7 @@ test.each([6, 14])(
           },
           "realtime",
         ),
-      ).toBe(true);
+      ).toBe(false);
       expect(h.run).not.toHaveBeenCalled();
       expect(h.client.sendText).not.toHaveBeenCalled();
     } finally {

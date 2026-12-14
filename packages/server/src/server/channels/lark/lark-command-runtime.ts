@@ -9,6 +9,11 @@ import { LarkCommandStore, type MutateLarkCommandExecutionsInput } from "./lark-
 import { PromptAdmission } from "../../agent/prompt-admission.js";
 import { LarkSubstituteBotLoopGuard } from "./lark-substitute-bot-loop-guard.js";
 import {
+  COMMAND_RESTART_CANCELLED,
+  COMMAND_RESTART_WAITING,
+  commandRecoveryPending,
+} from "./lark-command-recovery-state.js";
+import {
   commandIdentity,
   commandIdentityKey,
   commandSourceKey,
@@ -58,6 +63,7 @@ interface CommandJob {
   agentId: string | null;
   done: Promise<void>;
   mutationCancelled?: boolean;
+  recovered?: boolean;
 }
 function sessionKey(
   execution: LarkCommandExecution,
@@ -102,10 +108,23 @@ export class LarkCommandRuntime {
           },
           this.now(),
         );
-      if (execution.status === "pending" || execution.status === "running")
+      if (
+        (execution.status === "running" || commandRecoveryPending(execution)) &&
+        this.store.get(execution.configId) &&
+        execution.agentId &&
+        execution.identity &&
+        !execution.identityDelivery &&
+        !execution.replyMessageId
+      )
         await this.store.updateExecution(
           execution.id,
-          { status: "cancelled", error: "服务重启，执行已取消", completedAt: this.now() },
+          { status: "running", error: COMMAND_RESTART_WAITING, completedAt: null },
+          this.now(),
+        );
+      else if (execution.status === "pending" || execution.status === "running")
+        await this.store.updateExecution(
+          execution.id,
+          { status: "cancelled", error: COMMAND_RESTART_CANCELLED, completedAt: this.now() },
           this.now(),
         );
     }
@@ -289,7 +308,7 @@ export class LarkCommandRuntime {
       !this.store.get(job.execution.configId) ||
       !execution ||
       execution.status === "paused" ||
-      execution.status === "cancelled"
+      (execution.status === "cancelled" && !(job.recovered && commandRecoveryPending(execution)))
     )
       job.admission.abort(new Error("指令执行已取消"));
     job.admission.assertActive();
@@ -299,6 +318,104 @@ export class LarkCommandRuntime {
       job.admission.abort(error);
     }
     job.admission.assertActive();
+  }
+  async recoverExecution(
+    executionId: string,
+    resolveAnswer: (
+      execution: LarkCommandExecution,
+    ) => Promise<{ agentId: string; text: string } | null>,
+  ): Promise<void> {
+    const execution = this.store.getExecution(executionId);
+    if (
+      this.stopped ||
+      this.jobs.has(executionId) ||
+      !execution ||
+      !commandRecoveryPending(execution)
+    )
+      return;
+    const event: NormalizedLarkMessageEvent = {
+      eventId: execution.messageId,
+      messageId: execution.messageId,
+      chatId: execution.chatId,
+      chatType: execution.rootId || execution.threadId ? "group" : "p2p",
+      rootMessageId: execution.rootId,
+      threadId: execution.threadId,
+      openId: execution.senderOpenId,
+      unionId: null,
+      displayName: execution.senderName ?? "",
+      topicName: execution.chatName ?? "",
+      text: execution.request,
+      createTime: Date.parse(execution.createdAt),
+    };
+    const admission = new PromptAdmission(60_000, "续跑结果回传超时");
+    const job: CommandJob = {
+      execution,
+      event,
+      admission,
+      agentId: execution.agentId,
+      recovered: true,
+      done: Promise.resolve(),
+    };
+    this.jobs.set(executionId, job);
+    job.done = Promise.resolve()
+      .then(async () => {
+        try {
+          // Resolve only the existing turn's answer; recovery must never run a new model request.
+          const result = await admission.wait(resolveAnswer(execution));
+          if (!result || result.agentId !== execution.agentId || !result.text.trim()) return;
+          await this.assertReplyAuthority(job);
+          const current = this.store.getExecution(executionId);
+          if (!current || !commandRecoveryPending(current)) return;
+          await this.store.updateExecution(
+            executionId,
+            {
+              status: "running",
+              result: result.text,
+              error: null,
+              completedAt: null,
+            },
+            this.now(),
+          );
+          await this.assertReplyAuthority(job);
+          const replyMessageId = await admission.wait(
+            this.options.reply(execution, event, result.text, admission),
+          );
+          await this.assertReplyAuthority(job);
+          if (!replyMessageId) throw new Error("指令结果发送失败");
+          await this.store.updateExecution(
+            executionId,
+            {
+              status: "completed",
+              result: result.text,
+              replyMessageId,
+              error: null,
+              completedAt: this.now(),
+            },
+            this.now(),
+          );
+        } catch (error) {
+          if (!admission.signal.aborted) {
+            const current = this.store.getExecution(executionId);
+            if (current?.status === "running" && current.error === null)
+              await this.store.updateExecution(
+                executionId,
+                {
+                  status: "failed",
+                  error: error instanceof Error ? error.message : String(error),
+                  completedAt: this.now(),
+                },
+                this.now(),
+              );
+            this.options.onError?.(error);
+          }
+        }
+        return undefined;
+      })
+      .finally(() => {
+        admission.dispose();
+        this.jobs.delete(executionId);
+      });
+    await job.done;
   }
   private previousAgentId(
     execution: LarkCommandExecution,
@@ -457,15 +574,30 @@ export class LarkCommandRuntime {
   }
   async stop() {
     this.stopped = true;
+    const interrupted = this.store
+      .listExecutions()
+      .filter(
+        (execution) =>
+          execution.status === "pending" ||
+          execution.status === "running" ||
+          (this.jobs.has(execution.id) && commandRecoveryPending(execution)),
+      );
     const jobs = [...this.jobs.values()];
     await this.cancelJobs(jobs.map((job) => job.execution.id));
     await Promise.all(jobs.map((job) => job.done));
-    for (const execution of this.store.listExecutions())
-      if (execution.status === "pending" || execution.status === "running")
+    for (const execution of interrupted) {
+      const current = this.store.getExecution(execution.id);
+      if (
+        current &&
+        this.store.get(current.configId) &&
+        !this.deleted.has(current.configId) &&
+        ["pending", "running", "cancelled"].includes(current.status)
+      )
         await this.store.updateExecution(
           execution.id,
-          { status: "cancelled", completedAt: this.now() },
+          { status: "cancelled", error: COMMAND_RESTART_CANCELLED, completedAt: this.now() },
           this.now(),
         );
+    }
   }
 }

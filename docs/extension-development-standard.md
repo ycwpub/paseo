@@ -58,6 +58,12 @@ runtime/native runner 使用原生 AgentManager，按身份、任务、话题及
 个人附件当前支持已确认的 key-only 图片及源消息带可信 URL 的文件；纯 key 文件端点
 尚未证实，下载会明确失败。受控协议和隔离服务验收不代表真实飞书平台收发验收。
 发送超时或中断保留请求与消息账本并标记结果待核对，禁止自动重发。
+服务重启保留已绑定 Agent、冻结身份且未开始发送的执行，独立
+`lark-command-recovered-delivery.ts` 在渠道启动和 Agent 完成事件中接收原任务续跑结果。
+原始 `lark-command-<executionId>` 提示及连续的 Workbench 恢复记录证明回答所属轮次；
+按该轮次读取最终答案，复验 Project、账号凭证和本人源消息后回传原会话并保存回执。
+旧“服务重启，执行已取消”记录可恢复等待；暂停、删除及任何已有发送账本均不补发，
+不重新运行指令，等待回传的 Agent 受 Project 自动归档保护。
 暂停或删除阻止在途输出，help 不创建 Agent 或扣除轮次，用户回答不使用机器人评价卡片。
 共享 service/Session/bootstrap/websocket 只负责接线；`larkCommandTasks`、
 `larkUserCommandTasks` 和 `larkCommandConfigInheritance` 分别声明已实现能力。

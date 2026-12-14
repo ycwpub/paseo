@@ -2,6 +2,7 @@ import path from "node:path";
 import { LarkCommandStore } from "./lark-command-store.js";
 import { LarkCommandDeliveryBindings } from "./lark-command-delivery-bindings.js";
 import { LarkCommandRuntime } from "./lark-command-runtime.js";
+import { LarkCommandRecoveredDelivery } from "./lark-command-recovered-delivery.js";
 import { larkCommandNativeRunner } from "./lark-command-native-runner.js";
 import { handleLarkCommandIncoming } from "./lark-command-ingress.js";
 import { commandIdentity, effectiveLarkCommandConfig } from "./lark-command-config.js";
@@ -909,6 +910,7 @@ export class LarkChannelService {
 
   private readonly paseoHome: string;
   readonly commandTasks: LarkCommandRuntime;
+  private readonly commandRecoveredDelivery: LarkCommandRecoveredDelivery;
   private readonly commandIdentityTransport: LarkCommandIdentityTransport;
   private readonly commandTransports = new Map<
     string,
@@ -1338,6 +1340,11 @@ export class LarkChannelService {
         }
       },
       onError: (error) => this.logger.error({ err: error }, "Lark command task failed"),
+    });
+    this.commandRecoveredDelivery = new LarkCommandRecoveredDelivery({
+      runtime: this.commandTasks,
+      manager: this.agentManager,
+      getStoredAgent: (agentId) => this.agentStorage.get(agentId),
     });
     this.reminderService = options.reminderService ?? null;
     this.directoryService = options.directoryService ?? null;
@@ -3152,12 +3159,14 @@ export class LarkChannelService {
     await this.restoreScheduledGroupSubstituteTasks();
     this.syncGroupMessageProcessorPolling();
     if (bots.length === 0) {
+      await this.commandRecoveredDelivery.start();
       await this.emitStatusChanged();
       return;
     }
     for (const bot of bots) {
       await this.startBot(bot);
     }
+    await this.commandRecoveredDelivery.start();
     await this.refreshDirectoryUsers(bots);
     await this.refreshDirectoryChats(bots);
     await Promise.all(
@@ -10258,6 +10267,7 @@ export class LarkChannelService {
   ): Promise<void> {
     if (this.transport.bufferStagedEvent(event)) return;
     await this.transport.handleAgentEvent(event);
+    await this.commandRecoveredDelivery.handle(event);
     await this.observeAgentDockTurn(event);
     if (
       await this.privateSubstituteAnswerWaiter.handle(event, {

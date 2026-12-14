@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { StoredAgentRecord } from "../../agent/agent-storage.js";
 import type { EffectiveArchivePolicy } from "../../project/project-auto-archive-service.js";
 import type { LarkCommandExecution } from "@getpaseo/protocol/channel/lark/command-types";
+import { commandRecoveryPending } from "./lark-command-recovery-state.js";
 
 const RetentionSchema = z.object({
   projectId: z.string().min(1),
@@ -38,7 +39,8 @@ export function commandArchiveProtected(
   return executions.some(
     (execution) =>
       execution.agentId === agentId &&
-      (["pending", "running", "paused", "failed"].includes(execution.status) ||
+      (commandRecoveryPending(execution) ||
+        ["pending", "running", "paused", "failed"].includes(execution.status) ||
         ["sending", "unknown"].includes(execution.identityDelivery?.status ?? "")),
   );
 }

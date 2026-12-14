@@ -17,6 +17,7 @@ interface Harness {
     mode: LarkSubstituteMode,
     event: NormalizedLarkMessageEvent,
     source: "listener" | "scan",
+    beforeEnqueue?: () => Promise<boolean>,
   ): Promise<boolean>;
   executeIdentitySubstitute(
     task: LarkSubstituteTask,
@@ -174,6 +175,60 @@ it.each(["user", "bot"] as const)(
     }
   },
 );
+
+it("checks private replies after matching and before creating or scheduling any task", async () => {
+  const f = await fixture("user");
+  try {
+    const beforeEnqueue = vi.fn().mockResolvedValue(false);
+    expect(
+      await f.service.admitIdentitySubstitute(
+        f.mode,
+        { ...f.event, chatType: "p2p" },
+        "scan",
+        beforeEnqueue,
+      ),
+    ).toBe(false);
+    expect(beforeEnqueue).toHaveBeenCalledTimes(1);
+    expect(f.tasks.list()).toEqual([]);
+    expect(f.schedule).not.toHaveBeenCalled();
+    beforeEnqueue.mockClear();
+    expect(await f.service.admitIdentitySubstitute(f.mode, f.event, "scan", beforeEnqueue)).toBe(
+      false,
+    );
+    expect(beforeEnqueue).not.toHaveBeenCalled();
+  } finally {
+    await rm(f.home, { recursive: true, force: true });
+  }
+});
+it("does not retain rejected private messages already replied to in expanded task scope", async () => {
+  const f = await fixture("user");
+  try {
+    const restricted = {
+      ...f.mode,
+      audienceDenyRuleGroups: [
+        {
+          id: "deny",
+          conversationRules: [{ id: "all", type: "all" as const }],
+          userRules: [{ id: "all", type: "all" as const }],
+        },
+      ],
+    };
+    const beforeEnqueue = vi.fn().mockResolvedValue(false);
+    expect(
+      await f.service.admitIdentitySubstitute(
+        restricted,
+        { ...f.event, chatType: "p2p" },
+        "scan",
+        beforeEnqueue,
+      ),
+    ).toBe(false);
+    expect(f.tasks.list()).toEqual([]);
+    expect(f.schedule).not.toHaveBeenCalled();
+    expect(beforeEnqueue).toHaveBeenCalledTimes(1);
+  } finally {
+    await rm(f.home, { recursive: true, force: true });
+  }
+});
 
 it("does not substitute a bot ID for a missing OAuth user", async () => {
   const f = await fixture("bot", false);

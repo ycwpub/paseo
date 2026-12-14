@@ -3165,6 +3165,7 @@ export class VoiceAssistantWebSocketServer {
         larkPersonalContactSearch: true,
         larkUnifiedTasks: true,
         larkPersonalSubstituteScanJobs: true,
+        larkPersonalSubstituteScanTargets: true,
         // COMPAT(larkTaskIdentities): added in v0.19.2; gate shared task identity editors.
         larkTaskIdentities: true,
         // COMPAT(larkMessageRuleInput): added in v0.7.0, remove gate after 2027-06-05.

@@ -10,7 +10,11 @@ it("forwards start, poll, cancellation and legacy scan options through correlate
     error: null,
   }));
   const client = new DaemonResourceRpcClient(send);
-  const scanRange = { lookbackMinutes: 360, excludeRecentMinutes: 350 };
+  const scanRange = {
+    lookbackMinutes: 360,
+    excludeRecentMinutes: 350,
+    targets: [{ chatId: "7234567890123456789", kind: "private" as const }],
+  };
   await client.scanLarkSubstituteTasks({
     modeId: "mode",
     scanRange,

@@ -88,6 +88,218 @@ it("reads a private chat once through now, preserves owner replies, and never lo
   expect(admit).not.toHaveBeenCalled();
 });
 
+it("reads only explicitly selected private and group chats without enumerating the feed", async () => {
+  const listChats = vi.fn().mockRejectedValue(new Error("full feed forbidden"));
+  const lookup = vi.fn().mockResolvedValue({
+    chats: new Map([
+      ["10", chat("10")],
+      ["12", chat("12", 2)],
+    ]),
+    chatters: new Map(),
+  });
+  const recentHistory = vi.fn().mockResolvedValue([]);
+  await run(
+    { listChats, lookup, recentHistory },
+    {
+      groupScan: {
+        enabled: true,
+        intervalMinutes: 30,
+        lookbackMinutes: 360,
+        excludeRecentMinutes: 350,
+      },
+    },
+    {
+      range: {
+        lookbackMinutes: 60,
+        excludeRecentMinutes: 50,
+        targets: [
+          { chatId: "10", kind: "private" },
+          { chatId: "12", kind: "group" },
+        ],
+      },
+    },
+  );
+  expect(listChats).not.toHaveBeenCalled();
+  expect(lookup.mock.calls[0]![0]).toEqual(["10", "12"]);
+  expect(recentHistory.mock.calls.map(([id]) => id).sort()).toEqual(["10", "12"]);
+});
+
+it("intersects explicit targets with the whitelist and enabled scan kinds", async () => {
+  const listChats = vi.fn();
+  const lookup = vi
+    .fn()
+    .mockResolvedValue({ chats: new Map([["10", chat("10", 2)]]), chatters: new Map() });
+  const recentHistory = vi.fn().mockResolvedValue([]);
+  const extra = {
+    privateScan: {
+      enabled: false,
+      intervalMinutes: 30,
+      lookbackMinutes: 360,
+      excludeRecentMinutes: 350,
+    },
+    groupScan: {
+      enabled: true,
+      intervalMinutes: 30,
+      lookbackMinutes: 360,
+      excludeRecentMinutes: 350,
+    },
+    audienceAllowTree: {
+      id: "group",
+      type: "leaf",
+      scope: "conversation",
+      rule: { id: "group", type: "group", chatId: "10", groupId: null },
+    },
+  };
+  await run({ listChats, lookup, recentHistory }, extra, {
+    range: {
+      lookbackMinutes: 60,
+      excludeRecentMinutes: 50,
+      targets: [
+        { chatId: "10", kind: "group" },
+        { chatId: "11", kind: "private" },
+        { chatId: "12", kind: "group" },
+      ],
+    },
+  });
+  expect(lookup.mock.calls[0]![0]).toEqual(["10"]);
+  expect(recentHistory.mock.calls.map(([id]) => id)).toEqual(["10"]);
+  lookup.mockClear();
+  await run({ listChats, lookup, recentHistory }, extra, {
+    range: {
+      lookbackMinutes: 60,
+      excludeRecentMinutes: 50,
+      targets: [
+        { chatId: "11", kind: "private" },
+        { chatId: "12", kind: "group" },
+      ],
+    },
+  });
+  expect(lookup).not.toHaveBeenCalled();
+  expect(listChats).not.toHaveBeenCalled();
+});
+
+it("fails closed on missing explicit details or unsupported lookup", async () => {
+  const listChats = vi.fn();
+  const recentHistory = vi.fn();
+  const overrides = {
+    range: {
+      lookbackMinutes: 60,
+      excludeRecentMinutes: 50,
+      targets: [{ chatId: "10", kind: "private" }],
+    },
+  };
+  await expect(run({ listChats, recentHistory }, {}, overrides)).rejects.toThrow("不支持指定");
+  await expect(
+    run(
+      { listChats, recentHistory, lookup: vi.fn().mockResolvedValue({ chats: new Map() }) },
+      {},
+      overrides,
+    ),
+  ).rejects.toThrow("详情");
+  expect(listChats).not.toHaveBeenCalled();
+  expect(recentHistory).not.toHaveBeenCalled();
+});
+
+it("rejects a selected chat of the wrong type before reading any messages", async () => {
+  const recentHistory = vi.fn();
+  await expect(
+    run(
+      {
+        listChats: vi.fn().mockResolvedValue([chat("10", 2)]),
+        lookup: vi
+          .fn()
+          .mockResolvedValue({ chats: new Map([["10", chat("10", 2)]]), chatters: new Map() }),
+        recentHistory,
+      },
+      {},
+      {
+        range: {
+          lookbackMinutes: 60,
+          excludeRecentMinutes: 50,
+          targets: [{ chatId: "10", kind: "private" }],
+        },
+      },
+    ),
+  ).rejects.toThrow(/类型/);
+  expect(recentHistory).not.toHaveBeenCalled();
+});
+
+it("checks replies only after a candidate matches, once per private chat", async () => {
+  const now = 1800000000000;
+  const latestOwnerReplyTime = vi.fn().mockResolvedValue(now - 354 * 60000);
+  const privateScanHistory = vi.fn().mockResolvedValue({
+    messages: [
+      msg("unmatched", now - 355 * 60000),
+      msg("old", now - 355 * 60000),
+      msg("new", now - 353 * 60000),
+    ],
+    latestOwnerReplyTime,
+  });
+  const enqueued: string[] = [];
+  const admit = vi.fn(async (event, beforeEnqueue) => {
+    if (event.messageId === "unmatched") return false;
+    if (await beforeEnqueue()) enqueued.push(event.messageId);
+    return true;
+  });
+  await run(
+    { listChats: vi.fn().mockResolvedValue([chat("10")]), privateScanHistory },
+    {},
+    { admit },
+  );
+  expect(privateScanHistory).toHaveBeenCalledWith(
+    "10",
+    now - 360 * 60000,
+    now - 350 * 60000,
+    now,
+    expect.any(AbortSignal),
+  );
+  expect(latestOwnerReplyTime).toHaveBeenCalledTimes(1);
+  expect(enqueued).toEqual(["new"]);
+});
+
+it("stops admission if cancellation arrives during the delayed reply check", async () => {
+  const controller = new AbortController();
+  const enqueued = vi.fn();
+  await expect(
+    run(
+      {
+        listChats: vi.fn().mockResolvedValue([chat("10")]),
+        privateScanHistory: vi.fn().mockResolvedValue({
+          messages: [msg("q", 1800000000000 - 355 * 60000)],
+          latestOwnerReplyTime: async () => {
+            controller.abort(new Error("cancelled"));
+            return null;
+          },
+        }),
+      },
+      {},
+      {
+        signal: controller.signal,
+        admit: async (_event: unknown, beforeEnqueue: () => Promise<boolean>) => {
+          if (await beforeEnqueue()) enqueued();
+        },
+      },
+    ),
+  ).rejects.toThrow("cancelled");
+  expect(enqueued).not.toHaveBeenCalled();
+});
+
+it("does not query replies when no window messages match", async () => {
+  const latestOwnerReplyTime = vi.fn();
+  await run(
+    {
+      listChats: vi.fn().mockResolvedValue([chat("10")]),
+      privateScanHistory: vi.fn().mockResolvedValue({
+        messages: [msg("q", 1800000000000 - 355 * 60000)],
+        latestOwnerReplyTime,
+      }),
+    },
+    {},
+    { admit: vi.fn().mockResolvedValue(false) },
+  );
+  expect(latestOwnerReplyTime).not.toHaveBeenCalled();
+});
+
 it("skips unrelated private contacts and disabled groups before reading histories", async () => {
   const listChats = vi
     .fn()

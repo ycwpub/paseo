@@ -48,6 +48,49 @@ function mode(): LarkSubstituteMode {
 }
 
 describe("Lark substitute manual scan range", () => {
+  test("parses and deduplicates explicit group and private chat IDs without rounding", () => {
+    expect(
+      parseLarkSubstituteManualScanRange(
+        { lookbackMinutes: "60", excludeRecentMinutes: "50" },
+        {
+          groupChatIds: "7234567890123456789, 12\n12",
+          privateChatIds: "10 11",
+        },
+      ),
+    ).toEqual({
+      ok: true,
+      value: {
+        lookbackMinutes: 60,
+        excludeRecentMinutes: 50,
+        targets: [
+          { chatId: "7234567890123456789", kind: "group" },
+          { chatId: "12", kind: "group" },
+          { chatId: "10", kind: "private" },
+          { chatId: "11", kind: "private" },
+        ],
+      },
+    });
+  });
+  test("rejects malformed or conflicting explicit IDs rather than scanning all chats", () => {
+    expect(
+      parseLarkSubstituteManualScanRange(
+        { lookbackMinutes: "60", excludeRecentMinutes: "50" },
+        {
+          groupChatIds: "wrong",
+          privateChatIds: "",
+        },
+      ).ok,
+    ).toBe(false);
+    expect(
+      parseLarkSubstituteManualScanRange(
+        { lookbackMinutes: "60", excludeRecentMinutes: "50" },
+        {
+          groupChatIds: "10",
+          privateChatIds: "10",
+        },
+      ).ok,
+    ).toBe(false);
+  });
   test("defaults to the enabled private scan configuration", () => {
     expect(getLarkSubstituteManualScanRangeDefaults(mode())).toEqual({
       lookbackMinutes: "60",

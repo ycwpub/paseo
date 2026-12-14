@@ -21,6 +21,7 @@ export function createMutableDaemonConfig(
     clientAccess: { requireApproval: true },
     projectIndexing: { updateIntervalMinutes: 1440 },
     providers: {},
+    arkConnections: {},
     metadataGeneration: { providers: [] },
     autoArchiveAfterMerge: false,
     enableTerminalAgentHooks: false,

@@ -22,6 +22,7 @@ import {
   MutableDaemonConfigPatchSchema,
 } from "@getpaseo/protocol/messages";
 import type { AgentSkillSelection } from "@getpaseo/protocol/messages";
+import { ArkConnectionsSchema } from "@getpaseo/protocol/ark-models";
 import { normalizeMutableRelayPatch } from "./daemon-relay-config-patch.js";
 import type { SpeechSettingsPatch } from "@getpaseo/protocol/speech/rpc-schemas";
 import { mergeSpeechSettingsPatch, type SpeechSettingsOwner } from "./speech/speech-settings.js";
@@ -56,6 +57,8 @@ interface SupportedMutableConfigPatch {
   resumePrompt?: string;
   appendSystemPrompt?: string;
   terminalProfiles?: MutableDaemonConfig["terminalProfiles"];
+  arkConnections?: MutableDaemonConfigPatch["arkConnections"];
+  removeArkConnections?: string[];
   agentProfiles?: MutableDaemonConfig["agentProfiles"];
   skills?: MutableDaemonConfig["skills"];
   pluginsEnabled?: boolean;
@@ -339,6 +342,7 @@ const RELOADABLE_PATHS = [
   "daemon.enableTerminalAgentHooks",
   "daemon.appendSystemPrompt",
   "daemon.terminalProfiles",
+  "daemon.arkConnections",
   "daemon.agentProfiles",
   "app.baseUrl",
   "agents.providers",
@@ -383,6 +387,7 @@ const PERSISTED_TO_MUTABLE_PATH = new Map<string, string>([
   ["daemon.enableTerminalAgentHooks", "enableTerminalAgentHooks"],
   ["daemon.appendSystemPrompt", "appendSystemPrompt"],
   ["daemon.terminalProfiles", "terminalProfiles"],
+  ["daemon.arkConnections", "arkConnections"],
   ["daemon.agentProfiles", "agentProfiles"],
   ["app.baseUrl", "app.baseUrl"],
   ["agents.providers", "providers"],
@@ -480,6 +485,10 @@ function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMut
       ? { appendSystemPrompt: patch.appendSystemPrompt }
       : {}),
     ...(patch.terminalProfiles !== undefined ? { terminalProfiles: patch.terminalProfiles } : {}),
+    ...(patch.arkConnections !== undefined ? { arkConnections: patch.arkConnections } : {}),
+    ...(patch.removeArkConnections !== undefined
+      ? { removeArkConnections: patch.removeArkConnections }
+      : {}),
     ...(patch.agentProfiles !== undefined ? { agentProfiles: patch.agentProfiles } : {}),
     ...(patch.pluginsEnabled !== undefined ? { pluginsEnabled: patch.pluginsEnabled } : {}),
     ...(patch.plugins !== undefined ? { plugins: patch.plugins } : {}),
@@ -725,13 +734,20 @@ export class DaemonConfigStore {
     partial:
       | MutableDaemonConfigPatch
       | ((current: MutableDaemonConfig) => MutableDaemonConfigPatch),
+    validatePersisted?: (persisted: PersistedConfig) => void,
   ): Promise<MutableDaemonConfig> {
     return this.enqueue(() =>
-      this.applyPatch(typeof partial === "function" ? partial(this.current) : partial),
+      this.applyPatch(
+        typeof partial === "function" ? partial(this.current) : partial,
+        validatePersisted,
+      ),
     );
   }
 
-  private async applyPatch(partial: MutableDaemonConfigPatch): Promise<MutableDaemonConfig> {
+  private async applyPatch(
+    partial: MutableDaemonConfigPatch,
+    validatePersisted?: (persisted: PersistedConfig) => void,
+  ): Promise<MutableDaemonConfig> {
     const parsedPatch = pickSupportedPatchFields(MutableDaemonConfigPatchSchema.parse(partial));
     if (parsedPatch.externalProxy?.enabled === true && !this.externalProxyAvailable) {
       throw new Error(
@@ -758,7 +774,7 @@ export class DaemonConfigStore {
     if (parsedPatch.relay !== undefined) {
       parsedPatch.relay = normalizeMutableRelayPatch(this.current.relay, parsedPatch.relay);
     }
-    return this.applySupportedPatch(parsedPatch);
+    return this.applySupportedPatch(parsedPatch, validatePersisted);
   }
 
   public setAgentSkillSelection(selection: AgentSkillSelection): Promise<MutableDaemonConfig> {
@@ -790,12 +806,14 @@ export class DaemonConfigStore {
 
   private async applySupportedPatch(
     parsedPatch: SupportedMutableConfigPatch,
+    validatePersisted?: (persisted: PersistedConfig) => void,
   ): Promise<MutableDaemonConfig> {
     const { removeProviders = [], ...submittedPatch } = parsedPatch;
     const patch = this.foldPatchProfiles(submittedPatch);
     const { features: speechPatch, ...configPatch } = patch;
     const removedProviders = Array.from(new Set(removeProviders));
     const merged = deepMerge(this.current, configPatch);
+    merged.arkConnections = mergeArkConnections(this.current.arkConnections, patch);
     merged.providers = withNormalizedProvidersShownModels(merged.providers);
     syncToolsConfigOnMerged(merged, this.current, patch);
     if (speechPatch !== undefined) Object.assign(merged, this.readPatchedSpeech(speechPatch));
@@ -820,7 +838,9 @@ export class DaemonConfigStore {
       !isEqualValue(patch.agentProfiles, this.lastKnownPersisted.daemon?.agentProfiles);
     if (
       !configChanged &&
+      validatePersisted === undefined &&
       removedProviders.length === 0 &&
+      (patch.removeArkConnections?.length ?? 0) === 0 &&
       speechPatch === undefined &&
       !profilesStaleOnDisk
     ) {
@@ -830,6 +850,7 @@ export class DaemonConfigStore {
     const { previous: persistedBeforePatch, knownNext } = await this.persistConfig(
       patch,
       removedProviders,
+      validatePersisted,
     );
     const speechChanged = this.speechPersistedChanged(this.lastKnownPersisted, knownNext);
     if (configChanged) {
@@ -1149,8 +1170,10 @@ export class DaemonConfigStore {
   private async persistConfig(
     patch: Omit<SupportedMutableConfigPatch, "removeProviders">,
     removeProviders: readonly string[],
+    validatePersisted?: (persisted: PersistedConfig) => void,
   ): Promise<{ previous: PersistedConfig; knownNext: PersistedConfig }> {
     const persisted = await loadPersistedConfigAsync(this.paseoHome, this.logger);
+    validatePersisted?.(persisted);
     const merge = (source: PersistedConfig) =>
       mergeMutablePatchIntoPersistedConfig({
         persisted: source,
@@ -1342,8 +1365,26 @@ function mergeMutableDaemonPatch(
   }
   if (patch.appendSystemPrompt !== undefined) next.appendSystemPrompt = patch.appendSystemPrompt;
   if (patch.terminalProfiles !== undefined) next.terminalProfiles = patch.terminalProfiles;
+  if (patch.arkConnections !== undefined || patch.removeArkConnections !== undefined) {
+    next.arkConnections = mergeArkConnections(next.arkConnections, patch);
+  }
   if (patch.agentProfiles !== undefined) next.agentProfiles = patch.agentProfiles;
   return Object.keys(next).length > 0 ? next : undefined;
+}
+
+function mergeArkConnections(
+  current: MutableDaemonConfig["arkConnections"] | undefined,
+  patch: Pick<SupportedMutableConfigPatch, "arkConnections" | "removeArkConnections">,
+): MutableDaemonConfig["arkConnections"] {
+  const next: Record<string, unknown> = { ...current };
+  for (const [id, entry] of Object.entries(patch.arkConnections ?? {})) {
+    next[id] =
+      entry.endpoint !== undefined && entry.api_key !== undefined && entry.agents !== undefined
+        ? entry
+        : { ...current?.[id], ...entry };
+  }
+  for (const id of patch.removeArkConnections ?? []) delete next[id];
+  return ArkConnectionsSchema.parse(next);
 }
 
 function mergeMetadataGenerationPatch(

@@ -151,6 +151,7 @@ import {
 import { ProjectEgressProxyCredentials } from "./project-call-permissions/project-egress-proxy-credentials.js";
 import { ProjectEgressProxyServer } from "./project-call-permissions/project-egress-proxy-server.js";
 import { ManagedModelGateway } from "./project-call-permissions/managed-model-gateway.js";
+import { ArkProjectGateway } from "./ark/ark-project-gateway.js";
 import { PROJECT_NETWORK_ENV } from "../utils/project-network-process.js";
 import { MANAGED_CLAUDE_API_KEY_ENV } from "./paseo-env.js";
 import {
@@ -639,6 +640,7 @@ export interface PaseoDaemonConfig {
   enableTerminalAgentHooks?: boolean;
   appendSystemPrompt?: string;
   terminalProfiles?: TerminalProfile[];
+  arkConnections?: MutableDaemonConfig["arkConnections"];
   agentProfiles?: AgentProfile[];
   staticDir: string;
   mcpDebug: boolean;
@@ -874,6 +876,7 @@ function createInitialMutableDaemonConfig(config: PaseoDaemonConfig): MutableDae
     resumeOnStartup: config.resumeOnStartup === true,
     resumePrompt: config.resumePrompt ?? "Resume working.",
     appendSystemPrompt: config.appendSystemPrompt ?? "",
+    arkConnections: config.arkConnections ?? {},
     pluginsEnabled: config.pluginsEnabled ?? false,
     plugins: config.plugins ?? {},
     skills: { selection: config.skillSelection },
@@ -2256,6 +2259,10 @@ async function assemblePaseoDaemon({
   const managedModelGateway = new ManagedModelGateway({
     enabled: () => daemonConfigStore.get().externalProxy.enabled,
   });
+  const arkGateway = new ArkProjectGateway({
+    enabled: () => daemonConfigStore.get().externalProxy.enabled,
+    authorize: projectCallAuthorizer.authorize.bind(projectCallAuthorizer),
+  });
   const prepareManagedClaudeModel = async (
     provider: string,
     workspaceId: string | undefined,
@@ -2323,12 +2330,21 @@ async function assemblePaseoDaemon({
       const managedModel = managedDelegatedEgress
         ? await prepareManagedClaudeModel(provider, workspaceId, networkEnv)
         : undefined;
+      const arkTransportEnv = await arkGateway.prepareProvider({
+        home: config.paseoHome,
+        config: daemonConfigStore.get(),
+        providerId: provider,
+        workspaceId,
+        agentId,
+        networkEnv,
+      });
       return {
         ...auditContext,
         env: {
           ...auditContext.env,
           ...configuredAgentHooks?.env,
           ...networkEnv,
+          ...arkTransportEnv,
         },
         ...(configuredAgentHooks ? { configuredAgentHooks } : {}),
         managedModel,
@@ -2342,6 +2358,7 @@ async function assemblePaseoDaemon({
     authorizer: projectCallAuthorizer,
     credentials: projectEgressProxyCredentials,
     managedModelGateway,
+    arkGateway,
     // The Linux helper relay and local browser both connect over Host loopback.
     host: "127.0.0.1",
     isEnforcementEnabled: () => daemonConfigStore.get().externalProxy.enabled,
@@ -2376,6 +2393,7 @@ async function assemblePaseoDaemon({
   workspaceRegistry.subscribeToMutations(({ workspaceId, workspace }) => {
     if (!workspace || workspace.archivedAt) {
       managedModelGateway.revokeWorkspace(workspaceId);
+      arkGateway.revokeWorkspace(workspaceId);
       browserProxyLeases.revokeWorkspace(workspaceId);
     }
   });
@@ -2385,6 +2403,7 @@ async function assemblePaseoDaemon({
     for (const workspace of await workspaceRegistry.listAll()) {
       if (workspace.projectId === projectId) {
         managedModelGateway.revokeWorkspace(workspace.workspaceId);
+        arkGateway.revokeWorkspace(workspace.workspaceId);
         browserProxyLeases.revokeWorkspace(workspace.workspaceId);
       }
     }
@@ -2396,6 +2415,7 @@ async function assemblePaseoDaemon({
   );
   daemonConfigStore.onChange(({ externalProxy }) => {
     if (!externalProxy.enabled && previousExternalProxy.enabled) managedModelGateway.close();
+    if (!externalProxy.enabled && previousExternalProxy.enabled) arkGateway.close();
     if (
       externalProxy.enabled !== previousExternalProxy.enabled ||
       externalProxy.captureHttpsPaths !== previousExternalProxy.captureHttpsPaths ||
@@ -2432,6 +2452,12 @@ async function assemblePaseoDaemon({
   installProjectTerminalNetworkBoundary({
     manager: terminalManager,
     enforcer: projectNetworkEnforcer,
+    prepareManagedTransport: (input) =>
+      arkGateway.prepareTerminal({
+        ...input,
+        home: config.paseoHome,
+        config: daemonConfigStore.get(),
+      }),
   });
   installWorkspaceTerminalActivity(terminalManager, runWorkspaceActivity);
   const createAgentCommandDependencies: CreateAgentCommandDependencies = {

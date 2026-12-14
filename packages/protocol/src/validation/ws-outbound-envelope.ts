@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ArkConnectionsSchema } from "../ark-models.js";
 import { PluginHttpDefaultJobApiSchema, PluginHttpRouteSchema } from "../plugin/http-management.js";
 import {
   LarkRuleTreeSchema,
@@ -25,6 +26,8 @@ export const agentSnapshotPayloadSchema = AgentSnapshotPayloadSchema;
 // Legacy `.transform()` schemas whose wire defaults cannot be seen as `.default()` nodes alone.
 // Keyed by schema identity so every message referencing them automatically inherits these rules.
 export const legacySchemaTransformDefaults = new Map<unknown, Record<string, unknown>>([
+  // Ark record identity validation changes no data; connection defaults are read from the input schema.
+  [ArkConnectionsSchema, {}],
   // Tree transforms apply leaf defaults through their strict bounded Zod parser.
   [LarkRuleTreeSchema, {}],
   [LarkAudienceRuleTreeSchema, {}],

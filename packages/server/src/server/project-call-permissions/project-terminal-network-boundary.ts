@@ -10,6 +10,11 @@ export function installProjectTerminalNetworkBoundary<T>(input: {
   platform?: NodeJS.Platform;
   manager: { createTerminal: (options: TerminalLaunchOptions) => Promise<T> };
   enforcer: Pick<ProjectNetworkEnforcer, "prepareExecutionEnvironment">;
+  prepareManagedTransport?: (
+    input: TerminalLaunchOptions & {
+      networkEnv: Record<string, string>;
+    },
+  ) => Promise<Record<string, string> | undefined>;
 }): void {
   const launch = input.manager.createTerminal.bind(input.manager);
   input.manager.createTerminal = async (options) => {
@@ -17,7 +22,8 @@ export function installProjectTerminalNetworkBoundary<T>(input: {
       options.workspaceId,
       "terminal_process",
     );
-    const env = { ...options.env, ...networkEnv };
+    const managedEnv = await input.prepareManagedTransport?.({ ...options, networkEnv });
+    const env = { ...options.env, ...networkEnv, ...managedEnv };
     if (networkEnv.PASEO_PROJECT_NETWORK_ISOLATION !== "1") return launch({ ...options, env });
     const command = options.command ?? resolveDefaultTerminalShell();
     const environment = buildTerminalEnvironment({

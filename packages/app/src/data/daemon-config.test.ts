@@ -16,6 +16,7 @@ const daemonConfig: MutableDaemonConfig = {
     local: { enabled: false, listen: "0.0.0.0:6769" },
   },
   providers: {},
+  arkConnections: {},
   metadataGeneration: { providers: [] },
   autoArchiveAfterMerge: false,
   enableTerminalAgentHooks: false,

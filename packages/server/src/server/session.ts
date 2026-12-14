@@ -143,6 +143,7 @@ import type { WorkspaceScriptsService } from "./session/workspace-scripts/worksp
 import { createWorkspaceScriptsServiceWithActivity as createWorkspaceScriptsService } from "./workspace-script-activity.js";
 import type { BytedcliLarkAuthService } from "./bytedcli-lark-auth-service.js";
 import { toWireDaemonConfig, type DaemonConfigStore } from "./daemon-config-store.js";
+import { getArkConnectionManager } from "./ark/ark-connection-manager.js";
 import { releaseWorkspaceServicePortPlan } from "./workspace-service-port-registry.js";
 import { getErrorMessage, getErrorMessageOr } from "@getpaseo/protocol/error-utils";
 import { getAgentStatusPriority } from "@getpaseo/protocol/agent-state-bucket";
@@ -4164,6 +4165,25 @@ export class Session {
           },
         });
         return undefined;
+      case "ark_connection_request":
+        return getArkConnectionManager(this.paseoHome, this.daemonConfigStore)
+          .manage(msg.operation)
+          .then(
+            (result) =>
+              this.emit({
+                type: "ark_connection_response",
+                payload: { requestId: msg.requestId, result, error: null },
+              }),
+            (error) =>
+              this.emit({
+                type: "ark_connection_response",
+                payload: {
+                  requestId: msg.requestId,
+                  result: null,
+                  error: error instanceof Error ? error.message : "Ark connection operation failed",
+                },
+              }),
+          );
       case "set_daemon_config_request":
         return this.daemonConfigStore.patch(msg.config).then((config) => {
           return this.emit({

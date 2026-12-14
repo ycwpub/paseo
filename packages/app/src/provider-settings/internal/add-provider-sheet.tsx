@@ -8,6 +8,8 @@ import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-moda
 import { rankProviderCatalog } from "@/components/provider-catalog-search";
 import { SettingsCard, SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
+import type { ArkConnectionResult } from "@getpaseo/protocol/ark-models";
+import { useToast } from "@/contexts/toast-api-context";
 import {
   useAcpProviderCatalog,
   type AcpProviderCatalogItem,
@@ -16,6 +18,7 @@ import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { useProviderConfigActions } from "./provider-config";
+import { ArkConnectionSheet } from "./ark-connection-sheet";
 import { OVERLAY_SHEET_FRAME, type ProviderSheetFrame } from "./sheet-frame";
 
 const ThemedPackagePlus = withUnistyles(PackagePlus);
@@ -40,10 +43,15 @@ export function AddProviderSheet({
   frame = OVERLAY_SHEET_FRAME,
 }: AddProviderSheetProps) {
   const { t } = useTranslation();
+  const toast = useToast();
   const { entries: catalog } = useAcpProviderCatalog();
   const { entries: providers } = useProvidersSnapshot(serverId);
   const { add, addingProviderId } = useProviderConfigActions(serverId);
   const [search, setSearch] = useState("");
+  const [addingArk, setAddingArk] = useState(false);
+  if (!visible && addingArk) setAddingArk(false);
+  const openArk = useCallback(() => setAddingArk(true), []);
+  const closeArk = useCallback(() => setAddingArk(false), []);
   // Each opening starts from an empty search; the field clears when this changes.
   const [session, setSession] = useState(0);
   // Read when an add finishes, to tell whether the sheet it started in is still open.
@@ -54,9 +62,26 @@ export function AddProviderSheet({
     setSession(sessionRef.current);
   }, []);
   const handleClose = useCallback(() => {
+    setAddingArk(false);
     endSession();
     onClose();
   }, [endSession, onClose]);
+  const handleArkSaved = useCallback(
+    (result: ArkConnectionResult, refreshFailed?: boolean) => {
+      setAddingArk(false);
+      endSession();
+      if (refreshFailed) toast.error(t("arkConnections.errors.refresh"));
+      else
+        toast.show(
+          t(result.diagnostic?.verified ? "arkConnections.saved" : "arkConnections.savedUntested"),
+          { variant: "success" },
+        );
+      const providerId = result.providerIds[0];
+      if (providerId) onAdded(providerId);
+      else onClose();
+    },
+    [endSession, onAdded, onClose, t, toast],
+  );
 
   const available = useMemo(() => {
     const added = new Set(providers?.map((entry) => entry.provider) ?? []);
@@ -100,34 +125,53 @@ export function AddProviderSheet({
   );
 
   return (
-    <AdaptiveModalSheet
-      header={header}
-      visible={visible}
-      onClose={handleClose}
-      showCloseButton={!frame.returns}
-      desktopMaxWidth={frame.desktopMaxWidth}
-      desktopHeight={frame.desktopHeight}
-      snapPoints={frame.snapPoints}
-      testID="add-provider-sheet"
-    >
-      <SettingsCard>
-        {available.length === 0 ? (
-          <View style={settingsStyles.row}>
-            <Text style={styles.empty}>{t("providerCatalog.noProviders")}</Text>
-          </View>
-        ) : (
-          available.map((entry) => (
-            <CatalogRow
-              key={entry.id}
-              entry={entry}
-              adding={addingProviderId === entry.id}
+    <>
+      <AdaptiveModalSheet
+        header={header}
+        visible={visible && !addingArk}
+        onClose={handleClose}
+        showCloseButton={!frame.returns}
+        desktopMaxWidth={frame.desktopMaxWidth}
+        desktopHeight={frame.desktopHeight}
+        snapPoints={frame.snapPoints}
+        testID="add-provider-sheet"
+      >
+        <SettingsCard>
+          <SettingsRow label={t("arkConnections.add")} hint={t("arkConnections.hostHint")}>
+            <Button
+              variant="outline"
+              onPress={openArk}
               disabled={addingProviderId !== null}
-              onAdd={handleAdd}
-            />
-          ))
-        )}
-      </SettingsCard>
-    </AdaptiveModalSheet>
+              testID="provider-catalog-add-ark"
+            >
+              {t("arkConnections.add")}
+            </Button>
+          </SettingsRow>
+          {available.length === 0 ? (
+            <View style={settingsStyles.row}>
+              <Text style={styles.empty}>{t("providerCatalog.noProviders")}</Text>
+            </View>
+          ) : (
+            available.map((entry) => (
+              <CatalogRow
+                key={entry.id}
+                entry={entry}
+                adding={addingProviderId === entry.id}
+                disabled={addingProviderId !== null}
+                onAdd={handleAdd}
+              />
+            ))
+          )}
+        </SettingsCard>
+      </AdaptiveModalSheet>
+      <ArkConnectionSheet
+        serverId={serverId}
+        visible={visible && addingArk}
+        onClose={closeArk}
+        onSaved={handleArkSaved}
+        frame={frame}
+      />
+    </>
   );
 }
 

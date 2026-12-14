@@ -498,6 +498,7 @@ function resolveExternalProxyEnabled(persisted: ReturnType<typeof loadPersistedC
 function resolveProfileLists(persisted: ReturnType<typeof loadPersistedConfig>) {
   return {
     terminalProfiles: persisted.daemon?.terminalProfiles,
+    arkConnections: persisted.daemon?.arkConnections ?? {},
     agentProfiles: persisted.daemon?.agentProfiles,
   };
 }
@@ -582,6 +583,7 @@ export function resolveConfigFromPersisted(
     autoArchiveAfterMerge,
     appendSystemPrompt,
     terminalProfiles,
+    arkConnections,
     agentProfiles,
     hostnames,
     trustedProxies,
@@ -634,6 +636,7 @@ export function resolveConfigFromPersisted(
     enableTerminalAgentHooks: persisted.daemon?.enableTerminalAgentHooks ?? false,
     appendSystemPrompt,
     terminalProfiles,
+    arkConnections,
     agentProfiles,
     skillSelection: persisted.agents?.skills?.selection,
     pluginsEnabled: persisted.pluginsEnabled ?? false,

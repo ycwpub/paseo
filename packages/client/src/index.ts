@@ -1,4 +1,19 @@
 import { workspaceLabelKey } from "@getpaseo/protocol/workspace-labels";
+import type { ArkConnectionOperation, ArkConnectionResult } from "@getpaseo/protocol/ark-models";
+export type {
+  ArkAgent,
+  WireApi,
+  ArkModelMetadata,
+  ArkConnectionInput,
+  ArkConnection,
+  ArkConnectionOperation,
+  ArkCredentialDiagnostic,
+  ArkAgentDiagnostic,
+  ArkConnectionDiagnostic,
+  ArkConnectionResult,
+  ArkConnectionRequest,
+  ArkConnectionResponse,
+} from "@getpaseo/protocol/ark-models";
 import { createChannelActions } from "./channels.js";
 import { createShareActions } from "./shares.js";
 export type { PaseoShareActions } from "./shares.js";
@@ -789,6 +804,10 @@ export interface PaseoConfigActions {
 }
 
 export interface PaseoApi {
+  manageArkConnection(
+    operation: ArkConnectionOperation,
+    requestId?: string,
+  ): Promise<ArkConnectionResult>;
   /** Native channels, present on SDK versions that expose their authenticated RPCs. */
   readonly channels?: import("./channels.js").PaseoChannelActions;
   readonly shares?: import("./shares.js").PaseoShareActions;
@@ -1109,6 +1128,8 @@ export function createPaseoApi(
       get: (requestId) => daemonClient.getDaemonConfig(requestId),
       patch: (patch, requestId) => daemonClient.patchDaemonConfig(patch, requestId),
     },
+    manageArkConnection: (operation, requestId) =>
+      daemonClient.manageArkConnection(operation, requestId),
     channels: createChannelActions(daemonClient),
     shares: createShareActions(daemonClient),
   };

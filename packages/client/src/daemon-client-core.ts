@@ -1,4 +1,19 @@
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
+import type { ArkConnectionOperation, ArkConnectionResult } from "@getpaseo/protocol/ark-models";
+export type {
+  ArkAgent,
+  WireApi,
+  ArkModelMetadata,
+  ArkConnectionInput,
+  ArkConnection,
+  ArkConnectionOperation,
+  ArkCredentialDiagnostic,
+  ArkAgentDiagnostic,
+  ArkConnectionDiagnostic,
+  ArkConnectionResult,
+  ArkConnectionRequest,
+  ArkConnectionResponse,
+} from "@getpaseo/protocol/ark-models";
 import type {
   MiniappContactInput,
   Team,
@@ -7126,6 +7141,23 @@ export class DaemonClientCore {
       },
       responseType: "get_daemon_config_response",
     });
+  }
+
+  async manageArkConnection(
+    operation: ArkConnectionOperation,
+    requestId?: string,
+  ): Promise<ArkConnectionResult> {
+    const payload = await this.sendCorrelatedSessionRequest({
+      requestId,
+      message: { type: "ark_connection_request", operation },
+      responseType: "ark_connection_response",
+      timeout: operation.action === "test" || operation.action === "save" ? 120_000 : undefined,
+    });
+    if (payload.error !== null) throw new Error(payload.error);
+    if (payload.result === null) {
+      throw new Error("Ark connection response did not include a result");
+    }
+    return payload.result;
   }
 
   async setTailscaleEnabled(

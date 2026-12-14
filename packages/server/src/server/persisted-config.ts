@@ -35,6 +35,7 @@ import {
 } from "@getpaseo/protocol/paseo-config-schema";
 import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
 import { DirectoryPluginSourceSchema } from "@getpaseo/protocol/plugin-config";
+import { ArkConnectionsSchema } from "@getpaseo/protocol/ark-models";
 
 const ConfigPluginSourceSchema = z.discriminatedUnion("source", [
   DirectoryPluginSourceSchema.strict(),
@@ -378,6 +379,7 @@ export const PersistedConfigSchema = z
         enableTerminalAgentHooks: z.boolean().optional(),
         appendSystemPrompt: z.string().optional(),
         terminalProfiles: z.array(TerminalProfileSchema).optional(),
+        arkConnections: ArkConnectionsSchema.optional(),
         agentProfiles: z.array(AgentProfileSchema).optional(),
         cors: z
           .object({

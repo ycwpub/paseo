@@ -15,6 +15,7 @@ import type {
 import { projectFetch } from "./project-http-client.js";
 import { PROJECT_BROWSER_PROXY_SOURCE } from "./project-browser-proxy-leases.js";
 import type { ManagedModelGateway } from "./managed-model-gateway.js";
+import type { ArkProjectGateway } from "../ark/ark-project-gateway.js";
 import {
   createAsyncMitmLeafSigner,
   MitmLeafCache,
@@ -76,6 +77,7 @@ export interface ProjectEgressProxyServerOptions {
   resolveWorkspaceProjectId?: (workspaceId: string) => Promise<string | undefined>;
   onHttpsHandshakeFailure?: (failure: ProjectHttpsHandshakeFailure) => void;
   managedModelGateway?: ManagedModelGateway;
+  arkGateway?: ArkProjectGateway;
   /** Terminates TLS for HTTPS rule evaluation or path capture. */
   mitmCa?: MitmCertificateAuthority;
 }
@@ -158,6 +160,60 @@ function fetchInputUrl(input: string | URL | Request): URL {
   return new URL(typeof input === "string" ? input : input.url);
 }
 
+function lookupWithAbort(
+  hostname: string,
+  lookup: NonNullable<ProjectEgressProxyServerOptions["lookup"]>,
+  signal: AbortSignal | null | undefined,
+): ReturnType<NonNullable<ProjectEgressProxyServerOptions["lookup"]>> {
+  if (!signal) return lookup(hostname);
+  return new Promise((resolve, reject) => {
+    const cleanup = () => signal.removeEventListener("abort", onAbort);
+    const onAbort = () => {
+      cleanup();
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    // DNS itself may finish later; consume that result without keeping the request pending.
+    Promise.resolve()
+      .then(() => {
+        signal.throwIfAborted();
+        return lookup(hostname);
+      })
+      .then(
+        (addresses) => {
+          cleanup();
+          return resolve(addresses);
+        },
+        (error) => {
+          cleanup();
+          return reject(error);
+        },
+      );
+  });
+}
+
+export function createProjectPinnedFetch(
+  options: Pick<ProjectEgressProxyServerOptions, "lookup" | "isEnforcementEnabled">,
+): typeof fetch {
+  return async (input, init) => {
+    const url = fetchInputUrl(input);
+    init?.signal?.throwIfAborted();
+    const { hostname } = projectProxyUrlAuthority(url);
+    const family = net.isIP(hostname);
+    const addresses =
+      family && !options.lookup
+        ? [{ address: hostname, family }]
+        : await lookupWithAbort(hostname, options.lookup ?? lookupAll, init?.signal);
+    init?.signal?.throwIfAborted();
+    const address = selectUpstreamAddress(addresses, options.isEnforcementEnabled?.());
+    return requestPinnedAddress(url, address, init);
+  };
+}
+
 function proxyErrorStatus(error: unknown, message: string): 400 | 403 | 421 | 502 {
   if (error instanceof ProjectProxyRequestTargetError) return error.status;
   return (error instanceof Error &&
@@ -198,13 +254,16 @@ export class ProjectEgressProxyServer {
     this.options = options;
     this.host = options.host ?? "127.0.0.1";
     this.port = options.port ?? 0;
-    this.secureFetch = options.fetchImplementation ?? this.createPinnedFetch();
+    this.secureFetch = options.fetchImplementation ?? createProjectPinnedFetch(options);
     if (options.mitmCa) {
       const sign = createAsyncMitmLeafSigner(options.mitmCa);
       this.mitmLeafCache = new MitmLeafCache((host) => sign(host, net.isIP(host) !== 0));
     }
     this.server = http.createServer((request, response) => {
-      if (!this.options.managedModelGateway?.handle(request, response)) {
+      if (
+        !this.options.arkGateway?.handle(request, response) &&
+        !this.options.managedModelGateway?.handle(request, response)
+      ) {
         void this.handleRequest(request, response);
       }
     });
@@ -250,6 +309,7 @@ export class ProjectEgressProxyServer {
   public async stop(): Promise<void> {
     await this.starting;
     this.options.managedModelGateway?.close();
+    this.options.arkGateway?.close();
     this.resetHttpsFallbacks();
     this.revokeOpaqueTunnels();
     for (const socket of this.connectSockets) socket.destroy();
@@ -434,18 +494,6 @@ export class ProjectEgressProxyServer {
       clearTimeout(timer);
       response.off("close", cancelOnDisconnect);
     }
-  }
-
-  private createPinnedFetch(): typeof fetch {
-    return async (input, init) => {
-      const url = fetchInputUrl(input);
-      init?.signal?.throwIfAborted();
-      const { hostname } = projectProxyUrlAuthority(url);
-      const addresses = await this.lookupTarget(hostname);
-      init?.signal?.throwIfAborted();
-      const address = selectUpstreamAddress(addresses, this.options.isEnforcementEnabled?.());
-      return requestPinnedAddress(url, address, init);
-    };
   }
 
   private async lookupTarget(

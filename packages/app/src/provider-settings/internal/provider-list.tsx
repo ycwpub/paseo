@@ -12,6 +12,7 @@ import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { settingsStyles } from "@/styles/settings";
 import { buildProviderDefinitions } from "@/utils/provider-definitions";
 import { AddProviderSheet } from "./add-provider-sheet";
+import { ArkConnections } from "./ark-connections";
 import { useProviderConfigActions, type ProviderEntry } from "./provider-config";
 import { ProviderGlyph } from "./provider-glyph";
 import { ProviderNotice } from "./provider-notice";
@@ -102,6 +103,9 @@ export function ProviderList({ serverId, onOpenProvider, sheetFrame }: ProviderL
       >
         {body}
       </SettingsSection>
+      {isConnected ? (
+        <ArkConnections key={serverId} serverId={serverId} frame={sheetFrame} />
+      ) : null}
       {isConnected ? (
         <AddProviderSheet
           serverId={serverId}

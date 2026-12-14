@@ -1,5 +1,9 @@
 import path from "node:path";
 import { LarkCommandStore } from "./lark-command-store.js";
+import {
+  readFirstBotGroupMessageText,
+  readFirstPersonalGroupMessageText,
+} from "./lark-first-group-message.js";
 import { LarkCommandDeliveryBindings } from "./lark-command-delivery-bindings.js";
 import { LarkCommandRuntime } from "./lark-command-runtime.js";
 import { LarkCommandRecoveredDelivery } from "./lark-command-recovered-delivery.js";
@@ -4100,6 +4104,7 @@ export class LarkChannelService {
       event,
       directory,
       authorizedUser: authorized,
+      conversationContext: this.buildSubstituteConversationContext(bot.config, read),
       onRejected: async (rejected, reason) => {
         if (!(await passesSubstituteEnqueueCheck(beforeEnqueue))) return;
         await this.substituteTaskStore.enqueue(
@@ -4266,6 +4271,10 @@ export class LarkChannelService {
         event,
         directory: await this.taskIdentityDirectory(task.identity.read, event),
         authorizedUser: this.resolveIdentitySubstituteUser(task.identity.read),
+        conversationContext: this.buildSubstituteConversationContext(
+          bot.config,
+          task.identity.read,
+        ),
       }));
     if (!matched) {
       await this.substituteTaskStore.markCompleted(
@@ -8094,12 +8103,13 @@ export class LarkChannelService {
 
   private buildSubstituteConversationContext(
     config: StoredLarkChannelConfig | null,
+    identity?: LarkTaskIdentity,
   ): LarkConversationRuleContext {
     const cache = new Map<string, Promise<string | null>>();
     const fetchFirstGroupMessageText = (chatId: string): Promise<string | null> => {
       const cached = cache.get(chatId);
       if (cached) return cached;
-      const pending = this.fetchFirstGroupMessageText(config, chatId).catch((error) => {
+      const pending = this.fetchFirstGroupMessageText(config, chatId, identity).catch((error) => {
         this.logger.warn(
           { err: error, chatId },
           "Failed to fetch first Lark group message for rule matching",
@@ -8115,20 +8125,21 @@ export class LarkChannelService {
   private async fetchFirstGroupMessageText(
     config: StoredLarkChannelConfig | null,
     chatId: string,
+    identity?: LarkTaskIdentity,
   ): Promise<string | null> {
+    if (identity?.type === "user") {
+      const { client, account } = this.userIdentity.runtime.requireConnection(identity.accountId);
+      const text = await readFirstPersonalGroupMessageText(client, chatId);
+      this.userIdentity.runtime.requireConnection(identity.accountId, account.version);
+      return text;
+    }
     if (!config || !this.adapter.listChatMessages) return null;
-    const messages = await readLarkChatHistoryWithIdentityFallback({
+    return readFirstBotGroupMessageText({
       adapter: this.adapter,
       config,
       chatId,
-      options: { pageSize: 1, sortType: "ByCreateTimeAsc" },
       userOAuthService: this.userOAuthService ?? null,
     });
-    const first = messages[0];
-    if (!first || typeof first !== "object" || Array.isArray(first)) return null;
-    const normalized = normalizeLarkApiMessage(first, chatId);
-    const text = normalized?.text?.trim();
-    return text ? text : null;
   }
 
   private async runGroupCategoryAdmission(

@@ -125,7 +125,7 @@ describe("sendLarkSubstituteAgentReply", () => {
       config: bot().config,
       replyMessageId: "om-forwarded",
       replyMode: "thread",
-      text: "【代答】这是优化后的答复",
+      text: "【代答】\n\n这是优化后的答复",
       mentionOpenId: "ou-peer",
     });
     expect(result).toEqual({
@@ -163,12 +163,12 @@ describe("sendLarkSubstituteAgentReply", () => {
 
     await sendLarkSubstituteAgentReply(deps, {
       agentId: "agent-1",
-      text: "<!-- paseo:lark-route=user -->\n这是重新生成的答复",
+      text: "<!-- paseo:lark-route=user -->\n【代答】这是重新生成的答复",
     });
 
     expect(deps.send).toHaveBeenCalledWith(
       expect.objectContaining({
-        text: "【代答】这是重新生成的答复",
+        text: "【代答】\n\n这是重新生成的答复",
       }),
     );
   });
@@ -187,7 +187,7 @@ describe("sendLarkSubstituteAgentReply", () => {
       });
       await sendLarkSubstituteAgentReply(deps, { agentId: "agent-1", text: scenario.text });
       expect(deps.send).toHaveBeenCalledWith(
-        expect.objectContaining({ text: "【代答】新的回答", mentionOpenId: null }),
+        expect.objectContaining({ text: "【代答】\n\n新的回答", mentionOpenId: null }),
       );
     },
   );

@@ -1202,20 +1202,20 @@ describe("lark-message-format", () => {
       },
     };
 
-    expect(formatLarkSubstituteReply("1 + 1 = 2。", trigger)).toBe("【代张三回复】1 + 1 = 2。");
+    expect(formatLarkSubstituteReply("1 + 1 = 2。", trigger)).toBe("【代张三回复】\n\n1 + 1 = 2。");
     expect(formatLarkSubstituteReply("我代表张三回复：可以。", trigger)).toBe(
-      "【代张三回复】可以。",
+      "【代张三回复】\n\n可以。",
     );
-    expect(formatLarkSubstituteReply("代张三回复：2。", trigger)).toBe("【代张三回复】2。");
+    expect(formatLarkSubstituteReply("代张三回复：2。", trigger)).toBe("【代张三回复】\n\n2。");
     expect(formatLarkSubstituteReply("【代张三回复】代张三回复：2。", trigger)).toBe(
-      "【代张三回复】2。",
+      "【代张三回复】\n\n2。",
     );
     expect(
       formatLarkSubstituteReply("完成。", {
         ...trigger,
         configuredTarget: { openId: "ou_target", name: " \n " },
       }),
-    ).toBe("【替身回复】完成。");
+    ).toBe("【替身回复】\n\n完成。");
   });
 
   test.each(["【机器人代答】", "[Custom.*+ reply]", "由机器人回答："])(
@@ -1235,7 +1235,7 @@ describe("lark-message-format", () => {
         disclosure: { enabled: true, prompt },
       };
       const answer = formatLarkSubstituteReply("回答", trigger);
-      expect(answer).toBe(`${prompt}回答`);
+      expect(answer).toBe(`${prompt}\n\n回答`);
       expect(formatLarkSubstituteReply(answer, trigger)).toBe(answer);
       expect(formatLarkSubstituteReply(`${prompt}${answer}`, trigger)).toBe(answer);
       expect(

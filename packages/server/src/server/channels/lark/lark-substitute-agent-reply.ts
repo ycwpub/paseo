@@ -128,10 +128,6 @@ function formatOptimizedReply(
   openId: string | null,
 ): string {
   const trimmed = extractLarkUserMentionDirective(text).text.trim();
-  const disclosure = mode.disclosure.prompt.trim();
-  if (mode.disclosure.enabled && disclosure && trimmed.startsWith(disclosure)) {
-    return trimmed;
-  }
   return formatLarkSubstituteReply(trimmed, substituteTrigger(mode, openId));
 }
 

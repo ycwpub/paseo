@@ -938,7 +938,7 @@ export function formatLarkSubstituteReply(
   const name = normalizeLarkSubstituteName(trigger.configuredTarget.name);
   const disclosure =
     trigger.disclosure?.prompt.trim() || (name ? `【代${name}回复】` : "【替身回复】");
-  return `${disclosure}${stripLeadingLarkSubstituteDisclosure(text, name)}`;
+  return `${disclosure}\n\n${stripLeadingLarkSubstituteDisclosure(text, name)}`;
 }
 
 function normalizeLarkBotName(name: string | null | undefined): string {

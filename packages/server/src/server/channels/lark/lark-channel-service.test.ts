@@ -46,6 +46,8 @@ import type { LarkAnswerEvaluationRecord } from "./lark-answer-evaluation-servic
 import { voiceSummarySource } from "./lark-voice-summary-projection.js";
 import { FileBackedProjectRegistry } from "../../workspace-registry.js";
 import { ProjectAutoArchiveSettings } from "../../project/project-auto-archive.js";
+import type { PluginSessionsRuntime, SessionOpenWireRequest } from "../../plugins/agent-tools.js";
+import { withLarkAgentBotSessions } from "./lark-agent-bot-binding.js";
 
 function makeAgent(
   id: string,
@@ -1861,6 +1863,75 @@ describe("LarkChannelService", () => {
     });
     return { ...h, config, validateCommandAgent, getCommandProvider, emitCommandConfigsChanged };
   }
+
+  test("command tasks open native sessions with the protected original bot binding", async () => {
+    const h = await commandHarness();
+    const openSession = vi.fn(async (input: SessionOpenWireRequest) => ({
+      ...input,
+      mcpServerOwners: {},
+    }));
+    const plugins: PluginSessionsRuntime = {
+      openSession,
+      sessionLaunched: () => {},
+      sessionLaunchFailed: () => {},
+      refreshSession: async () => ({ stale: false }),
+      sessionTools: () => [],
+      closeSession: () => {},
+      callTool: async () => ({ content: [] }),
+    };
+    const sessions = withLarkAgentBotSessions(plugins, (botId) => h.store.getBot(botId));
+    const createAgent = vi.mocked(h.createAgent).getMockImplementation()!;
+    let profile: string | undefined;
+    vi.mocked(h.createAgent).mockImplementationOnce(async (input) => {
+      const opened = await sessions.openSession({
+        agentId: "agent-created",
+        provider: input.provider,
+        cwd: input.cwd,
+        workspaceId: input.workspaceId ?? null,
+        title: input.title ?? null,
+        background: false,
+        reason: "create",
+        purpose: "interactive",
+        labels: input.labels ?? {},
+        metadata: {},
+        env: { HOME: paseoHome },
+        tools: [],
+        mcpServers: {},
+      });
+      profile = opened.env.LARKSUITE_CLI_CONFIG_DIR;
+      expect(opened.env.LARKSUITE_CLI_PROFILE).toBe("cli_test");
+      return createAgent(input);
+    });
+    h.agentManager.runAgent = vi.fn(async () => ({
+      finalText: "bound answer",
+      canceled: false,
+    })) as never;
+    try {
+      await h.service.handleIncomingEvent(h.botId, {
+        ...transportIncoming(),
+        text: "@Paseo /C1 你好",
+      });
+      expect(h.service.commandTasks.store.listExecutions()[0]).toMatchObject({
+        status: "completed",
+        agentId: "agent-created",
+        error: null,
+      });
+      expect(openSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          labels: expect.objectContaining({
+            "lark.commandConfigId": h.config.id,
+            "lark.botId": h.botId,
+            "paseo.lark.botId": h.botId,
+            "paseo.lark.appId": "cli_test",
+          }),
+        }),
+      );
+      expect(h.agentManager.runAgent).toHaveBeenCalledOnce();
+    } finally {
+      sessions.closeSession("agent-created");
+      if (profile) await rm(profile, { recursive: true, force: true });
+    }
+  });
 
   test("command execution resolves omitted settings through the native provider host", async () => {
     const h = await commandHarness(true);

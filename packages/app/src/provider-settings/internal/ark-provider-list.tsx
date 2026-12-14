@@ -1,0 +1,14 @@
+import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { ArkConnections } from "./ark-connections";
+import { ProviderList, type ProviderListProps } from "./provider-list";
+
+/** Keep the native provider list and managed connections in independent sections. */
+export function ArkProviderList(props: ProviderListProps) {
+  const connected = useHostRuntimeIsConnected(props.serverId) && props.serverId.length > 0;
+  return (
+    <>
+      <ProviderList {...props} />
+      <ArkConnections serverId={props.serverId} frame={props.sheetFrame} connected={connected} />
+    </>
+  );
+}

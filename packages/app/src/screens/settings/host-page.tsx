@@ -53,7 +53,8 @@ import {
   useHostRuntimeSnapshot,
   useHosts,
 } from "@/runtime/host-runtime";
-import { ProviderList, ProviderDetailSheet } from "@/provider-settings";
+import { ProviderDetailSheet } from "@/provider-settings";
+import { ArkProviderList as ProviderList } from "@/provider-settings/internal/ark-provider-list";
 import { HostUsageSection } from "@/usage";
 import { UsageScreen } from "@/usage/usage-screen";
 import { ModelApiScreen } from "@/model-api/model-api-screen";

@@ -956,24 +956,23 @@ function addAcpDerivedProvider(
   }
   // Capture command in const for closure - TypeScript can't track type refinement inside closures
   const command = override.command;
-  const baseDefinition: AgentProviderDefinition =
-    providerId === "traecli"
-      ? {
-          id: providerId,
-          label: override.label ?? providerId,
-          description:
-            override.description ??
-            "ByteDance's official TRAE coding agent with native ACP support",
-          defaultModeId: TRAE_DEFAULT_MODE_ID,
-          modes: TRAE_MODES,
-        }
-      : {
-          id: providerId,
-          label: override.label ?? providerId,
-          description: override.description ?? "Custom ACP provider",
-          defaultModeId: null,
-          modes: [],
-        };
+  const isTrae = providerId === "traecli" || override.env?.PASEO_ARK_AGENT === "traecli";
+  const baseDefinition: AgentProviderDefinition = isTrae
+    ? {
+        id: providerId,
+        label: override.label ?? providerId,
+        description:
+          override.description ?? "ByteDance's official TRAE coding agent with native ACP support",
+        defaultModeId: TRAE_DEFAULT_MODE_ID,
+        modes: TRAE_MODES,
+      }
+    : {
+        id: providerId,
+        label: override.label ?? providerId,
+        description: override.description ?? "Custom ACP provider",
+        defaultModeId: null,
+        modes: [],
+      };
 
   resolvedProviders.set(providerId, {
     definition: createDerivedDefinition(providerId, baseDefinition, override),
@@ -1001,7 +1000,7 @@ function addAcpDerivedProvider(
       if (providerId === "kiro") {
         return new KiroACPAgentClient(acpOptions);
       }
-      if (providerId === "traecli") {
+      if (isTrae) {
         return new TraeACPModeFallbackAgentClient(acpOptions);
       }
       return new GenericACPAgentClient(acpOptions);

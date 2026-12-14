@@ -11,6 +11,20 @@
 客户端及 Chromium 回归；本地 HTTP/Protobuf 十万消息位置窗口读取少于 20 页。
 尚无真实账号耗时测量，界面使用会话 ID 输入。
 
+## 2026-12-14 ark-model-connections
+
+提供商设置支持添加、检测、测试、编辑和移除方舟连接；填写接入点、API Key 环境变量名、
+base_url 和 wire_api，默认地址为 https://ark-cn-beijing.bytedance.net/api/v3，默认协议
+为 responses。独立 `server/ark` 模块管理凭据解析、协议转换、原生配置与项目代理租约，
+`protocol/ark-models.ts` 定义合同，`provider-settings/internal/ark-*` 提供界面。
+`ark-catalog-entry.tsx` 作为独立目录项挂载到原生添加窗口，方舟编辑叠加于目录之上，
+取消返回目录，保存共用原窗口关闭和提供商详情流程；原生添加窗口仅保留薄挂载。
+`ark-provider-list.tsx` 在主机设置页组合原生列表与独立连接区域，原生列表保持原实现。
+可为 Codex、Claude Code、TRAE CLI、OpenCode 生成托管 provider 与可选终端入口；
+持久化仅保存变量名，本机代理对输出脱敏。严格项目模式复用已有授权代理并保持取消、
+DNS 固定及私网限制。验收覆盖协议、配置冲突、工具流式转换、隔离 daemon、macOS
+沙箱及 Chromium 表单；真实普通模式下三个已安装 agent 完成工具往返，OpenCode 未实测。
+
 ## 2026-12-14 lark-command-history-context
 
 指令执行在模型调用前自动补入当前话题、群聊或私聊的完整历史和本轮调用标识；

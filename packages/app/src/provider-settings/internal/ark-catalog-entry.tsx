@@ -1,0 +1,56 @@
+import { useCallback, useState } from "react";
+import { useTranslation } from "react-i18next";
+import type { ArkConnectionResult } from "@getpaseo/protocol/ark-models";
+import { SettingsRow } from "@/components/settings";
+import { Button } from "@/components/ui/button";
+import { useToast } from "@/contexts/toast-api-context";
+import { ArkConnectionSheet } from "./ark-connection-sheet";
+
+/** A managed connection entry composed into the native provider catalog. */
+export function ArkCatalogEntry({
+  host,
+  add,
+  close,
+  busy,
+}: {
+  host: string;
+  add: (providerId: string) => void;
+  close: () => void;
+  busy: string | null;
+}) {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const [editing, setEditing] = useState(false);
+  const open = useCallback(() => setEditing(true), []);
+  const cancel = useCallback(() => setEditing(false), []);
+  const saved = useCallback(
+    (result: ArkConnectionResult, refreshFailed?: boolean) => {
+      setEditing(false);
+      close();
+      if (refreshFailed) toast.error(t("arkConnections.errors.refresh"));
+      else
+        toast.show(
+          t(result.diagnostic?.verified ? "arkConnections.saved" : "arkConnections.savedUntested"),
+          { variant: "success" },
+        );
+      const provider = result.providerIds[0];
+      if (provider) add(provider);
+    },
+    [add, close, t, toast],
+  );
+  return (
+    <>
+      <SettingsRow label={t("arkConnections.add")} hint={t("arkConnections.hostHint")}>
+        <Button
+          variant="outline"
+          onPress={open}
+          disabled={busy !== null}
+          testID="provider-catalog-add-ark"
+        >
+          {t("arkConnections.add")}
+        </Button>
+      </SettingsRow>
+      <ArkConnectionSheet serverId={host} visible={editing} onClose={cancel} onSaved={saved} />
+    </>
+  );
+}

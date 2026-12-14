@@ -1,6 +1,9 @@
 // Simplified Chinese resource changes that extend or intentionally replace upstream copy.
 // Runtime resources merge these overrides after the stable upstream resource and feature additions.
+import { arkConnectionTranslations } from "./ark-connections";
+
 export const chineseTranslationOverrides = {
+  arkConnections: arkConnectionTranslations["zh-CN"],
   projectLifecycle: {
     archive: "归档项目",
     restore: "撤销归档",

@@ -1,4 +1,12 @@
 import { AgentMessageSchema } from "./agent-message.js";
+import {
+  ArkConnectionsSchema,
+  ArkConnectionsPatchSchema,
+  ArkConnectionIdSchema,
+  ArkConnectionRequestSchema,
+  ArkConnectionResponseSchema,
+} from "./ark-models.js";
+export * from "./ark-models.js";
 export * from "./channel/lark/rule-tree.js";
 export * from "./plugin/alert-task-inspection.js";
 import { AgentQueueCollection } from "./sync/resources.js";
@@ -495,6 +503,7 @@ export const MutableDaemonConfigSchema = z
     knowledge: PaseoHostKnowledgeSchema.optional(),
     instructionTemplates: z.array(PaseoInstructionTemplateSchema).optional(),
     providers: z.record(z.string(), MutableDaemonProviderConfigSchema).default({}),
+    arkConnections: ArkConnectionsSchema.default({}),
     metadataGeneration: MutableMetadataGenerationConfigSchema.default({
       providers: [],
     }),
@@ -556,6 +565,8 @@ export const MutableDaemonConfigPatchSchema = z
       .record(z.string(), MutableDaemonProviderConfigSchema.partial().passthrough())
       .optional(),
     removeProviders: z.array(z.string().min(1)).optional(),
+    arkConnections: ArkConnectionsPatchSchema.optional(),
+    removeArkConnections: z.array(ArkConnectionIdSchema).optional(),
     metadataGeneration: MutableMetadataGenerationConfigPatchSchema.optional(),
     autoArchiveAfterMerge: z.boolean().optional(),
     enableTerminalAgentHooks: z.boolean().optional(),
@@ -4413,6 +4424,7 @@ export type SessionInboundSchemaOptions = [
   typeof CliToolsSaveRequestSchema,
   typeof CliToolsDeleteRequestSchema,
   typeof CliToolsRunRequestSchema,
+  typeof ArkConnectionRequestSchema,
 ];
 
 export const SessionInboundMessageSchema: z.ZodDiscriminatedUnion<
@@ -4690,6 +4702,7 @@ export const SessionInboundMessageSchema: z.ZodDiscriminatedUnion<
   CliToolsSaveRequestSchema,
   CliToolsDeleteRequestSchema,
   CliToolsRunRequestSchema,
+  ArkConnectionRequestSchema,
 ]);
 
 export type SessionInboundMessage = z.infer<typeof SessionInboundMessageSchema>;
@@ -9424,6 +9437,7 @@ type SessionOutboundSchemaTuple = [
   typeof CliToolsSaveResponseSchema,
   typeof CliToolsDeleteResponseSchema,
   typeof CliToolsRunResponseSchema,
+  typeof ArkConnectionResponseSchema,
 ];
 
 // The named interface avoids expanding the full protocol in downstream `.options` exports.
@@ -9731,6 +9745,7 @@ export const SessionOutboundMessageSchema: z.ZodDiscriminatedUnion<
   CliToolsSaveResponseSchema,
   CliToolsDeleteResponseSchema,
   CliToolsRunResponseSchema,
+  ArkConnectionResponseSchema,
 ]);
 
 export type SessionOutboundMessage = z.infer<typeof SessionOutboundMessageSchema>;

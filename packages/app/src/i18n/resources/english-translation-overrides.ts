@@ -1,6 +1,9 @@
 // English resource changes that extend or intentionally replace upstream copy.
 // Runtime resources merge these overrides after the stable upstream resource and feature additions.
+import { arkConnectionTranslations } from "./ark-connections";
+
 export const englishTranslationOverrides = {
+  arkConnections: arkConnectionTranslations.en,
   projectLifecycle: {
     archive: "Archive project",
     restore: "Restore project",

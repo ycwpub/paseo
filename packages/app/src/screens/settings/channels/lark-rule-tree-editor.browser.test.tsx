@@ -1,8 +1,8 @@
 import { useCallback, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, expect, test } from "vitest";
-import { page } from "vitest/browser";
+import { afterEach, beforeEach, expect, test } from "vitest";
+import { page, userEvent } from "vitest/browser";
 import { I18nextProvider } from "react-i18next";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { i18n } from "@/i18n/i18next";
@@ -66,6 +66,10 @@ const fixtures: {
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 let current: LarkRuleTree | null = null;
+
+beforeEach(async () => {
+  await page.viewport(1100, 760);
+});
 
 afterEach(() => {
   flushSync(() => root?.unmount());
@@ -163,16 +167,87 @@ function mount(
   flushSync(() => root?.render(<Harness />));
 }
 
+test("opens a parent type dialog before changing the tree", async () => {
+  mount(messageLeaf);
+  await expect
+    .element(page.getByRole("button", { name: "父节点类型 (或)", exact: true }))
+    .not.toBeInTheDocument();
+  await page.getByRole("button", { name: "添加父节点", exact: true }).click();
+  expect(current).toEqual(messageLeaf);
+  await expect.element(page.getByTestId("lark-rule-parent-dialog")).toBeVisible();
+  await expect
+    .element(
+      page.getByTestId("lark-rule-parent-dialog").getByRole("button", { name: "且", exact: true }),
+    )
+    .toBeVisible();
+  await expect
+    .element(
+      page.getByTestId("lark-rule-parent-dialog").getByRole("button", { name: "或", exact: true }),
+    )
+    .toBeVisible();
+});
+
+test("canceling parent creation preserves edited content and collapse state", async () => {
+  mount(messageLeaf);
+  await page.getByPlaceholder("例如：^研发.*问题$").fill("保留编辑.*内容");
+  await page.getByTestId(`lark-rule-toggle-${messageLeaf.id}`).click();
+  const edited = current;
+  await page.getByRole("button", { name: "添加父节点", exact: true }).click();
+  await page
+    .getByTestId("lark-rule-parent-dialog")
+    .getByRole("button", { name: "取消", exact: true })
+    .click();
+  expect(current).toEqual(edited);
+  await expect.element(page.getByTestId("lark-rule-parent-dialog")).not.toBeInTheDocument();
+  await expect.element(page.getByTestId(`lark-rule-body-${messageLeaf.id}`)).not.toBeVisible();
+});
+
+test("Escape closes the parent dialog without modifying the tree", async () => {
+  mount(messageLeaf);
+  await page.getByRole("button", { name: "添加父节点", exact: true }).click();
+  await expect.element(page.getByTestId("lark-rule-parent-dialog")).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  expect(current).toEqual(messageLeaf);
+  await expect.element(page.getByTestId("lark-rule-parent-dialog")).not.toBeInTheDocument();
+});
+
+test("reopening the dialog wraps only the newly selected nested leaf", async () => {
+  const sibling = {
+    ...messageLeaf,
+    id: "sibling",
+    rule: { ...messageLeaf.rule, id: "sibling-rule" },
+  };
+  mount({ id: "root", type: "or", children: [messageLeaf, sibling] });
+  await page.getByRole("button", { name: "添加父节点", exact: true }).first().click();
+  await page
+    .getByTestId("lark-rule-parent-dialog")
+    .getByRole("button", { name: "取消", exact: true })
+    .click();
+  await page.getByRole("button", { name: "添加父节点", exact: true }).last().click();
+  await page
+    .getByTestId("lark-rule-parent-dialog")
+    .getByRole("button", { name: "且", exact: true })
+    .click();
+  expect(current).toMatchObject({
+    id: "root",
+    type: "or",
+    children: [messageLeaf, { type: "and", children: [sibling] }],
+  });
+  await expect.element(page.getByTestId("lark-rule-parent-dialog")).not.toBeInTheDocument();
+});
+
 for (const owner of ["替身", "群消息处理器"]) {
   for (const { field, stage, leaf } of fixtures) {
     test(`${owner} wraps and reopens ${field} without losing the leaf`, async () => {
       mount(leaf, { owner, field, stage });
       const type = field.includes("Deny") ? "and" : "or";
-      if (type === "and") {
-        await page.getByRole("button", { name: "父节点类型 (或)", exact: true }).click();
-        await page.getByRole("button", { name: "且", exact: true }).click();
-      }
       await page.getByRole("button", { name: "添加父节点", exact: true }).click();
+      expect(current).toEqual(leaf);
+      await page
+        .getByTestId("lark-rule-parent-dialog")
+        .getByRole("button", { name: type === "and" ? "且" : "或", exact: true })
+        .click();
+      await expect.element(page.getByTestId("lark-rule-parent-dialog")).not.toBeInTheDocument();
       expect(current).toMatchObject({ type, children: [leaf] });
       expect(current?.id).not.toBe(leaf.id);
       expect(Object.keys(current!).sort()).toEqual(["children", "id", "type"]);
@@ -200,6 +275,10 @@ test("wraps an edited nested leaf while retaining its collapse and adjacent node
   await page.getByTestId(`lark-rule-toggle-${messageLeaf.id}`).click();
   await page.getByTestId("lark-rule-toggle-sibling").click();
   await page.getByRole("button", { name: "添加父节点", exact: true }).first().click();
+  await page
+    .getByTestId("lark-rule-parent-dialog")
+    .getByRole("button", { name: "或", exact: true })
+    .click();
   expect(current).toMatchObject({
     id: "root",
     type: "and",
@@ -242,6 +321,10 @@ test("preserves a collapsed root AI leaf under an expanded parent", async () => 
   mount(leaf);
   await page.getByTestId("lark-rule-toggle-ai-leaf").click();
   await page.getByRole("button", { name: "添加父节点", exact: true }).click();
+  await page
+    .getByTestId("lark-rule-parent-dialog")
+    .getByRole("button", { name: "或", exact: true })
+    .click();
   expect(current).toMatchObject({ type: "or", children: [leaf] });
   await expect.element(page.getByTestId("lark-rule-body-ai-leaf")).not.toBeVisible();
   await expect.element(page.getByTestId(`lark-rule-body-${current?.id}`)).toBeVisible();

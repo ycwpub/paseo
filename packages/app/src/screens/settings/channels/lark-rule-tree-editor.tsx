@@ -11,6 +11,7 @@ import type {
   LarkSubstituteMessageRule,
 } from "@getpaseo/protocol/messages";
 import { Button } from "@/components/ui/button";
+import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { SelectField, type SelectFieldOption } from "@/components/ui/select-field";
 import { settingsStyles } from "@/styles/settings";
 import {
@@ -39,10 +40,7 @@ const TYPE_OPTIONS: SelectFieldOption<LarkRuleTree["type"]>[] = [
   { id: "and", value: "and", label: "且" },
   { id: "leaf", value: "leaf", label: "叶子" },
 ];
-const PARENT_TYPE_OPTIONS: SelectFieldOption<"or" | "and">[] = [
-  { id: "or", value: "or", label: "或" },
-  { id: "and", value: "and", label: "且" },
-];
+const PARENT_DIALOG_HEADER = { title: "添加父节点" };
 const SCOPE_OPTIONS: SelectFieldOption<"conversation" | "user">[] = [
   { id: "conversation", value: "conversation", label: "会话" },
   { id: "user", value: "user", label: "用户/机器人" },
@@ -305,7 +303,7 @@ function Condition({
   onChange: (node: LarkRuleTree) => void;
   onRemove: () => void;
 }) {
-  const [parentType, setParentType] = useState<"or" | "and">("or");
+  const [parentDialogOpen, setParentDialogOpen] = useState(false);
   const { collapsedNodes, onToggleCollapsed } = collapseState;
   const collapsed = collapsedNodes[node.id] ?? false;
   const toggleCollapsed = useCallback(
@@ -314,14 +312,20 @@ function Condition({
   );
   const parentDisabled =
     context.disabled === true || full || depth >= LARK_RULE_TREE_FORM_MAX_DEPTH;
-  const addParent = useCallback(() => {
-    if (node.type !== "leaf" || parentDisabled) return;
-    onChange({
-      ...createLarkRuleTreeNode(parentType, node.scope),
-      type: parentType,
-      children: [node],
-    });
-  }, [node, onChange, parentDisabled, parentType]);
+  const openParentDialog = useCallback(() => {
+    if (!parentDisabled) setParentDialogOpen(true);
+  }, [parentDisabled]);
+  const closeParentDialog = useCallback(() => setParentDialogOpen(false), []);
+  const addParent = useCallback(
+    (type: "or" | "and") => {
+      if (node.type !== "leaf" || parentDisabled) return;
+      closeParentDialog();
+      onChange({ ...createLarkRuleTreeNode(type, node.scope), type, children: [node] });
+    },
+    [closeParentDialog, node, onChange, parentDisabled],
+  );
+  const addAndParent = useCallback(() => addParent("and"), [addParent]);
+  const addOrParent = useCallback(() => addParent("or"), [addParent]);
   const switchType = useCallback(
     (type: LarkRuleTree["type"]) => {
       if (type === node.type) return;
@@ -368,27 +372,38 @@ function Condition({
           emptyText="暂无条件类型"
         />
         {node.type === "leaf" ? (
-          <>
-            <SelectField
-              field={false}
-              label="父节点类型"
-              value={parentType}
-              selectedDisplay={optionDisplay(PARENT_TYPE_OPTIONS, parentType)}
-              options={PARENT_TYPE_OPTIONS}
-              onChange={setParentType}
-              disabled={parentDisabled}
-              placeholder="选择父节点类型"
-              emptyText="暂无父节点类型"
-            />
-            <Button size="sm" variant="outline" onPress={addParent} disabled={parentDisabled}>
-              添加父节点
-            </Button>
-          </>
+          <Button size="sm" variant="outline" onPress={openParentDialog} disabled={parentDisabled}>
+            添加父节点
+          </Button>
         ) : null}
         <Button size="sm" variant="ghost" onPress={onRemove} disabled={context.disabled}>
           删除条件
         </Button>
       </View>
+      {parentDialogOpen ? (
+        <AdaptiveModalSheet
+          header={PARENT_DIALOG_HEADER}
+          visible={node.type === "leaf" && !parentDisabled}
+          onClose={closeParentDialog}
+          desktopMaxWidth={420}
+          testID="lark-rule-parent-dialog"
+        >
+          <View style={styles.section}>
+            <Text style={settingsStyles.rowHint}>选择新父节点的组合方式</Text>
+            <Button variant="outline" onPress={addAndParent} disabled={parentDisabled}>
+              且
+            </Button>
+            <Text style={settingsStyles.rowHint}>所有子条件都需满足</Text>
+            <Button variant="outline" onPress={addOrParent} disabled={parentDisabled}>
+              或
+            </Button>
+            <Text style={settingsStyles.rowHint}>任一子条件满足即可</Text>
+            <Button variant="ghost" onPress={closeParentDialog}>
+              取消
+            </Button>
+          </View>
+        </AdaptiveModalSheet>
+      ) : null}
       {collapsed ? (
         <Text
           style={settingsStyles.rowHint}

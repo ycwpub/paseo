@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import path from "node:path";
 import type {
   LarkUserMode,
   LarkUserTask,
@@ -19,6 +20,7 @@ import { LarkChatDirectory } from "./chat-directory.js";
 import type { LarkIncomingMessage } from "./protocol/proto.js";
 import type { LarkContactInfo } from "./protocol/proto.js";
 import { LarkUserStore } from "./store.js";
+import { LarkThreadBackfillStore } from "./protocol/thread-backfill-store.js";
 import { resolvePersonalReplyTarget } from "./reply-target.js";
 import { LarkUserError, safePersonalError } from "./errors.js";
 import type { LarkUserCredentials } from "./types.js";
@@ -199,7 +201,15 @@ export class LarkUserRuntime {
       )
         continue;
       const client =
-        this.options.createClient?.(credentials) ?? new LarkProtocolClient({ credentials });
+        this.options.createClient?.(credentials) ??
+        new LarkProtocolClient({
+          credentials,
+          threadBackfillStore: new LarkThreadBackfillStore(
+            path.dirname(this.store.filePath),
+            account.id,
+            account.version,
+          ),
+        });
       const connection: Connection = {
         client,
         version: account.version,
@@ -252,13 +262,14 @@ export class LarkUserRuntime {
           backfill: true,
           ...(chatIds ? { chatIds } : {}),
         });
-        if (this.connections.get(accountId) === connection)
+        if (this.connections.get(accountId) === connection) {
           await this.store.setCursor(accountId, until, connection.version);
+          await this.store.setSyncError(accountId, connection.version, null);
+        }
       } catch (error) {
-        await this.store.setStatus(
+        await this.store.setSyncError(
           accountId,
           connection.version,
-          "reconnecting",
           "补拉消息失败，将从原游标重试。",
         );
         throw error;
@@ -504,17 +515,17 @@ export class LarkUserRuntime {
       !this.store.credentials(accountId)
     )
       return false;
-    let admitted = await this.observeIncoming(
-      { accountId, version, message: input, source },
-      modeId,
-    );
-    if (admitted) return true;
     if (
       ![2, 4, 14].includes(input.type) ||
       this.isUnavailableSource(input) ||
       this.store.isEcho(accountId, input.messageId, input.cid)
     )
       return false;
+    let admitted = await this.observeIncoming(
+      { accountId, version, message: input, source },
+      modeId,
+    );
+    if (admitted) return true;
     if (input.fromId === account.userId) return admitted;
     const modes = this.store
       .snapshot()

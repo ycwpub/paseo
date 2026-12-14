@@ -11,6 +11,11 @@ import {
   type LarkIncomingMessage,
   type LarkThreadInfo,
 } from "./proto.js";
+import {
+  ThreadBackfillStateSchema,
+  type ThreadBackfillState,
+  type ThreadBackfillStateStore,
+} from "./thread-backfill-store.js";
 
 export const messageMillis = (message: LarkIncomingMessage): number =>
   message.createTime > 0 && message.createTime < 1e12
@@ -35,6 +40,7 @@ interface RootIndex {
  * Keep only IDs, never bodies; throw on incomplete pages so the cursor can retry. */
 export class LarkThreadBackfill {
   private readonly indexes = new Map<string, RootIndex>();
+  private readonly checkpoints = new Map<string, ThreadBackfillState>();
   constructor(
     private readonly request: (
       command: number,
@@ -42,7 +48,172 @@ export class LarkThreadBackfill {
       signal?: AbortSignal,
     ) => Promise<Buffer>,
     private readonly gap: () => never,
+    private readonly stateStore?: ThreadBackfillStateStore,
   ) {}
+
+  /** Automatic sync spreads old-root discovery and metadata refresh across rounds.
+   * Commit only after the caller has enriched and durably observed all messages. */
+  async collectIncremental(chat: LarkChatInfo, sinceMs: number, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const startedAt = Date.now();
+    const topic = chat.chatMode === 2 || chat.chatMode === 3;
+    const kind = topic ? "topic" : "main";
+    const end = topic ? (chat.lastThreadPosition ?? 0) : chat.lastMessagePosition;
+    const floor = topic ? Math.max(1, chat.threadStartPosition ?? 1) : 1;
+    const saved = this.checkpoints.get(chat.id) ?? (await this.stateStore?.load(chat.id));
+    const previous = saved === undefined ? undefined : ThreadBackfillStateSchema.parse(saved);
+    const state: ThreadBackfillState =
+      previous?.kind === kind
+        ? structuredClone(previous)
+        : {
+            version: 1,
+            kind,
+            end: 0,
+            sinceMs,
+            ranges: [],
+            roots: [],
+            nextRoot: 0,
+            refreshEnd: 0,
+          };
+    this.appendRange(state, end, floor);
+    const roots = new Map(state.roots.map((root) => [root.id, root]));
+    const addRoot = (id: string) => {
+      if (id && !roots.has(id)) {
+        const root = { id, sinceMs: state.sinceMs };
+        roots.set(id, root);
+        state.roots.push(root);
+      }
+    };
+    const pending: LarkIncomingMessage[] = [];
+    const pages = new Map<string, LarkIncomingMessage[]>();
+    const mainPage = async (lower: number, upper: number) => {
+      const key = `${lower}:${upper}`;
+      let messages = pages.get(key);
+      if (!messages) {
+        const payload = await this.request(
+          43,
+          encodePullMessagesByPositionsRequest(chat.id, positions(lower, upper)),
+          signal,
+        );
+        messages = decodePullMessagesByPositionsResponse(payload);
+        if (!messages.length) this.gap();
+        pages.set(key, messages);
+      }
+      for (const message of messages) addRoot(message.threadId);
+      return messages;
+    };
+    // Recent main messages are never limited by the background indexing budget.
+    if (!topic)
+      for (let upper = end; upper >= floor; ) {
+        signal?.throwIfAborted();
+        const lower = Math.max(floor, upper - 99);
+        const messages = await mainPage(lower, upper);
+        pending.push(...messages.filter((message) => recent(message, sinceMs)));
+        if (crossesBoundary(messages, sinceMs)) break;
+        upper = lower - 1;
+      }
+    await this.indexIncremental(chat, state, end, floor, mainPage, addRoot, pending, signal);
+    await this.refreshIncremental(chat, state, startedAt, pending, signal);
+    return {
+      messages: [...new Map(pending.map((message) => [message.messageId, message])).values()].sort(
+        (a, b) =>
+          messageMillis(a) - messageMillis(b) ||
+          a.position - b.position ||
+          a.messageId.localeCompare(b.messageId),
+      ),
+      commit: async () => {
+        signal?.throwIfAborted();
+        await this.stateStore?.save(chat.id, state);
+        this.checkpoints.set(chat.id, structuredClone(state));
+      },
+    };
+  }
+
+  private async indexIncremental(
+    chat: LarkChatInfo,
+    state: ThreadBackfillState,
+    end: number,
+    floor: number,
+    mainPage: (lower: number, upper: number) => Promise<LarkIncomingMessage[]>,
+    addRoot: (id: string) => void,
+    pending: LarkIncomingMessage[],
+    signal?: AbortSignal,
+  ) {
+    for (let page = 0; page < 4 && state.ranges.length; page++) {
+      signal?.throwIfAborted();
+      const range = state.ranges[0]!;
+      const upper = Math.min(end, range.upper);
+      const lower = Math.max(floor, range.lower, upper - 99);
+      if (upper < lower) {
+        state.ranges.shift();
+        page--;
+        continue;
+      }
+      if (state.kind === "topic") {
+        const payload = await this.request(
+          8108,
+          encodePullThreadsByPositionsRequest(chat.id, positions(lower, upper)),
+          signal,
+        );
+        const threads = decodeThreadsResponse(payload);
+        if (!threads.length) this.gap();
+        for (const thread of threads) addRoot(thread.id);
+      } else {
+        pending.push(
+          ...(await mainPage(lower, upper)).filter((message) => recent(message, state.sinceMs)),
+        );
+      }
+      range.upper = lower - 1;
+      if (range.upper < Math.max(floor, range.lower)) state.ranges.shift();
+    }
+  }
+
+  private appendRange(state: ThreadBackfillState, end: number, floor: number) {
+    if (end <= state.end) return;
+    const lower = Math.max(floor, state.end + 1);
+    const last = state.ranges.at(-1);
+    if (last && last.upper + 1 === lower) last.upper = end;
+    else if (lower <= end) state.ranges.push({ lower, upper: end });
+    state.end = end;
+  }
+
+  private async refreshIncremental(
+    chat: LarkChatInfo,
+    state: ThreadBackfillState,
+    startedAt: number,
+    pending: LarkIncomingMessage[],
+    signal?: AbortSignal,
+  ) {
+    // Rotate through known roots. Each root retains its own window while waiting
+    // for its next batch, independently of the global main-message cursor.
+    // Freeze the cycle's end so new IDs cannot postpone revisiting known roots.
+    if (state.nextRoot >= state.refreshEnd) {
+      state.nextRoot = 0;
+      state.refreshEnd = state.roots.length;
+    }
+    const count = Math.min(400, state.refreshEnd - state.nextRoot);
+    const selected = state.roots.slice(state.nextRoot, state.nextRoot + count);
+    for (let offset = 0; offset < selected.length; offset += 100) {
+      signal?.throwIfAborted();
+      const batch = selected.slice(offset, offset + 100);
+      const payload = await this.request(
+        8111,
+        encodePullThreadsByIdsRequest(batch.map((root) => root.id)),
+        signal,
+      );
+      pending.push(
+        ...decodeThreadRootsResponse(payload).filter((message) => recent(message, state.sinceMs)),
+      );
+      const threads = new Map(decodeThreadsResponse(payload).map((thread) => [thread.id, thread]));
+      for (const root of batch) {
+        const thread = threads.get(root.id);
+        if (!thread) continue;
+        pending.push(...(await this.collectReplies(chat, thread, root.sinceMs, signal)));
+        root.sinceMs = Math.max(root.sinceMs, startedAt - 30_000);
+      }
+    }
+    state.nextRoot += count;
+  }
 
   async collect(
     chat: LarkChatInfo,

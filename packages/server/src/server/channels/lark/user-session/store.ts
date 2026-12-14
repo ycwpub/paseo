@@ -229,6 +229,14 @@ export class LarkUserStore {
       account.updatedAt = new Date().toISOString();
     });
   }
+  async setSyncError(id: string, version: number, error: string | null) {
+    await this.change((state) => {
+      const account = state.accounts.find((a) => a.id === id && a.version === version);
+      if (!account || account.state !== "connected") return;
+      account.error = error;
+      account.updatedAt = new Date().toISOString();
+    });
+  }
   async saveMode(input: LarkUserModeInput, id?: string) {
     const parsed = LarkUserModeInputSchema.parse(input);
     return this.change((state) => {

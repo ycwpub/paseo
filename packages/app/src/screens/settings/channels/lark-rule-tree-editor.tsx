@@ -1,4 +1,4 @@
-import { useCallback, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { ChevronDown, ChevronRight } from "lucide-react-native";
@@ -38,6 +38,10 @@ const TYPE_OPTIONS: SelectFieldOption<LarkRuleTree["type"]>[] = [
   { id: "or", value: "or", label: "或" },
   { id: "and", value: "and", label: "且" },
   { id: "leaf", value: "leaf", label: "叶子" },
+];
+const PARENT_TYPE_OPTIONS: SelectFieldOption<"or" | "and">[] = [
+  { id: "or", value: "or", label: "或" },
+  { id: "and", value: "and", label: "且" },
 ];
 const SCOPE_OPTIONS: SelectFieldOption<"conversation" | "user">[] = [
   { id: "conversation", value: "conversation", label: "会话" },
@@ -129,6 +133,11 @@ interface EditorContext {
     onChange: (node: LarkRuleTree) => void,
     disabled: boolean,
   ) => ReactNode;
+}
+
+interface CollapseState {
+  collapsedNodes: Readonly<Record<string, boolean>>;
+  onToggleCollapsed: (id: string) => void;
 }
 
 function AddCondition({
@@ -282,6 +291,7 @@ function ChildCondition({
 function Condition({
   node,
   context,
+  collapseState,
   depth,
   full,
   onChange,
@@ -289,13 +299,29 @@ function Condition({
 }: {
   node: LarkRuleTree;
   context: EditorContext;
+  collapseState: CollapseState;
   depth: number;
   full: boolean;
   onChange: (node: LarkRuleTree) => void;
   onRemove: () => void;
 }) {
-  const [collapsed, setCollapsed] = useState(false);
-  const toggleCollapsed = useCallback(() => setCollapsed((current) => !current), []);
+  const [parentType, setParentType] = useState<"or" | "and">("or");
+  const { collapsedNodes, onToggleCollapsed } = collapseState;
+  const collapsed = collapsedNodes[node.id] ?? false;
+  const toggleCollapsed = useCallback(
+    () => onToggleCollapsed(node.id),
+    [onToggleCollapsed, node.id],
+  );
+  const parentDisabled =
+    context.disabled === true || full || depth >= LARK_RULE_TREE_FORM_MAX_DEPTH;
+  const addParent = useCallback(() => {
+    if (node.type !== "leaf" || parentDisabled) return;
+    onChange({
+      ...createLarkRuleTreeNode(parentType, node.scope),
+      type: parentType,
+      children: [node],
+    });
+  }, [node, onChange, parentDisabled, parentType]);
   const switchType = useCallback(
     (type: LarkRuleTree["type"]) => {
       if (type === node.type) return;
@@ -341,6 +367,24 @@ function Condition({
           placeholder="选择条件类型"
           emptyText="暂无条件类型"
         />
+        {node.type === "leaf" ? (
+          <>
+            <SelectField
+              field={false}
+              label="父节点类型"
+              value={parentType}
+              selectedDisplay={optionDisplay(PARENT_TYPE_OPTIONS, parentType)}
+              options={PARENT_TYPE_OPTIONS}
+              onChange={setParentType}
+              disabled={parentDisabled}
+              placeholder="选择父节点类型"
+              emptyText="暂无父节点类型"
+            />
+            <Button size="sm" variant="outline" onPress={addParent} disabled={parentDisabled}>
+              添加父节点
+            </Button>
+          </>
+        ) : null}
         <Button size="sm" variant="ghost" onPress={onRemove} disabled={context.disabled}>
           删除条件
         </Button>
@@ -371,6 +415,7 @@ function Condition({
                 node={child}
                 parent={node}
                 context={context}
+                collapseState={collapseState}
                 depth={depth + 1}
                 full={full}
                 onChange={onChange}
@@ -419,6 +464,14 @@ export function LarkRuleTreeEditor({
   tree: LarkRuleTree | null;
   onChange: (tree: LarkRuleTree | null) => void;
 }) {
+  const [collapsedNodes, setCollapsedNodes] = useState<Record<string, boolean>>({});
+  const onToggleCollapsed = useCallback((id: string) => {
+    setCollapsedNodes((current) => ({ ...current, [id]: !current[id] }));
+  }, []);
+  const collapseState = useMemo(
+    () => ({ collapsedNodes, onToggleCollapsed }),
+    [collapsedNodes, onToggleCollapsed],
+  );
   const remove = useCallback(() => onChange(null), [onChange]);
   function count(node: LarkRuleTree): number {
     return (
@@ -436,6 +489,7 @@ export function LarkRuleTreeEditor({
           key={tree.id}
           node={tree}
           context={context}
+          collapseState={collapseState}
           depth={1}
           full={full}
           onChange={onChange}

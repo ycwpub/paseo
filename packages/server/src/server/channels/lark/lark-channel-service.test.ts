@@ -1924,6 +1924,20 @@ describe("LarkChannelService", () => {
     const emitCommandConfigsChanged = vi.fn();
     const h = await createHarness({
       commandHost: {
+        createCommandHistoryTransport: () => ({
+          list: async () => ({ items: [], nextToken: null }),
+          get: async (id) => ({
+            message_id: id,
+            chat_id: "oc_1",
+            thread_id: "omt_1",
+            create_time: "1",
+            msg_type: "text",
+            body: { content: '{"text":"历史根消息"}' },
+          }),
+          resource: async () => {
+            throw new Error("No history attachment in fixture");
+          },
+        }),
         getCommandProject: vi.fn(async () => ({ rootPath: paseoHome, archivedAt: null })) as never,
         validateCommandAgent,
         getCommandProvider: getCommandProvider as never,

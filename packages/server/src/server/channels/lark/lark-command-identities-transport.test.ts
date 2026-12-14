@@ -405,14 +405,14 @@ test("queued account revisions cancel before model; recovery never resends unkno
   }
 });
 test("initial connection uses a bounded cursor, deleted executions keep echoes, usage echoes reload", async () => {
-  const before = Date.now();
+  const connectedAt = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(connectedAt);
   const h = await harness();
   try {
     h.client.syncRecent = vi.fn<NonNullable<LarkProtocolClientLike["syncRecent"]>>(async () => 0);
+    clock.mockReturnValue(connectedAt + 1000);
     await h.personal.sync(h.account.id);
-    expect(vi.mocked(h.client.syncRecent!).mock.calls[0]![0]).toBeGreaterThanOrEqual(
-      before - 30_000,
-    );
+    expect(vi.mocked(h.client.syncRecent!).mock.calls[0]![0]).toBe(connectedAt - 30_000);
     await h.personal.receive(
       h.account.id,
       h.account.version,
@@ -430,11 +430,12 @@ test("initial connection uses a bounded cursor, deleted executions keep echoes, 
       true,
     );
   } finally {
+    clock.mockRestore();
     await h.close();
   }
 });
 test.each([6, 14])(
-  "unavailable slash type %s is rejected before observers and legacy routing",
+  "unavailable slash type %s is dropped before command and legacy routing",
   async (type) => {
     const h = await harness();
     try {
@@ -452,6 +453,8 @@ test.each([6, 14])(
       ).toBe(false);
       expect(h.run).not.toHaveBeenCalled();
       expect(h.client.sendText).not.toHaveBeenCalled();
+      expect(h.users.tasks()).toEqual([]);
+      expect(h.commands.listExecutions()).toEqual([]);
     } finally {
       await h.close();
     }

@@ -4,6 +4,7 @@ import { LarkCommandDeliveryBindings } from "./lark-command-delivery-bindings.js
 import { LarkCommandRuntime } from "./lark-command-runtime.js";
 import { LarkCommandRecoveredDelivery } from "./lark-command-recovered-delivery.js";
 import { larkCommandNativeRunner } from "./lark-command-native-runner.js";
+import { prepareLarkCommandHistory } from "./lark-command-history.js";
 import { handleLarkCommandIncoming } from "./lark-command-ingress.js";
 import { commandIdentity, effectiveLarkCommandConfig } from "./lark-command-config.js";
 import { handleLarkUserCommandIncoming } from "./lark-user-command-ingress.js";
@@ -396,6 +397,7 @@ export type LarkChannelRequest = Extract<
 >;
 
 export interface LarkChannelServiceHost {
+  createCommandHistoryTransport?: typeof createLarkHistoryTransport;
   getCommandProject?: ProjectRegistry["get"];
   getCommandWorkspace?: import("../../workspace-registry.js").WorkspaceRegistry["get"];
   validateCommandAgent?: ProviderSnapshotManager["validateAgentConfiguration"];
@@ -1127,6 +1129,18 @@ export class LarkChannelService {
     };
     const commandRunner = larkCommandNativeRunner({
       paseoHome: this.paseoHome,
+      preparePrompt: (run, agentId, prompt) =>
+        prepareLarkCommandHistory({
+          run,
+          agentId,
+          prompt,
+          contexts: this.invocationContexts,
+          identities: this.commandIdentityTransport,
+          botHistory: (botId) =>
+            (this.host.createCommandHistoryTransport ?? createLarkHistoryTransport)(
+              commandTransport(botId, run.event.messageId).config,
+            ),
+        }),
       getBot: (botId) => this.store.getBot(botId),
       getProject: this.host.getCommandProject,
       getWorkspace: this.host.getCommandWorkspace,
@@ -1253,7 +1267,7 @@ export class LarkChannelService {
           onAgent: async (agentId) => {
             await input.onAgent(agentId);
             const identity = commandIdentity(input.execution.configurationSnapshot);
-            if (identity.type !== "bot" || !this.adapter.sendMessage) return;
+            if (identity.type !== "bot") return;
             const bot = commandTransport(identity.botId, input.event.messageId).config;
             const event = input.event;
             const context = await input.admission.wait(
@@ -1281,6 +1295,7 @@ export class LarkChannelService {
               ),
             );
             input.admission.assertActive();
+            if (!this.adapter.sendMessage) return;
             const canDeliver = () => {
               if (input.admission.signal.aborted || this.voiceStopped) return false;
               const config = this.commandTasks.store.get(input.execution.configId);

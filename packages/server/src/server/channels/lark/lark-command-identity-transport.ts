@@ -23,6 +23,7 @@ import { writePrivateBinaryAtomic } from "../async-storage.js";
 import { resolvePersonalReplyTarget } from "./user-session/reply-target.js";
 import { larkBotCredentialFingerprint } from "./lark-bot-permission-binding.js";
 import type { LarkCommandDeliveryObserver } from "./lark-command-delivery-bindings.js";
+import { createPersonalCommandHistoryTransport } from "./lark-command-personal-history.js";
 
 type CommandAuthority = Pick<
   LarkCommandExecution,
@@ -60,7 +61,7 @@ export class LarkCommandIdentityTransport {
     private readonly options: {
       store: LarkCommandStore;
       users: LarkUserStore;
-      personal: LarkUserRuntime;
+      personal: Pick<LarkUserRuntime, "requireConnection">;
       paseoHome: string;
       logger: pino.Logger;
       botConfig: (botId: string) => StoredLarkChannelConfig | null;
@@ -173,6 +174,23 @@ export class LarkCommandIdentityTransport {
       throw new Error("用户指令源消息不是该账号本人发送或已失效");
     this.userConnection(execution);
     return source;
+  }
+  async personalHistory(execution: LarkCommandExecution) {
+    const assertActive = () => {
+      const config = this.options.store.get(execution.configId);
+      if (!config?.enabled || config.updatedAt !== execution.configurationSnapshot.updatedAt)
+        throw new Error("指令配置已变更或不可用");
+      return this.userConnection(execution);
+    };
+    const { client } = assertActive();
+    const source = await this.personalSource(execution);
+    assertActive();
+    return {
+      source,
+      transport: createPersonalCommandHistoryTransport(client, source, () => {
+        if (assertActive().client !== client) throw new Error("个人账号连接已变更");
+      }),
+    };
   }
   isEcho(accountId: string, messageId: string, cid: string) {
     return (

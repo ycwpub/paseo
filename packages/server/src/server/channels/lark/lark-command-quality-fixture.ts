@@ -28,6 +28,9 @@ export async function commandQualityFixture(
     send?: (input: LarkSendMessageInput) => Promise<void>;
     client?: Parameters<typeof createTestAgentClient>[1];
     userClient?: ConstructorParameters<typeof LarkChannelService>[0]["userClient"];
+    history?: NonNullable<
+      ConstructorParameters<typeof LarkChannelService>[0]["host"]["createCommandHistoryTransport"]
+    >;
     resolveTts?: ConstructorParameters<typeof LarkChannelService>[0]["resolveTts"];
     resolveVoicePreparation?: ConstructorParameters<
       typeof LarkChannelService
@@ -134,6 +137,15 @@ export async function commandQualityFixture(
     resolveTts: options.resolveTts,
     resolveVoicePreparation: options.resolveVoicePreparation,
     host: {
+      createCommandHistoryTransport:
+        options.history ??
+        (() => ({
+          list: async () => ({ items: [], nextToken: null }),
+          get: async () => null,
+          resource: async () => {
+            throw new Error("No history attachments in fixture");
+          },
+        })),
       emitStatusChanged: () => {},
       getCommandProject: async () =>
         createPersistedProjectRecord({

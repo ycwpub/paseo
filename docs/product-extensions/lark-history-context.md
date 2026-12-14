@@ -58,6 +58,30 @@ Do not put credentials in prompts, logs, agent snapshots, or public context.
    via `readLarkInvocationContext`. The CLI supplies it from the launch env.
    Existing provider sessions need restarting to receive credentials.
 
+## Slash Commands
+
+Each command turn, including a reused Agent, receives a fresh invocation and up
+to 30 complete historical message bodies before model dispatch. The source
+message is the cutoff; topic roots are included separately when the topic API
+omits them. History input is bounded to 512 KiB and carries an index, pagination
+cursor and explicit omission warnings. Reading history fails the turn if the
+selected identity or required topic cannot be read. It never widens a topic to
+the group. The generated invocation includes the exact `--invocation` CLI
+argument so later full-message, card and attachment reads use the same scope.
+
+Personal commands bind `personalCommandExecutionId` instead of a bot identity.
+The local CLI verifies the originating execution, Agent, current enabled
+configuration, account version, user, region and original source message. It
+reads the stored account without running daemon recovery or starting an event
+subscription. It checks durable authority again after network reads. Private
+chats ignore protocol pseudo-topic IDs; group topics retain the source root and
+topic, with independent pagination for replies and root messages.
+
+Run the real AgentManager/channel wiring checks with
+`npm run test:lark-command-history --workspace=@getpaseo/server`. This bounded
+native Node test entry avoids Vitest module-loading failures in the large
+channel service graph; personal transport and local CLI tests still use Vitest.
+
 Adapter descending-history ordering remains owned by the transport agent.
 External Lark and production-provider environment delivery are separate runtime
 acceptance checks; local mocked transport tests do not prove those outcomes.

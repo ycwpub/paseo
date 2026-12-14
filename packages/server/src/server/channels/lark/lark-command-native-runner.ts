@@ -46,6 +46,7 @@ export interface LarkCommandNativeHost {
   manager: Pick<AgentManager, "runAgent" | "getAgent">;
   ensureLoaded: (agentId: string) => Promise<unknown>;
   attachments: (input: LarkCommandRunInput) => Promise<PreparedLarkSourceAttachments>;
+  preparePrompt?: (input: LarkCommandRunInput, agentId: string, prompt: string) => Promise<string>;
 }
 function defaultThinkingOptionId(model?: AgentModelDefinition): string | null {
   return (
@@ -266,8 +267,12 @@ export function larkCommandNativeRunner(host: LarkCommandNativeHost) {
         if (initialPromptError) throw new Error("指令任务 Agent 启动失败");
       }
       admission.assertActive();
+      const initialPrompt = host.preparePrompt
+        ? await admission.wait(host.preparePrompt(input, agentId, target.initialPrompt))
+        : target.initialPrompt;
+      admission.assertActive();
       const result = await admission.wait(
-        host.manager.runAgent(agentId, withLarkImagePrompt(target.initialPrompt, source.images), {
+        host.manager.runAgent(agentId, withLarkImagePrompt(initialPrompt, source.images), {
           startupSignal: admission.signal,
           uploadedImages: source.uploadedImages,
           clientMessageId: `lark-command-${execution.id}`,

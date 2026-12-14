@@ -1,3 +1,5 @@
+import type { LarkCommandExecution } from "@getpaseo/protocol/channel/lark/command-types";
+import type { LarkIncomingMessage } from "./user-session/protocol/proto.js";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import pino from "pino";
@@ -19,6 +21,13 @@ import {
   createLarkHistoryTransport,
   resolveLarkHistoryUserAccessToken,
 } from "./lark-history-transport.js";
+import { LarkCommandStore } from "./lark-command-store.js";
+import { LarkCommandIdentityTransport } from "./lark-command-identity-transport.js";
+import { LarkUserStore } from "./user-session/store.js";
+import { LarkProtocolClient, type LarkProtocolClientLike } from "./user-session/protocol/client.js";
+import type { LarkUserCredentials } from "./user-session/types.js";
+import { commandIdentity } from "./lark-command-config.js";
+import { personalCommandHistoryScope } from "./lark-command-personal-history.js";
 
 const QuerySchema = z.object({
   paseoHome: z.string().min(1),
@@ -52,9 +61,14 @@ export async function runLocalLarkHistory(
     config: StoredLarkChannelConfig,
     userAccessToken?: string,
   ) => LarkHistoryTransport = createLarkHistoryTransport,
+  personalClientFactory: (credentials: LarkUserCredentials) => LarkProtocolClientLike = (
+    credentials,
+  ) => new LarkProtocolClient({ credentials }),
 ): Promise<LarkHistoryCommandResult> {
   const query = QuerySchema.parse(input);
   const context = await readLarkInvocationContext(query);
+  if (context.personalCommandExecutionId)
+    return readPersonalHistory(query, context, personalClientFactory);
   const store = await LarkChannelStore.open({
     paseoHome: query.paseoHome,
     logger: pino({ level: "silent" }),
@@ -86,6 +100,122 @@ export async function runLocalLarkHistory(
             context.historyUserOpenId,
           ),
         );
+  return readHistory(query, context, transport);
+}
+
+async function readPersonalHistory(
+  query: LarkHistoryQuery,
+  context: LarkInvocationContext,
+  personalClientFactory: (credentials: LarkUserCredentials) => LarkProtocolClientLike,
+): Promise<LarkHistoryCommandResult> {
+  const commands = await LarkCommandStore.open(query.paseoHome);
+  const execution = commands.getExecution(context.personalCommandExecutionId!);
+  if (
+    !execution ||
+    execution.agentId !== query.agentId ||
+    ["paused", "cancelled"].includes(execution.status) ||
+    execution.messageId !== context.messageId ||
+    execution.chatId !== context.chatId
+  )
+    throw new Error("个人历史调用对应的执行已失效");
+  const selected = commandIdentity(execution.configurationSnapshot);
+  if (selected.type !== "user") throw new Error("个人历史调用身份无效");
+  const users = new LarkUserStore(query.paseoHome);
+  await users.loadReadOnly();
+  const credentials = users.credentials(selected.accountId);
+  if (!credentials) throw new Error("个人账号已退出");
+  const client = personalClientFactory(credentials);
+  try {
+    const identity = new LarkCommandIdentityTransport({
+      store: commands,
+      users,
+      personal: {
+        requireConnection: (accountId, version) => {
+          const account = users.account(accountId);
+          const current = users.credentials(accountId);
+          if (
+            !account ||
+            !current ||
+            ["expired", "disconnected"].includes(account.state) ||
+            account.version !== version ||
+            account.userId !== current.userId ||
+            account.region !== current.region
+          )
+            throw new Error("个人账号身份或凭证已变更");
+          return { account, client };
+        },
+      },
+      paseoHome: query.paseoHome,
+      logger: pino({ level: "silent" }),
+      botConfig: () => null,
+      botSend: async () => {
+        throw new Error("只读历史不支持发送");
+      },
+    });
+    const history = await identity.personalHistory(execution);
+    assertPersonalHistoryScope(context, history.source);
+    const result = await readHistory(query, context, history.transport);
+    await assertPersonalHistoryCurrent(query, execution, users, selected.accountId);
+    return result;
+  } finally {
+    await client.stop();
+  }
+}
+
+function assertPersonalHistoryScope(
+  context: LarkInvocationContext,
+  source: LarkIncomingMessage,
+): void {
+  const scope = personalCommandHistoryScope(source);
+  const beforeTime = source.createTime < 1e12 ? source.createTime * 1000 : source.createTime;
+  if (
+    scope.threadId !== context.threadId ||
+    scope.rootMessageId !== context.rootMessageId ||
+    scope.parentMessageId !== (context.parentMessageId ?? null) ||
+    beforeTime !== context.beforeTime ||
+    context.historyAnchor ||
+    context.quotedMessageId
+  )
+    throw new Error("个人历史范围与源消息不匹配");
+}
+
+async function assertPersonalHistoryCurrent(
+  query: LarkHistoryQuery,
+  execution: LarkCommandExecution,
+  users: LarkUserStore,
+  accountId: string,
+): Promise<void> {
+  // Re-read durable state after network awaits, without running daemon recovery.
+  await users.loadReadOnly();
+  const latest = await LarkCommandStore.open(query.paseoHome);
+  const current = latest.get(execution.configId);
+  const currentExecution = latest.getExecution(execution.id);
+  const account = users.account(accountId);
+  const currentCredentials = users.credentials(accountId);
+  const snapshot = execution.identity;
+  if (!snapshot) throw new Error("个人指令身份快照不可用");
+  if (
+    !current?.enabled ||
+    current.updatedAt !== execution.configurationSnapshot.updatedAt ||
+    currentExecution?.agentId !== query.agentId ||
+    ["paused", "cancelled"].includes(currentExecution.status) ||
+    !currentCredentials ||
+    !account ||
+    ["expired", "disconnected"].includes(account.state) ||
+    account.userId !== currentCredentials.userId ||
+    account.region !== currentCredentials.region ||
+    account.version !== snapshot.readAccountVersion ||
+    account.userId !== snapshot.readUserId ||
+    account.region !== snapshot.readRegion
+  )
+    throw new Error("个人历史读取期间身份已变更");
+}
+
+async function readHistory(
+  query: LarkHistoryQuery,
+  context: LarkInvocationContext,
+  transport: LarkHistoryTransport,
+): Promise<LarkHistoryCommandResult> {
   const reader = new LarkInvocationHistoryReader(context, transport);
   switch (query.operation) {
     case "index":

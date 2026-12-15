@@ -16,6 +16,26 @@
 本地协议/进程夹具与 Chromium 验收不代表真实厂商或方舟服务验收。详见
 [Provider 与模型管理](product-extensions/provider-model-management.md)。
 
+## 2026-12-15 process-management
+
+主机设置新增「进程管理」，独立 `app/src/process-management` 负责中文配置、状态、
+启停、日志与事件。配置支持 Shell 指令、直接执行文件与参数、主机环境变量引用、
+工作目录、端口、健康检查、登录自启和异常重启；保存不自动启动。日志支持输出流、
+起始时间、分页和持续读取，读取不阻塞服务控制；连接变更丢弃旧响应。
+`protocol/process-management.ts` 定义可选主机能力及关联请求；客户端与 CLI 共用
+`process_management.manage`，旧主机显示升级提示。
+
+`server/process-management` 独立存储配置、期望状态、恢复预算和受限日志，独立 worker
+负责进程生命周期，daemon 与窗口关闭不代表停止用户服务。停止前核验 PID 身份与
+进程组，端口归属和健康检查分别展示。手动停止保留下一次登录自启设置并阻止本次
+异常恢复，频繁失败暂停重试。外部服务先观察，明确接管后才可控制。
+Ferry 使用专用适配器，策略支持范围按主机实际能力展示；验收使用隔离 home 和端口，
+共享 daemon 6767 与 Ferry 8790 不作为控制测试目标。实际重启电脑不在本次自动验收范围。
+「进程与端口」由独立 `system-panel` 和 `system-processes` 模块提供运行进程、TCP/UDP
+绑定与应用信息、搜索及确认后的 SIGTERM/SIGKILL。服务端核对进程身份，保护系统与
+Paseo 自身；发送信号后的读取失败保留发送结果并单独提示。独立 `systemProcesses`
+能力避免向旧主机发送未知操作。共享文件仅作薄接线，冻结上游文件预算保持 492。
+
 ## 2026-12-14 lark-scan-targets
 
 个人替身的本次手动扫描支持指定群聊和私聊会话 ID，最多 100 个，与已有来源和名单取

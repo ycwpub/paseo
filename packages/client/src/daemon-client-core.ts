@@ -3034,6 +3034,16 @@ export class DaemonClientCore {
     });
   }
 
+  requestProcessManagement(
+    action: import("@getpaseo/protocol/process-management").ProcessManagementAction,
+  ) {
+    return this.sendCorrelatedSessionRequest({
+      message: { type: "process_management.manage.request", action },
+      responseType: "process_management.manage.response",
+      timeout: 360000,
+    });
+  }
+
   supportsPersonaParity(): boolean {
     return this.isConnected && this.getLastServerInfoMessage()?.features?.personaParity === true;
   }

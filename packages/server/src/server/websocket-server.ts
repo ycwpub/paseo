@@ -2975,6 +2975,8 @@ export class VoiceAssistantWebSocketServer {
         providerShownModels: true,
         uploadedImageAttachments: true,
         cliToolCatalog: true,
+        processManagement: true,
+        systemProcesses: process.platform === "darwin" || process.platform === "linux",
         customScriptTools: true,
         usageAnalytics: getUsageLedger(this) !== undefined,
         usageLiveAlerts: getUsageLedger(this) !== undefined,

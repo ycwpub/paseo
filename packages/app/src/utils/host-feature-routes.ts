@@ -30,6 +30,8 @@ export const FEATURE_HOST_SECTION_SLUGS = [
   "model-api",
   "execution-profile",
   "external-session",
+  "processes",
+  "system-processes",
 ] as const;
 
 export type FeatureHostSectionSlug = (typeof FEATURE_HOST_SECTION_SLUGS)[number];

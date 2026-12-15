@@ -13,6 +13,11 @@ import type { ProviderEntry } from "./provider-config";
 import { ModelPickerItemRow } from "@/components/model-browser-panes";
 import { MODEL_PICKER_ROW_HEIGHT } from "@/components/model-browser";
 import { ManagedProviderActions } from "./managed-provider-actions";
+import {
+  ManagementDeleteSheet,
+  ManagementNameSheet,
+  type ManagementDeleteTarget,
+} from "./management-sheets";
 
 const state = vi.hoisted(() => ({
   manage: vi.fn(),
@@ -82,6 +87,12 @@ const connection: ArkConnection = {
     "local-two": { endpoint: "ep-two", name: "Second model", agents: ["codex"] },
   },
 };
+const deleteLayoutTarget: ManagementDeleteTarget = {
+  label: "ark",
+  models: [],
+  agents: ["codex"],
+  nativeSupported: true,
+};
 function nativeProviderEntry(
   id: string,
   label: string,
@@ -146,6 +157,81 @@ beforeEach(async () => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+it.each([1200, 390].flatMap((width) => ["en", "zh-CN"].map((language) => ({ width, language }))))(
+  "separates rename controls at $width px in $language",
+  async ({ width, language }) => {
+    await page.viewport(width, 900);
+    await i18n.changeLanguage(language);
+    const onSave = vi.fn();
+    const onClose = vi.fn();
+    mount(<ManagementNameSheet label="ark" onClose={onClose} onSave={onSave} />);
+    await act(async () => {
+      await page.getByTestId("management-name").click();
+    });
+    expect(document.activeElement).toBe(screen.getByTestId("management-name"));
+    const frame = screen.getByTestId("management-name-container");
+    const save = screen.getByTestId("management-name-save");
+    const cancel = screen.getByRole("button", { name: i18n.t("common.actions.cancel") });
+    expect(
+      save.getBoundingClientRect().top - frame.getBoundingClientRect().bottom,
+    ).toBeGreaterThanOrEqual(8);
+    expect(
+      cancel.getBoundingClientRect().top - save.getBoundingClientRect().bottom,
+    ).toBeGreaterThanOrEqual(8);
+    expect(frame.getBoundingClientRect().left).toBeGreaterThanOrEqual(0);
+    expect(frame.getBoundingClientRect().right).toBeLessThanOrEqual(width);
+    await page.getByRole("dialog").screenshot({
+      path: `../../../.vitest-screenshots/management-name-${width}-${language}.png`,
+    });
+    await act(async () => {
+      await page.getByTestId("management-name").fill("");
+      await page.getByTestId("management-name-save").click();
+    });
+    const required = await screen.findByText(i18n.t("modelManagement.required"));
+    expect(
+      save.getBoundingClientRect().top - required.getBoundingClientRect().bottom,
+    ).toBeGreaterThanOrEqual(8);
+    expect(onSave).not.toHaveBeenCalled();
+    await act(async () => {
+      await page.getByRole("button", { name: i18n.t("common.actions.cancel") }).click();
+    });
+    expect(onClose).toHaveBeenCalledOnce();
+  },
+);
+
+it.each([1200, 390])("separates delete controls and errors at %i px", async (width) => {
+  await page.viewport(width, 900);
+  const onClose = vi.fn();
+  const onDelete = vi.fn().mockRejectedValue(new Error("Delete failed"));
+  mount(
+    <ManagementDeleteSheet target={deleteLayoutTarget} onClose={onClose} onDelete={onDelete} />,
+  );
+  const confirm = screen.getByTestId("management-delete-confirm");
+  const cancel = screen.getByTestId("management-delete-cancel");
+  const checkbox = screen.getByTestId("management-delete-agent");
+  expect(
+    confirm.getBoundingClientRect().top - checkbox.getBoundingClientRect().bottom,
+  ).toBeGreaterThanOrEqual(8);
+  expect(
+    cancel.getBoundingClientRect().top - confirm.getBoundingClientRect().bottom,
+  ).toBeGreaterThanOrEqual(8);
+  await act(async () => {
+    await page.getByTestId("management-delete-confirm").click();
+  });
+  const error = await screen.findByRole("alert");
+  expect(
+    confirm.getBoundingClientRect().top - error.getBoundingClientRect().bottom,
+  ).toBeGreaterThanOrEqual(8);
+  expect(
+    cancel.getBoundingClientRect().top - confirm.getBoundingClientRect().bottom,
+  ).toBeGreaterThanOrEqual(8);
+  expect(onClose).not.toHaveBeenCalled();
+  await act(async () => {
+    await page.getByTestId("management-delete-cancel").click();
+  });
+  expect(onClose).toHaveBeenCalledOnce();
 });
 
 it.each(

@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
+import { StyleSheet } from "react-native-unistyles";
 import type { ArkAgent } from "@getpaseo/protocol/ark-models";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
@@ -53,7 +54,7 @@ export function ManagementNameSheet({
       desktopMaxWidth={480}
       testID="management-name-sheet"
     >
-      <View style={settingsStyles.section}>
+      <View style={[settingsStyles.section, styles.form]}>
         <Field label={t("modelManagement.name")} error={state.errors.name}>
           <FormTextInput
             value={state.values.name}
@@ -134,7 +135,7 @@ export function ManagementDeleteSheet({
       desktopMaxWidth={540}
       testID="management-delete-sheet"
     >
-      <View style={settingsStyles.section}>
+      <View style={[settingsStyles.section, styles.form]}>
         <View testID="management-delete-summary">
           <Text>{target.label}</Text>
           <Text>{t("modelManagement.affectedModels")}</Text>
@@ -200,6 +201,10 @@ export function ManagementDeleteSheet({
     </AdaptiveModalSheet>
   );
 }
+
+const styles = StyleSheet.create((theme) => ({
+  form: { gap: theme.spacing[3] },
+}));
 function AgentChoice({
   agent,
   selected,

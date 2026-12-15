@@ -24,6 +24,36 @@ const protoRoot = protobuf.parse(readFileSync(new URL("./lark.proto", import.met
   keepCase: true,
 }).root;
 
+it.each([401, 403, 200])(
+  "directory lookup preserves authorization refusal: HTTP %s",
+  async (status) => {
+    const credentials = {
+      region: "feishu" as const,
+      cookies: { session: "fixture" },
+      savedAt: 0,
+      deviceId: "d",
+      appKey: "key",
+      userId: "1",
+      csrfToken: "csrf",
+      webAppId: "1",
+    };
+    const client = new LarkProtocolClient({
+      credentials,
+      fetcher: async () =>
+        new Response(
+          status === 200
+            ? new Uint8Array(encodePacket({ cmd: 64, status: 403, payload: Buffer.alloc(0) }))
+            : "denied",
+          { status },
+        ),
+    });
+    await expect(client.lookup(["10"], [])).rejects.toMatchObject({
+      code: status === 200 ? "LARK_GATEWAY_STATUS" : "LARK_GATEWAY_HTTP",
+    });
+    await client.stop();
+  },
+);
+
 describe("LarkProtocolClient websocket auth", () => {
   it("uses the device_id returned by the ticket endpoint for device_id and access_key", async () => {
     const credentials: LarkAvatarCredentials = {

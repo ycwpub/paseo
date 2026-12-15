@@ -28,13 +28,22 @@ import { LarkProtocolClient, type LarkProtocolClientLike } from "./user-session/
 import type { LarkUserCredentials } from "./user-session/types.js";
 import { commandIdentity } from "./lark-command-config.js";
 import type { personalCommandHistoryScope } from "./lark-command-personal-history.js";
+import {
+  createPersonalAgentHistoryTransport,
+  resolvePersonalAgentHistoryScope,
+} from "./lark-personal-agent-history.js";
+import { readPersonalTaskHistoryTransport } from "./lark-personal-task-history.js";
 
 const QuerySchema = z.object({
   paseoHome: z.string().min(1),
   invocationId: z.string().uuid(),
   agentId: z.string().min(1),
   agentIdentityCredential: z.string().max(2048).optional(),
-  operation: z.enum(["index", "message", "quote", "attachment"]),
+  operation: z.enum(["index", "topic", "group", "message", "quote", "attachment"]),
+  scope: z.enum(["topic", "group"]).optional(),
+  threadId: z.string().min(1).max(256).optional(),
+  startTime: z.number().int().nonnegative().optional(),
+  endTime: z.number().int().nonnegative().optional(),
   messageId: z.string().min(1).max(256).optional(),
   key: z.string().min(1).max(512).optional(),
   limit: z.number().int().min(1).max(100).optional(),
@@ -67,6 +76,20 @@ export async function runLocalLarkHistory(
 ): Promise<LarkHistoryCommandResult> {
   const query = QuerySchema.parse(input);
   const context = await readLarkInvocationContext(query);
+  if (context.personalTask) {
+    const history = await readPersonalTaskHistoryTransport(
+      query.paseoHome,
+      context,
+      personalClientFactory,
+    );
+    try {
+      const result = await readHistory(query, context, history.transport, history.defaultScope);
+      await history.assertCurrent();
+      return result;
+    } finally {
+      await history.close();
+    }
+  }
   if (context.personalCommandExecutionId)
     return readPersonalHistory(query, context, personalClientFactory);
   const store = await LarkChannelStore.open({
@@ -154,7 +177,16 @@ async function readPersonalHistory(
     });
     const history = await identity.personalHistory(execution);
     assertPersonalHistoryScope(context, history.source, history.scope);
-    const result = await readHistory(query, context, history.transport);
+    const defaultScope = await resolvePersonalAgentHistoryScope(client, history.source);
+    await assertPersonalHistoryCurrent(query, execution, users, selected.accountId);
+    const result = await readHistory(
+      query,
+      context,
+      createPersonalAgentHistoryTransport(client, history.source, () =>
+        assertPersonalHistoryCurrent(query, execution, users, selected.accountId),
+      ),
+      defaultScope,
+    );
     await assertPersonalHistoryCurrent(query, execution, users, selected.accountId);
     return result;
   } finally {
@@ -215,10 +247,20 @@ async function readHistory(
   query: LarkHistoryQuery,
   context: LarkInvocationContext,
   transport: LarkHistoryTransport,
+  defaultScope?: "group" | "topic",
 ): Promise<LarkHistoryCommandResult> {
-  const reader = new LarkInvocationHistoryReader(context, transport);
+  let scope = query.scope ?? defaultScope ?? (context.historyScope === "chat" ? "group" : "topic");
+  if (query.operation === "group" || query.operation === "topic") scope = query.operation;
+  const reader = new LarkInvocationHistoryReader(context, transport, {
+    scope,
+    threadId: query.threadId,
+    startTime: query.startTime,
+    endTime: query.endTime,
+  });
   switch (query.operation) {
     case "index":
+    case "topic":
+    case "group":
       return { context, index: await reader.index({ limit: query.limit, cursor: query.cursor }) };
     case "quote":
       return { context, message: await reader.quote() };

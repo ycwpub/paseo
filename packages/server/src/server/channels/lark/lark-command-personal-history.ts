@@ -25,7 +25,6 @@ export function validatePersonalCommandHistoryScope(
   execution: Pick<LarkCommandExecution, "messageId" | "chatId" | "rootId" | "threadId">,
 ) {
   const scope = personalCommandHistoryScope(source);
-  if (!scope.threadId && scope.parentMessageId) throw new Error("history_scope_unresolved");
   const frozen = personalCommandHistoryScope({
     chatType: source.chatType,
     messageId: execution.messageId,
@@ -48,7 +47,7 @@ function createdAt(message: LarkIncomingMessage): number {
 }
 
 /** Convert personal protocol messages for the shared scoped history reader. */
-function apiMessage(message: LarkIncomingMessage) {
+export function apiMessage(message: LarkIncomingMessage) {
   const resources = personalCommandResources(message);
   return {
     message_id: message.messageId,

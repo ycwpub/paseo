@@ -19,6 +19,10 @@ import type { PromptAdmission } from "../../agent/prompt-admission.js";
 import type { PreparedLarkSourceAttachments } from "./lark-source-attachments.js";
 import { commandIdentity } from "./lark-command-config.js";
 import { personalCommandHuman } from "./lark-user-command-source.js";
+import {
+  createPersonalAgentHistoryTransport,
+  resolvePersonalAgentHistoryScope,
+} from "./lark-personal-agent-history.js";
 import { writePrivateBinaryAtomic } from "../async-storage.js";
 import { resolvePersonalReplyTarget } from "./user-session/reply-target.js";
 import { larkCommandReplyText, personalCommandReplyInput } from "./lark-command-reply-mention.js";
@@ -190,10 +194,18 @@ export class LarkCommandIdentityTransport {
     const { client } = assertActive();
     const source = await this.personalSource(execution);
     const scope = validatePersonalCommandHistoryScope(source, execution);
+    const defaultScope = await resolvePersonalAgentHistoryScope(client, source);
     assertActive();
     return {
       source,
       scope,
+      defaultScope,
+      agentTransport:
+        client.groupHistoryPage && client.threadHistoryPage
+          ? createPersonalAgentHistoryTransport(client, source, () => {
+              assertActive();
+            })
+          : undefined,
       transport: createPersonalCommandHistoryTransport(
         client,
         source,

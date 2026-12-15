@@ -162,6 +162,9 @@ export function createLarkHistoryTransport(
         sort_type: "ByCreateTimeDesc",
         with_sender_name: "true",
         ...(input.beforeTime !== null ? { end_time: Math.ceil(input.beforeTime / 1000) } : {}),
+        ...(input.startTime !== undefined
+          ? { start_time: Math.floor(input.startTime / 1000) }
+          : {}),
         ...(input.token ? { page_token: input.token } : {}),
       });
       return {

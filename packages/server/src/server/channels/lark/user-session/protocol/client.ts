@@ -1,4 +1,5 @@
 import { crc32 } from "node:zlib";
+import { isLarkProtocolAuthorizationFailure } from "./authorization-error.js";
 import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
 import { WebSocket } from "ws";
@@ -59,6 +60,12 @@ import {
 } from "./proto.js";
 import { getRegion } from "./region.js";
 import { LarkThreadBackfill } from "./thread-backfill.js";
+import { readGroupHistoryPage, type GroupHistoryPageInput } from "./group-history-page.js";
+import {
+  readTopicHistoryPage,
+  type TopicHistoryPageInput,
+  type TopicHistoryPage,
+} from "./topic-history-page.js";
 import type { ThreadBackfillStateStore } from "./thread-backfill-store.js";
 import { LarkCardBackfill } from "./card-backfill.js";
 import { LarkStreamingCardMessages } from "./streaming-card-messages.js";
@@ -193,6 +200,13 @@ export interface LarkProtocolClientLike {
     sinceMs: number,
     signal?: AbortSignal,
   ): Promise<LarkIncomingMessage[]>;
+  groupHistoryPage?(input: {
+    chatId: string;
+    limit: number;
+    token?: string;
+    signal?: AbortSignal;
+  }): Promise<{ messages: LarkIncomingMessage[]; nextToken: string | null }>;
+  threadHistoryPage?(input: TopicHistoryPageInput): Promise<TopicHistoryPage>;
   privateScanHistory?(
     chatId: string,
     startMs: number,
@@ -206,6 +220,7 @@ export interface LarkProtocolClientLike {
     beforePosition: number,
     limit: number,
     signal?: AbortSignal,
+    verifyOwnership?: boolean,
   ): Promise<LarkIncomingMessage[]>;
 }
 
@@ -648,7 +663,10 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
       chatIds.length
         ? this.gatewayRequest(CMD_PULL_CHATS, encodePullChatsRequest(chatIds), undefined, signal)
             .then(decodeChatsResponse)
-            .catch(() => [])
+            .catch((error) => {
+              if (isLarkProtocolAuthorizationFailure(error)) throw error;
+              return [];
+            })
         : Promise.resolve([]),
       userIds.length
         ? this.gatewayRequest(
@@ -658,7 +676,10 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
             signal,
           )
             .then(decodeChattersResponse)
-            .catch(() => [])
+            .catch((error) => {
+              if (isLarkProtocolAuthorizationFailure(error)) throw error;
+              return [];
+            })
         : Promise.resolve([]),
     ]);
     signal?.throwIfAborted();
@@ -916,12 +937,13 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     beforePosition: number,
     limit: number,
     signal?: AbortSignal,
+    verifyOwnership = false,
   ): Promise<LarkIncomingMessage[]> {
     if (!chatId || !threadId || beforePosition < 0) return [];
     let cursor = beforePosition;
     // The initial request must resolve this topic's message cursor, not the
     // group's unrelated topic-index position or an overflowing int32 sentinel.
-    if (cursor === Number.MAX_SAFE_INTEGER) {
+    if (cursor === Number.MAX_SAFE_INTEGER || verifyOwnership) {
       const payload = await this.gatewayRequest(
         8111,
         encodePullThreadsByIdsRequest([threadId]),
@@ -931,15 +953,39 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
       const thread = decodeThreadsResponse(payload).find((entry) => entry.id === threadId);
       if (
         !thread ||
-        (thread.channelId && thread.channelId !== chatId) ||
+        (verifyOwnership
+          ? thread.channelId !== chatId
+          : thread.channelId && thread.channelId !== chatId) ||
         thread.lastMessagePosition === undefined
       )
         throw new LarkProtocolError("LARK_THREAD_INCOMPLETE", "话题详情未读取成功，请重试。");
-      cursor = Number(thread.lastMessagePosition);
+      if (cursor === Number.MAX_SAFE_INTEGER) cursor = Number(thread.lastMessagePosition);
     }
     const messages = await this.threadBackfill.history(chatId, threadId, cursor, limit, signal);
     await this.cardBackfill.enrich(messages, signal);
     return messages;
+  }
+
+  async threadHistoryPage(input: TopicHistoryPageInput): Promise<TopicHistoryPage> {
+    const page = await readTopicHistoryPage(input, {
+      request: (command, payload, signal) =>
+        this.gatewayRequest(command, payload, undefined, signal),
+      error: (code, message) => new LarkProtocolError(code, message),
+    });
+    await this.cardBackfill.enrich(page.messages, input.signal);
+    return page;
+  }
+
+  async groupHistoryPage(input: GroupHistoryPageInput) {
+    const page = await readGroupHistoryPage(input, {
+      lookupChat: async (chatId, signal) =>
+        (await this.lookup([chatId], [], signal)).chats.get(chatId),
+      request: (command, payload, signal) =>
+        this.gatewayRequest(command, payload, undefined, signal),
+      error: (code, message) => new LarkProtocolError(code, message),
+    });
+    await this.cardBackfill.enrich(page.messages, input.signal);
+    return page;
   }
 
   async recentHistory(

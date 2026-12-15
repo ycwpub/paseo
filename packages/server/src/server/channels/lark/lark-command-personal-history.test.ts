@@ -255,3 +255,15 @@ test("streaming messages are omitted and a changed account interrupts the read",
   );
   expect((await streaming.index()).messages).toEqual([]);
 });
+
+test("an unresolved source can be bound while the initial topic reader reports failure", () => {
+  const source = message({ rootId: "", threadId: "", parentId: "unknown" });
+  expect(
+    validatePersonalCommandHistoryScope(source, {
+      messageId: source.messageId,
+      chatId: source.chatId,
+      rootId: null,
+      threadId: null,
+    }),
+  ).toMatchObject({ parentMessageId: "unknown", threadId: null });
+});

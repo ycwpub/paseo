@@ -77,14 +77,14 @@ test.each(["codex", "ark-source-codex"])(
         env: { [ARK_CONNECTION_MARKER]: id, [ARK_AGENT_MARKER]: "codex" },
       };
     }
+    const authorize = vi.fn(async () => ({ allowed: true }));
     const gateway = new ArkProjectGateway({
       enabled: () => true,
-      authorize: vi.fn() as never,
+      authorize: authorize as never,
       credential: async () => ({ value: "fixture-secret", status: "found" }),
       fetchImplementation: vi.fn(),
     });
     gateways.push(gateway);
-    const issue = vi.spyOn(gateway, "issue");
     const prepare = vi.spyOn(ArkProjectGateway.prototype, "prepareProvider");
     const configuredHooks = vi.fn(() => ({ env: {} }));
     const factory = await launchFactory({
@@ -126,19 +126,22 @@ test.each(["codex", "ark-source-codex"])(
     expect(prepare.mock.calls.at(-1)?.[0].providerId).toBe("ark-target-codex");
     expect(prepare.mock.calls.at(-1)?.[0].workspaceId).toBe("workspace-a");
     expect(prepare.mock.calls.at(-1)?.[0].modelId).toBe("second");
-    expect(context.env?.PASEO_ARK_PROJECT_TOKEN).toMatch(/^[a-f0-9]{64}$/);
-    expect(context.env?.PASEO_ARK_PROJECT_PORT).toBe("43124");
-    expect(issue.mock.calls.at(-1)?.[0].connection.id).toBe("ark-source");
-    expect(issue.mock.calls.at(-1)?.[0].connection.endpoint).toBe("ep-ark-target-SECOND");
-    const oldLease = context.env?.PASEO_ARK_PROJECT_LEASE;
+    expect(context.env?.PASEO_ARK_PROJECT_TOKEN).toBeUndefined();
+    expect(context.env?.PASEO_ARK_PROJECT_PORT).toBeUndefined();
+    expect(context.env?.PASEO_ARK_AGENT_MODEL).toContain('"endpoint":"ep-ark-target-SECOND"');
+    expect(authorize).toHaveBeenCalledWith(
+      expect.objectContaining({
+        request: { kind: "http", method: "POST", url: "https://model.example/v3/responses" },
+      }),
+    );
     expect(typeof context.prepareModel).toBe("function");
     await context.prepareModel!("first");
     expect(context.env?.PASEO_ARK_MODEL_ID).toBe("first~ep-ark-target");
-    expect(context.env?.PASEO_ARK_PROJECT_LEASE).not.toBe(oldLease);
-    expect(issue.mock.calls.at(-1)?.[0].connection.endpoint).toBe("ep-ark-target");
-    const validatedLease = context.env?.PASEO_ARK_PROJECT_LEASE;
+    expect(context.env?.PASEO_ARK_PROJECT_LEASE).toBeUndefined();
+    expect(context.env?.PASEO_ARK_AGENT_MODEL).toContain('"endpoint":"ep-ark-target"');
+    const validatedModel = context.env?.PASEO_ARK_AGENT_MODEL;
     await expect(context.prepareModel!("missing")).rejects.toThrow(/Ark model/);
-    expect(context.env?.PASEO_ARK_PROJECT_LEASE).toBe(validatedLease);
+    expect(context.env?.PASEO_ARK_AGENT_MODEL).toBe(validatedModel);
     await context.prepareModel!("paseo-ark/second");
     expect(context.env?.PASEO_ARK_AGENT_MODEL).toContain('"requestedModelId":"second"');
   },

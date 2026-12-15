@@ -6,8 +6,6 @@ import { expect, test } from "vitest";
 import { createDaemonTestContext } from "../test-utils/index.js";
 import { loadPersistedConfigAsync } from "../persisted-config.js";
 import { arkLaunchCommand } from "./ark-launch-command.js";
-import { ArkStreamWriter } from "./ark-stream.js";
-import { writeArkReply } from "./ark-wire.js";
 
 test("transport saves, launches, edits and removes an Ark binding in an isolated daemon", async () => {
   const ctx = await createDaemonTestContext({ mcpEnabled: false, relayEnabled: false });
@@ -24,16 +22,47 @@ test("transport saves, launches, edits and removes an Ark binding in an isolated
     const reply = {
       id: `resp-${requests}`,
       model: "ep-daemon-test",
-      content: probe ? "" : "PASEO_ARK_TOOL_OK",
+      content: probe ? "" : "PASEO_MODEL_CONNECTION_OK PASEO_ARK_TOOL_OK",
       calls: probe ? [{ id: "probe", name: "paseo_ark_probe", arguments: '{"value":"ok"}' }] : [],
       inputTokens: 10,
       outputTokens: 5,
       stop: probe ? "tool_calls" : "stop",
     };
-    if (body.stream) new ArkStreamWriter("responses", res, reply.id, reply.model).finish(reply);
-    else {
+    const output = [
+      {
+        type: "message",
+        id: "message-test",
+        role: "assistant",
+        status: "completed",
+        content: [{ type: "output_text", text: reply.content, annotations: [] }],
+      },
+    ];
+    const response = {
+      id: reply.id,
+      object: "response",
+      model: reply.model,
+      status: "completed",
+      output,
+      usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
+    };
+    if (body.stream) {
+      res.setHeader("content-type", "text/event-stream");
+      const event = (type: string, data: Record<string, unknown>) =>
+        res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
+      event("response.created", { response: { ...response, status: "in_progress", output: [] } });
+      event("response.output_item.added", { output_index: 0, item: output[0] });
+      event("response.output_text.delta", {
+        item_id: "message-test",
+        output_index: 0,
+        content_index: 0,
+        delta: reply.content,
+      });
+      event("response.output_item.done", { output_index: 0, item: output[0] });
+      event("response.completed", { response });
+      res.end();
+    } else {
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify(writeArkReply("responses", reply)));
+      res.end(JSON.stringify(response));
     }
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -93,7 +122,12 @@ test("transport saves, launches, edits and removes an Ark binding in an isolated
       child.stdin?.end();
     });
     expect(output).toContain("PASEO_ARK_TOOL_OK");
-    expect(await readdir(path.join(ctx.daemon.paseoHome, "ark/runtime"))).toEqual([]);
+    expect(
+      (await readdir(path.join(ctx.daemon.paseoHome, "ark/runtime"))).filter(
+        (name) => name !== ".ownership",
+      ),
+    ).toEqual([]);
+    expect(await readdir(path.join(ctx.daemon.paseoHome, "ark/runtime/.ownership"))).toEqual([]);
     await ctx.client.manageArkConnection({
       action: "save",
       connection: { ...connection, id, name: "Renamed", addTerminal: false },

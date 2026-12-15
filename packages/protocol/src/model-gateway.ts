@@ -1,0 +1,43 @@
+import { z } from "zod";
+
+export const ModelGatewayActionSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("status") }),
+  z.object({
+    type: z.literal("install"),
+    port: z.number().int().min(1024).max(65535),
+    providerIds: z.array(z.string().min(1)).min(1).max(100),
+  }),
+  z.object({ type: z.enum(["start", "stop", "restart", "logs", "test"]) }),
+  z.object({
+    type: z.literal("profile"),
+    providerId: z.string().min(1),
+    agent: z.enum(["claude", "codex", "traecli", "opencode"]),
+    makeDefault: z.boolean().optional(),
+  }),
+]);
+export const ModelGatewayStatusSchema = z.object({
+  stage: z.enum(["absent", "python", "litellm", "configuration", "autostart", "ready", "failed"]),
+  port: z.number().int().optional(),
+  providerIds: z.array(z.string()),
+  running: z.boolean(),
+  supported: z.boolean(),
+  error: z.string().optional(),
+  directory: z.string(),
+  profilePath: z.string().optional(),
+  logs: z.string().optional(),
+});
+export const ModelGatewayRequestSchema = z.object({
+  type: z.literal("model_gateway.manage.request"),
+  requestId: z.string(),
+  action: ModelGatewayActionSchema,
+});
+export const ModelGatewayResponseSchema = z.object({
+  type: z.literal("model_gateway.manage.response"),
+  payload: z.object({
+    requestId: z.string(),
+    result: ModelGatewayStatusSchema.nullable(),
+    error: z.string().nullable(),
+  }),
+});
+export type ModelGatewayAction = z.infer<typeof ModelGatewayActionSchema>;
+export type ModelGatewayStatus = z.infer<typeof ModelGatewayStatusSchema>;

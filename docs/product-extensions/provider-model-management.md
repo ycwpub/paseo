@@ -8,7 +8,7 @@ New Task rejects a model removed from the current ready catalog before consuming
 Management requires the host's `modelProviderManagement` capability. Older hosts retain existing
 selection and configuration behavior, show an upgrade message, and receive no management mutation.
 
-Ark providers have a provider label independent of their models. Each model has a stable local ID,
+Compatible API providers (persisted as `arkConnections`) have a provider label independent of their models. Each model has a stable local ID,
 case-sensitive endpoint and optional metadata/context window. Add-model locks the existing provider
 identity; duplicate endpoints preserve saved labels and metadata and merge Agent bindings. The host
 returns the actual saved connection ID. An empty provider remains visible and editable but has no
@@ -59,17 +59,21 @@ provider/canonical-model pair whose native configuration maps to that endpoint. 
 back to the selected local ID.
 
 Each launch uses a unique private runtime directory and a registered selected-model snapshot.
-Normal launch uses the local managed transport; strict Project launch reuses authenticated gateway
-leases with connection/model/Agent validation. A mismatched lease rejects without credential or
-listener fallback. Existing cancellation, DNS pinning, private-network restrictions and Project
-revocation remain authoritative. Runtime files and registration are released after child exit.
+Matching protocols connect directly by default; a provider can also select an independent local
+LiteLLM service or an external gateway. Protocol mismatches require a gateway. There is no embedded
+model-conversion proxy or model gateway lease. Strict Project mode authorizes the actual destination
+before launch and retains OS/network egress enforcement; a shared local gateway is rejected in that
+mode. External-gateway upstream access belongs to the gateway. Direct CLI credentials cannot be
+revoked by destroying a former proxy lease. Runtime files and registration are released after child exit.
+See [independent model gateway](./model-gateway.md) for installation, persistence and migration.
 
 ## Module Ownership And Verification
 
 - `protocol/ark-models.ts`, `ark-model-normalization.ts` and `provider-model-management.ts` own
   contracts, canonical identities and optional atomic operations.
 - `server/ark/` owns normalization, persistence preparation, selection, native launch, transport,
-  leases and runtime ownership. `agent/ark-session-import.ts` adapts the shared importer;
+  runtime ownership. `server/model-gateway/` owns connection routing, independent installation,
+  login-service lifecycle and persistent CLI profiles. `agent/ark-session-import.ts` adapts the shared importer;
   `provider-model-management-patch.ts` owns ordinary queued PATCH resolution.
 - `app/provider-settings/internal/` owns management forms, lifetime guards, details, actions,
   catalog restoration, picker integration and current-selection validation. Shared screens and

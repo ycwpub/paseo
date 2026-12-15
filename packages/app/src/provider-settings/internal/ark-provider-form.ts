@@ -14,6 +14,10 @@ export interface ArkProviderValues {
   wire_api: WireApi;
   addTerminal: boolean;
   providerName: string;
+  proxyMode?: "direct" | "local" | "external";
+  proxyUrl?: string;
+  proxyKey?: string;
+  proxyModels?: string;
 }
 
 export function initialArkProviderValues(connection?: ArkConnection): ArkProviderValues {
@@ -23,6 +27,37 @@ export function initialArkProviderValues(connection?: ArkConnection): ArkProvide
     wire_api: connection?.wire_api ?? ARK_DEFAULT_WIRE_API,
     addTerminal: connection?.addTerminal ?? false,
     providerName: connection?.providerName ?? "",
+    ...initialProxyValues(connection?.proxy),
+  };
+}
+function initialProxyValues(proxy: ArkConnection["proxy"]) {
+  return {
+    proxyMode: proxy?.mode ?? "direct",
+    proxyUrl: proxy?.base_url ?? "",
+    proxyKey: proxy?.api_key ?? "",
+    proxyModels: JSON.stringify(proxy?.models ?? {}),
+  };
+}
+function parseProxy(values: ArkProviderValues) {
+  if (values.proxyMode !== "external") return { proxy: { mode: values.proxyMode ?? "direct" } };
+  let models: unknown;
+  try {
+    models = JSON.parse(values.proxyModels || "{}");
+  } catch {
+    return {
+      issue: { code: "custom" as const, path: ["proxyModels"], message: "模型映射需要 JSON 对象" },
+    };
+  }
+  if (!values.proxyUrl || !values.proxyKey)
+    return {
+      issue: {
+        code: "custom" as const,
+        path: ["proxyUrl"],
+        message: "请填写代理地址和代理 Key 环境变量名",
+      },
+    };
+  return {
+    proxy: { mode: "external", base_url: values.proxyUrl, api_key: values.proxyKey, models },
   };
 }
 
@@ -41,6 +76,8 @@ export function parseArkProviderValues(values: ArkProviderValues, connection?: A
   }
   const defaultModelId = normalized?.defaultModelId;
   const projection = defaultModelId ? models[defaultModelId] : undefined;
+  const proxy = parseProxy(values);
+  if (proxy.issue) return { success: false as const, issues: [proxy.issue] };
   const parsed = ArkConnectionInputSchema.safeParse({
     id: connection?.id,
     api_key: values.api_key,
@@ -55,6 +92,7 @@ export function parseArkProviderValues(values: ArkProviderValues, connection?: A
     agents: Array.from(new Set(Object.values(models).flatMap((model) => model.agents ?? []))),
     models,
     defaultModelId,
+    proxy: proxy.proxy,
   });
   return parsed.success
     ? { success: true as const, data: parsed.data }

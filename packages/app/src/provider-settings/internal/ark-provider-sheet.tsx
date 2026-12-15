@@ -12,6 +12,7 @@ import { useHosts } from "@/runtime/host-runtime";
 import { useArkProviderForm } from "./ark-connection-form";
 import type { ArkConnectionResult } from "@getpaseo/protocol/ark-models";
 import { ArkDiagnostic } from "./ark-diagnostic";
+import { ModelProxyFields } from "./model-proxy-fields";
 import { ModelManagementUpgrade } from "./model-management-capability";
 import type { ProviderSheetFrame } from "./sheet-frame";
 
@@ -156,6 +157,12 @@ function ArkProviderEditor({
             testID="ark-wire_api"
           />
         </Field>
+        <ModelProxyFields
+          values={values}
+          change={change}
+          disabled={busy === "save"}
+          serverId={serverId}
+        />
         <CheckboxRow
           checked={values.addTerminal}
           onToggle={toggleTerminal}

@@ -12,6 +12,7 @@
 - [Agent 生命周期](./agent-lifecycle.md)
 - [系统架构](./architecture.md)
 - [Provider 与模型管理](./provider-model-management.md)
+- [通用模型连接与独立 LiteLLM 代理](./model-gateway.md)
 - [Project 调用权限](./project-call-permissions.md)
 - [项目归档与删除](./project-lifecycle.md)
 - [字节版桌面测试](./desktop-testing.md)

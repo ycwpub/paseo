@@ -3111,6 +3111,7 @@ export class VoiceAssistantWebSocketServer {
         providerRemoval: true,
         // COMPAT(modelProviderManagement): added after v0.19.2; keep optional while older hosts omit it.
         modelProviderManagement: true,
+        modelGateway: true,
         // COMPAT(importSessionWorkspaceTarget): added in v0.1.110, remove gate after 2027-01-16.
         importSessionWorkspaceTarget: true,
         // COMPAT(forgeProviders): added in v0.1.106, drop the gate when daemon floor >= v0.1.106.

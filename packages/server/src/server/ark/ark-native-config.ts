@@ -70,6 +70,7 @@ export interface ArkNativeRuntime {
   home: string;
   binary: string;
   modelId?: string;
+  endpoint?: string;
 }
 export interface ArkNativeLaunch {
   command: string;
@@ -88,7 +89,10 @@ export function buildArkNativeLaunch(
     agent,
     modelId: runtime.modelId,
   });
-  connection = selection.connection;
+  connection = {
+    ...selection.connection,
+    endpoint: runtime.endpoint ?? selection.connection.endpoint,
+  };
   const env: NodeJS.ProcessEnv = {
     [ARK_LOCAL_TOKEN_ENV]: runtime.token,
     NO_PROXY: "127.0.0.1,localhost,::1",

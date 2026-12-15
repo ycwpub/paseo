@@ -1,4 +1,5 @@
 import { AgentMessageSchema } from "./agent-message.js";
+import { ModelGatewayRequestSchema, ModelGatewayResponseSchema } from "./model-gateway.js";
 import {
   ArkConnectionsSchema,
   ArkConnectionsPatchSchema,
@@ -4174,6 +4175,7 @@ export const SubscriptionReleaseResponseSchema = z.object({
 
 export type SessionInboundSchemaOptions = [
   typeof ProcessManagementRequestSchema,
+  typeof ModelGatewayRequestSchema,
   typeof CliToolsListRequestSchema,
   typeof HelperInstallStatusRequestSchema,
   typeof HelperInstallStartRequestSchema,
@@ -4452,6 +4454,7 @@ export const SessionInboundMessageSchema: z.ZodDiscriminatedUnion<
   "type"
 > = z.discriminatedUnion("type", [
   ProcessManagementRequestSchema,
+  ModelGatewayRequestSchema,
   CliToolsListRequestSchema,
   HelperInstallStatusRequestSchema,
   HelperInstallStartRequestSchema,
@@ -4907,6 +4910,7 @@ export const ServerInfoStatusPayloadSchema = z
     features: z
       .object({
         processManagement: z.boolean().optional(),
+        modelGateway: z.boolean().optional(),
         systemProcesses: z.boolean().optional(),
         cliToolCatalog: z.boolean().optional(),
         customScriptTools: z.boolean().optional(),
@@ -9166,6 +9170,7 @@ export const AgentSkillsImportLegacySelectionResponseSchema = z.object({
 
 type SessionOutboundSchemaTuple = [
   typeof ProcessManagementResponseSchema,
+  typeof ModelGatewayResponseSchema,
   typeof ProcessManagementChangedSchema,
   typeof CliToolsListResponseSchema,
   typeof HelperInstallStatusResponseSchema,
@@ -9475,6 +9480,7 @@ export const SessionOutboundMessageSchema: z.ZodDiscriminatedUnion<
   "type"
 > = z.discriminatedUnion("type", [
   ProcessManagementResponseSchema,
+  ModelGatewayResponseSchema,
   ProcessManagementChangedSchema,
   CliToolsListResponseSchema,
   HelperInstallStatusResponseSchema,

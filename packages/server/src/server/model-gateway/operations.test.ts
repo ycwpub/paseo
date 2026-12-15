@@ -1,0 +1,142 @@
+import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { ArkConnectionSchema } from "@getpaseo/protocol/ark-models";
+import { ModelGatewayService } from "./service.js";
+import { writePrivateFileAtomic } from "../private-files.js";
+const fixture = vi.hoisted(() => ({
+  python: vi.fn(),
+  dependencies: vi.fn(),
+  configuration: vi.fn(),
+  release: vi.fn(),
+  lock: vi.fn(),
+  start: vi.fn(),
+  stop: vi.fn(),
+  register: vi.fn(),
+  running: vi.fn(),
+}));
+vi.mock("./installer.js", async (original) => {
+  const actual = await original<typeof import("./installer.js")>();
+  return {
+    ...actual,
+    installGatewayPython: fixture.python,
+    installLiteLLM: fixture.dependencies,
+    writeGatewayConfiguration: fixture.configuration,
+  };
+});
+vi.mock("../process-management/lock.js", () => ({ acquireLock: fixture.lock }));
+vi.mock("./autostart.js", () => ({
+  GatewayAutostart: class {
+    constructor(readonly directory: string) {}
+    get plist() {
+      return path.join(this.directory, "test-launch-agent.plist");
+    }
+    running = fixture.running;
+    start = fixture.start;
+    stop = fixture.stop;
+    register = fixture.register;
+  },
+}));
+const provider = ArkConnectionSchema.parse({
+  id: "ark-test",
+  api_key: "TEST_KEY",
+  base_url: "https://example.com/v1",
+  endpoint: "model",
+  agents: ["codex"],
+});
+let directory: string;
+let service: ModelGatewayService;
+beforeEach(async () => {
+  vi.resetAllMocks();
+  directory = await mkdtemp(path.join(os.tmpdir(), "gateway-operation-"));
+  service = new ModelGatewayService({ directory, providers: () => ({ [provider.id]: provider }) });
+  fixture.lock.mockResolvedValue(fixture.release);
+  fixture.release.mockResolvedValue(undefined);
+  fixture.start.mockResolvedValue(undefined);
+  fixture.stop.mockResolvedValue(undefined);
+  fixture.register.mockResolvedValue(undefined);
+  fixture.running.mockResolvedValue(false);
+  fixture.python.mockResolvedValue({ python: "/independent/python" });
+  fixture.dependencies.mockResolvedValue(undefined);
+  fixture.configuration.mockImplementation(async (_dir, port, providers) => {
+    await writePrivateFileAtomic(
+      path.join(directory, "active.json"),
+      JSON.stringify({ port, providerIds: providers.map((p: typeof provider) => p.id) }),
+    );
+    await writePrivateFileAtomic(
+      path.join(directory, "credentials.json"),
+      JSON.stringify({ gatewayToken: "test" }),
+    );
+  });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 200 })));
+});
+afterEach(async () => {
+  vi.unstubAllGlobals();
+  await rm(directory, { recursive: true, force: true });
+});
+async function settled(stage: string) {
+  await vi.waitFor(async () => expect((await service.status()).stage).toBe(stage));
+  await vi.waitFor(() => expect(fixture.release).toHaveBeenCalled());
+}
+describe("independent gateway operations", () => {
+  it("retries dependencies after a partial Python installation", async () => {
+    fixture.dependencies.mockRejectedValueOnce(new Error("secret-download-output"));
+    await service.manage({ type: "install", port: 4300, providerIds: [provider.id] });
+    await settled("failed");
+    expect((await service.status()).error).not.toContain("secret-download-output");
+    fixture.release.mockClear();
+    await service.manage({ type: "install", port: 4300, providerIds: [provider.id] });
+    await settled("ready");
+    expect(fixture.dependencies).toHaveBeenCalledTimes(2);
+    expect(fixture.register).toHaveBeenCalledTimes(1);
+  });
+  it("does not overwrite another installer's state when acquiring the lock fails", async () => {
+    await writePrivateFileAtomic(
+      path.join(directory, "status.json"),
+      JSON.stringify({ stage: "ready", port: 4301, providerIds: [provider.id] }),
+    );
+    fixture.lock.mockRejectedValueOnce(new Error("busy"));
+    await expect(
+      service.manage({ type: "install", port: 4302, providerIds: [provider.id] }),
+    ).rejects.toThrow("busy");
+    expect((await service.status()).port).toBe(4301);
+    expect((await service.status()).stage).toBe("ready");
+    expect(fixture.python).not.toHaveBeenCalled();
+  });
+  it("restores the old active port, provider snapshot and running service on update failure", async () => {
+    const old = JSON.stringify({ port: 4301, providerIds: ["previous-provider"] });
+    await writePrivateFileAtomic(path.join(directory, "active.json"), old);
+    await writePrivateFileAtomic(path.join(directory, "config.yaml"), "previous-config");
+    fixture.running.mockResolvedValue(true);
+    fixture.configuration.mockImplementationOnce(async () => {
+      throw new Error("sensitive-upstream-output");
+    });
+    await service.manage({ type: "install", port: 4302, providerIds: [provider.id] });
+    await settled("failed");
+    expect(await readFile(path.join(directory, "active.json"), "utf8")).toBe(old);
+    expect(await readFile(path.join(directory, "config.yaml"), "utf8")).toBe("previous-config");
+    expect(await service.status()).toMatchObject({
+      port: 4301,
+      providerIds: ["previous-provider"],
+      running: true,
+    });
+    expect(fixture.start).toHaveBeenCalledTimes(1);
+  });
+  it("deduplicates selected providers and blocks competing requests in one service", async () => {
+    let resolve!: () => void;
+    fixture.dependencies.mockImplementationOnce(
+      () =>
+        new Promise<void>((done) => {
+          resolve = done;
+        }),
+    );
+    await service.manage({ type: "install", port: 4300, providerIds: [provider.id, provider.id] });
+    await vi.waitFor(() => expect(resolve).toBeTypeOf("function"));
+    await service.manage({ type: "install", port: 4302, providerIds: [provider.id] });
+    expect(fixture.lock).toHaveBeenCalledTimes(1);
+    resolve();
+    await settled("ready");
+    expect((await service.status()).providerIds).toEqual([provider.id]);
+  });
+});

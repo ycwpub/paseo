@@ -843,6 +843,21 @@ node scripts/check-upstream-file-budget.mjs \
 
 ## Feature inventory
 
+### 通用模型连接与独立 LiteLLM 代理
+
+模型提供方沿用 `arkConnections` 和稳定 ID，可连接任意兼容 API 服务。同协议默认直连，
+也可选择本机独立 LiteLLM 或外部 IP/端口/域名代理；跨协议必须配置网关。删除内置
+`ark-proxy`、`ark-wire`、`ark-stream` 和模型网关租约。严格项目模式保留实际目标授权
+与 OS 网络隔离，拒绝本机共享网关；外部网关自行管理上游权限。
+
+`server/model-gateway/` 独立拥有 Python/LiteLLM 安装、配置快照、永久令牌、macOS
+用户登录自启、恢复与 CLI 启动文件。安装目录位于 `ModelGateways/local`，脱离
+Paseo.app 和 `.paseo`。进程管理委托同一 LaunchAgent 的启停和日志，模型提供方界面
+通过 `modelGateway` 能力门控发送管理 RPC，旧主机不收到未知操作。
+Claude 默认设置同步先备份再合并，原有临时令牌会话需重新启动。
+共享 session、websocket、client 与 process service 仅作薄接线，预算保持 492、无 overlay。
+功能与迁移边界见 [独立模型代理](product-extensions/model-gateway.md)。
+
 ### 飞书自动语音消息
 
 机器人与两类任务编辑页通过 `lark-voice-message-field.tsx` 设置独立语音开关。

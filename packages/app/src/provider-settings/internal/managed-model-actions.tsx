@@ -32,6 +32,7 @@ export function ManagedModelActions({
   source,
   arkProvider,
   compact = false,
+  hideRename = false,
 }: {
   serverId: string;
   provider: string;
@@ -40,6 +41,7 @@ export function ManagedModelActions({
   source?: "builtin" | "custom";
   arkProvider?: boolean;
   compact?: boolean;
+  hideRename?: boolean;
 }) {
   const { t } = useTranslation();
   const { config, manageArk, patch, supported } = useModelManagement(serverId);
@@ -100,17 +102,57 @@ export function ManagedModelActions({
   if (!supported || (arkIdentity && !ark && !operation?.active)) return null;
   return (
     <View style={managementStyles.actions} testID={`model-actions-${modelId}`}>
-      <Button
-        variant="ghost"
-        size="sm"
-        leftIcon={compact ? Pencil : undefined}
-        onPress={rename}
+      <ModelActionButtons
+        hideRename={hideRename}
+        compact={compact}
+        rename={rename}
+        remove={remove}
         disabled={disabled}
-        accessibilityLabel={t("modelManagement.modelRename") + ": " + label}
-        testID={`rename-model-${id}`}
-      >
-        {compact ? null : t("modelManagement.rename")}
-      </Button>
+        label={label}
+        id={id}
+      />
+      {action === "rename" ? (
+        <ManagementNameSheet label={label} onSave={save} onClose={close} />
+      ) : null}
+      {action === "delete" ? (
+        <ManagementDeleteSheet target={target} onDelete={confirmDelete} onClose={close} />
+      ) : null}
+    </View>
+  );
+}
+function ModelActionButtons({
+  hideRename,
+  compact,
+  rename,
+  remove,
+  disabled,
+  label,
+  id,
+}: {
+  hideRename: boolean;
+  compact: boolean;
+  rename: () => void;
+  remove: () => void;
+  disabled: boolean;
+  label: string;
+  id: string;
+}) {
+  const { t } = useTranslation();
+  return (
+    <>
+      {!hideRename ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          leftIcon={compact ? Pencil : undefined}
+          onPress={rename}
+          disabled={disabled}
+          accessibilityLabel={t("modelManagement.modelRename") + ": " + label}
+          testID={`rename-model-${id}`}
+        >
+          {compact ? null : t("modelManagement.rename")}
+        </Button>
+      ) : null}
       <Button
         variant="ghost"
         size="sm"
@@ -122,13 +164,7 @@ export function ManagedModelActions({
       >
         {compact ? null : t("modelManagement.delete")}
       </Button>
-      {action === "rename" ? (
-        <ManagementNameSheet label={label} onSave={save} onClose={close} />
-      ) : null}
-      {action === "delete" ? (
-        <ManagementDeleteSheet target={target} onDelete={confirmDelete} onClose={close} />
-      ) : null}
-    </View>
+    </>
   );
 }
 export function ManagedModelPickerRow({
@@ -204,6 +240,7 @@ export function ManagedModelRow({
         label={label}
         source={source}
         arkProvider={arkProvider}
+        hideRename={Boolean(onEdit) && Boolean(arkProvider)}
       />
     </View>
   );

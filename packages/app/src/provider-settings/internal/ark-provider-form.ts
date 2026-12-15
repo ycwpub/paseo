@@ -30,7 +30,7 @@ export function initialArkProviderValues(connection?: ArkConnection): ArkProvide
     ...initialProxyValues(connection?.proxy),
   };
 }
-function initialProxyValues(proxy: ArkConnection["proxy"]) {
+export function initialProxyValues(proxy: ArkConnection["proxy"]) {
   return {
     proxyMode: proxy?.mode ?? "direct",
     proxyUrl: proxy?.base_url ?? "",
@@ -38,7 +38,9 @@ function initialProxyValues(proxy: ArkConnection["proxy"]) {
     proxyModels: JSON.stringify(proxy?.models ?? {}),
   };
 }
-function parseProxy(values: ArkProviderValues) {
+export function parseProxy(
+  values: Pick<ArkProviderValues, "proxyMode" | "proxyUrl" | "proxyKey" | "proxyModels">,
+) {
   if (values.proxyMode !== "external") return { proxy: { mode: values.proxyMode ?? "direct" } };
   let models: unknown;
   try {

@@ -1,5 +1,14 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-15 api-provider-agent-hierarchy
+
+API 提供方 → 模型 → Agent 逐层列表及可返回的二级编辑页。连接方式和终端设置存于
+模型下的 `agentSettings`；旧字段仅作为未迁移绑定的继承默认。Agent 删除只解除绑定，
+保留模型与兄弟配置；显式终端绑定模型 ID，运行时投影该 Agent 的代理设置。
+新增可选 `modelAgentSettings` 主机能力，旧主机阻止新 Agent 操作。实现位于
+`provider-settings/internal/ark-{agent,provider-hierarchy}*`、`protocol/ark-agent-settings.ts`
+及既有 Ark 管理/选择模块，共享状态协议和主机只补能力标记。不修改共享运行实例。
+
 ## 2026-12-15 lark-agent-autonomous-history
 
 Agent 的飞书来源记录与查询范围分离：`history index` 默认原话题或聊天，`history topic --thread` 读取同源群其他话题，`history group` 同时读取群主消息和话题回复；全文、引用、附件支持相同 scope/thread/time 选择。默认读取至本次查询时刻，start/end 与分页由 Agent 决定，不以初始 30 条或源消息时间限制整个检索。游标绑定调用、范围、话题及时间条件；所有消息保留 chat/thread/root 出处。

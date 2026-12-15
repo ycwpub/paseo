@@ -1,11 +1,10 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { ARK_AGENTS, type ArkConnection } from "@getpaseo/protocol/ark-models";
+import { type ArkConnection } from "@getpaseo/protocol/ark-models";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
-import { CheckboxRow } from "@/components/ui/checkbox";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { useArkModelForm } from "./ark-connection-form";
 import type { ArkConnectionResult } from "@getpaseo/protocol/ark-models";
@@ -21,6 +20,7 @@ export interface ArkModelSheetProps {
   onClose: () => void;
   onSaved: (result: ArkConnectionResult, refreshFailed?: boolean) => void;
   frame?: ProviderSheetFrame;
+  children?: ReactNode;
 }
 
 export function ArkModelSheet(props: ArkModelSheetProps) {
@@ -40,6 +40,7 @@ function ArkModelEditor({
   onClose,
   onSaved,
   frame,
+  children,
 }: ArkModelSheetProps & { frame?: ProviderSheetFrame }) {
   const { t } = useTranslation();
   const form = useArkModelForm({ serverId, visible, connection, modelId, onSaved });
@@ -67,23 +68,6 @@ function ArkModelEditor({
       contextWindow: (value: string) => change("contextWindow", value),
     }),
     [change],
-  );
-
-  const agentToggles = useMemo(
-    () =>
-      Object.fromEntries(
-        ARK_AGENTS.map((agent) => [
-          agent,
-          () =>
-            change(
-              "agents",
-              values.agents.includes(agent)
-                ? values.agents.filter((item) => item !== agent)
-                : [...values.agents, agent],
-            ),
-        ]),
-      ),
-    [change, values.agents],
   );
 
   const test = useCallback(() => {
@@ -142,23 +126,6 @@ function ArkModelEditor({
             testID="ark-contextWindow"
           />
         </Field>
-        <Field label={t("arkConnections.fields.agents")} error={fieldErrors.agents}>
-          <View style={styles.agents}>
-            {ARK_AGENTS.map((agent) => (
-              <CheckboxRow
-                key={agent}
-                checked={values.agents.includes(agent)}
-                accessibilityLabel={agent}
-                testID={`ark-agent-${agent}`}
-                disabled={busy === "save"}
-                style={styles.checkbox}
-                onToggle={agentToggles[agent]}
-              >
-                <Text style={styles.label}>{agent}</Text>
-              </CheckboxRow>
-            ))}
-          </View>
-        </Field>
         <Text style={styles.hint}>{t("arkConnections.testHint")}</Text>
         <View style={styles.actions}>
           <Button
@@ -185,6 +152,7 @@ function ArkModelEditor({
           </Text>
         ) : null}
         {diagnostic ? <ArkDiagnostic diagnostic={diagnostic} /> : null}
+        {children}
       </View>
     </AdaptiveModalSheet>
   );

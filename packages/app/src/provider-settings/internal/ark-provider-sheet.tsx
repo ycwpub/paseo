@@ -1,18 +1,16 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { ARK_WIRE_APIS, type ArkConnection, type WireApi } from "@getpaseo/protocol/ark-models";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
-import { CheckboxRow } from "@/components/ui/checkbox";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { SelectField } from "@/components/ui/select-field";
 import { useHosts } from "@/runtime/host-runtime";
 import { useArkProviderForm } from "./ark-connection-form";
 import type { ArkConnectionResult } from "@getpaseo/protocol/ark-models";
 import { ArkDiagnostic } from "./ark-diagnostic";
-import { ModelProxyFields } from "./model-proxy-fields";
 import { ModelManagementUpgrade } from "./model-management-capability";
 import type { ProviderSheetFrame } from "./sheet-frame";
 
@@ -23,6 +21,7 @@ export interface ArkProviderSheetProps {
   onClose: () => void;
   onSaved: (result: ArkConnectionResult, refreshFailed?: boolean) => void;
   frame?: ProviderSheetFrame;
+  children?: ReactNode;
 }
 
 export function ArkProviderSheet(props: ArkProviderSheetProps) {
@@ -41,6 +40,7 @@ function ArkProviderEditor({
   onClose,
   onSaved,
   frame,
+  children,
 }: ArkProviderSheetProps & { frame?: ProviderSheetFrame }) {
   const { t } = useTranslation();
   const hosts = useHosts();
@@ -77,11 +77,6 @@ function ArkProviderEditor({
       providerName: (value: string) => change("providerName", value),
     }),
     [change],
-  );
-
-  const toggleTerminal = useCallback(
-    () => change("addTerminal", !values.addTerminal),
-    [change, values.addTerminal],
   );
 
   const check = useCallback(() => {
@@ -157,22 +152,6 @@ function ArkProviderEditor({
             testID="ark-wire_api"
           />
         </Field>
-        <ModelProxyFields
-          values={values}
-          change={change}
-          disabled={busy === "save"}
-          serverId={serverId}
-        />
-        <CheckboxRow
-          checked={values.addTerminal}
-          onToggle={toggleTerminal}
-          disabled={busy === "save"}
-          accessibilityLabel={t("arkConnections.terminal")}
-          style={styles.checkbox}
-          testID="ark-terminal"
-        >
-          <Text style={styles.checkboxLabel}>{t("arkConnections.terminal")}</Text>
-        </CheckboxRow>
         <Text style={styles.hint}>{t("arkConnections.checkHint")}</Text>
         <View style={styles.actions}>
           <Button
@@ -190,7 +169,7 @@ function ArkProviderEditor({
             loading={busy === "save"}
             testID="ark-save"
           >
-            {t(busy === "save" ? "arkConnections.saving" : "arkConnections.save")}
+            {t(busy === "save" ? "arkConnections.saving" : "common.actions.save")}
           </Button>
         </View>
         {error ? (
@@ -199,6 +178,7 @@ function ArkProviderEditor({
           </Text>
         ) : null}
         {diagnostic ? <ArkDiagnostic diagnostic={diagnostic} /> : null}
+        {children}
       </View>
     </AdaptiveModalSheet>
   );

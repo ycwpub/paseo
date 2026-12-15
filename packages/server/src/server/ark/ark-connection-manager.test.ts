@@ -66,6 +66,89 @@ async function seedHistoricalConnection(
   );
   await store.patch(arkConfigPatch(home, store.get(), connections));
 }
+test("Agent edit isolates route and terminals; removal preserves model and siblings", async () => {
+  const { manager, store } = await setup(true);
+  const created = await manager.manage({
+    action: "save",
+    target: "provider",
+    connection: {
+      ...input,
+      agents: ["codex", "claude"],
+      models: {
+        a: { endpoint: "ep-a", agents: ["codex", "claude"] },
+        b: { endpoint: "ep-b", agents: ["codex"] },
+      },
+    },
+  });
+  const id = created.connectionId!;
+  const before = store.get().arkConnections[id]!;
+  await manager.manage({
+    action: "save",
+    target: "agent",
+    connection: {
+      ...before,
+      models: {
+        ...before.models,
+        a: {
+          ...before.models!.a,
+          agentSettings: {
+            codex: { addTerminal: false, proxy: { mode: "direct" } },
+            claude: {
+              addTerminal: true,
+              proxy: {
+                mode: "external",
+                base_url: "http://localhost:4800/v1",
+                api_key: "PROXY_KEY",
+              },
+            },
+          },
+        },
+      },
+    },
+    modelId: "a",
+    agent: "codex",
+    expectedConnection: before,
+  });
+  const current = store.get().arkConnections[id]!;
+  expect(
+    resolveArkModel({
+      connections: { [id]: current },
+      connectionId: id,
+      modelId: "a",
+      agent: "claude",
+    }).connection.proxy?.mode,
+  ).toBe("external");
+  expect(
+    resolveArkModel({
+      connections: { [id]: current },
+      connectionId: id,
+      modelId: "b",
+      agent: "codex",
+    }).connection.proxy,
+  ).toEqual(before.proxy ?? { mode: "direct" });
+  const terminals = store.get().terminalProfiles!.filter((entry) => entry.arkConnectionId === id);
+  expect(terminals.some((entry) => entry.id === `${id}-codex-a-terminal`)).toBe(false);
+  expect(
+    terminals.find((entry) => entry.id === `${id}-claude-a-terminal`)?.args?.slice(-2),
+  ).toEqual(["--model", "a"]);
+  await manager.manage({
+    action: "remove-agent",
+    connectionId: id,
+    modelId: "a",
+    agent: "claude",
+    expectedConnection: current,
+  });
+  expect(store.get().arkConnections[id]!.models!.a.agents).toEqual(["codex"]);
+  expect(store.get().arkConnections[id]!.models!.b).toEqual(current.models!.b);
+  expect(() =>
+    resolveArkModel({
+      connections: store.get().arkConnections,
+      connectionId: id,
+      modelId: "a",
+      agent: "claude",
+    }),
+  ).toThrow();
+});
 test("rejects a stale UI baseline against latest configuration inside the real queue", async () => {
   const { manager, store, home } = await setup();
   const created = await manager.manage({

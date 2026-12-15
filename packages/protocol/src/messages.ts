@@ -4911,6 +4911,8 @@ export const ServerInfoStatusPayloadSchema = z
       .object({
         processManagement: z.boolean().optional(),
         modelGateway: z.boolean().optional(),
+        // COMPAT(modelAgentSettings): old hosts omit per-model Agent management.
+        modelAgentSettings: z.boolean().optional(),
         systemProcesses: z.boolean().optional(),
         cliToolCatalog: z.boolean().optional(),
         customScriptTools: z.boolean().optional(),

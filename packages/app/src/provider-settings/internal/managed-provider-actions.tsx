@@ -31,6 +31,7 @@ export function ManagedProviderActions({
   arkProvider,
   onDeleted,
   onDetails,
+  onEdit,
   detailsTestID,
   deleteRequested,
   onDeleteClosed,
@@ -43,6 +44,7 @@ export function ManagedProviderActions({
   arkProvider?: boolean;
   onDeleted?: () => void;
   onDetails?: () => void;
+  onEdit?: () => void;
   detailsTestID?: string;
   deleteRequested?: boolean;
   onDeleteClosed?: () => void;
@@ -135,6 +137,7 @@ export function ManagedProviderActions({
         rename={rename}
         remove={remove}
         onDetails={onDetails}
+        onEdit={onEdit}
         detailsTestID={detailsTestID ?? `provider-details-${provider}`}
       />
       {action === "rename" ? (
@@ -161,6 +164,7 @@ function ProviderActionButtons({
   rename,
   remove,
   onDetails,
+  onEdit,
   detailsTestID,
 }: {
   supported: boolean;
@@ -171,12 +175,25 @@ function ProviderActionButtons({
   rename: () => void;
   remove: () => void;
   onDetails?: () => void;
+  onEdit?: () => void;
   detailsTestID: string;
 }) {
   const { t } = useTranslation();
   return (
     <>
-      {supported && (
+      {supported && onEdit ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          onPress={onEdit}
+          disabled={disabled}
+          testID={`edit-provider-${provider}`}
+          accessibilityLabel={t("arkConnections.editAction") + ": " + label}
+        >
+          {t("arkConnections.editAction")}
+        </Button>
+      ) : null}
+      {supported && !onEdit && (
         <Button
           variant="ghost"
           size="sm"

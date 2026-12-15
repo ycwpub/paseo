@@ -48,12 +48,24 @@ const ArkAgentBindingsSchema = z
   .refine((agents) => new Set(agents).size === agents.length, "Agents must be unique");
 
 // Record keys are stable local IDs; endpoint is the case-sensitive upstream model ID.
+export const ArkProxySchema = z.object({
+  mode: z.enum(["direct", "local", "external"]),
+  base_url: ArkBaseUrlSchema.optional(),
+  api_key: ArkCredentialEnvVarSchema.optional(),
+  models: z.record(z.string(), z.string().min(1)).optional(),
+});
+export const ArkAgentSettingsSchema = z.object({
+  addTerminal: z.boolean().optional(),
+  proxy: ArkProxySchema.optional(),
+});
 export const ArkModelSchema = z.object({
   endpoint: z.string().min(1).regex(/^\S+$/),
   name: z.string().min(1).optional(),
   metadata: ArkModelMetadataSchema.optional(),
   contextWindow: z.number().int().positive().optional(),
   agents: ArkAgentBindingsSchema.optional(),
+  // COMPAT(modelAgentSettings): absent bindings inherit legacy provider settings.
+  agentSettings: z.partialRecord(ArkAgentSchema, ArkAgentSettingsSchema).optional(),
 });
 
 export const ArkLegacyModelReferenceSchema = z.object({
@@ -139,7 +151,17 @@ export const ArkConnectionsPatchSchema = z
 
 export const ArkConnectionOperationSchema = z
   .object({
-    action: z.enum(["check", "test", "save", "remove", "rename-provider", "rename-model"]),
+    action: z.enum([
+      "check",
+      "test",
+      "save",
+      "remove",
+      "remove-agent",
+      "rename-provider",
+      "rename-model",
+    ]),
+    // COMPAT(modelAgentSettings): scoped verification does not probe sibling bindings.
+    target: z.enum(["provider", "model", "agent"]).optional(),
     connection: ArkConnectionInputSchema.optional(),
     expectedConnection: ArkConnectionSchema.optional(),
     connectionId: ArkConnectionIdSchema.optional(),
@@ -149,6 +171,14 @@ export const ArkConnectionOperationSchema = z
     agent: ArkAgentSchema.optional(),
   })
   .superRefine((operation, ctx) => {
+    if (operation.action === "remove-agent" || operation.target === "agent") {
+      if (!operation.agent || !operation.modelId)
+        ctx.addIssue({
+          code: "custom",
+          path: ["agent"],
+          message: "Agent operation requires agent and modelId",
+        });
+    }
     if (operation.scope === "agent" && !operation.agent) {
       ctx.addIssue({ code: "custom", path: ["agent"], message: "Agent scope requires an agent" });
     }
@@ -167,7 +197,7 @@ export const ArkConnectionOperationSchema = z
           path: ["modelId"],
           message: "Rename model requires a modelId",
         });
-    } else if (operation.action === "remove") {
+    } else if (operation.action === "remove" || operation.action === "remove-agent") {
       if (!operation.connectionId)
         ctx.addIssue({
           code: "custom",

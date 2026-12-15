@@ -18,7 +18,7 @@ type BoundModel = ConnectionModel & { agents: ArkAgent[] };
 
 export function initialArkModelValues(
   model?: ConnectionModel,
-  agents: ArkAgent[] = ["codex"],
+  agents: ArkAgent[] = [],
 ): ArkModelValues {
   return {
     endpoint: model?.endpoint ?? "",
@@ -35,6 +35,7 @@ function editedModel(values: ArkModelValues, previous?: ConnectionModel): BoundM
     name: values.name.trim() || undefined,
     contextWindow: values.contextWindow ? Number(values.contextWindow) : undefined,
     agents: values.agents,
+    agentSettings: previous?.agentSettings,
   };
 }
 
@@ -104,7 +105,7 @@ export function createArkModelForm(
   const snapshot = structuredClone(connection);
   const model = modelId ? normalizeArkConnection(snapshot).models[modelId] : undefined;
   return createArkFormStore(
-    initialArkModelValues(model, snapshot.agents),
+    initialArkModelValues(model),
     (values, action) => parseArkModelValues(values, snapshot, modelId, action),
     snapshot,
   );

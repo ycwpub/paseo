@@ -136,7 +136,11 @@ export function useModelManagement(serverId: string) {
       operationScope?.change(1);
       try {
         const result = await client.manageArkConnection(operation);
-        if (["save", "remove", "rename-provider", "rename-model"].includes(operation.action)) {
+        if (
+          ["save", "remove", "remove-agent", "rename-provider", "rename-model"].includes(
+            operation.action,
+          )
+        ) {
           if (!result.saved) {
             if (operation.action === "save") return result;
             throw new Error("The host did not save the change.");

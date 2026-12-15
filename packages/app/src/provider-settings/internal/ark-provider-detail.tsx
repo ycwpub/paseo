@@ -5,8 +5,7 @@ import type { ArkConnection, ArkConnectionResult } from "@getpaseo/protocol/ark-
 import { normalizeArkConnection } from "@getpaseo/protocol/ark-model-normalization";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
-import { ArkModelSheet } from "./ark-model-sheet";
-import { ArkProviderSheet } from "./ark-provider-sheet";
+import { ArkProviderHierarchy } from "./ark-provider-hierarchy";
 import { ManagedModelRow } from "./managed-model-actions";
 import { ManagedProviderActions } from "./managed-provider-actions";
 import { managementStyles } from "./management-styles";
@@ -130,14 +129,6 @@ export function ArkProviderDetail({
   const normalized = normalizeArkConnection(connection);
   const models = Object.entries(normalized.models);
   const label = connection.providerName ?? connection.id;
-  const saved = useCallback(
-    (result: ArkConnectionResult) => {
-      setEditingProvider(false);
-      setEditingModel(null);
-      onSaved?.(result);
-    },
-    [onSaved],
-  );
   if (config && !config.arkConnections[connection.id] && !operation?.active)
     return (
       <ProviderNotice
@@ -183,21 +174,24 @@ export function ArkProviderDetail({
         />
       ))}
       {!models.length ? <Text>{t("modelManagement.empty")}</Text> : null}
-      <ArkProviderSheet
-        serverId={serverId}
-        visible={editingProvider}
-        connection={connection}
-        onClose={closeProvider}
-        onSaved={saved}
-      />
-      <ArkModelSheet
-        serverId={serverId}
-        visible={editingModel !== null}
-        connection={connection}
-        modelId={editingModel === "new" ? undefined : (editingModel ?? undefined)}
-        onClose={closeModel}
-        onSaved={saved}
-      />
+      {editingProvider ? (
+        <ArkProviderHierarchy
+          serverId={serverId}
+          connection={connection}
+          onClose={closeProvider}
+          onSaved={onSaved}
+        />
+      ) : null}
+      {editingModel !== null ? (
+        <ArkProviderHierarchy
+          serverId={serverId}
+          startModel
+          connection={connection}
+          modelId={editingModel === "new" ? undefined : (editingModel ?? undefined)}
+          onClose={closeModel}
+          onSaved={onSaved}
+        />
+      ) : null}
     </View>
   );
 }

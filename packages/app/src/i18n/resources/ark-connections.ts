@@ -101,7 +101,7 @@ const en = {
 };
 
 const zhCN: typeof en = {
-  title: "模型提供方",
+  title: "API 模型提供方",
   add: "接入 API 模型",
   edit: "编辑模型提供方",
   addProvider: "新建模型提供方",

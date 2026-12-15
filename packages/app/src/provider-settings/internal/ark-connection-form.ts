@@ -1,6 +1,8 @@
 import { useCallback, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
-import type { ArkConnection, ArkConnectionResult } from "@getpaseo/protocol/ark-models";
+import type { ArkAgent, ArkConnection, ArkConnectionResult } from "@getpaseo/protocol/ark-models";
+import { useHostFeature } from "@/runtime/host-features";
+import { createArkAgentForm } from "./ark-agent-form";
 import { ArkOperationContext, useModelManagement } from "./model-management-state";
 import type { ArkFormStore } from "./ark-form-store";
 import { createArkProviderForm } from "./ark-provider-form";
@@ -38,25 +40,48 @@ export function arkWarningKey(warning: string): string {
   return "arkConnections.otherWarning";
 }
 
-function useArkForm<Values>(
+function useArkForm<Values extends object>(
   serverId: string,
   createForm: () => ArkFormStore<Values>,
   onSaved: (result: ArkConnectionResult, refreshFailed?: boolean) => void,
+  target?: "provider" | "model" | "agent",
+  modelId?: string,
 ) {
   const { t } = useTranslation();
   const { manageArk, supported } = useModelManagement(serverId);
+  const scoped = useHostFeature(serverId, "modelAgentSettings");
   const operationScope = useContext(ArkOperationContext);
   const [form] = useState(createForm);
   const state = useSyncExternalStore(form.subscribe, form.getState, form.getState);
   useEffect(() => () => form.close(), [form]);
   const run = useCallback(
     async (action: "check" | "test" | "save") => {
+      const endpoint = "endpoint" in state.values ? state.values.endpoint : undefined;
       operationScope?.change(1);
       try {
         await form.run(
           action,
           (operation, input, expectedConnection) =>
-            manageArk({ action: operation, connection: input, expectedConnection }),
+            manageArk({
+              action: operation,
+              connection: input,
+              expectedConnection,
+              ...(scoped
+                ? {
+                    target,
+                    modelId:
+                      modelId ??
+                      (target === "model"
+                        ? Object.keys(input.models ?? {}).find(
+                            (id) => input.models![id].endpoint === endpoint,
+                          )
+                        : undefined),
+                    ...(target === "agent" && "agent" in state.values
+                      ? { agent: state.values.agent as ArkAgent }
+                      : {}),
+                  }
+                : {}),
+            }),
           (result) => {
             if ("refreshFailed" in result && result.refreshFailed) onSaved(result, true);
             else onSaved(result);
@@ -68,7 +93,7 @@ function useArkForm<Values>(
         operationScope?.change(-1);
       }
     },
-    [form, manageArk, onSaved, operationScope, t],
+    [form, manageArk, onSaved, operationScope, t, scoped, target, modelId, state.values],
   );
   return {
     ...state,
@@ -89,7 +114,7 @@ export function useArkProviderForm({
   connection?: ArkConnection;
   onSaved: (result: ArkConnectionResult, refreshFailed?: boolean) => void;
 }) {
-  return useArkForm(serverId, () => createArkProviderForm(connection), onSaved);
+  return useArkForm(serverId, () => createArkProviderForm(connection), onSaved, "provider");
 }
 
 export function useArkModelForm({
@@ -104,5 +129,27 @@ export function useArkModelForm({
   modelId?: string;
   onSaved: (result: ArkConnectionResult, refreshFailed?: boolean) => void;
 }) {
-  return useArkForm(serverId, () => createArkModelForm(connection, modelId), onSaved);
+  return useArkForm(
+    serverId,
+    () => createArkModelForm(connection, modelId),
+    onSaved,
+    "model",
+    modelId,
+  );
+}
+
+export function useArkAgentForm(
+  serverId: string,
+  connection: ArkConnection,
+  modelId: string,
+  agent: ArkAgent | undefined,
+  onSaved: (result: ArkConnectionResult) => void,
+) {
+  return useArkForm(
+    serverId,
+    () => createArkAgentForm(connection, modelId, agent),
+    onSaved,
+    "agent",
+    modelId,
+  );
 }

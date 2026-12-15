@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import type {
   LarkAnswerDelivery,
   LarkAnswerEvaluationRecord,
@@ -15,6 +15,7 @@ import type {
 import type { LarkVoiceSummaryBinding, LarkVoiceSummaryJob } from "./lark-voice-summary-service.js";
 import { voiceSummaryCardResult } from "./lark-voice-summary-projection.js";
 import { describeLarkApiError } from "./lark-api-request.js";
+import { formatLarkAnswerCardText } from "./lark-answer-card.js";
 
 // Permission, invalid request/target, restricted chat and rejected content have no accepted message.
 // Internal errors (e.g. 2200) and unknown codes may have committed the send.
@@ -40,7 +41,14 @@ export interface LarkAnswerEvaluationTarget {
   answerText: string;
   /** 关闭时仅保留回答账本供语音使用，不发送评价卡片。 */
   cardEnabled?: boolean;
+  /** Body on the final card of a multipart answer; answerText remains the complete answer. */
+  cardText?: string;
+  deliveryId?: string;
 }
+
+export type LarkAnswerCardSender = (
+  card: Record<string, unknown>,
+) => Promise<{ messageId: string | null; threadId: string | null }>;
 
 interface Ports {
   evaluationService: LarkAnswerEvaluationService;
@@ -82,6 +90,8 @@ interface Entry {
   carrierId: string;
   consumed: boolean;
   answerText: string;
+  cardText: string;
+  threadId: string | null;
   actionId: string;
   answerId: string;
   cardState?: "initial" | "form" | LarkAnswerRating;
@@ -168,19 +178,16 @@ function answerCard(
 ): Record<string, unknown> {
   entry.cardState = state;
   const submitted = isRating(state);
-  const labels = { positive: "好评", progress: "有进展", negative: "差评" };
+  const labels = { positive: "满意", progress: "基本有帮助", negative: "不满意" };
   const elements: unknown[] = [
     {
-      tag: "div",
-      text: {
-        tag: "plain_text",
-        content: entry.answerText.replace(/\s+/gu, " ").trim().slice(0, 240),
-      },
+      tag: "markdown",
+      content: formatLarkAnswerCardText(entry.cardText),
     },
     {
       tag: "markdown",
       content: submitted
-        ? `已收到你的${labels[state as LarkAnswerRating]}，感谢你的反馈。`
+        ? `已选择：${labels[state as LarkAnswerRating]}，感谢你的反馈。`
         : "这个回答对你有帮助吗？只有发起人可以评价；卡片发送后 10 分钟内有效。",
     },
   ];
@@ -227,7 +234,7 @@ function answerCard(
   return {
     schema: "2.0",
     header: {
-      title: { tag: "plain_text", content: submitted ? "回答评价 · 已提交" : "回答评价" },
+      title: { tag: "plain_text", content: submitted ? "回答 · 已评价" : "回答" },
       template: "blue",
     },
     body: { elements },
@@ -275,7 +282,8 @@ export class LarkAnswerEvaluationCards {
     original: LarkAnswerCardBinding,
     answer: LarkAnswerEvaluationTarget,
     guard?: LarkDeliveryGuard,
-  ): Promise<void> {
+    sendAnswer?: LarkAnswerCardSender,
+  ): Promise<LarkAnswerDelivery | null> {
     this.prune();
     const binding: LarkAnswerCardBinding = {
       botId: original.botId,
@@ -291,35 +299,15 @@ export class LarkAnswerEvaluationCards {
     if (
       !(binding.sourceMessageId || binding.replyMessageId) ||
       !this.ports.isAuthorized(binding, "", null)
-    )
-      return;
-    const actionId = `voice:${answer.agentId}:${answer.invocationId}:${answer.turnId}`;
-    const voiceBinding = this.ports.getVoiceBinding?.(actionId);
-    // 先注册中立评价载体，再发送卡片；重复发布会命中同一 carrier，保持幂等。
-    const answerRecord = this.ports.evaluationService.registerAnswer({
-      agentId: answer.agentId,
-      sessionId: `lark:${binding.sourceChatId ?? binding.chatId}`,
-      invocationId: answer.invocationId,
-      turnId: answer.turnId,
-      source: {
-        botId: binding.botId,
-        appId: binding.appId,
-        chatId: binding.sourceChatId ?? binding.chatId,
-        messageId: binding.sourceMessageId ?? binding.replyMessageId ?? "",
-      },
-      delivery: answer.delivery,
-      carrierId: answer.carrierId,
-      policySnapshot: {
-        larkVoiceExpiresAt: voiceBinding ? voiceBinding.expiresAt : this.now() + 10 * 60_000,
-      },
-    });
-    if (answer.cardEnabled === false) return;
+    ) {
+      if (sendAnswer) throw new Error("Lark answer conversation expired");
+      return null;
+    }
+    const answerRecord = this.registerAnswer(binding, answer, sendAnswer);
+    if (answer.cardEnabled === false) return null;
+    const previous = this.previousDelivery(binding, answerRecord, sendAnswer);
+    if (previous.blocked) return previous.delivery;
     const token = this.ports.token(binding.botId);
-    const previous = answerRecord.policySnapshot.larkEvaluationCard as
-      | { status?: string }
-      | undefined;
-    // A lost response may still have created a remote message. Never resend it automatically.
-    if (previous?.status === "unknown" || previous?.status === "sending") return;
     if (!token) {
       this.ports.evaluationService.recordCardDelivery(
         answer.carrierId,
@@ -333,18 +321,86 @@ export class LarkAnswerEvaluationCards {
         },
         answer.answerText,
       );
-      return;
+      if (sendAnswer) throw new Error("Lark answer bot unavailable");
+      return null;
     }
     const key = entryKey(binding, token, answer.carrierId);
-    if (this.entries.has(key)) return;
+    if (this.entries.has(key)) return null;
     if (this.nonces.size + 1 > 512) throw new Error("Lark answer evaluation capacity reached");
+    const entry = this.createEntry(binding, answer, answerRecord, token, key, sendAnswer);
+    this.entries.set(key, entry);
+    this.nonces.set(entry.nonce, entry);
+    return this.sendEntry(entry, guard, sendAnswer);
+  }
+
+  private registerAnswer(
+    binding: LarkAnswerCardBinding,
+    answer: LarkAnswerEvaluationTarget,
+    sendAnswer?: LarkAnswerCardSender,
+  ) {
+    const actionId = `voice:${answer.agentId}:${answer.invocationId}:${answer.turnId}`;
+    const voiceBinding = this.ports.getVoiceBinding?.(actionId);
+    // 先注册中立评价载体，再发送卡片；重复发布会命中同一 carrier，保持幂等。
+    return this.ports.evaluationService.registerAnswer({
+      agentId: answer.agentId,
+      sessionId: `lark:${binding.sourceChatId ?? binding.chatId}`,
+      invocationId: answer.invocationId,
+      turnId: answer.turnId,
+      source: {
+        botId: binding.botId,
+        appId: binding.appId,
+        chatId: binding.sourceChatId ?? binding.chatId,
+        messageId: binding.sourceMessageId ?? binding.replyMessageId ?? "",
+      },
+      delivery: sendAnswer
+        ? (this.ports.evaluationService.get(answer.carrierId)?.delivery ?? answer.delivery)
+        : answer.delivery,
+      carrierId: answer.carrierId,
+      policySnapshot: {
+        larkVoiceExpiresAt: voiceBinding ? voiceBinding.expiresAt : this.now() + 10 * 60_000,
+      },
+    });
+  }
+
+  private previousDelivery(
+    binding: LarkAnswerCardBinding,
+    answerRecord: LarkAnswerEvaluationRecord,
+    sendAnswer?: LarkAnswerCardSender,
+  ): { blocked: boolean; delivery: LarkAnswerDelivery | null } {
+    const previous = answerRecord.policySnapshot.larkEvaluationCard as
+      | { status?: string; messageId?: string | null; deliveryId?: string }
+      | undefined;
+    // A lost response may still have created a remote message. Never resend it automatically.
+    if (previous?.status === "unknown" || previous?.status === "sending") {
+      if (sendAnswer) throw new Error("Lark answer delivery result is unknown");
+      return { blocked: true, delivery: null };
+    }
+    if (sendAnswer && previous?.status === "sent" && previous.messageId) {
+      if (!this.ports.isAuthorized(binding, previous.deliveryId ?? "", previous.messageId))
+        throw new Error("Lark answer delivery revoked");
+      return {
+        blocked: true,
+        delivery: { ...answerRecord.delivery, messageId: previous.messageId },
+      };
+    }
+    return { blocked: false, delivery: null };
+  }
+
+  private createEntry(
+    binding: LarkAnswerCardBinding,
+    answer: LarkAnswerEvaluationTarget,
+    answerRecord: LarkAnswerEvaluationRecord,
+    token: string,
+    key: string,
+    sendAnswer?: LarkAnswerCardSender,
+  ): Entry {
     // 语音总结与自动触发的 actionId 保持一致，命中同一 job 不会重发。
     const answerId = answer.invocationId;
-    const entry: Entry = {
+    return {
       key,
       binding,
       token,
-      deliveryId: `answer:${randomUUID()}`,
+      deliveryId: answer.deliveryId ?? `answer:${randomUUID()}`,
       expiresAt: this.now() + 10 * 60_000,
       // A renewed evaluation card cannot renew a previously expired voice action.
       voiceExpiresAt:
@@ -353,19 +409,22 @@ export class LarkAnswerEvaluationCards {
           ? answerRecord.policySnapshot.larkVoiceExpiresAt
           : undefined,
       messageId: null,
-      nonce: randomUUID(),
+      nonce: sendAnswer ? createHmac("sha256", token).update(key).digest("hex") : randomUUID(),
       carrierId: answer.carrierId,
       consumed: false,
       answerText: answer.answerText,
-      actionId,
+      cardText: answer.cardText ?? answer.answerText,
+      threadId: null,
+      actionId: `voice:${answer.agentId}:${answer.invocationId}:${answer.turnId}`,
       answerId,
     };
-    this.entries.set(key, entry);
-    this.nonces.set(entry.nonce, entry);
-    await this.sendEntry(entry, guard);
   }
 
-  private async sendEntry(entry: Entry, guard?: LarkDeliveryGuard): Promise<void> {
+  private async sendEntry(
+    entry: Entry,
+    guard?: LarkDeliveryGuard,
+    sendAnswer?: LarkAnswerCardSender,
+  ): Promise<LarkAnswerDelivery> {
     const recordDelivery = (
       status: "sending" | "sent" | "failed" | "unknown" | "unavailable",
       errorCode: number | null = null,
@@ -381,17 +440,25 @@ export class LarkAnswerEvaluationCards {
           errorCode,
         },
         entry.answerText.replace(/\s+/gu, " ").trim(),
+        sendAnswer && status === "sent" && entry.messageId
+          ? { messageId: entry.messageId, cardId: null, threadId: entry.threadId }
+          : undefined,
       );
     let attempted = false;
     try {
       recordDelivery("sending");
       attempted = true;
-      const sent = await this.ports.send(entry.binding, answerCard(entry), entry.deliveryId, guard);
+      const sent = sendAnswer
+        ? await sendAnswer(answerCard(entry))
+        : await this.ports.send(entry.binding, answerCard(entry), entry.deliveryId, guard);
       if (!sent.messageId) throw new Error("Answer evaluation message unavailable");
       entry.messageId = sent.messageId;
+      entry.threadId =
+        "threadId" in sent && typeof sent.threadId === "string" ? sent.threadId : null;
       guard?.assertActive();
       if (!this.assert(entry)) throw new Error("Answer evaluation conversation expired");
       recordDelivery("sent");
+      return { messageId: entry.messageId, cardId: null, threadId: entry.threadId };
     } catch (error) {
       this.drop(entry);
       if (attempted) {

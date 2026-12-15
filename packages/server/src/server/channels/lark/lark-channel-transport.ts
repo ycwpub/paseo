@@ -20,6 +20,8 @@ import type {
   LarkMessagePayload,
 } from "./lark-transport-types.js";
 import { buildLarkReplyMessages } from "./lark-reply-message.js";
+import { buildLarkFinalAnswerChunks, type LarkFinalAnswerChunk } from "./lark-answer-card.js";
+import type { LarkAnswerCardSender } from "./lark-answer-evaluation-cards.js";
 import type { TextToSpeechProvider } from "../../speech/speech-provider.js";
 import type { LarkAnswerEvaluationRecord } from "./lark-answer-evaluation-service.js";
 import type { LarkHandoffRecord } from "./lark-human-handoff-service.js";
@@ -549,28 +551,18 @@ export class LarkChannelTransport {
     voiceMessageEnabled: boolean,
   ): Promise<{ messageId: string | null; threadId: string | null } | null> {
     if (!(await this.prepareDelivery(reply, text))) return null;
-    const chunks = buildLarkReplyMessages(text);
+    const useAnswerCard = answerEvaluationEnabled && Boolean(this.options.answersPath);
+    const chunks = buildLarkFinalAnswerChunks(text, useAnswerCard);
     let first: { messageId: string | null; threadId: string | null } | undefined;
     let last: { messageId: string | null; threadId: string | null } | undefined;
     for (const [index, chunk] of chunks.entries()) {
       if (!this.isLive(reply)) return null;
-      const target = this.target(reply, `text:${index}`);
-      const payload = {
-        ...chunk,
-        replyMessageId:
-          reply.replyMode !== "direct" ? (first?.messageId ?? reply.replyMessageId) : undefined,
-      };
-      if (!reply.deliveries.some((item) => item.target.deliveryId === target.deliveryId))
-        reply.deliveries.push({ target, payload });
-      const receipt = await this.conversation.send(
-        target,
-        config,
-        payload,
-        undefined,
-        (uuid) => this.prepareFinalSend(reply, uuid),
-        () => reply.deliveryObserver?.sending(),
-      );
-      if (!(await this.acceptFinalReceipt(reply, target, config, receipt.messageId))) return null;
+      const receipt = await this.sendFinalAnswerChunk(reply, config, text, chunk, {
+        index,
+        isLast: index === chunks.length - 1,
+        firstMessageId: first?.messageId,
+      });
+      if (!receipt?.messageId) return null;
       if (!first && receipt.messageId)
         await this.options.onStreamDelivered?.(reply.context, {
           messageId: receipt.messageId,
@@ -580,19 +572,62 @@ export class LarkChannelTransport {
       last = receipt;
     }
     if (!this.isLive(reply)) return null;
-    // 长回答拆分后，仅在末条文本投递成功后发布唯一评价载体与语音总结，前序分片不发布。
+    // Only the final chunk owns the neutral voice ledger and automatic voice publication.
     if (last?.messageId) {
-      await this.publishAnswerEvaluation(
-        reply,
-        { messageId: last.messageId, cardId: null, threadId: last.threadId },
-        config,
-        text,
-        answerEvaluationEnabled,
-      );
+      if (!useAnswerCard)
+        await this.publishAnswerEvaluation(
+          reply,
+          { messageId: last.messageId, cardId: null, threadId: last.threadId },
+          config,
+          text,
+          false,
+        );
       if (!this.isLive(reply)) return null;
       if (voiceMessageEnabled) await this.publishVoiceSummary(reply, text, config);
     }
     return first ?? null;
+  }
+
+  private async sendFinalAnswerChunk(
+    reply: InvocationReply,
+    config: StoredLarkChannelConfig,
+    text: string,
+    chunk: LarkFinalAnswerChunk,
+    part: { index: number; isLast: boolean; firstMessageId?: string | null },
+  ) {
+    const target = this.target(reply, `text:${part.index}`);
+    const payload: LarkMessagePayload = {
+      ...chunk.payload,
+      replyMessageId:
+        reply.replyMode !== "direct" ? (part.firstMessageId ?? reply.replyMessageId) : undefined,
+    };
+    const send = async (finalPayload: LarkMessagePayload) => {
+      if (!reply.deliveries.some((item) => item.target.deliveryId === target.deliveryId))
+        reply.deliveries.push({ target, payload: finalPayload });
+      const receipt = await this.conversation.send(
+        target,
+        config,
+        finalPayload,
+        reply.deliveryGuard?.signal,
+        (uuid) => this.prepareFinalSend(reply, uuid),
+        () => reply.deliveryObserver?.sending(),
+        this.publicationGuard(reply),
+      );
+      if (!(await this.acceptFinalReceipt(reply, target, config, receipt.messageId)))
+        throw new Error("Lark final delivery cancelled after send");
+      return receipt;
+    };
+    if (chunk.cardText === undefined || !part.isLast) return send(payload);
+    return this.publishAnswerEvaluation(
+      reply,
+      { messageId: "", cardId: null, threadId: null },
+      config,
+      text,
+      true,
+      (card) => send({ ...payload, content: JSON.stringify(card) }),
+      chunk.cardText,
+      target.deliveryId,
+    );
   }
 
   private async prepareFinalSend(reply: InvocationReply, uuid: string): Promise<void> {
@@ -613,21 +648,30 @@ export class LarkChannelTransport {
     return false;
   }
 
-  /** 最终回答投递成功后发布评价卡片；发送失败记录安全错误供诊断。 */
+  /** The last answer card owns evaluation; ordinary answers only register the voice ledger. */
   private async publishAnswerEvaluation(
     reply: InvocationReply,
     delivery: { messageId: string; cardId: string | null; threadId: string | null },
     config: StoredLarkChannelConfig,
     text: string,
     answerEvaluationEnabled: boolean,
-  ): Promise<void> {
+    sendAnswer?: LarkAnswerCardSender,
+    cardText?: string,
+    deliveryId?: string,
+  ) {
     const context = reply.context;
-    if (!context.agentId || !context.invocationId || !reply.turnId) return;
+    if (!context.agentId || !context.invocationId || !reply.turnId) {
+      if (sendAnswer) throw new Error("Lark answer invocation binding missing");
+      return null;
+    }
     const userOpenId = this.options.authorizedOpenId(context, reply.owner);
-    if (!userOpenId) return;
+    if (!userOpenId) {
+      if (sendAnswer) throw new Error("Lark answer initiator binding missing");
+      return null;
+    }
     const carrierId = `answer:${context.agentId}:${context.invocationId}:${reply.turnId}`;
     try {
-      await this.conversation.publishAnswerEvaluation(
+      return await this.conversation.publishAnswerEvaluation(
         {
           config,
           userOpenId,
@@ -647,14 +691,19 @@ export class LarkChannelTransport {
           carrierId,
           answerText: text,
           cardEnabled: answerEvaluationEnabled,
+          cardText,
+          deliveryId,
         },
         this.publicationGuard(reply),
+        sendAnswer,
       );
     } catch (error) {
+      if (sendAnswer) throw error;
       this.options.logger.warn(
         { agentId: context.agentId, error: safeLarkTransportError(error) },
         "Lark answer evaluation card unavailable",
       );
+      return null;
     }
   }
 

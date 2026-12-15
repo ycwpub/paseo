@@ -25,7 +25,7 @@ export function LarkTaskAnswerEvaluationField({
         <Text style={settingsStyles.rowTitle}>回答完成后生成评价卡片</Text>
         <Text style={settingsStyles.rowHint}>
           {supported
-            ? "仅对此任务生效，默认不勾选，减少消息打扰。"
+            ? "仅对此任务生效。开启后回答与评价按钮合在同一卡片，关闭时使用普通消息。默认不勾选。"
             : "更新宿主后可设置回答评价卡片。"}
         </Text>
       </View>

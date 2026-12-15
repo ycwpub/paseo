@@ -18,7 +18,8 @@ export function LarkBotAnswerEvaluationToggle({
       <View style={settingsStyles.rowContent}>
         <Text style={settingsStyles.rowTitle}>发送评价按钮</Text>
         <Text style={settingsStyles.rowHint}>
-          默认关闭。仅控制直接 @ 机器人的回答，不影响替身和群消息处理任务的评价设置。
+          默认关闭。开启后回答与评价按钮合在同一卡片，关闭时使用普通消息。仅控制直接 @
+          机器人的回答，不影响替身和群消息处理任务的评价设置。
         </Text>
         {!supported ? (
           <Text style={settingsStyles.rowHint}>请更新主机端以设置机器人回答评价。</Text>

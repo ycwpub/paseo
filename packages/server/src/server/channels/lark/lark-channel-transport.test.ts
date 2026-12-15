@@ -10,7 +10,8 @@ import type { LarkChannelClientAdapter } from "./lark-client-adapter.js";
 import type { StoredLarkChannelConfig } from "./lark-channel-store.js";
 import type { LarkInvocationContext } from "./lark-invocation-context.js";
 import { LarkChannelTransport } from "./lark-channel-transport.js";
-import type { LarkSendMessageInput } from "./lark-transport-types.js";
+import type { LarkCardEventHandlers, LarkSendMessageInput } from "./lark-transport-types.js";
+import { LarkApiError } from "./lark-api-request.js";
 
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
@@ -97,6 +98,269 @@ async function harness(answers = false, sourceThread: string | null = "thread") 
 }
 
 describe("Lark channel transport lifecycle", () => {
+  it("retries a definitively rejected card with the same UUID and reports the final receipt", async () => {
+    const h = await harness(true);
+    try {
+      h.adapter.startEvents.mockResolvedValue({ close() {} });
+      await h.bridge.conversation.startBotEvents("bot", h.config, async () => {});
+      h.bridge.register(h.context(), "root", "sender");
+      await h.bridge.handleAgentEvent({
+        type: "agent_stream",
+        agentId: "agent",
+        event: { type: "turn_started", provider: "claude", turnId: "turn" },
+      });
+      const observer = {
+        started: vi.fn(async () => {}),
+        sending: vi.fn(),
+        received: vi.fn(async () => {}),
+      };
+      h.adapter.sendMessage.mockRejectedValueOnce(
+        new LarkApiError("invalid card", { code: 230099, logId: null, retryAfterMs: null }),
+      );
+      expect(
+        await h.bridge.complete("agent", "回答", "source", undefined, true, false, observer),
+      ).toBeNull();
+      expect(observer.received).not.toHaveBeenCalled();
+      expect(
+        h.bridge.conversation.getAnswerEvaluation("answer:agent:invocation:turn")?.policySnapshot
+          .larkEvaluationCard,
+      ).toMatchObject({ status: "failed" });
+      expect(
+        await h.bridge.complete("agent", "回答", "source", undefined, true, false, observer),
+      ).toMatchObject({ messageId: "owned" });
+      expect(h.adapter.sendMessage).toHaveBeenCalledTimes(2);
+      expect(h.adapter.sendMessage.mock.calls[1]![1].uuid).toBe(
+        h.adapter.sendMessage.mock.calls[0]![1].uuid,
+      );
+      expect(h.adapter.sendMessage.mock.calls[1]![1].content).toBe(
+        h.adapter.sendMessage.mock.calls[0]![1].content,
+      );
+      expect(observer.received).toHaveBeenCalledExactlyOnceWith("owned");
+      expect(await h.bridge.complete("agent", "回答", "source", undefined, true)).toMatchObject({
+        messageId: "owned",
+      });
+      expect(h.adapter.sendMessage).toHaveBeenCalledTimes(2);
+    } finally {
+      await h.bridge.close();
+    }
+  });
+
+  it("uses one answer card for reviewed delivery and rejects callbacks from the source chat", async () => {
+    const h = await harness(true);
+    try {
+      let handlers!: LarkCardEventHandlers;
+      h.adapter.startEvents.mockImplementation(async (...args: unknown[]) => {
+        handlers = args[2] as LarkCardEventHandlers;
+        return { close() {} };
+      });
+      await h.bridge.conversation.startBotEvents("bot", h.config, async () => {});
+      const text = "【机器人代答】\n\n" + "审核后的完整回答".repeat(100);
+      const result = await h.bridge.sendReviewedReply({
+        invocation: h.context(),
+        turnId: "turn",
+        chatId: "relay",
+        replyMessageId: "forwarded",
+        replyMode: "thread",
+        text,
+        answerEvaluationEnabled: true,
+      });
+      expect(result?.messageId).toBe("owned");
+      expect(h.adapter.sendMessage).toHaveBeenCalledTimes(1);
+      const input = h.adapter.sendMessage.mock.calls[0]![1];
+      expect(input.msgType).toBe("interactive");
+      expect(input.chatId).toBe("relay");
+      expect(input.replyMessageId).toBe("forwarded");
+      expect(JSON.parse(input.content).body.elements[0].content).toBe(text);
+      const card = JSON.parse(input.content);
+      const value = card.body.elements[2].columns[0].elements[0].behaviors[0].value;
+      const callback = {
+        appId: "app",
+        chatId: "chat",
+        userOpenId: "ou-user",
+        messageId: "owned",
+        value,
+        formValue: {},
+      };
+      expect((await handlers.onCardAction(callback)).toast.type).toBe("error");
+      const rated = await handlers.onCardAction({ ...callback, chatId: "relay" });
+      expect(rated.toast.type).toBe("success");
+      expect(
+        (rated.card!.data as { body: { elements: Array<{ content?: string }> } }).body.elements[0]
+          ?.content,
+      ).toBe(text);
+    } finally {
+      await h.bridge.close();
+    }
+  });
+
+  it("recalls the combined answer and stops evaluation when the source is withdrawn", async () => {
+    const h = await harness(true);
+    try {
+      h.adapter.startEvents.mockResolvedValue({ close() {} });
+      await h.bridge.conversation.startBotEvents("bot", h.config, async () => {});
+      h.bridge.register(h.context(), "root", "sender");
+      await h.bridge.handleAgentEvent({
+        type: "agent_stream",
+        agentId: "agent",
+        event: { type: "turn_started", provider: "claude", turnId: "turn" },
+      });
+      expect(await h.bridge.complete("agent", "回答", "source", undefined, true)).toMatchObject({
+        messageId: "owned",
+      });
+      await h.bridge.conversation.handleMessageDeleted("bot", h.config, {
+        appId: "app",
+        chatId: "chat",
+        messageId: "source",
+      });
+      expect(h.adapter.deleteMessage).toHaveBeenCalledExactlyOnceWith(h.config, "owned");
+      expect(await h.bridge.complete("agent", "回答", "source", undefined, true)).toBeNull();
+      expect(h.adapter.sendMessage).toHaveBeenCalledTimes(1);
+    } finally {
+      await h.bridge.close();
+    }
+  });
+
+  it("revokes an in-flight answer card when its invocation is cancelled", async () => {
+    const h = await harness(true);
+    try {
+      h.adapter.startEvents.mockResolvedValue({ close() {} });
+      await h.bridge.conversation.startBotEvents("bot", h.config, async () => {});
+      h.bridge.register(h.context(), "root", "sender");
+      await h.bridge.handleAgentEvent({
+        type: "agent_stream",
+        agentId: "agent",
+        event: { type: "turn_started", provider: "claude", turnId: "turn" },
+      });
+      let release!: (receipt: { messageId: string; threadId: string }) => void;
+      h.adapter.sendMessage.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            release = resolve;
+          }),
+      );
+      const completing = h.bridge.complete("agent", "完整回答", "source", undefined, true, true);
+      await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+      const discarding = h.bridge.discard("agent");
+      release({ messageId: "late-answer", threadId: "thread" });
+      expect(await completing).toBeNull();
+      await discarding;
+      expect(h.adapter.deleteMessage).toHaveBeenCalledExactlyOnceWith(h.config, "late-answer");
+      expect(h.adapter.sendMessage).toHaveBeenCalledTimes(1);
+    } finally {
+      await h.bridge.close();
+    }
+  });
+
+  it("does not synthesize automatic voice after an enabled answer card fails", async () => {
+    const h = await harness(true);
+    try {
+      h.adapter.startEvents.mockResolvedValue({ close() {} });
+      await h.bridge.conversation.startBotEvents("bot", h.config, async () => {});
+      h.bridge.register(h.context(), "root", "sender");
+      await h.bridge.handleAgentEvent({
+        type: "agent_stream",
+        agentId: "agent",
+        event: { type: "turn_started", provider: "claude", turnId: "turn" },
+      });
+      const voice = vi.spyOn(h.bridge.conversation, "publishVoiceSummary");
+      h.adapter.sendMessage.mockRejectedValueOnce(
+        new LarkApiError("invalid card", { code: 230099, logId: null, retryAfterMs: null }),
+      );
+      expect(await h.bridge.complete("agent", "回答", "source", undefined, true, true)).toBeNull();
+      expect(voice).not.toHaveBeenCalled();
+      expect(
+        h.bridge.conversation.getAnswerEvaluation("answer:agent:invocation:turn")?.policySnapshot
+          .larkEvaluationCard,
+      ).toMatchObject({ status: "failed" });
+    } finally {
+      await h.bridge.close();
+    }
+  });
+
+  it("revokes an answer card whose invocation expires while the send is pending", async () => {
+    const h = await harness(true);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    try {
+      h.adapter.startEvents.mockResolvedValue({ close() {} });
+      await h.bridge.conversation.startBotEvents("bot", h.config, async () => {});
+      h.bridge.register(h.context(), "root", "sender");
+      await h.bridge.handleAgentEvent({
+        type: "agent_stream",
+        agentId: "agent",
+        event: { type: "turn_started", provider: "claude", turnId: "turn" },
+      });
+      let release!: (receipt: { messageId: string; threadId: string }) => void;
+      h.adapter.sendMessage.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            release = resolve;
+          }),
+      );
+      const completing = h.bridge.complete("agent", "回答", "source", undefined, true);
+      await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+      clock.mockReturnValue(h.context().expiresAt + 1);
+      release({ messageId: "late-answer", threadId: "thread" });
+      expect(await completing).toBeNull();
+      expect(h.adapter.deleteMessage).toHaveBeenCalledExactlyOnceWith(h.config, "late-answer");
+    } finally {
+      clock.mockRestore();
+      await h.bridge.close();
+    }
+  });
+
+  it("sends the complete answer and evaluation in one card with the same receipt", async () => {
+    const h = await harness(true);
+    try {
+      h.adapter.startEvents.mockResolvedValue({ close() {} });
+      await h.bridge.conversation.startBotEvents("bot", h.config, async () => {});
+      h.bridge.register(h.context(), "root", "sender");
+      await h.bridge.handleAgentEvent({
+        type: "agent_stream",
+        agentId: "agent",
+        event: { type: "turn_started", provider: "claude", turnId: "turn" },
+      });
+      await h.timeline("draft");
+      const text = '<at user_id="ou-user"></at> **结论**\n\n' + "完整回答😀".repeat(100);
+      const receipt = await h.bridge.complete("agent", text, "source", undefined, true);
+      expect(h.adapter.sendMessage).toHaveBeenCalledTimes(1);
+      const input = h.adapter.sendMessage.mock.calls[0]![1];
+      expect(input.msgType).toBe("interactive");
+      expect(JSON.parse(input.content).body.elements[0].content).toBe(
+        text.replace('<at user_id="ou-user"></at>', '<at id="ou-user"></at>'),
+      );
+      expect(input.content).toContain("基本有帮助");
+      const record = h.bridge.conversation.getAnswerEvaluation("answer:agent:invocation:turn");
+      expect(record?.delivery.messageId).toBe(receipt?.messageId);
+      expect(record?.policySnapshot.larkEvaluationCard).toMatchObject({
+        messageId: receipt?.messageId,
+        status: "sent",
+      });
+    } finally {
+      await h.bridge.close();
+    }
+  });
+
+  it("does not report a rejected answer card as delivered", async () => {
+    const h = await harness(true);
+    try {
+      h.adapter.startEvents.mockResolvedValue({ close() {} });
+      await h.bridge.conversation.startBotEvents("bot", h.config, async () => {});
+      h.bridge.register(h.context(), "root", "sender");
+      await h.bridge.handleAgentEvent({
+        type: "agent_stream",
+        agentId: "agent",
+        event: { type: "turn_started", provider: "claude", turnId: "turn" },
+      });
+      await h.timeline("draft");
+      h.adapter.sendMessage.mockRejectedValue(new Error("network response lost"));
+      expect(await h.bridge.complete("agent", "完整回答", "source", undefined, true)).toBeNull();
+      expect(await h.bridge.complete("agent", "完整回答", "source", undefined, true)).toBeNull();
+      expect(h.adapter.sendMessage).toHaveBeenCalledTimes(1);
+    } finally {
+      await h.bridge.close();
+    }
+  });
+
   it("uses an ordinary answer after buffering drafts without creating a card", async () => {
     const h = await harness();
     try {
@@ -637,14 +901,15 @@ describe("Lark channel transport lifecycle", () => {
         expect(summarize).toHaveBeenCalledTimes(1);
         expect(
           h.adapter.sendMessage.mock.calls.filter(([, input]) =>
-            JSON.stringify(input).includes("回答评价"),
+            input.content.includes("paseo_answer"),
           ),
         ).toHaveLength(enabled ? 1 : 0);
         expect(h.adapter.finalizeCard).not.toHaveBeenCalled();
         expect(h.adapter.createCard).not.toHaveBeenCalled();
+        const ordinaryCount = streamed ? 1 : 14;
         expect(
           h.adapter.sendMessage.mock.calls.filter(([, input]) => input.msgType === "text").length,
-        ).toBe(streamed ? 1 : 14);
+        ).toBe(enabled ? 0 : ordinaryCount);
         await h.bridge.close();
       }
     },
@@ -652,6 +917,8 @@ describe("Lark channel transport lifecycle", () => {
 
   it("publishes one evaluation carrier and one voice summary after the last split chunk of a long answer", async () => {
     const h = await harness(true);
+    h.adapter.startEvents.mockResolvedValue({ close() {} });
+    await h.bridge.conversation.startBotEvents("bot", h.config, async () => {});
     h.bridge.register(h.context(), "root", "sender", (text) => text);
     await h.bridge.handleAgentEvent({
       type: "agent_stream",
@@ -675,8 +942,17 @@ describe("Lark channel transport lifecycle", () => {
       agentId: "agent",
       invocationId: "invocation",
       turnId: "turn",
-      delivery: { messageId: `chunk-${sends}`, cardId: null, threadId: "thread" },
     });
+    const inputs = h.adapter.sendMessage.mock.calls.map(([, input]) => input);
+    expect(inputs.every((input) => input.msgType === "interactive")).toBe(true);
+    expect(inputs.map((input) => JSON.parse(input.content).body.elements[0].content).join("")).toBe(
+      text,
+    );
+    expect(inputs.filter((input) => input.content.includes("paseo_answer"))).toHaveLength(1);
+    expect(inputs.at(-1)?.content).toContain("paseo_answer");
+    expect(
+      h.bridge.conversation.getAnswerEvaluation("answer:agent:invocation:turn")?.delivery.messageId,
+    ).toBe(`chunk-${sends}`);
     expect(summarize).toHaveBeenCalledTimes(1);
     expect(summarize.mock.calls[0]?.[1]).toMatchObject({
       expiresAt: h.bridge.conversation.getAnswerEvaluation("answer:agent:invocation:turn")
@@ -707,6 +983,8 @@ describe("Lark channel transport lifecycle", () => {
 
   it("binds evaluation callbacks to the actual relay chat and retains the original source chat", async () => {
     const h = await harness(true);
+    h.adapter.startEvents.mockResolvedValue({ close() {} });
+    await h.bridge.conversation.startBotEvents("bot", h.config, async () => {});
     const evaluate = vi.spyOn(h.bridge.conversation, "publishAnswerEvaluation");
     h.bridge.register(h.context(), "root", "oauth");
     await h.bridge.handleAgentEvent({

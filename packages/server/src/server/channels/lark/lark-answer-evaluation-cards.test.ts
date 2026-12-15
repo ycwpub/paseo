@@ -142,6 +142,35 @@ function harness(
 }
 
 describe("Retained voice first expiry", () => {
+  it("retains full Markdown through ratings, the negative form and voice updates", async () => {
+    const h = harness({
+      voiceJob: deliveredVoiceJob({ principal: "ou-user", openId: "ou-user", unionId: null }),
+    });
+    const text = "**回答**\n\n```ts\nconst result = 42;\n```\n" + "详细说明😀".repeat(100);
+    await h.cards.publish(binding(), target({ answerText: text }));
+    expect(
+      (h.sent[0]!.card.body as { elements: Array<{ content?: string }> }).elements[0]?.content,
+    ).toBe(text);
+    const value = findBehaviorValue(h.sent[0]!.card, "negative");
+    for (const operation of ["rate", "submit"]) {
+      const response = await h.cards.handleAction(
+        "bot",
+        cardAction({ value: { ...value, operation } }),
+      );
+      expect(
+        (response.card!.data as { body: { elements: Array<{ content?: string }> } }).body
+          .elements[0]?.content,
+      ).toBe(text);
+    }
+    const response = await h.cards.handleVoiceAction(
+      "bot",
+      cardAction({ value: findVoiceValue(h.sent[0]!.card) }),
+    );
+    expect(
+      (response.card!.data as { body: { elements: Array<{ content?: string }> } }).body.elements[0]
+        ?.content,
+    ).toBe(text);
+  });
   it.each([100, undefined])(
     "does not renew a retained voice binding with expiry %s",
     async (expiresAt) => {
@@ -278,7 +307,7 @@ describe("V2 official voice facts", () => {
         cardAction({ value: { ...value, operation } }),
       );
       expect(result.toast.type).toBe("success");
-      expect(JSON.stringify(result.card?.data)).toContain("已收到你的好评");
+      expect(JSON.stringify(result.card?.data)).toContain("已选择：满意");
       expect(JSON.stringify(result.card?.data)).toContain("已生成朗读摘要");
     }
     expect(h.publishVoice).toHaveBeenCalledTimes(2);
@@ -727,7 +756,7 @@ describe("LarkAnswerEvaluationCards", () => {
       cardAction({ value: findBehaviorValue(h.sent[0].card, "positive") }),
     );
     expect(response.card?.type).toBe("raw");
-    expect(JSON.stringify(response.card?.data)).toContain("已收到你的好评");
+    expect(JSON.stringify(response.card?.data)).toContain("已选择：满意");
     expect(JSON.stringify(response.card?.data)).not.toContain('"kind":"paseo_answer"');
     expect(JSON.stringify(response.card?.data)).toContain('"kind":"paseo_voice"');
   });

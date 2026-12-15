@@ -4,6 +4,7 @@ import { LarkRecoveryCards, type LarkRecoveryManager } from "./lark-recovery-car
 import {
   LarkAnswerEvaluationCards,
   type LarkAnswerCardBinding,
+  type LarkAnswerCardSender,
   type LarkAnswerEvaluationTarget,
 } from "./lark-answer-evaluation-cards.js";
 import {
@@ -657,10 +658,11 @@ export class LarkConversationTransport {
     binding: LarkAnswerCardBinding,
     answer: LarkAnswerEvaluationTarget,
     guard?: LarkDeliveryGuard,
-  ): Promise<void> {
+    sendAnswer?: LarkAnswerCardSender,
+  ) {
     guard?.assertActive();
-    if (!this.answers) return Promise.resolve();
-    return this.answers.publish(binding, answer, guard);
+    if (!this.answers) return Promise.resolve(null);
+    return this.answers.publish(binding, answer, guard, sendAnswer);
   }
 
   /** 发布转人工确认卡片；未启用或失败时保持静默。 */

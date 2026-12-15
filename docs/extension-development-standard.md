@@ -982,8 +982,13 @@ Focused list/component tests and the Lark navigation Chromium fixture cover thes
 `lark-channel-section.tsx` 只接入页面状态、标题和返回导航。详情页提供使用说明、
 卡片示例、回答摘要、发送状态、错误码与有效期，按更新时间倒序展示；页面打开时
 每 15 秒刷新反馈。回答登记不代表卡片发送成功，旧记录缺少发送凭据时显示状态未确认。
-评价卡片遵循飞书 JSON 2.0 输入与表单规范：三档评分、差评展开可选说明、
-提交后原卡片确认；可信操作者与会话绑定、10 分钟 nonce 和语音原始期限保持不变。
+回答与评价共用飞书 JSON 2.0 卡片：完整正文下方展示「满意 / 基本有帮助 / 不满意」，
+沿用 positive/progress/negative 记录值。不满意展开可选说明，提交和语音操作更新原卡片并
+保留正文；可信操作者与会话绑定、10 分钟 nonce 和语音原始期限保持不变。
+长回答仅在末张回答卡片展示评价，原话题注册取首条回执。最终卡片复用普通回答的投递
+账本、确定性 UUID、任务发送观察器及撤回保护，失败时整轮不能标为已送达。
+正文分片和 Markdown 上下文位于 `lark-answer-card.ts`；统一投递入口与回调模块的
+接线说明见 [Lark conversation transport](product-extensions/lark-conversation-transport.md)。
 发送状态持久化在已有 `policySnapshot` 中，明确拒绝与网络结果不确定分开记录，
 状态未确认时不自动重发；机器人重连后的未过期卡片显示不可用。
 替身转发后的评价绑定实际回答所在群，原消息的撤回校验仍绑定原会话。
@@ -993,8 +998,9 @@ Focused list/component tests and the Lark navigation Chromium fixture cover thes
 ### 飞书任务回答评价开关
 
 替身与群消息处理器分别配置「回答完成后生成评价卡片」，默认关闭；旧配置缺少
-`answerEvaluationEnabled` 时保持关闭。开启后完成投递只追加一张评价卡片，关闭时
-正常回答与语音账本保持不变。普通机器人会话沿用既有评价行为。
+`answerEvaluationEnabled` 时保持关闭。开启后将回答与评价按钮合在同一卡片，关闭时
+使用普通 text/post 回答并保留语音账本。直接 @ 机器人的评价开关也默认关闭，
+独立于替身、群消息处理器和指令任务的设置。审核后发送与重试使用相同投递入口。
 `larkTaskAnswerEvaluations` 能力门控确保旧 Host 不会静默保存无法生效的开启配置。
 实现位于两类任务 form-model、共享 `lark-task-answer-evaluation-field.tsx` 和已有
 服务/传输投递模块；协议、表单、投递与 Chromium 测试覆盖保存回显及任务独立性。

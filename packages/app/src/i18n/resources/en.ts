@@ -2797,11 +2797,18 @@ export const en = {
         hint: "Review Lark answer feedback and evaluation card delivery.",
         howTo: "How to rate",
         instructions:
-          "After delivering a final answer, the bot sends an evaluation card in the same conversation. Only the requester can rate it. Positive and Progress submit immediately; Negative opens an optional reason and comment form. Cards are valid for 10 minutes. Submitted feedback appears here.",
-        preview: "Evaluation card example",
+          "When feedback is enabled, the bot sends the complete answer and rating buttons in one card. Otherwise it replies with ordinary messages. Only the requester can rate it. Satisfied and Somewhat helpful submit immediately; Unsatisfied opens an optional reason and comment form. Cards are valid for 10 minutes. Feedback and voice actions update the original card and retain the answer.",
+        preview: "Answer and feedback card example",
+        previewAnswer:
+          "The investigation is complete. The issue was caused by missing configuration. Add it and run the task again.",
+        buttonRating: {
+          positive: "Satisfied",
+          progress: "Somewhat helpful",
+          negative: "Unsatisfied",
+        },
         question: "Was this answer helpful?",
         missingCard:
-          "If the card is missing, check its delivery status and error code below. Historical records without delivery evidence show an unconfirmed status. Old cards stop accepting feedback after the bot reconnects or the daemon restarts.",
+          "With feedback disabled, answers use ordinary messages. If feedback is enabled and the answer card is missing, check its delivery status and error code below. Historical records without delivery evidence show an unconfirmed status. Old cards stop accepting feedback after the bot reconnects or the daemon restarts.",
         chat: "Conversation",
         errorCode: "Lark error code: {{code}}",
         expiresAt: "Rate before {{time}}",

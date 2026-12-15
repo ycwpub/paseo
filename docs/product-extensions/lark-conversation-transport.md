@@ -29,14 +29,20 @@ Agent or permission queue. The callback answers the original `AgentManager` pend
 Final routing remains the existing user directive, bot mention routing, substitute disclosure,
 human mention prefix, thread bookkeeping, local substitute relay, and task completion sequence.
 Incomplete routing markers and policy-skip markers never enter published answers. All assistant
-drafts remain local until completion and policy acceptance. Plain answers, mentions and bare links
-use ordinary `text` messages. Markdown headings, lists, styles and links use ordinary `post`
-messages; image references remain links. Long answers split into ordered ordinary messages while
-preserving Unicode, atomic mentions and formatting. Tables retain their cells together in each
-ordinary post row. Code examples keep mention syntax literal. The first receipt registers the existing
-thread routing. Permission, question, evaluation and voice controls keep their interactive cards;
-answer length and Markdown never select a card. Reviewed and substitute answers follow the same
-ordinary-message builder.
+drafts remain local until completion and policy acceptance. With answer evaluation enabled, the bot
+sends the complete Markdown answer and feedback buttons in the same JSON 2.0 card. Ratings and voice
+actions update that card while retaining its body. Oversized answers use ordered answer cards; only
+the last card contains feedback. Code fences reopen and continued tables repeat their headers.
+The final card owns both the answer and evaluation receipt; its send failure fails final delivery.
+An unknown send result blocks automatic resend. All cards use the existing delivery ledger, UUIDs,
+task observers and recall guards.
+
+With evaluation disabled, plain answers, mentions and bare links use ordinary `text`; headings,
+lists, styles and links use ordinary `post`. Long answers split while preserving Unicode and atomic
+mentions. Image references remain links, and code examples keep mention syntax literal. These
+answers only register the neutral answer ledger for voice. The first receipt registers existing
+thread routing. Reviewed replies and tasks answering as the bot use the same final delivery path.
+Personal-account replies retain their ordinary-message transport.
 
 Personal-read, bot-reply tasks keep replies inside an existing source topic. The native numeric
 root ID is resolved to the bot's `om_` ID only after confirming the original group, root message

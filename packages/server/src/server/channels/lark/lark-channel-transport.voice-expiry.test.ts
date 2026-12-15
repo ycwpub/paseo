@@ -92,7 +92,7 @@ function fixture(options: {
       "original answer",
       undefined,
       undefined,
-      options.evaluation ?? true,
+      options.evaluation ?? false,
       options.defaultOff ? undefined : (options.voice ?? true),
     );
   };
@@ -164,9 +164,9 @@ describe("Formal automatic voice expiry", () => {
           await h.bridge.initialize();
           await h.bridge.conversation.startBotEvents("bot", h.config, async () => {});
           expect(await h.complete()).toMatchObject({ messageId: "answer" });
-          expect(h.sent.some((input) => input.msgType === "text")).toBe(true);
+          expect(h.sent.some((input) => input.msgType === "text")).toBe(!evaluation);
           expect(h.sent.some((input) => input.msgType === "audio")).toBe(false);
-          expect(h.sent.filter((input) => input.content.includes("回答评价"))).toHaveLength(
+          expect(h.sent.filter((input) => input.content.includes("paseo_answer"))).toHaveLength(
             evaluation ? 1 : 0,
           );
           expect(h.resolvePreparation).not.toHaveBeenCalled();
@@ -231,6 +231,7 @@ describe("Formal automatic voice expiry", () => {
     const h = fixture({
       answers: true,
       dir,
+      evaluation: true,
       probePreparation: true,
       onCard: (value) => {
         handlers = value;
@@ -326,6 +327,7 @@ describe("Formal automatic voice expiry", () => {
       let h = fixture({
         answers: true,
         dir,
+        evaluation: order !== "no-events",
         unknown: true,
         onCard: (value) => {
           handlers = value;
@@ -375,6 +377,7 @@ describe("Formal automatic voice expiry", () => {
           h = fixture({
             answers: true,
             dir,
+            evaluation: order !== "no-events",
             unknown: true,
             onCard: (value) => {
               handlers = value;
@@ -410,6 +413,7 @@ describe("Formal automatic voice expiry", () => {
       const h = fixture({
         answers: true,
         dir,
+        evaluation: true,
         onCard: (value) => {
           handlers = value;
         },
@@ -502,7 +506,7 @@ describe("Formal automatic voice expiry", () => {
       }
     },
   );
-  it.each(["published", "failed", "no-events"] as const)(
+  it.each(["published", "no-events"] as const)(
     "keeps first expiry after %s card, restart and physical TTL",
     async (card) => {
       const dir = mkdtempSync(path.join(tmpdir(), "b14-expiry-"));
@@ -532,9 +536,7 @@ describe("Formal automatic voice expiry", () => {
           logger: pino({ level: "silent" }),
           adapter: {
             startEvents: async () => ({ close() {} }),
-            sendMessage: async (_config: unknown, input: { msgType: string }) => {
-              if (input.msgType === "interactive" && card === "failed")
-                throw new Error("card failed");
+            sendMessage: async () => {
               return { messageId: "answer", threadId: null };
             },
           } as never,
@@ -552,7 +554,14 @@ describe("Formal automatic voice expiry", () => {
           agentId: "agent",
           event: { type: "turn_started", provider: "claude", turnId: "turn" },
         });
-        await bridge.complete("agent", "original answer", undefined, undefined, true, true);
+        await bridge.complete(
+          "agent",
+          "original answer",
+          undefined,
+          undefined,
+          card === "published",
+          true,
+        );
       };
       try {
         if (card !== "no-events")

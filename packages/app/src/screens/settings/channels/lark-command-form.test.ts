@@ -21,6 +21,30 @@ function valid() {
   };
 }
 describe("Lark command form", () => {
+  it.each(["bot", "user"] as const)("%s owns and roundtrips its answer label", (type) => {
+    const identity = type === "bot" ? { type, botId: "bot" } : { type, accountId: "account" };
+    const form = { ...valid(), identity };
+    expect(form.replySignature).toBe("【机器人代答】");
+    for (const replySignature of ["【值班助手】", "", "   "]) {
+      const input = buildLarkCommandInput({ ...form, replySignature }, "project");
+      expect(input.replySignature).toBe(replySignature.trim());
+      const reopened = createLarkCommandForm(
+        { ...input, id: "saved", createdAt: "now", updatedAt: "now" },
+        "bot",
+      );
+      expect(reopened.replySignature).toBe(replySignature.trim());
+      if (type === "bot") {
+        const inherited = { ...reopened, targetMode: "inherit" as const };
+        const bots = [{ id: "bot", target: form.target }];
+        expect(effectiveLarkCommandConfig(inherited, bots)?.replySignature).toBe(
+          replySignature.trim(),
+        );
+        expect(changeLarkCommandTargetMode(inherited, "custom", bots).replySignature).toBe(
+          replySignature.trim(),
+        );
+      }
+    }
+  });
   it("seeds edit displays from the snapshot without requiring live options", () => {
     const config = {
       ...buildLarkCommandInput(valid(), "project"),
@@ -97,7 +121,7 @@ describe("Lark command form", () => {
       model: null,
       target: bot.target,
       replyMode: "quote",
-      replyMentionSender: false,
+      replyMentionSender: true,
       voiceMessageEnabled: true,
       answerEvaluationEnabled: true,
       autoArchiveAgent: true,
@@ -266,6 +290,7 @@ describe("Lark command form", () => {
     ["name", 201, "配置名称不能超过 200 个字符"],
     ["description", 2001, "描述不能超过 2000 个字符"],
     ["prompt", 64001, "自定义提示词不能超过 64000 个字符"],
+    ["replySignature", 1001, "回答提示不能超过 1000 个字符"],
   ] as const)(
     "reports a Chinese %s length error before creating a Project",
     async (field, length, message) => {

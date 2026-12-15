@@ -114,11 +114,45 @@ vi.mock("@/components/ui/form-field", () => ({
   ),
   FormTextInput: ({
     initialValue,
+    value,
     onChangeText,
   }: {
-    initialValue: string;
+    initialValue?: string;
+    value?: string;
     onChangeText: (v: string) => void;
-  }) => <input defaultValue={initialValue} onChange={(e) => onChangeText(e.target.value)} />,
+  }) => (
+    <input
+      value={value}
+      defaultValue={initialValue}
+      onChange={(e) => onChangeText(e.target.value)}
+    />
+  ),
+}));
+vi.mock("@/components/ui/checkbox", () => ({
+  CheckboxRow: ({
+    checked,
+    onToggle,
+    disabled,
+    accessibilityLabel,
+    children,
+  }: {
+    checked: boolean;
+    onToggle: () => void;
+    disabled?: boolean;
+    accessibilityLabel: string;
+    children: ReactNode;
+  }) => (
+    <label>
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={onToggle}
+        disabled={disabled}
+        aria-label={accessibilityLabel}
+      />
+      {children}
+    </label>
+  ),
 }));
 vi.mock("@/components/ui/select-field", () => ({
   SelectField: ({
@@ -273,6 +307,56 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 describe("Lark command management UI", () => {
+  it.each(["bot-inherit", "bot-custom", "user"] as const)(
+    "%s defaults reply mentions on and preserves a saved opt-out",
+    async (kind) => {
+      const bots = kind === "user" ? [] : [{ ...bot, replyMentionSender: false }];
+      const saved = vi.fn();
+      const view = render(
+        <LarkCommandEditor serverId="host" bots={bots} onSaved={saved} onCancel={vi.fn()} />,
+      );
+      if (kind === "bot-custom")
+        fireEvent.change(screen.getByLabelText("目标配置方式"), { target: { value: "custom" } });
+      const mention = screen.getByRole("checkbox", { name: "回答时 @ 消息发送方" });
+      expect((mention as HTMLInputElement).checked).toBe(true);
+      fireEvent.click(mention);
+      expect((mention as HTMLInputElement).checked).toBe(false);
+      const signature = screen.getByLabelText("回答提示");
+      expect((signature as HTMLInputElement).value).toBe("【机器人代答】");
+      fireEvent.change(signature, { target: { value: "【值班助手】" } });
+      fireEvent.change(screen.getByLabelText("配置名称"), { target: { value: "日报" } });
+      fireEvent.change(screen.getByLabelText("指令名"), { target: { value: "/report" } });
+      if (kind === "user")
+        fireEvent.change(screen.getByLabelText("已有项目"), { target: { value: "/project" } });
+      fireEvent.click(screen.getByText("保存指令任务"));
+      await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+      const input = state.commands.create.mock.calls[0][0];
+      expect(input.replyMentionSender).toBe(false);
+      expect(input.replySignature).toBe("【值班助手】");
+      view.unmount();
+      render(
+        <LarkCommandEditor
+          serverId="host"
+          bots={bots}
+          config={{ ...input, id: "saved", createdAt: "now", updatedAt: "now" }}
+          onSaved={saved}
+          onCancel={vi.fn()}
+        />,
+      );
+      const reopened = screen.getByRole("checkbox", { name: "回答时 @ 消息发送方" });
+      expect((reopened as HTMLInputElement).checked).toBe(false);
+      expect((screen.getByLabelText("回答提示") as HTMLInputElement).value).toBe("【值班助手】");
+      fireEvent.change(screen.getByLabelText("回答提示"), { target: { value: "" } });
+      fireEvent.click(reopened);
+      fireEvent.click(screen.getByText("保存指令任务"));
+      await waitFor(() =>
+        expect(state.commands.update).toHaveBeenCalledWith(
+          "saved",
+          expect.objectContaining({ replyMentionSender: true, replySignature: "" }),
+        ),
+      );
+    },
+  );
   it("groups interleaved commands by concrete bot and user identities, preserving row actions", async () => {
     const botOne = { ...config, id: "bot-one", name: "巡检", botId: "shared", identity: undefined };
     const userOne = {

@@ -127,11 +127,61 @@ async function harness() {
     },
   };
 }
-test.each(["private", "topic-group"])(
-  "recovered %s answer uses the original account and durable receipt",
-  async (kind) => {
+test.each([
+  ["private", undefined, undefined],
+  ["private", false, ""],
+  ["group", true, "【值班助手】"],
+  ["group", false, undefined],
+  ["topic-group", undefined, ""],
+  ["topic-group", false, "【值班助手】"],
+] as const)(
+  "personal %s sends a native mention %s and answer label %s",
+  async (kind, enabled, replySignature) => {
     const h = await harness();
     try {
+      await h.runtime.update(h.config.id, { replyMentionSender: enabled, replySignature });
+      if (kind !== "private") h.source.chatType = 2;
+      if (kind === "topic-group")
+        h.client.lookup = vi.fn(async () => ({
+          chats: new Map([["200", { id: "200", name: "Topic", type: 3, chatMode: 2 }]]),
+          users: new Map(),
+        })) as never;
+      await h.personal.receive(h.account.id, h.account.version, h.source, "realtime");
+      const payload = vi.mocked(h.client.sendText).mock.calls[0]?.[0];
+      const label = replySignature ?? "【机器人代答】";
+      const answer = label ? `${label}\n\nanswer` : "answer";
+      expect(payload?.text).toBe(enabled === false ? answer : `@123 ${answer}`);
+      expect(payload?.mentions).toEqual(
+        enabled === false ? undefined : [{ userId: "123", content: "123", offset: 0 }],
+      );
+      expect(h.commands.listExecutions()[0]?.identityDelivery).toMatchObject({
+        body: payload?.text,
+        status: "sent",
+        messageId: "300",
+      });
+      if (kind === "topic-group")
+        expect(payload).toMatchObject({ rootId: "100", quote: false, threadChat: true });
+      const reloaded = await LarkCommandStore.open(h.home);
+      expect(reloaded.get(h.config.id)?.replyMentionSender).toBe(enabled);
+      expect(reloaded.get(h.config.id)?.replySignature).toBe(replySignature);
+    } finally {
+      await h.close();
+    }
+  },
+);
+test.each([
+  ["private", undefined],
+  ["private", ""],
+  ["private", "【值班助手】"],
+  ["topic-group", undefined],
+  ["topic-group", ""],
+  ["topic-group", "【值班助手】"],
+] as const)(
+  "recovered %s answer keeps its label %s and durable receipt",
+  async (kind, replySignature) => {
+    const h = await harness();
+    try {
+      const config = await h.runtime.update(h.config.id, { replySignature });
       if (kind === "topic-group") {
         h.source.chatType = 2;
         h.client.lookup = vi.fn(async () => ({
@@ -154,7 +204,7 @@ test.each(["private", "topic-group"])(
           identity: h.transport.capture(h.config),
         },
         new Date().toISOString(),
-        h.config,
+        config!,
       ))!;
       await h.commands.updateExecution(
         execution.id,
@@ -207,7 +257,8 @@ test.each(["private", "topic-group"])(
       expect(h.client.sendText).toHaveBeenCalledWith(
         expect.objectContaining({
           chatId: "200",
-          text: "1 + 1 = 2。",
+          text: `@Self ${(replySignature ?? "【机器人代答】") ? `${replySignature ?? "【机器人代答】"}\n\n` : ""}1 + 1 = 2。`,
+          mentions: [{ userId: "123", content: "Self", offset: 0 }],
           ...(kind === "topic-group" ? { rootId: "100", quote: false, threadChat: true } : {}),
         }),
       );
@@ -240,7 +291,8 @@ test("personal realtime/backfill dedup, original send and durable echo do not us
     expect(h.client.sendText).toHaveBeenCalledWith(
       expect.objectContaining({
         chatId: "200",
-        text: "answer",
+        text: "@123 【机器人代答】\n\nanswer",
+        mentions: [{ userId: "123", content: "123", offset: 0 }],
         requestId: execution.identityDelivery!.requestId,
       }),
     );

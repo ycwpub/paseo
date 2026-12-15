@@ -112,7 +112,6 @@ export function LarkCommandTargetFields({
       mode: (value: string | null) => model.setField("modeId", value),
       thinking: (value: string | null) => model.setField("thinkingOptionId", value),
       reply: (value: "direct" | "quote" | "thread") => model.setField("replyMode", value),
-      mention: (value: boolean) => model.setField("replyMentionSender", value),
       voice: (value: boolean) => model.setField("voiceMessageEnabled", value),
       evaluation: (value: boolean) => model.setField("answerEvaluationEnabled", value),
       archive: (value: boolean) =>
@@ -203,14 +202,6 @@ export function LarkCommandTargetFields({
         disabled={disabled}
         testID="lark-command-reply-mode"
       />
-      <Field label="@发送者">
-        <Switch
-          value={form.replyMentionSender ?? true}
-          onValueChange={fields.mention}
-          accessibilityLabel="@发送者"
-          disabled={disabled}
-        />
-      </Field>
       <Field label="语音回复">
         <Switch
           value={form.voiceMessageEnabled ?? false}

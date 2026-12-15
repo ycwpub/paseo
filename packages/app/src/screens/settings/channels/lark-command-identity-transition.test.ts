@@ -74,7 +74,7 @@ describe("Lark command identity transitions", () => {
       modeId: "mode-B",
       thinkingOptionId: "thinking-B",
       replyMode: "quote",
-      replyMentionSender: false,
+      replyMentionSender: true,
       voiceMessageEnabled: true,
       autoArchiveAgent: true,
       autoDeleteAgent: false,
@@ -140,6 +140,19 @@ describe("Lark command identity transitions", () => {
 });
 
 describe("identity transition boundaries", () => {
+  it("preserves a command opt-out across inherited bot and personal identity switches", () => {
+    const model = openLarkCommandForm({ config: null, botId: "A", bots: [botA, botB] });
+    model.setField("replyMentionSender", false);
+    model.setIdentity({ type: "bot", botId: "B" }, { label: "Bot B" });
+    expect(model.getState().effective?.replyMentionSender).toBe(false);
+    model.setTargetMode("custom");
+    model.setTargetMode("inherit");
+    model.setIdentity({ type: "user", accountId: "U" }, { label: "Personal U" });
+    expect(model.getState().form.replyMentionSender).toBe(false);
+    model.setIdentity({ type: "bot", botId: "A" }, { label: "Bot A" });
+    expect(model.getState().effective?.replyMentionSender).toBe(false);
+    model.close();
+  });
   it("uses currently inherited settings instead of an earlier custom draft", () => {
     const model = openLarkCommandForm({ config: null, botId: "A", bots: [botA, botB] });
     model.setTargetMode("custom");

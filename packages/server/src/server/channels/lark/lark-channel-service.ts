@@ -64,6 +64,7 @@ import {
   larkReplySenderId,
   shouldMentionLarkReplySender,
 } from "./lark-reply-mention.js";
+import { larkCommandReplySenderId } from "./lark-command-reply-mention.js";
 import { randomUUID } from "node:crypto";
 import { createHash } from "node:crypto";
 import {
@@ -1206,7 +1207,7 @@ export class LarkChannelService {
         if (identity.type !== "bot") throw new Error("机器人指令身份无效");
         const binding = commandTransport(identity.botId, event.messageId);
         const config = execution.configurationSnapshot;
-        const mention = config.replyMentionSender === false ? null : binding.mention;
+        const mention = { openId: larkCommandReplySenderId(execution, event.text) };
         if (execution.agentId && this.adapter.sendMessage) {
           try {
             const sent = await this.transport.complete(

@@ -7,6 +7,8 @@ import {
   LarkTaskIdentityDeliverySchema,
 } from "./task-identity.js";
 
+export const DEFAULT_LARK_COMMAND_REPLY_SIGNATURE = "【机器人代答】";
+
 export const LarkCommandConfigCreateInputSchema = z.object({
   name: z.string().min(1).max(200),
   description: z.string().max(2000),
@@ -18,6 +20,7 @@ export const LarkCommandConfigCreateInputSchema = z.object({
   targetMode: z.enum(["inherit", "custom"]).optional(),
   replyMode: LarkReplyModeSchema.optional(),
   replyMentionSender: z.boolean().optional(),
+  replySignature: z.string().max(1000).optional(),
   voiceMessageEnabled: z.boolean().optional(),
   answerEvaluationEnabled: z.boolean().optional(),
   autoArchiveAgent: z.boolean().optional(),

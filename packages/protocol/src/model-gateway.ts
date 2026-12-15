@@ -1,5 +1,13 @@
 import { z } from "zod";
 
+const MODEL_GATEWAY_AGENTS = ["claude", "codex", "traecli", "opencode"] as const;
+const profileActionSchema = z.object({
+  type: z.literal("profile"),
+  providerId: z.string().min(1),
+  agent: z.enum(MODEL_GATEWAY_AGENTS).optional(),
+  agents: z.array(z.enum(MODEL_GATEWAY_AGENTS)).min(1).max(4).optional(),
+  makeDefault: z.boolean().optional(),
+});
 export const ModelGatewayActionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("status") }),
   z.object({
@@ -8,12 +16,7 @@ export const ModelGatewayActionSchema = z.discriminatedUnion("type", [
     providerIds: z.array(z.string().min(1)).min(1).max(100),
   }),
   z.object({ type: z.enum(["start", "stop", "restart", "logs", "test"]) }),
-  z.object({
-    type: z.literal("profile"),
-    providerId: z.string().min(1),
-    agent: z.enum(["claude", "codex", "traecli", "opencode"]),
-    makeDefault: z.boolean().optional(),
-  }),
+  profileActionSchema,
 ]);
 export const ModelGatewayStatusSchema = z.object({
   stage: z.enum(["absent", "python", "litellm", "configuration", "autostart", "ready", "failed"]),
@@ -24,6 +27,7 @@ export const ModelGatewayStatusSchema = z.object({
   error: z.string().optional(),
   directory: z.string(),
   profilePath: z.string().optional(),
+  profilePaths: z.array(z.string()).optional(),
   logs: z.string().optional(),
 });
 export const ModelGatewayRequestSchema = z.object({

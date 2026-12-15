@@ -861,8 +861,10 @@ node scripts/check-upstream-file-budget.mjs \
 与 OS 网络隔离，拒绝本机共享网关；外部网关自行管理上游权限。
 
 `server/model-gateway/` 独立拥有 Python/LiteLLM 安装、配置快照、永久令牌、macOS
-用户登录自启、恢复与 CLI 启动文件。安装目录位于 `ModelGateways/local`，脱离
-Paseo.app 和 `.paseo`。进程管理委托同一 LaunchAgent 的启停和日志，模型提供方界面
+（LaunchAgent）与 Linux（systemd 用户服务）登录自启、恢复与 CLI 启动文件。安装先
+检测本机 Python ≥ 3.10 与 LiteLLM ≥ 1.113.5，不满足才下载对应版本并惰性创建 venv；
+独立 Agent 启动文件支持多选。安装目录位于 `ModelGateways/local`，脱离
+Paseo.app 和 `.paseo`。进程管理委托同一登录服务的启停和日志，模型提供方界面
 通过 `modelGateway` 能力门控发送管理 RPC，旧主机不收到未知操作。
 Claude 默认设置同步先备份再合并，原有临时令牌会话需重新启动。
 共享 session、websocket、client 与 process service 仅作薄接线，预算保持 492、无 overlay。

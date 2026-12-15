@@ -16,9 +16,10 @@ const directory =
   (await mkdtemp(path.join(os.tmpdir(), "independent-litellm-")));
 console.log("Independent test directory:", directory);
 const runtime = process.env.MODEL_GATEWAY_TEST_DIRECTORY
-  ? { python: path.join(directory, "venv/bin/python") }
+  ? undefined
   : await installGatewayPython(directory);
-if ("uv" in runtime) await installLiteLLM(runtime);
+if (runtime) await installLiteLLM(runtime);
+const python = runtime?.python ?? path.join(directory, "venv/bin/python");
 const text = "PASEO_MODEL_CONNECTION_OK";
 const toolName = "gateway_echo";
 const nativeRoute = (wire: WireApi) => (wire === "chat_completions" ? "chat/completions" : wire);
@@ -249,7 +250,7 @@ async function verify(wire: WireApi) {
   const useAutostart = process.env.MODEL_GATEWAY_TEST_AUTOSTART === "1";
   const child = useAutostart
     ? undefined
-    : spawn(runtime.python, [path.join(directory, "runner.py")], {
+    : spawn(python, [path.join(directory, "runner.py")], {
         cwd: directory,
         env: { PATH: "/usr/bin:/bin", HOME: testHome },
         stdio: ["ignore", logfile.fd, logfile.fd],
@@ -272,9 +273,10 @@ async function verify(wire: WireApi) {
     if (!calls.length) throw new Error("No upstream requests");
     if (useAutostart) {
       if (!(await autostart.running())) throw new Error("Independent login service is not running");
-      const plist = await readFile(autostart.plist, "utf8");
-      if (/Paseo.app|\.paseo|node/.test(plist)) throw new Error("Login service depends on Paseo");
-      console.log("PASS independent LaunchAgent with RunAtLoad and KeepAlive");
+      const unitFile = await readFile(autostart.unitFile, "utf8");
+      if (/Paseo.app|\.paseo|node/.test(unitFile))
+        throw new Error("Login service depends on Paseo");
+      console.log("PASS independent login service with RunAtLoad and KeepAlive");
       if (process.env.MODEL_GATEWAY_TEST_RESTART === "1") {
         await autostart.stop();
         if (await autostart.running()) throw new Error("Gateway did not stop");

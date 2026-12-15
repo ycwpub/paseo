@@ -15,7 +15,7 @@ const bodyStyle = { padding: 16, gap: 12 };
 const actionsStyle = { flexDirection: "row", flexWrap: "wrap", gap: 8 } as const;
 const stages = {
   absent: "未安装",
-  python: "下载 Python",
+  python: "准备 Python 环境",
   litellm: "安装 LiteLLM",
   configuration: "生成独立配置",
   autostart: "注册登录自启",
@@ -130,7 +130,10 @@ function GatewayPanel({ serverId }: { serverId: string }) {
         {control.open && control.supported ? (
           <View style={bodyStyle}>
             <GatewayStatus state={control.state} error={control.error} />
-            <Text>本机安装支持 macOS，使用独立 Python 和固定版本 LiteLLM，登录后自动启动。</Text>
+            <Text>
+              本机安装支持 macOS 与 Linux，优先复用本机 Python 与
+              LiteLLM，不满足最低版本时才下载对应版本；登录后自动启动。
+            </Text>
             <GatewayInstall
               providers={providers}
               state={control.state}
@@ -153,13 +156,18 @@ function GatewayStatus({
 }) {
   const stage = state ? stages[state.stage] : "读取状态…";
   const message = error ?? state?.error;
+  const profiles = state?.profilePaths ?? (state?.profilePath ? [state.profilePath] : []);
   return (
     <>
       <Text>
         {stage} · {state?.running ? "运行中" : "已停止"}
       </Text>
       <Text>独立目录：{state?.directory ?? "—"}</Text>
-      {state?.profilePath ? <Text selectable>启动文件：{state.profilePath}</Text> : null}
+      {profiles.map((file) => (
+        <Text key={file} selectable>
+          启动文件：{file}
+        </Text>
+      ))}
       {state?.logs ? <Text selectable>{state.logs}</Text> : null}
       {message ? <Text accessibilityRole="alert">{message}</Text> : null}
     </>
@@ -179,6 +187,22 @@ function GatewayProvider({
   return (
     <CheckboxRow checked={checked} onToggle={onToggle} accessibilityLabel={label}>
       <Text>{label}</Text>
+    </CheckboxRow>
+  );
+}
+function GatewayAgent({
+  agent,
+  checked,
+  toggle,
+}: {
+  agent: ArkAgent;
+  checked: boolean;
+  toggle: (agent: ArkAgent) => void;
+}) {
+  const onToggle = useCallback(() => toggle(agent), [toggle, agent]);
+  return (
+    <CheckboxRow checked={checked} onToggle={onToggle} accessibilityLabel={agent}>
+      <Text>{agent}</Text>
     </CheckboxRow>
   );
 }
@@ -278,7 +302,7 @@ function GatewayProfile({
   run: Run;
 }) {
   const [providerId, setProviderId] = useState("");
-  const [agent, setAgent] = useState<ArkAgent>("claude");
+  const [agents, setAgents] = useState<ArkAgent[]>([]);
   const [makeDefault, setMakeDefault] = useState(false);
   const options = useMemo(
     () => providers.map((p) => ({ id: p.id, value: p.id, label: p.providerName ?? p.id })),
@@ -288,15 +312,22 @@ function GatewayProfile({
     () => ({ label: options.find((p) => p.value === providerId)?.label ?? "选择提供方" }),
     [options, providerId],
   );
-  const agentDisplay = useMemo(() => ({ label: agent }), [agent]);
-  const onAgent = useCallback((value: ArkAgent) => {
-    setAgent(value);
-    setMakeDefault(false);
-  }, []);
+  useEffect(() => {
+    if (!agents.includes("claude")) setMakeDefault(false);
+  }, [agents]);
+  const toggleAgent = useCallback(
+    (value: ArkAgent) =>
+      setAgents((previous) =>
+        previous.includes(value)
+          ? previous.filter((agent) => agent !== value)
+          : [...previous, value],
+      ),
+    [],
+  );
   const toggle = useCallback(() => setMakeDefault((previous) => !previous), []);
   const generate = useCallback(
-    () => void run({ type: "profile", providerId, agent, makeDefault }),
-    [run, providerId, agent, makeDefault],
+    () => void run({ type: "profile", providerId, agents, makeDefault }),
+    [run, providerId, agents, makeDefault],
   );
   return (
     <>
@@ -313,18 +344,16 @@ function GatewayProfile({
           field={false}
         />
       </Field>
-      <SelectField
-        value={agent}
-        options={agentOptions}
-        selectedDisplay={agentDisplay}
-        onChange={onAgent}
-        title="Agent"
-        label="Agent"
-        placeholder="Agent"
-        emptyText="无结果"
-        field={false}
-      />
-      {agent === "claude" ? (
+      <Text>生成独立启动文件的 Agent</Text>
+      {agentOptions.map((option) => (
+        <GatewayAgent
+          key={option.value}
+          agent={option.value}
+          checked={agents.includes(option.value)}
+          toggle={toggleAgent}
+        />
+      ))}
+      {agents.includes("claude") ? (
         <CheckboxRow
           checked={makeDefault}
           onToggle={toggle}
@@ -333,7 +362,7 @@ function GatewayProfile({
           <Text>同步为 Claude 默认连接（保留原配置备份）</Text>
         </CheckboxRow>
       ) : null}
-      <Button variant="outline" disabled={busy || !providerId} onPress={generate}>
+      <Button variant="outline" disabled={busy || !providerId || !agents.length} onPress={generate}>
         生成独立启动文件
       </Button>
     </>

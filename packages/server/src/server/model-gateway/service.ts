@@ -13,6 +13,10 @@ import { installGatewayPython, installLiteLLM, writeGatewayConfiguration } from 
 import { GatewayAutostart } from "./autostart.js";
 import { writeGatewayProfile } from "./profile.js";
 
+function supportsLocalGateway(): boolean {
+  return process.platform === "darwin" || process.platform === "linux";
+}
+
 async function portAvailable(port: number) {
   await new Promise<void>((resolve, reject) => {
     const server = createServer();
@@ -57,8 +61,8 @@ export class ModelGatewayService {
       port: active?.port ?? previous?.port,
       providerIds: active?.providerIds ?? previous?.providerIds ?? [],
       directory: this.directory,
-      supported: process.platform === "darwin",
-      running: process.platform === "darwin" && (await this.autostart.running()),
+      supported: supportsLocalGateway(),
+      running: supportsLocalGateway() && (await this.autostart.running()),
       ...(previous?.error ? { error: previous.error } : {}),
     };
   }
@@ -84,22 +88,9 @@ export class ModelGatewayService {
   async manage(input: ModelGatewayAction): Promise<ModelGatewayStatus> {
     const action = ModelGatewayActionSchema.parse(input);
     if (action.type === "status") return this.status();
-    if (action.type === "profile") {
-      const provider = this.options.providers()[action.providerId];
-      if (!provider) throw new Error("提供方已删除，请刷新。");
-      return {
-        ...(await this.status()),
-        profilePath: await writeGatewayProfile(
-          provider,
-          action.agent,
-          this.directory,
-          this.options.userHome ?? os.homedir(),
-          action.makeDefault === true,
-        ),
-      };
-    }
-    if (process.platform !== "darwin")
-      throw new Error("本机自动安装当前支持 macOS；其他主机请使用外部模型代理。");
+    if (action.type === "profile") return this.manageProfile(action);
+    if (!supportsLocalGateway())
+      throw new Error("本机自动安装当前支持 macOS 与 Linux；其他主机请使用外部模型代理。");
     if (action.type === "install") return this.beginInstall(action);
     if (action.type === "logs") {
       const file = path.join(this.directory, "service.log");
@@ -130,6 +121,31 @@ export class ModelGatewayService {
     }
     if (action.type === "test") await this.waitHealthy();
     return this.status();
+  }
+  private async manageProfile(action: Extract<ModelGatewayAction, { type: "profile" }>) {
+    const provider = this.options.providers()[action.providerId];
+    if (!provider) throw new Error("提供方已删除，请刷新。");
+    const requested = action.agents ?? (action.agent ? [action.agent] : []);
+    if (requested.length === 0) throw new Error("请选择至少一个 Agent。");
+    const agents = [...new Set(requested)];
+    const home = this.options.userHome ?? os.homedir();
+    const profilePaths: string[] = [];
+    for (const agent of agents) {
+      profilePaths.push(
+        await writeGatewayProfile(
+          provider,
+          agent,
+          this.directory,
+          home,
+          action.makeDefault === true && agent === "claude",
+        ),
+      );
+    }
+    return {
+      ...(await this.status()),
+      profilePath: profilePaths[0],
+      profilePaths,
+    };
   }
   private async beginInstall(action: Extract<ModelGatewayAction, { type: "install" }>) {
     if (this.installing) return this.status();
@@ -174,7 +190,7 @@ export class ModelGatewayService {
       }
       backups.set(
         "launch-agent",
-        await readFile(this.autostart.plist, "utf8").catch(() => undefined),
+        await readFile(this.autostart.unitFile, "utf8").catch(() => undefined),
       );
       const runtime = await installGatewayPython(this.directory);
       await this.stage("litellm", port, ids);
@@ -197,7 +213,7 @@ export class ModelGatewayService {
         });
         for (const [name, contents] of backups) {
           const file =
-            name === "launch-agent" ? this.autostart.plist : path.join(this.directory, name);
+            name === "launch-agent" ? this.autostart.unitFile : path.join(this.directory, name);
           if (contents !== undefined)
             await writePrivateFileAtomic(file, contents).catch(() => {
               recovered = false;

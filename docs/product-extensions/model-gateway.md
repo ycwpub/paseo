@@ -23,16 +23,19 @@ IP、IPv6、端口、域名和基础路径；可用 `proxy.models` 将上游模�
 ## 本机安装与生命周期
 
 在提供方页面的“模型代理”中选择提供方与本地端口，点击“安装 / 更新代理”。
-当前自动安装支持 macOS。安装依次下载并校验固定版本 uv，下载独立 Python 3.12.12，
-创建 venv、安装 LiteLLM 1.113.5、生成配置与启动文件，并注册用户 LaunchAgent。
-Python、uv、venv、配置、永久网关令牌与提供方凭据快照均存放在：
+当前自动安装支持 macOS 与 Linux。安装先检测本机 Python 3.10–3.15 与已装
+LiteLLM，满足最低版本则直接复用；仅在本机缺少或不满足时下载对应版本，并装入
+独立 venv。随后生成配置与启动文件，并注册用户登录自启。venv、配置、永久网关
+令牌与提供方凭据快照均存放在：
 
-`~/Library/Application Support/ModelGateways/local/`
+macOS：`~/Library/Application Support/ModelGateways/local/`
+Linux：`~/.local/share/ModelGateways/local/`（遵循 `XDG_DATA_HOME`）
 
-LaunchAgent 位于 `~/Library/LaunchAgents/`，使用 `RunAtLoad` 和 `KeepAlive`，
-在用户登录后启动，属于用户级登录自启。代理绑定 `127.0.0.1`；如需远程网关，
-使用自行维护的外部服务。安装过程后台执行，界面显示阶段和失败信息。
-安装加锁，重复点击不重复安装；依赖下载失败可重试，配置更新失败恢复原配置。
+macOS 使用 `~/Library/LaunchAgents/` 下的 LaunchAgent（`RunAtLoad`、`KeepAlive`），
+Linux 使用 `~/.config/systemd/user/` 下的用户 systemd 服务（`WantedBy=default.target`、
+`Restart=always`），均在用户登录后启动。代理绑定 `127.0.0.1`；如需远程网关，使用
+自行维护的外部服务。安装过程后台执行，界面显示阶段和失败信息。安装加锁，重复点击
+不重复安装；依赖下载失败可重试，配置更新失败恢复原配置。
 
 凭据文件权限为 0600，运行目录为私有目录。启动 Python 不依赖用户 shell、Node、
 Paseo.app 或 `.paseo`。运行器从凭据快照加载环境变量，过滤日志中的已知密钥。

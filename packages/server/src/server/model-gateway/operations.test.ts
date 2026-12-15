@@ -29,7 +29,7 @@ vi.mock("../process-management/lock.js", () => ({ acquireLock: fixture.lock }));
 vi.mock("./autostart.js", () => ({
   GatewayAutostart: class {
     constructor(readonly directory: string) {}
-    get plist() {
+    get unitFile() {
       return path.join(this.directory, "test-launch-agent.plist");
     }
     running = fixture.running;

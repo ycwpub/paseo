@@ -9,8 +9,21 @@ import { resolveArkCredential } from "../ark/ark-credentials.js";
 import { writePrivateFileAtomic } from "../private-files.js";
 import { gatewayAlias } from "./paths.js";
 
-export const LITELLM_VERSION = "1.113.5";
+export const LITELLM_MIN_VERSION = "1.113.5";
+const MANAGED_PYTHON = "3.12.12";
 const UV_VERSION = "0.9.18";
+const PYTHON_CANDIDATES = [
+  "/opt/homebrew/bin/python3",
+  "/usr/local/bin/python3",
+  "python3",
+  "python3.13",
+  "python3.12",
+  "python3.11",
+  "python3.10",
+] as const;
+// litellm 1.113.5 requires Python >= 3.10 and < 3.16.
+const PYTHON_MIN_MINOR = 10;
+const PYTHON_MAX_MINOR = 16;
 const execute = promisify(execFile);
 export async function runInstallerCommand(
   command: string,
@@ -24,60 +37,142 @@ export async function runInstallerCommand(
     throw new Error(`代理安装命令失败：${path.basename(command)} ${args[0] ?? ""}`);
   }
 }
-export async function installGatewayPython(directory: string) {
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  const uv = path.join(directory, "uv");
-  try {
-    await access(uv);
-  } catch {
-    const arch = process.arch === "arm64" ? "aarch64" : "x86_64";
-    const filename = `uv-${arch}-apple-darwin.tar.gz`;
-    const url = `https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/${filename}`;
-    const [archive, digest] = await Promise.all([
-      fetch(url, { signal: AbortSignal.timeout(180000) }),
-      fetch(url + ".sha256", { signal: AbortSignal.timeout(30000) }),
-    ]);
-    if (!archive.ok || !digest.ok) throw new Error("下载 Python 安装工具失败");
-    const bytes = Buffer.from(await archive.arrayBuffer());
-    const expected = (await digest.text()).trim().split(/\s+/)[0];
-    if (!expected || createHash("sha256").update(bytes).digest("hex") !== expected)
-      throw new Error("Python 安装工具校验失败");
-    const file = path.join(directory, filename);
-    await writeFile(file, bytes, { mode: 0o600 });
-    await runInstallerCommand("/usr/bin/tar", [
-      "-xzf",
-      file,
-      "--strip-components=1",
-      "-C",
-      directory,
-    ]);
-    await chmod(uv, 0o700);
+export async function findSystemPython(): Promise<string | undefined> {
+  for (const candidate of PYTHON_CANDIDATES) {
+    try {
+      const { stdout } = await execute(
+        candidate,
+        ["-c", "import sys, venv; print('%d.%d' % sys.version_info[:2])"],
+        { timeout: 30000, maxBuffer: 1024 * 1024 },
+      );
+      const [major, minor] = stdout
+        .trim()
+        .split(".")
+        .map((part) => Number(part));
+      if (major === 3 && minor >= PYTHON_MIN_MINOR && minor < PYTHON_MAX_MINOR) return candidate;
+    } catch {
+      // Candidate is missing, unsupported, or lacks the venv module; try the next one.
+    }
   }
+  return undefined;
+}
+interface GatewayRuntime {
+  python: string;
+  env: NodeJS.ProcessEnv;
+  install(spec: string): Promise<unknown>;
+}
+async function pathExists(file: string): Promise<boolean> {
+  return access(file).then(
+    () => true,
+    () => false,
+  );
+}
+export async function installGatewayPython(directory: string): Promise<GatewayRuntime> {
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const venv = path.join(directory, "venv");
+  const python = path.join(venv, "bin", "python");
+  const systemPython = await findSystemPython();
+  if (systemPython) {
+    const env = { ...process.env };
+    if (!(await pathExists(python)))
+      await runInstallerCommand(systemPython, ["-m", "venv", venv], env);
+    return {
+      python,
+      env,
+      install: (spec) => runInstallerCommand(python, ["-m", "pip", "install", spec], env),
+    };
+  }
+  const uv = await ensureUv(directory);
   const env = {
     ...process.env,
     UV_PYTHON_INSTALL_DIR: path.join(directory, "python"),
     UV_CACHE_DIR: path.join(directory, "cache"),
     UV_PYTHON_PREFERENCE: "only-managed",
   };
-  await runInstallerCommand(uv, ["python", "install", "3.12.12"], env);
-  const venv = path.join(directory, "venv");
-  const exists = await access(path.join(venv, "bin/python")).then(
-    () => true,
-    () => false,
-  );
-  if (!exists) await runInstallerCommand(uv, ["venv", "--python", "3.12.12", venv], env);
-  return { uv, python: path.join(venv, "bin", "python"), env };
+  await runInstallerCommand(uv, ["python", "install", MANAGED_PYTHON], env);
+  if (!(await pathExists(python)))
+    await runInstallerCommand(uv, ["venv", "--python", MANAGED_PYTHON, venv], env);
+  return {
+    python,
+    env,
+    install: (spec) => runInstallerCommand(uv, ["pip", "install", "--python", python, spec], env),
+  };
 }
-export async function installLiteLLM(runtime: Awaited<ReturnType<typeof installGatewayPython>>) {
+function uvAssetName(): string {
+  const arch = process.arch === "arm64" ? "aarch64" : "x86_64";
+  const platform = process.platform === "linux" ? "unknown-linux-musl" : "apple-darwin";
+  return `uv-${arch}-${platform}.tar.gz`;
+}
+async function ensureUv(directory: string): Promise<string> {
+  const uv = path.join(directory, "uv");
+  try {
+    await access(uv);
+    return uv;
+  } catch {
+    // Download below.
+  }
+  const filename = uvAssetName();
+  const url = `https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/${filename}`;
+  const [archive, digest] = await Promise.all([
+    fetch(url, { signal: AbortSignal.timeout(180000) }),
+    fetch(url + ".sha256", { signal: AbortSignal.timeout(30000) }),
+  ]);
+  if (!archive.ok || !digest.ok) throw new Error("下载 Python 安装工具失败");
+  const bytes = Buffer.from(await archive.arrayBuffer());
+  const expected = (await digest.text()).trim().split(/\s+/)[0];
+  if (!expected || createHash("sha256").update(bytes).digest("hex") !== expected)
+    throw new Error("Python 安装工具校验失败");
+  const file = path.join(directory, filename);
+  await writeFile(file, bytes, { mode: 0o600 });
+  await runInstallerCommand("/usr/bin/tar", [
+    "-xzf",
+    file,
+    "--strip-components=1",
+    "-C",
+    directory,
+  ]);
+  await chmod(uv, 0o700);
+  return uv;
+}
+export function meetsMinimumVersion(installed: string | undefined, minimum: string): boolean {
+  if (!installed) return false;
+  const parts = (value: string) =>
+    value.split(/[.+-]/).map((part) => Number.parseInt(part, 10) || 0);
+  const installedParts = parts(installed);
+  const minimumParts = parts(minimum);
+  for (let index = 0; index < Math.max(installedParts.length, minimumParts.length); index++) {
+    const difference = (installedParts[index] ?? 0) - (minimumParts[index] ?? 0);
+    if (difference !== 0) return difference > 0;
+  }
+  return true;
+}
+async function installedLitellmVersion(
+  python: string,
+  env: NodeJS.ProcessEnv,
+): Promise<string | undefined> {
+  try {
+    const { stdout } = await execute(
+      python,
+      [
+        "-c",
+        "from importlib.metadata import version; from litellm.proxy.proxy_cli import run_server; print(version('litellm'))",
+      ],
+      { env, timeout: 120000, maxBuffer: 1024 * 1024 },
+    );
+    return stdout.trim();
+  } catch {
+    return undefined;
+  }
+}
+export async function installLiteLLM(runtime: GatewayRuntime) {
+  const installed = await installedLitellmVersion(runtime.python, runtime.env);
+  if (meetsMinimumVersion(installed, LITELLM_MIN_VERSION)) return;
+  await runtime.install(`litellm[proxy]>=${LITELLM_MIN_VERSION}`);
   await runInstallerCommand(
-    runtime.uv,
-    ["pip", "install", "--python", runtime.python, `litellm[proxy]==${LITELLM_VERSION}`],
+    runtime.python,
+    ["-c", "from litellm.proxy.proxy_cli import run_server"],
     runtime.env,
   );
-  await runInstallerCommand(runtime.python, [
-    "-c",
-    "from litellm.proxy.proxy_cli import run_server",
-  ]);
 }
 export async function writeGatewayConfiguration(
   directory: string,

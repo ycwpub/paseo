@@ -51,3 +51,29 @@ it("accepts gateway installation and rejects an empty provider selection", () =>
     }).success,
   ).toBe(false);
 });
+
+it("accepts a single-agent or multi-agent profile action", () => {
+  const request = {
+    type: "model_gateway.manage.request",
+    requestId: "profile",
+    action: { type: "profile", providerId: "ark-test", makeDefault: false },
+  };
+  expect(
+    SessionInboundMessageSchema.parse({
+      ...request,
+      action: { ...request.action, agent: "claude" },
+    }),
+  ).toMatchObject({ action: { agent: "claude" } });
+  expect(
+    SessionInboundMessageSchema.parse({
+      ...request,
+      action: { ...request.action, agents: ["claude", "codex"] },
+    }),
+  ).toMatchObject({ action: { agents: ["claude", "codex"] } });
+  expect(
+    SessionInboundMessageSchema.safeParse({
+      ...request,
+      action: { ...request.action, agents: [] },
+    }).success,
+  ).toBe(false);
+});

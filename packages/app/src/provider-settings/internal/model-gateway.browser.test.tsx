@@ -99,7 +99,7 @@ it("installs selected providers at the chosen port and surfaces background progr
       providerIds: [provider.id],
     }),
   );
-  expect(screen.getByText(/下载 Python/)).toBeTruthy();
+  expect(screen.getByText(/准备 Python 环境/)).toBeTruthy();
   expect(
     (screen.getByTestId("model-gateway-install") as HTMLElement).getAttribute("aria-disabled"),
   ).toBe("true");

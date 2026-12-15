@@ -13,19 +13,31 @@ const xml = (value: string) =>
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
+const systemdQuote = (value: string) =>
+  '"' + value.replaceAll("\\", "\\\\").replaceAll('"', '\\"') + '"';
 export class GatewayAutostart {
   constructor(
     readonly directory: string,
     readonly userHome: string,
     readonly label = gatewayLabel(),
   ) {}
-  get plist() {
-    return path.join(this.userHome, "Library/LaunchAgents", this.label + ".plist");
+  get unitFile() {
+    return process.platform === "linux"
+      ? path.join(this.userHome, ".config", "systemd", "user", this.label + ".service")
+      : path.join(this.userHome, "Library", "LaunchAgents", this.label + ".plist");
   }
   private get domain() {
     return `gui/${process.getuid!()}`;
   }
   async running() {
+    if (process.platform === "linux") {
+      try {
+        const result = await exec("systemctl", ["--user", "is-active", this.label]);
+        return result.stdout.trim() === "active";
+      } catch {
+        return false;
+      }
+    }
     try {
       const result = await exec("/bin/launchctl", ["print", this.domain + "/" + this.label]);
       return /state = running/.test(result.stdout);
@@ -34,13 +46,14 @@ export class GatewayAutostart {
     }
   }
   async register() {
-    await mkdir(path.dirname(this.plist), { recursive: true, mode: 0o700 });
+    if (process.platform === "linux") return this.registerSystemd();
+    await mkdir(path.dirname(this.unitFile), { recursive: true, mode: 0o700 });
     const args = [
       path.join(this.directory, "venv/bin/python"),
       path.join(this.directory, "runner.py"),
     ];
     await writePrivateFileAtomic(
-      this.plist,
+      this.unitFile,
       `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>Label</key><string>${xml(this.label)}</string>
@@ -53,16 +66,41 @@ export class GatewayAutostart {
 </dict></plist>`,
     );
   }
+  private async registerSystemd() {
+    await mkdir(path.dirname(this.unitFile), { recursive: true, mode: 0o700 });
+    const python = path.join(this.directory, "venv/bin/python");
+    const runner = path.join(this.directory, "runner.py");
+    const log = path.join(this.directory, "service.log");
+    await writePrivateFileAtomic(
+      this.unitFile,
+      `[Unit]\nDescription=LiteLLM model gateway\n\n[Service]\nExecStart=${systemdQuote(python)} ${systemdQuote(runner)}\nWorkingDirectory=${systemdQuote(this.directory)}\nRestart=always\nRestartSec=10\nStandardOutput=append:${log}\nStandardError=append:${log}\n\n[Install]\nWantedBy=default.target\n`,
+    );
+    await exec("systemctl", ["--user", "daemon-reload"]);
+    await exec("systemctl", ["--user", "enable", this.label]);
+  }
   async start() {
-    await readFile(this.plist);
+    if (process.platform === "linux") {
+      await readFile(this.unitFile);
+      await exec("systemctl", ["--user", "start", this.label]);
+      return;
+    }
+    await readFile(this.unitFile);
     if (await this.running()) return;
     try {
-      await exec("/bin/launchctl", ["bootstrap", this.domain, this.plist]);
+      await exec("/bin/launchctl", ["bootstrap", this.domain, this.unitFile]);
     } catch {
       await exec("/bin/launchctl", ["kickstart", "-k", this.domain + "/" + this.label]);
     }
   }
   async stop() {
+    if (process.platform === "linux") {
+      try {
+        await exec("systemctl", ["--user", "stop", this.label]);
+      } catch {
+        if (await this.running()) throw new Error("无法停止本机模型代理");
+      }
+      return;
+    }
     try {
       await exec("/bin/launchctl", ["bootout", this.domain + "/" + this.label]);
     } catch {

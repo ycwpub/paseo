@@ -34,9 +34,15 @@ const state = vi.hoisted(() => ({
 }));
 
 // Isolate external apps and host state; buttons, lists and navigateToAgent are real.
+vi.mock("@/plugins/text-assist", () => ({ HostTextAssistControl: () => null }));
 vi.mock("@/utils/open-external-url", () => ({ openExternalUrl: state.openExternalUrl }));
-vi.mock("expo-router", () => ({ router: { navigate: state.hostNavigation } }));
+vi.mock("expo-router", () => ({
+  router: { navigate: state.hostNavigation },
+  useRouter: () => ({ push: state.hostNavigation }),
+}));
 vi.mock("@/runtime/host-runtime", () => ({
+  useHostRuntimeClient: () => null,
+  useHostRuntimeIsConnected: () => false,
   getHostRuntimeStore: () => ({
     prepareAgentRoute: state.prepare,
     getClient: () => ({ fetchAgent: state.fetch }),
@@ -264,6 +270,7 @@ test("complete bot row keeps both buttons and long failure text visible on a nar
   const row = (
     <View style={settingsStyles.card}>
       <LarkBotListRow
+        serverId="host"
         bot={feishuBot}
         title="业务报警与结算排查专用飞书机器人"
         description="本地备注：业务报警与结算排查专用机器人 · cli_test"

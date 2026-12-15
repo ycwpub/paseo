@@ -1,3 +1,4 @@
+import { TokenStatisticsAction } from "@/usage/token-statistics-action";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
@@ -1040,6 +1041,7 @@ function ProjectConfigForm({
         projectId={projectId}
         groups={draft.projectLarkGroups}
       />
+      <TokenStatisticsAction serverId={serverId} projectId={projectId} />
 
       <ProjectResourcesEditor
         draft={draft}

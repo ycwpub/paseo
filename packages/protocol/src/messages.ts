@@ -4917,6 +4917,7 @@ export const ServerInfoStatusPayloadSchema = z
         cliToolCatalog: z.boolean().optional(),
         customScriptTools: z.boolean().optional(),
         usageAnalytics: z.boolean().optional(),
+        usageScopes: z.boolean().optional(),
         // Absence means history-only usage support, never a fabricated live boundary.
         usageLiveAlerts: z.boolean().optional(),
         // COMPAT(modelApiStatus): added in v0.7.0-beta.1; absence means the host has

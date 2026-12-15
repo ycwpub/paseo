@@ -1466,6 +1466,10 @@ export const SESSION_INBOUND_DEFAULTS: Readonly<Record<string, DefaultsNode>> = 
       },
     },
   },
+  "usage.scopes.query.request": {
+    k: "o",
+    p: { query: { k: "o", p: { rankBy: { k: "d", v: "inputTokens" } } } },
+  },
   "agent.recovery.wait.request": { k: "o", p: { timeoutMs: { k: "d", v: 0 } } },
   "assistant.create.request": d90,
   "assistant.update.request": d90,

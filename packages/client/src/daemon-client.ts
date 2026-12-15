@@ -34,6 +34,8 @@ import type {
   ExternalSessionSendInput,
 } from "@getpaseo/protocol/external-session/external-session-messages";
 import { UsageRpcClient, type UsageRequestOptions } from "./usage-rpc-client.js";
+import { UsageScopeRpcClient } from "./usage-scope-rpc-client.js";
+import type { UsageScopeQuery } from "@getpaseo/protocol/usage/usage-scope-messages";
 import { ModelApiRpcClient, type ModelApiRequestOptions } from "./model-api-rpc-client.js";
 import {
   ExecutionProfileRpcClient,
@@ -158,6 +160,7 @@ export class DaemonClient extends DaemonClientCore {
     ).mutate(module, operation, input, options);
   }
   private readonly usageRpc: UsageRpcClient;
+  private readonly usageScopeRpc: UsageScopeRpcClient;
   private readonly modelApiRpc: ModelApiRpcClient;
   private readonly executionProfileRpc: ExecutionProfileRpcClient;
   private readonly runLivenessRpc: RunLivenessRpcClient;
@@ -185,6 +188,10 @@ export class DaemonClient extends DaemonClientCore {
       (params) => this.sendCorrelatedSessionRequest(params),
       () => this.getLastServerInfoMessage()?.features?.usageAnalytics === true,
       () => this.supportsUsageLiveAlerts(),
+    );
+    this.usageScopeRpc = new UsageScopeRpcClient(
+      (params) => this.sendCorrelatedSessionRequest(params),
+      () => this.getLastServerInfoMessage()?.features?.usageScopes === true,
     );
     this.modelApiRpc = new ModelApiRpcClient(
       (params) => this.sendCorrelatedSessionRequest(params),
@@ -337,6 +344,9 @@ export class DaemonClient extends DaemonClientCore {
 
   queryUsage(query: UsageQuery, options?: UsageRequestOptions) {
     return this.usageRpc.queryUsage(query, options);
+  }
+  queryUsageScopes(query: UsageScopeQuery, options?: UsageRequestOptions) {
+    return this.usageScopeRpc.queryUsageScopes(query, options);
   }
   getUsageBudget(options?: UsageRequestOptions) {
     return this.usageRpc.getUsageBudget(options);

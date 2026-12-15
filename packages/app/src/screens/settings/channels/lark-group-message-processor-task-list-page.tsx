@@ -4,6 +4,7 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { LarkGroupMessageProcessor } from "@getpaseo/protocol/messages";
 import { Button } from "@/components/ui/button";
+import { TokenStatisticsAction } from "@/usage/token-statistics-action";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { settingsStyles } from "@/styles/settings";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -72,6 +73,7 @@ function TaskRow({
           <LarkTaskWorkspaceAction key={task.agentId} serverId={serverId} agentId={task.agentId} />
         )}
         {task.bashResult ? <LarkGroupMessageProcessorBashResult result={task.bashResult} /> : null}
+        <TokenStatisticsAction serverId={serverId} taskId={task.id} taskType="group-handler" />
         {task.error ? (
           <Text style={settingsStyles.rowError}>
             失败阶段：{task.failureStage ?? "未知"} · {task.error}

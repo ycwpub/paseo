@@ -1877,7 +1877,6 @@ async function assemblePaseoDaemon({
     paseoHome: config.paseoHome,
     logger,
   });
-  const invocationUsage = createAgentInvocationAccounting(config.paseoHome, logger);
   const hasActiveVoiceTools = (agentId: string): boolean =>
     wsServer?.resolveVoiceCallerContext(agentId)?.enableVoiceTools === true;
   const larkChannelStore = new LarkChannelStore({
@@ -1885,6 +1884,22 @@ async function assemblePaseoDaemon({
     logger,
   });
   await larkChannelStore.initialize();
+  const invocationUsage = createAgentInvocationAccounting(
+    config.paseoHome,
+    logger,
+    async (agent, context) => {
+      const workspace = agent.workspaceId ? await workspaceRegistry?.get(agent.workspaceId) : null;
+      const project = workspace ? await projectRegistry.get(workspace.projectId) : null;
+      const bot = context?.botId ? larkChannelStore.getBot(context.botId) : null;
+      return {
+        ...(workspace ? { projectId: workspace.projectId } : {}),
+        ...(project
+          ? { projectName: (project.customName || project.displayName).slice(0, 512) }
+          : {}),
+        ...(bot?.name ? { botName: bot.name.slice(0, 512) } : {}),
+      };
+    },
+  );
   const agentManager: AgentManager = new AgentManager({
     runWorkspaceActivity,
     runWorkspaceLaunch: (id, run) =>

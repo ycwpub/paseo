@@ -56,7 +56,7 @@ import {
 import { ProviderDetailSheet } from "@/provider-settings";
 import { ArkProviderList as ProviderList } from "@/provider-settings/internal/ark-provider-list";
 import { HostUsageSection } from "@/usage";
-import { UsageScreen } from "@/usage/usage-screen";
+import { UsageDashboard } from "@/usage/usage-dashboard";
 import { ModelApiScreen } from "@/model-api/model-api-screen";
 import { ExecutionProfileScreen } from "@/execution-profile/execution-profile-screen";
 import { ExternalSessionScreen } from "@/external-session/external-session-screen";
@@ -751,7 +751,7 @@ export function HostUsagePage({ serverId }: { serverId: string }) {
 
   return (
     <View>
-      <UsageScreen serverId={serverId} />
+      <UsageDashboard serverId={serverId} />
       <HostUsageSection serverId={serverId} />
     </View>
   );

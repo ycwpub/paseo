@@ -4,6 +4,8 @@ import path from "node:path";
 import pino from "pino";
 import { afterEach, expect, test, vi } from "vitest";
 import { AgentManager } from "../../agent/agent-manager.js";
+import { createAgentInvocationAccounting } from "../../usage/agent-invocation-accounting.js";
+import { InvocationLedger } from "../../usage/invocation-ledger.js";
 import { AgentStorage } from "../../agent/agent-storage.js";
 import { AgentNotFoundError, ensureUnarchivedAgentLoaded } from "../../agent/agent-loading.js";
 import { ClaudeAgentClient } from "../../agent/providers/claude/agent.js";
@@ -33,16 +35,24 @@ function deferred() {
   });
   return { promise, resolve };
 }
-async function fixture(options: TestAgentClientOptions = {}) {
+async function fixture(options: TestAgentClientOptions = {}, scopes = false) {
   const home = await mkdtemp(path.join(os.tmpdir(), "lark-command-native-"));
   const logger = pino({ level: "silent" });
   const storage = new AgentStorage(path.join(home, "agents"), logger);
   await storage.initialize();
+  const accounting = scopes
+    ? createAgentInvocationAccounting(home, logger, async () => ({
+        projectId: "project",
+        projectName: "业务项目",
+      }))
+    : undefined;
   const manager = new AgentManager({
     clients: { claude: createTestAgentClient("claude", options) },
     registry: storage,
     logger,
+    invocationAccounting: accounting?.accounting,
   });
+  accounting?.attach(manager);
   const bots = await LarkChannelStore.open({ paseoHome: home, logger });
   const configuredBot = await bots.configure({ appId: "test-app", appSecret: "test-secret" });
   const commandBot = { ...(await bots.setEnabled(configuredBot.id, true)), id: "bot" };
@@ -50,6 +60,7 @@ async function fixture(options: TestAgentClientOptions = {}) {
   cleanups.push(async () => {
     await Promise.all(agentIds.map((id) => manager.closeAgent(id)));
     await manager.flush();
+    await accounting?.stop();
     await rm(home, { recursive: true, force: true });
   });
   const createAgent = vi.fn(async (...[input]: Parameters<BoundCreateAgentCommand>) => {
@@ -481,6 +492,23 @@ test("executes typed attachments and explicit configuration through the real Age
     "completed",
   ]);
   expect(new Set(h.runtime.store.listExecutions().map((entry) => entry.agentId)).size).toBe(1);
+});
+test("real command execution assigns each business record despite reusing the Agent", async () => {
+  const h = await fixture({}, true);
+  await h.runtime.execute(h.config, h.event);
+  await h.runtime.execute(h.config, { ...h.event, messageId: "second-scope" });
+  const executions = h.runtime.store.listExecutions();
+  const rows = (await new InvocationLedger(h.home).snapshot()).rows;
+  expect(rows).toHaveLength(2);
+  expect(new Set(rows.map((r) => r.agentId)).size).toBe(1);
+  expect(new Set(rows.map((r) => r.taskId))).toEqual(new Set(executions.map((e) => e.id)));
+  for (const row of rows)
+    expect(row).toMatchObject({
+      projectId: "project",
+      taskType: "lark-command",
+      taskName: "Task",
+      botId: "bot",
+    });
 });
 test.each(["pause", "delete", "config"] as const)(
   "%s interrupts a native in-flight run and suppresses output",

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { larkUsageAttribution } from "./lark-usage-attribution.js";
 import type { LarkReplyMode } from "@getpaseo/protocol/channel/lark/reply-mode";
 import { effectiveLarkReplyMode } from "./lark-reply-mode.js";
 import { createHash } from "node:crypto";
@@ -124,15 +125,7 @@ export class LarkChannelTransport {
         const context = this.invocations.get(binding.agentId)?.context;
         return context
           ? {
-              invocationAttribution: {
-                source: "lark",
-                invocationId: context.invocationId,
-                botId: context.receivingBotId,
-                userId: context.userId,
-                chatId: context.chatId,
-                threadId: context.threadId,
-                messageId: context.messageId,
-              },
+              invocationAttribution: larkUsageAttribution(context),
             }
           : undefined;
       },

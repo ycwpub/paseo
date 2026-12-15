@@ -75,6 +75,13 @@ export {
   LARK_RELAY_MUTATION_RPC_TIMEOUT_MS,
 } from "./daemon-resource-rpc-client.js";
 export { UsageRpcClient, type UsageRequestOptions } from "./usage-rpc-client.js";
+export { UsageScopeRpcClient } from "./usage-scope-rpc-client.js";
+export type {
+  UsageScopeQuery,
+  UsageScopeReport,
+  UsageScopeTotals,
+  UsageTaskType,
+} from "@getpaseo/protocol/usage/usage-scope-messages";
 export {
   LarkCommandRpcClient,
   type LarkCommandRequestOptions,

@@ -5,14 +5,17 @@ import type { LarkChannelBotStatus } from "@getpaseo/protocol/messages";
 import { Button } from "@/components/ui/button";
 import { settingsStyles } from "@/styles/settings";
 import { LarkBotConsoleAction } from "./lark-bot-console-action";
+import { TokenStatisticsAction } from "@/usage/token-statistics-action";
 
 export function LarkBotListRow({
+  serverId,
   bot,
   title,
   description,
   isFirst,
   onEdit,
 }: {
+  serverId: string;
   bot: Pick<LarkChannelBotStatus, "id" | "appId" | "domain">;
   title: string;
   description: string;
@@ -30,6 +33,7 @@ export function LarkBotListRow({
         <Text style={settingsStyles.rowHint}>{description}</Text>
       </View>
       <View style={styles.actions}>
+        <TokenStatisticsAction serverId={serverId} botId={bot.id} />
         <LarkBotConsoleAction key={`${bot.appId}:${bot.domain}`} bot={bot} />
         <Button
           size="sm"

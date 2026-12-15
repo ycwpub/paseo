@@ -400,6 +400,10 @@ import {
 } from "./resource-sync/rpc-schemas.js";
 
 import { UsageInboundSchemas, UsageOutboundSchemas } from "./usage/usage-messages.js";
+import {
+  UsageScopeInboundSchemas,
+  UsageScopeOutboundSchemas,
+} from "./usage/usage-scope-messages.js";
 import { ModelApiInboundSchemas, ModelApiOutboundSchemas } from "./model-api/model-api-messages.js";
 import {
   ExecutionProfileInboundSchemas,
@@ -422,6 +426,7 @@ export const ExtensionSessionInboundSchemas = [
   ProjectArchiveRequestSchema,
   ProjectRestoreRequestSchema,
   ...UsageInboundSchemas,
+  ...UsageScopeInboundSchemas,
   ...ModelApiInboundSchemas,
   ...ExecutionProfileInboundSchemas,
   ...RunLivenessInboundSchemas,
@@ -592,6 +597,7 @@ export const ExtensionSessionOutboundSchemas: readonly [
   typeof ProjectArchiveResponseSchema,
   typeof ProjectRestoreResponseSchema,
   ...typeof UsageOutboundSchemas,
+  ...typeof UsageScopeOutboundSchemas,
   ...typeof ModelApiOutboundSchemas,
   ...typeof ExecutionProfileOutboundSchemas,
   ...typeof RunLivenessOutboundSchemas,
@@ -769,6 +775,7 @@ export const ExtensionSessionOutboundSchemas: readonly [
   ProjectArchiveResponseSchema,
   ProjectRestoreResponseSchema,
   ...UsageOutboundSchemas,
+  ...UsageScopeOutboundSchemas,
   ...ModelApiOutboundSchemas,
   ...ExecutionProfileOutboundSchemas,
   ...RunLivenessOutboundSchemas,

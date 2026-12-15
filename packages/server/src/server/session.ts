@@ -61,6 +61,7 @@ import {
 import { handleSyncRequest } from "./sync/index.js";
 import { legacyWireEpoch, readLegacyWireCursor } from "./session/legacy-rewind-epoch/index.js";
 import { UsageSession as UsageAnalyticsSession } from "./usage/usage-session.js";
+import { UsageScopeSession } from "./usage/usage-scope-session.js";
 import { ModelApiSession } from "./model-api/model-api-session.js";
 import type { ModelApiRuntime } from "./model-api/model-api-runtime.js";
 import { ExecutionProfileSession } from "./host-execution/execution-profile-session.js";
@@ -983,6 +984,7 @@ export class Session {
   private readonly connectedHostSession: ConnectedHostSession | null;
   private readonly tunnelSession: TunnelSession | null;
   private readonly usageAnalyticsSession: UsageAnalyticsSession;
+  private readonly usageScopeSession: UsageScopeSession;
   private readonly modelApiSession: ModelApiSession;
   private readonly executionProfileSession: ExecutionProfileSession;
   private readonly externalSessionSession: ExternalSessionSession;
@@ -1334,6 +1336,9 @@ export class Session {
       (agent) => this.agentUpdates.forwardLiveAgent(agent),
     );
     this.usageAnalyticsSession = new UsageAnalyticsSession(options.usageLedger, (msg, source) =>
+      this.emitForSource(msg, source),
+    );
+    this.usageScopeSession = new UsageScopeSession(options.usageLedger, (msg, source) =>
       this.emitForSource(msg, source),
     );
     this.modelApiSession = new ModelApiSession(options.modelApi, (msg, source) =>
@@ -3489,6 +3494,7 @@ export class Session {
   }
   public detachUsageSource(source: object): void {
     this.usageAnalyticsSession.detachSource(source);
+    this.usageScopeSession.detachSource(source);
   }
 
   // oxlint-disable-next-line complexity
@@ -3505,6 +3511,7 @@ export class Session {
       this.queuedInputSession.dispatch(msg, source) ??
       this.runLivenessSession.dispatch(msg, source) ??
       this.usageAnalyticsSession.dispatch(msg, source) ??
+      this.usageScopeSession.dispatch(msg, source) ??
       this.modelApiSession.dispatch(msg, source) ??
       this.executionProfileSession.dispatch(msg, source) ??
       this.externalSessionSession.dispatch(msg, source) ??
@@ -11936,6 +11943,7 @@ export class Session {
     this.unsubscribeSetupObservation();
     await cleanup(() => this.delivery.close());
     await cleanup(() => this.usageAnalyticsSession.stop());
+    await cleanup(() => this.usageScopeSession.stop());
     await cleanup(() => this.modelApiSession.stop());
     await cleanup(() => this.executionProfileSession.stop());
     await cleanup(() => this.externalSessionSession.stop());

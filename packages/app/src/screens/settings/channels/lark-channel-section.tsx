@@ -198,6 +198,7 @@ interface StatusCardProps {
 }
 
 interface BotListCardProps {
+  serverId: string;
   bots: LarkChannelBotStatus[];
   creating: boolean;
   onEdit: (botId: string) => void;
@@ -754,7 +755,7 @@ function resolveSelectedBotStatus(input: {
   return input.botStatuses[0] ?? null;
 }
 
-function BotListCard({ bots, creating, onEdit, onAdd }: BotListCardProps) {
+function BotListCard({ serverId, bots, creating, onEdit, onAdd }: BotListCardProps) {
   return (
     <SettingsSection title={`飞书机器人列表（${bots.length}）`}>
       <View style={settingsStyles.card}>
@@ -762,6 +763,7 @@ function BotListCard({ bots, creating, onEdit, onAdd }: BotListCardProps) {
           bots.map((bot, index) => (
             <LarkBotListRow
               key={bot.id}
+              serverId={serverId}
               bot={bot}
               title={getBotDisplayName(bot)}
               description={getBotListDescription(bot)}
@@ -2287,6 +2289,7 @@ function LarkChannelLoadedContent({
       <View testID="host-page-channels">
         <BotApplicationCard channel={channel} />
         <BotListCard
+          serverId={serverId}
           bots={botStatuses}
           creating={creatingBot}
           onEdit={handleEditBot}

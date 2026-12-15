@@ -5,6 +5,7 @@ import type { AgentMetric } from "@getpaseo/protocol/agent-types";
 import { AgentUsage } from "@/usage";
 import { formatTokenCount } from "./context-window-meter.utils";
 import { MetricsList } from "./metrics-list";
+import { AgentTokenAction } from "../usage/agent-token-action";
 
 interface ContextWindowDetailsProps {
   serverId: string;
@@ -43,6 +44,7 @@ export function ContextWindowDetails({
   return (
     <>
       <View style={styles.summary}>
+        <AgentTokenAction serverId={serverId} agentId={agentId} refreshable={refreshable} />
         {showTitle ? <Text style={styles.title}>{t("contextWindow.title")}</Text> : null}
         {context ? (
           <>

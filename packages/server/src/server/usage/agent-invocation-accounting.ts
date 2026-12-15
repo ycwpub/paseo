@@ -9,6 +9,8 @@ import { getAgentStreamEventTurnId } from "../agent/agent-sdk-types.js";
 import { InvocationLedger } from "./invocation-ledger.js";
 import { freezeAgentAccountingSample } from "./accounting-sample-freeze.js";
 import { copyAgentStreamEvent } from "../agent/stream-metadata.js";
+import type { UsageTaskType } from "@getpaseo/protocol/usage/usage-scope-messages";
+import { taskAttribution, type ResolveUsageScopeMetadata } from "./usage-scope-attribution.js";
 
 export interface TurnInvocationAttribution {
   botId?: string;
@@ -18,6 +20,9 @@ export interface TurnInvocationAttribution {
   source?: string;
   invocationId?: string;
   messageId?: string;
+  taskId?: string;
+  taskType?: UsageTaskType;
+  taskName?: string;
 }
 export interface InvocationAccounting {
   beforeStart(agent: ManagedAgent, invocationId: string, options?: AgentRunOptions): Promise<void>;
@@ -112,7 +117,11 @@ function hasReliableTerminalSample(
 }
 
 /** Admission is awaited; event writes are ordered and flushed during daemon shutdown. */
-export function createAgentInvocationAccounting(paseoHome: string, logger: Logger) {
+export function createAgentInvocationAccounting(
+  paseoHome: string,
+  logger: Logger,
+  resolveMetadata?: ResolveUsageScopeMetadata,
+) {
   const ledger = new InvocationLedger(paseoHome);
   const active = new Map<string, ActiveInvocation>();
   let manager: Pick<AgentManager, "subscribe" | "getAgent"> | undefined;
@@ -134,9 +143,16 @@ export function createAgentInvocationAccounting(paseoHome: string, logger: Logge
   };
   const accounting: InvocationAccounting = {
     async beforeStart(agent, invocationId, options) {
-      const context = options?.invocationAttribution;
+      const context = options?.invocationAttribution
+        ? { ...options.invocationAttribution }
+        : undefined;
       const model = agent.runtimeInfo?.model ?? agent.config?.model;
       const sessionId = agent.persistence?.sessionId;
+      const task = taskAttribution(agent, context);
+      const metadata = await resolveMetadata?.(agent, context).catch(() => {
+        logger.warn("Unable to resolve formal usage attribution");
+        return {};
+      });
       await writes;
       await ledger.begin({
         invocationId,
@@ -149,6 +165,8 @@ export function createAgentInvocationAccounting(paseoHome: string, logger: Logge
         ...(context?.userId ? { userId: context.userId } : {}),
         ...(context?.chatId ? { chatId: context.chatId } : {}),
         ...(context?.threadId ? { threadId: context.threadId } : {}),
+        ...metadata,
+        ...task,
       });
       active.set(agent.id, {
         agent,

@@ -11,6 +11,7 @@ import type {
   LarkSubstituteScanJob,
 } from "@getpaseo/protocol/messages";
 import { Button } from "@/components/ui/button";
+import { TokenStatisticsAction } from "@/usage/token-statistics-action";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { settingsStyles } from "@/styles/settings";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -150,6 +151,7 @@ function TaskRow({
           {task.agentId ? ` · Agent：${task.agentId}` : ""}
         </Text>
         <LarkTaskWorkspaceAction key={task.agentId} serverId={serverId} agentId={task.agentId} />
+        <TokenStatisticsAction serverId={serverId} taskId={task.id} taskType="personal-agent" />
         {task.error ? (
           <View style={styles.failureDetails}>
             <Text style={styles.failureStage}>

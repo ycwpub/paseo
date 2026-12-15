@@ -37,6 +37,11 @@ export async function prepareLarkCommandHistory(input: {
         contexts.bind(
           await contexts.create({
             personalCommandExecutionId: run.execution.id,
+            usageTask: {
+              taskId: run.execution.id,
+              taskType: "lark-command",
+              taskName: run.execution.configurationSnapshot.name,
+            },
             receivingBotId: "",
             receivingAppId: "",
             historyBotId: "",

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { commandUsageAttribution } from "./lark-usage-attribution.js";
 import { stat } from "node:fs/promises";
 import type { BoundCreateAgentCommand } from "../../agent/create-agent/create.js";
 import type { AgentManager } from "../../agent/agent-manager.js";
@@ -276,6 +277,7 @@ export function larkCommandNativeRunner(host: LarkCommandNativeHost) {
           startupSignal: admission.signal,
           uploadedImages: source.uploadedImages,
           clientMessageId: `lark-command-${execution.id}`,
+          invocationAttribution: commandUsageAttribution(execution),
         }),
       );
       admission.assertActive();

@@ -15,6 +15,7 @@ import {
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
+import { UsageTaskTypeSchema } from "@getpaseo/protocol/usage/usage-scope-messages";
 import { writePrivateFileAtomic } from "../private-files.js";
 import { ensurePrivateDirectoryAsync } from "../private-directory.js";
 import { normalizeNativeUsage, markNativeCoverageUnknown } from "./native-usage-normalizer.js";
@@ -76,6 +77,12 @@ const attributionSchema = z.object({
   workspaceId: identity.optional(),
   chatId: identity.optional(),
   threadId: identity.optional(),
+  projectId: identity.optional(),
+  projectName: identity.optional(),
+  botName: identity.optional(),
+  taskId: identity.optional(),
+  taskType: UsageTaskTypeSchema.optional(),
+  taskName: identity.optional(),
 });
 export type InvocationAttribution = z.infer<typeof attributionSchema>;
 const usageSchema = z.object({

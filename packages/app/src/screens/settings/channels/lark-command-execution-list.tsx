@@ -6,6 +6,7 @@ import type {
   LarkCommandExecution,
 } from "@getpaseo/protocol/channel/lark/command-types";
 import { Button } from "@/components/ui/button";
+import { TokenStatisticsAction } from "@/usage/token-statistics-action";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { settingsStyles } from "@/styles/settings";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -109,6 +110,7 @@ function ExecutionRow({
       ) : null}
       <Text style={settingsStyles.rowHint}>打开 Agent 会进入该任务的 workspace。</Text>
       <View style={styles.actions}>
+        <TokenStatisticsAction serverId={serverId} taskId={execution.id} taskType="lark-command" />
         <LarkTaskWorkspaceAction serverId={serverId} agentId={execution.agentId} />
         <Button
           size="sm"

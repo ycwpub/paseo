@@ -17,9 +17,12 @@ export interface UsageBinding {
   isCurrent: () => boolean;
 }
 
-export function useUsageBinding(serverId: string) {
+export function useUsageBinding(
+  serverId: string,
+  feature: "usageAnalytics" | "usageScopes" = "usageAnalytics",
+) {
   const snapshot = useHostRuntimeSnapshot(serverId);
-  const supported = useHostFeature(serverId, "usageAnalytics") === true;
+  const supported = useHostFeature(serverId, feature) === true;
   const client = snapshot?.client;
   const state = client?.getConnectionState();
   const enabled =

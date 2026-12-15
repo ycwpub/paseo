@@ -1,5 +1,25 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-16 token-statistics-scopes
+
+App「设置 → 主机 → 用量」默认按 Project、机器人、任务展示 Token 汇总与排行，
+支持三维交叉筛选、Provider/模型筛选、本地日历范围及自定义日期。项目设置、
+机器人列表与普通 Agent、飞书指令、个人替身、群处理器任务提供同页快捷入口，
+返回保留来源上下文；预算与旧维度查询位于高级详情。
+
+归属在调用时冻结：Project 取正式 workspace 注册关系，机器人取实际触发绑定，
+业务任务采用类型与执行记录 ID；重试合并到同任务，每次调用仍计入消耗。
+历史缺失归属不推断，名称快照支持改名或删除后的展示。三个视图共用账本，
+原生总 Token 仅计完整调用累计值，缓存单列，保留 5000 行及历史覆盖提示。
+
+Owned：`protocol/usage/usage-scope-messages`、`client/usage-scope-rpc-client`、
+`server/usage/usage-scope*`、`channels/lark/lark-usage-attribution` 与 App `usage/`
+新增页面、日期模型、查询 hook 和快捷入口。共享 session、websocket、bootstrap、
+channel 与 settings 只接线；普通任务在 `context-window-details` 内挂载
+`AgentTokenAction`，仅可交互详情显示。独立 `usageScopes` 能力门控，旧报告协议不变。
+验收覆盖原生口径、任务复用/重试、连接退役、日期范围和 Chromium 响应布局；
+不调用真实模型或向飞书发送消息。冻结上限保持 492，禁止源码 overlay。
+
 ## 2026-12-15 api-provider-independent-pages
 
 API 模型提供方设置采用独立页面：Provider 页分技术信息与模型列表，Model 页分

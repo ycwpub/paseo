@@ -7,6 +7,7 @@ import { StoreOperations } from "../async-storage.js";
 import { validateAgentLocalIdentityCredential } from "../../agent/agent-local-identity.js";
 import { LarkHistorySkillSync } from "./lark-history-skill.js";
 import { PersonalTaskHistoryBindingSchema } from "./lark-personal-task-history-binding.js";
+import { UsageTaskTypeSchema } from "@getpaseo/protocol/usage/usage-scope-messages";
 
 const INVOCATION_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_INVOCATIONS = 512;
@@ -42,6 +43,13 @@ export const LarkInvocationContextSchema = z
     agentId: z.string().nullable(),
     personalCommandExecutionId: z.string().uuid().optional(),
     personalTask: PersonalTaskHistoryBindingSchema.optional(),
+    usageTask: z
+      .object({
+        taskId: z.string().min(1).max(512),
+        taskType: UsageTaskTypeSchema,
+        taskName: z.string().min(1).max(512).optional(),
+      })
+      .optional(),
     receivingBotId: z.string(),
     receivingAppId: z.string(),
     historyBotId: z.string(),

@@ -2979,6 +2979,7 @@ export class VoiceAssistantWebSocketServer {
         systemProcesses: process.platform === "darwin" || process.platform === "linux",
         customScriptTools: true,
         usageAnalytics: getUsageLedger(this) !== undefined,
+        usageScopes: getUsageLedger(this) !== undefined,
         usageLiveAlerts: getUsageLedger(this) !== undefined,
         // Status RPCs are available even when the inference runtime is disabled.
         modelApi: true,

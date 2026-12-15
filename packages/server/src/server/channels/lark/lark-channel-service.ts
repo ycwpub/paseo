@@ -9,6 +9,11 @@ import { LarkCommandRuntime } from "./lark-command-runtime.js";
 import { LarkCommandRecoveredDelivery } from "./lark-command-recovered-delivery.js";
 import { larkCommandNativeRunner } from "./lark-command-native-runner.js";
 import { prepareLarkCommandHistory } from "./lark-command-history.js";
+import {
+  larkUsageAttribution,
+  optionalUsageTaskId,
+  personalUsageTask,
+} from "./lark-usage-attribution.js";
 import { handleLarkCommandIncoming } from "./lark-command-ingress.js";
 import { commandIdentity, effectiveLarkCommandConfig } from "./lark-command-config.js";
 import { handleLarkUserCommandIncoming } from "./lark-user-command-ingress.js";
@@ -1236,6 +1241,11 @@ export class LarkChannelService {
             const event = input.event;
             const context = await input.admission.wait(
               this.invocationContexts.create({
+                usageTask: {
+                  taskId: input.execution.id,
+                  taskType: "lark-command",
+                  taskName: input.execution.configurationSnapshot.name,
+                },
                 receivingBotId: identity.botId,
                 receivingAppId: bot.appId!,
                 historyBotId: identity.botId,
@@ -4431,6 +4441,15 @@ export class LarkChannelService {
       agentStorage: this.agentStorage,
       agentId: snapshot.id,
       prompt: target.initialPrompt,
+      runOptions: {
+        invocationAttribution: {
+          source: "lark",
+          taskId: task.id,
+          taskType: "personal-agent",
+          taskName: mode.name,
+          ...(task.identity?.read.type === "bot" ? { botId: task.identity.read.botId } : {}),
+        },
+      },
       unarchive: true,
       logger: this.logger,
     });
@@ -5171,6 +5190,11 @@ export class LarkChannelService {
       ? this.userOAuthService?.getStatus(bot.config.appId)?.openId
       : null;
     const context = await this.invocationContexts.create({
+      usageTask: {
+        taskId: task.id,
+        taskType: "processorId" in task ? "group-handler" : "personal-agent",
+        taskName: config.name,
+      },
       receivingBotId: bot.id,
       receivingAppId: bot.config.appId!,
       historyBotId: bot.id,
@@ -7288,6 +7312,7 @@ export class LarkChannelService {
     if (task.identity?.read.type === "user")
       return this.createPersonalTaskInvocation("group_processor", task, event);
     return await this.invocationContexts.create({
+      usageTask: { taskId: task.id, taskType: "group-handler", taskName: processor.name },
       receivingBotId: processor.botId,
       receivingAppId: bot.config.appId ?? "",
       historyBotId: processor.botId,
@@ -7311,6 +7336,11 @@ export class LarkChannelService {
   ) {
     return this.invocationContexts.create({
       personalTask: personalTaskHistoryBinding(kind, task),
+      usageTask: {
+        taskId: task.id,
+        taskType: kind === "substitute" ? "personal-agent" : "group-handler",
+        taskName: task.configurationSnapshot?.name,
+      },
       receivingBotId: "",
       receivingAppId: "",
       historyBotId: "",
@@ -7405,6 +7435,11 @@ export class LarkChannelService {
         input.task.identity?.read.type === "user"
           ? undefined
           : await this.invocationContexts.create({
+              usageTask: {
+                taskId: input.task.id,
+                taskType: "group-handler",
+                taskName: input.processor.name,
+              },
               receivingBotId: input.processor.botId,
               receivingAppId: input.bot.config.appId ?? "",
               historyBotId: input.processor.botId,
@@ -7429,7 +7464,14 @@ export class LarkChannelService {
         signal: input.signal,
         runOptions: bound
           ? { invocationAttribution: this.invocationAttribution(bound) }
-          : undefined,
+          : {
+              invocationAttribution: {
+                source: "lark",
+                taskId: input.task.id,
+                taskType: "group-handler",
+                taskName: input.processor.name,
+              },
+            },
       });
       return {
         proceed,
@@ -7558,7 +7600,14 @@ export class LarkChannelService {
       prompt: target.initialPrompt,
       runOptions: boundContext
         ? { invocationAttribution: this.invocationAttribution(boundContext) }
-        : undefined,
+        : {
+            invocationAttribution: {
+              source: "lark",
+              taskId: task.id,
+              taskType: "group-handler",
+              taskName: processor.name,
+            },
+          },
       unarchive: true,
       logger: this.logger,
     });
@@ -8275,7 +8324,9 @@ export class LarkChannelService {
       return false;
     }
     try {
-      const result = await this.agentManager.runAgent(snapshot.id, prompt);
+      const result = await this.agentManager.runAgent(snapshot.id, prompt, {
+        invocationAttribution: { source: "lark" },
+      });
       if (result.canceled) return false;
       return parseGroupCategoryVerdict(result.finalText);
     } catch (error) {
@@ -9239,6 +9290,7 @@ export class LarkChannelService {
         previousMentionAt: input.previousMentionAt,
         participants: input.participants,
         supplementalEvents: input.supplementalEvents,
+        sourceTaskId: optionalUsageTaskId(input.substituteTaskId),
       }),
     );
     admission.assertActive();
@@ -9362,6 +9414,7 @@ export class LarkChannelService {
         previousMentionAt: input.previousMentionAt,
         participants: input.participants,
         supplementalEvents: input.supplementalEvents,
+        sourceTaskId: optionalUsageTaskId(input.substituteTaskId),
       }),
     );
     input.admission.assertActive();
@@ -10002,6 +10055,7 @@ export class LarkChannelService {
     const historyConfig = this.resolveEventHistoryConfig(input);
     const historyEvent = resolveLarkHistoryEvent(input.event, input.threadId);
     const invocationContext = await this.invocationContexts.create({
+      ...personalUsageTask(input.sourceTaskId, this.substituteTaskStore),
       receivingBotId: input.botId,
       receivingAppId: input.config.appId ?? "",
       historyBotId,
@@ -10282,15 +10336,7 @@ export class LarkChannelService {
   }
 
   private invocationAttribution(context: LarkInvocationContext) {
-    return {
-      source: "lark" as const,
-      invocationId: context.invocationId,
-      botId: context.receivingBotId,
-      userId: context.userId,
-      chatId: context.chatId,
-      threadId: context.threadId,
-      messageId: context.messageId,
-    };
+    return larkUsageAttribution(context);
   }
 
   private addCollaborationPrompt(

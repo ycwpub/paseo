@@ -10,7 +10,7 @@ import {
 import type { LarkProtocolClientLike } from "./user-session/protocol/client.js";
 import type { LarkIncomingMessage } from "./user-session/protocol/proto.js";
 import type { LarkRuleTreeConfig } from "@getpaseo/protocol/channel/lark/rule-tree";
-import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
+import type { NormalizedLarkMention, NormalizedLarkMessageEvent } from "./lark-message-format.js";
 import { personalSenderType } from "./user-session/personal-sender.js";
 
 export interface TaskIdentityConfig extends LarkRuleTreeConfig {
@@ -54,6 +54,17 @@ export function taskAuthorityConfig<T extends TaskIdentityConfig>(config: T): T 
   return { ...settings, ...config };
 }
 
+export function personalMentions(atUserIds: readonly string[]): NormalizedLarkMention[] {
+  // 个人协议只给数字 user_id；替身触发判断比较 openId，所以两者都填同一个值。
+  return atUserIds.map((id) => ({
+    key: id,
+    openId: id,
+    userId: id,
+    appId: null,
+    idType: "user_id",
+    name: id,
+  }));
+}
 export function personalTaskEvent(
   message: LarkIncomingMessage,
   chatName = "",
@@ -71,14 +82,7 @@ export function personalTaskEvent(
     displayName: senderName || message.fromId,
     topicName: chatName,
     text: message.content,
-    mentions: message.atUserIds.map((id) => ({
-      key: id,
-      openId: id,
-      userId: id,
-      appId: null,
-      idType: "user_id",
-      name: id,
-    })),
+    mentions: personalMentions(message.atUserIds),
     threadId: message.threadId || null,
     rootMessageId: message.rootId || null,
     parentMessageId: message.parentId || null,

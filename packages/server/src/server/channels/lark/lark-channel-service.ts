@@ -82,6 +82,11 @@ import {
   taskAuthorityConfig,
   type TaskIdentityConfig,
 } from "./lark-task-identity-adapter.js";
+import {
+  isSubstituteTaskRestoreExpired,
+  SUBSTITUTE_TASK_RESTORE_EXPIRED_REASON,
+  taskMessageEvent,
+} from "./lark-substitute-task-event.js";
 import type { PersonalMessageObservation } from "./user-session/runtime.js";
 import {
   resolvePersonalBotReplyChat,
@@ -782,57 +787,6 @@ function identityBotReplyPosition(
       (topic ? (event.rootMessageId ?? event.threadId ?? event.messageId) : ""),
     replyMode: topic ? replyMode : ("direct" as const),
     inThread: topic && replyMode !== "quote",
-  };
-}
-
-function taskMessageEvent(
-  task: Pick<
-    LarkSubstituteTask,
-    "messageId" | "chatId" | "senderOpenId" | "senderName" | "content" | "rawMessage" | "createdAt"
-  >,
-): NormalizedLarkMessageEvent {
-  const raw =
-    task.rawMessage && typeof task.rawMessage === "object"
-      ? (task.rawMessage as Record<string, unknown>)
-      : {};
-  if (/^\d+$/u.test(task.chatId))
-    return {
-      eventId: task.messageId,
-      messageId: task.messageId,
-      chatId: task.chatId,
-      chatType: raw.chatType === 1 ? "p2p" : "group",
-      openId: task.senderOpenId,
-      unionId: null,
-      displayName: task.senderName ?? "",
-      topicName: "",
-      text: task.content,
-      threadId: typeof raw.threadId === "string" ? raw.threadId : null,
-      rootMessageId: typeof raw.rootId === "string" ? raw.rootId : null,
-      parentMessageId: typeof raw.parentId === "string" ? raw.parentId : null,
-      createTime: typeof raw.createTime === "number" ? raw.createTime : Date.parse(task.createdAt),
-      rawMessage: raw,
-    };
-  const event = normalizeLarkApiMessage(task.rawMessage, task.chatId) ?? {
-    eventId: task.messageId,
-    messageId: task.messageId,
-    chatId: task.chatId,
-    chatType: "group",
-    threadId: null,
-    rootMessageId: null,
-    openId: task.senderOpenId,
-    unionId: null,
-    displayName: task.senderName ?? "",
-    topicName: "",
-    text: task.content,
-    rawMessage: task.rawMessage ?? undefined,
-    createTime: Date.parse(task.createdAt),
-  };
-  return {
-    ...event,
-    openId: task.senderOpenId,
-    createTime: typeof raw.createTime === "number" ? raw.createTime : event.createTime,
-    displayName: task.senderName ?? event.displayName,
-    text: task.content,
   };
 }
 
@@ -4324,7 +4278,7 @@ export class LarkChannelService {
         task.id,
         "skipped",
         new Date().toISOString(),
-        null,
+        "消息不再匹配替身触发规则（未 @ 替身账号或规则未通过）",
         null,
         task,
       );
@@ -5803,7 +5757,23 @@ export class LarkChannelService {
     return message;
   }
 
+  private async expireStaleSubstituteTasks(now: number): Promise<void> {
+    for (const task of this.substituteTaskStore.list()) {
+      if (task.status !== "pending" || !isSubstituteTaskRestoreExpired(task, now)) continue;
+      await this.substituteTaskStore.markCompleted(
+        task.id,
+        "skipped",
+        new Date(now).toISOString(),
+        SUBSTITUTE_TASK_RESTORE_EXPIRED_REASON,
+        null,
+        task,
+      );
+    }
+  }
+
   private async restoreScheduledGroupSubstituteTasks(): Promise<void> {
+    const restoredAt = Date.now();
+    await this.expireStaleSubstituteTasks(restoredAt);
     for (const task of this.substituteTaskStore.list()) {
       if (task.identity) {
         if (

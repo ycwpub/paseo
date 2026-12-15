@@ -167,6 +167,7 @@ export function normalizeArkConnection(connection: ArkConnection): NormalizedArk
       id,
       {
         ...model,
+        ...(model.agentSettings ? { agentSettings: structuredClone(model.agentSettings) } : {}),
         ...(model.metadata
           ? {
               metadata: {
@@ -326,6 +327,12 @@ function reportModelConflicts(
   }
 }
 
+function mergeAgentSettings(model: ArkModel, existing: ArkModel) {
+  return model.agentSettings || existing.agentSettings
+    ? { agentSettings: { ...model.agentSettings, ...existing.agentSettings } }
+    : {};
+}
+
 function mergeConnection(
   canonical: NormalizedArkConnection,
   source: NormalizedArkConnection,
@@ -358,6 +365,7 @@ function mergeConnection(
         ...model,
         ...existing,
         agents: orderedAgents([...existing.agents, ...model.agents]),
+        ...mergeAgentSettings(model, existing),
       });
     } else {
       models.set(targetId, model);

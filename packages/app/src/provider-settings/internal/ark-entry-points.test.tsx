@@ -102,6 +102,8 @@ vi.mock("./ark-connections", () => ({
     <div data-testid="managed-ark-list">{serverId}</div>
   ),
 }));
+vi.mock("./ark-provider-hierarchy", () => ({ ArkProviderHierarchy: () => null }));
+vi.mock("./model-gateway-panel", () => ({ ModelGatewayPanel: () => null }));
 vi.mock("./ark-provider-sheet", () => ({
   ArkProviderSheet: ({
     visible,

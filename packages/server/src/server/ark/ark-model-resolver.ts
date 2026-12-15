@@ -1,4 +1,5 @@
 import type { ArkAgent, ArkConnection } from "@getpaseo/protocol/ark-models";
+import { arkAgentSettings } from "@getpaseo/protocol/ark-agent-settings";
 import {
   normalizeArkConnection,
   normalizeArkConnections,
@@ -96,6 +97,7 @@ export function resolveArkModel(input: ArkModelRequest): ArkModelSelection {
   // Project/native consumers receive a snapshot projected from the selected model, never stale default metadata.
   const selected: ArkConnection = {
     ...connection,
+    ...arkAgentSettings(connection, model, input.agent),
     defaultModelId: modelId,
     endpoint: model.endpoint,
   };

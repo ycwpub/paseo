@@ -4,8 +4,7 @@ import { useTranslation } from "react-i18next";
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
-import { ArkProviderSheet } from "./ark-provider-sheet";
-import { ArkProviderDetailSheet } from "./ark-provider-detail";
+import { ArkProviderHierarchy } from "./ark-provider-hierarchy";
 import { ManagedProviderActions } from "./managed-provider-actions";
 import {
   ModelManagementUpgrade,
@@ -44,16 +43,6 @@ function ConnectedArkConnections({
     setDetailId(null);
     setDetailSnapshot(null);
   }, []);
-  const saved = useCallback(
-    (result: import("@getpaseo/protocol/ark-models").ArkConnectionResult) => {
-      setEditing(false);
-      setDetailId(result.connectionId ?? null);
-      setDetailSnapshot(
-        result.connectionId ? (result.connections[result.connectionId] ?? null) : null,
-      );
-    },
-    [],
-  );
   const connections = Object.values(config?.arkConnections ?? {});
   const detail = detailId ? (config?.arkConnections?.[detailId] ?? detailSnapshot) : undefined;
   const openDetail = useCallback(
@@ -66,7 +55,7 @@ function ConnectedArkConnections({
   if (!supported) return <ModelManagementUpgrade />;
   return (
     <>
-      <SettingsSection title="兼容 API 模型提供方" testID="ark-connections">
+      <SettingsSection title="API 模型提供方" testID="ark-connections">
         <SettingsCard>
           {connections.map((connection) => (
             <ArkProviderListRow
@@ -86,19 +75,13 @@ function ConnectedArkConnections({
           </SettingsRow>
         </SettingsCard>
       </SettingsSection>
-      <ArkProviderSheet
-        serverId={serverId}
-        visible={editing}
-        onClose={close}
-        onSaved={saved}
-        frame={frame}
-      />
+      {editing ? <ArkProviderHierarchy serverId={serverId} onClose={close} frame={frame} /> : null}
       {detail ? (
-        <ArkProviderDetailSheet
+        <ArkProviderHierarchy
           serverId={serverId}
           connection={detail}
           onClose={closeDetail}
-          onSaved={saved}
+          frame={frame}
         />
       ) : null}
     </>
@@ -124,8 +107,8 @@ function ArkProviderListRow({
         serverId={serverId}
         provider={connection.id}
         label={connection.providerName ?? connection.id}
-        onDetails={open}
-        detailsTestID={`ark-details-${connection.id}`}
+        arkProvider
+        onEdit={open}
       />
     </SettingsRow>
   );

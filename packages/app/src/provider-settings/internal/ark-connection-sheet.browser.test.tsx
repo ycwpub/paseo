@@ -9,6 +9,7 @@ import { i18n } from "@/i18n/i18next";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { ArkProviderSheet } from "./ark-provider-sheet";
 import { ArkModelSheet } from "./ark-model-sheet";
+import { ArkProviderHierarchy } from "./ark-provider-hierarchy";
 import { ArkCatalogEntry } from "./ark-catalog-entry";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 
@@ -17,13 +18,22 @@ vi.mock("@/contexts/toast-api-context", async (original) => ({
   useToast: () => ({ show: vi.fn(), error: vi.fn() }),
 }));
 
-const state = vi.hoisted(() => ({ manage: vi.fn(), refresh: vi.fn() }));
+const state = vi.hoisted(() => ({
+  manage: vi.fn(),
+  refresh: vi.fn(),
+  agentSupported: true,
+  connections: {} as Record<string, ArkConnection>,
+}));
 vi.mock("@/runtime/host-features", async (original) => ({
   ...(await original<typeof import("@/runtime/host-features")>()),
-  useHostFeature: () => true,
+  useHostFeature: (_: string, name: string) =>
+    name !== "modelAgentSettings" || state.agentSupported,
 }));
 vi.mock("@/hooks/use-daemon-config", () => ({
-  useDaemonConfig: () => ({ config: { providers: {}, arkConnections: {} }, patchConfig: vi.fn() }),
+  useDaemonConfig: () => ({
+    config: { providers: {}, arkConnections: state.connections },
+    patchConfig: vi.fn(),
+  }),
 }));
 vi.mock("@/runtime/host-runtime", () => ({
   getHostRuntimeStore: () => null,
@@ -67,6 +77,8 @@ beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   await page.viewport(1100, 1600);
   vi.clearAllMocks();
+  state.agentSupported = true;
+  state.connections = {};
   state.manage.mockResolvedValue(result);
   state.refresh.mockResolvedValue(undefined);
   await i18n.changeLanguage("en");
@@ -136,6 +148,87 @@ const providerConnection: ArkConnection = {
   },
 };
 
+function openHierarchy() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const close = vi.fn();
+  return {
+    ...render(
+      <QueryClientProvider client={client}>
+        <SafeAreaProvider>
+          <ArkProviderHierarchy
+            serverId="isolated"
+            connection={providerConnection}
+            onClose={close}
+          />
+        </SafeAreaProvider>
+      </QueryClientProvider>,
+    ),
+    close,
+  };
+}
+
+it("opens provider → model → Agent pages, saves only that binding and returns", async () => {
+  await i18n.changeLanguage("zh-CN");
+  state.connections = { [providerConnection.id]: providerConnection };
+  state.manage.mockImplementation(async (operation) => {
+    if (operation.action === "save") {
+      state.connections = { [providerConnection.id]: operation.connection };
+      return {
+        ...result,
+        saved: true,
+        connectionId: providerConnection.id,
+        connections: state.connections,
+      };
+    }
+    return result;
+  });
+  openHierarchy();
+  expect(screen.queryByTestId("model-proxy-mode")).toBeNull();
+  expect(screen.queryByTestId("ark-terminal")).toBeNull();
+  await page.getByTestId("edit-model-local-browser").click();
+  await expect.element(page.getByTestId("ark-agent-list")).toBeVisible();
+  expect(screen.queryByTestId("ark-provider-sheet")).toBeNull();
+  await page.getByTestId("ark-edit-agent-claude").click();
+  await expect.element(page.getByTestId("model-proxy-mode")).toBeVisible();
+  expect(screen.queryByTestId("ark-model-sheet")).toBeNull();
+  await page.getByTestId("ark-terminal").click();
+  await page.getByTestId("ark-save").click();
+  await expect.element(page.getByTestId("ark-agent-list")).toBeVisible();
+  expect(state.manage).toHaveBeenCalledWith(
+    expect.objectContaining({
+      target: "agent",
+      agent: "claude",
+      modelId: "local-browser",
+      connection: expect.objectContaining({
+        addTerminal: true,
+        models: {
+          "local-browser": expect.objectContaining({
+            agentSettings: { claude: { addTerminal: false, proxy: { mode: "direct" } } },
+          }),
+        },
+      }),
+    }),
+  );
+  await Promise.all(document.getAnimations().map((animation) => animation.finished));
+  await page.screenshot({ path: "/tmp/paseo-api-model-agents.png", fullPage: true });
+});
+
+it("adds an Agent on a narrow viewport and blocks Agent mutation on older hosts", async () => {
+  await page.viewport(390, 844);
+  openHierarchy();
+  await page.getByTestId("edit-model-local-browser").click();
+  await page.getByTestId("ark-add-agent").click();
+  await expect.element(page.getByTestId("ark-agent-type")).toBeVisible();
+  expect(screen.getByTestId("ark-terminal").getAttribute("aria-checked")).toBe("false");
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
+  cleanup();
+  state.agentSupported = false;
+  openHierarchy();
+  await page.getByTestId("edit-model-local-browser").click();
+  expect(screen.getByTestId("ark-add-agent").getAttribute("aria-disabled")).toBe("true");
+  expect(state.manage).not.toHaveBeenCalled();
+});
+
 it("opens above the real provider catalog and returns there on Escape", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const close = vi.fn();
@@ -170,15 +263,19 @@ it("renders provider controls and submits a host check without claiming a model 
     "https://ark-cn-beijing.bytedance.net/api/v3",
   );
   expect(screen.getByTestId("ark-wire_api").textContent).toContain("responses");
-  fireEvent.click(screen.getByTestId("ark-terminal"));
+  expect(screen.queryByTestId("ark-terminal")).toBeNull();
+  expect(screen.queryByTestId("model-proxy-mode")).toBeNull();
   fireEvent.click(screen.getByTestId("ark-check"));
   await waitFor(() => expect(screen.getByTestId("ark-diagnostic")).toBeTruthy());
   expect(state.manage).toHaveBeenCalledWith({
     action: "check",
+    target: "provider",
+    modelId: undefined,
+    expectedConnection: undefined,
     connection: expect.objectContaining({
       api_key: "PASEO_ARK_BROWSER_KEY",
       wire_api: "responses",
-      addTerminal: true,
+      addTerminal: false,
     }),
   });
   expect(screen.getByText("Model not tested")).toBeTruthy();
@@ -209,7 +306,7 @@ it("refreshes daemon settings and providers after saving a provider", async () =
 it("prefills an existing provider and saves its stable id through actual controls", async () => {
   state.manage.mockResolvedValue({ ...result, saved: true });
   openProviderSheet(providerConnection);
-  expect(screen.getByText("Edit Ark provider")).toBeTruthy();
+  expect(screen.getByText("Edit API model provider")).toBeTruthy();
   expect(screen.getByText("ark-stable")).toBeTruthy();
   expect(screen.getByTestId("ark-wire_api").textContent).toContain("messages");
   fireEvent.click(screen.getByTestId("ark-save"));
@@ -248,8 +345,8 @@ it("renders a localized disk conflict and preserves the edited provider inputs",
 it("renders model controls and tests the model", async () => {
   openModelSheet(providerConnection);
   expect(screen.getByTestId("ark-model-sheet")).toBeTruthy();
-  expect((screen.getByTestId("ark-endpoint") as HTMLInputElement).value).toBe("ep-browser");
-  expect(screen.getByTestId("ark-agent-claude").getAttribute("aria-checked")).toBe("true");
+  expect((screen.getByTestId("ark-endpoint") as HTMLInputElement).value).toBe("");
+  expect(screen.queryByTestId("ark-agent-claude")).toBeNull();
   fireEvent.change(screen.getByTestId("ark-endpoint"), { target: { value: "ep-browser" } });
   fireEvent.click(screen.getByTestId("ark-test"));
   await waitFor(() => expect(screen.getByTestId("ark-diagnostic")).toBeTruthy());
@@ -265,7 +362,7 @@ it("renders model controls and tests the model", async () => {
 it("prefills an existing model and saves its stable id through actual controls", async () => {
   state.manage.mockResolvedValue({ ...result, saved: true });
   openModelSheet(providerConnection, "local-browser");
-  expect(screen.getByText("Edit Ark model")).toBeTruthy();
+  expect(screen.getByText("Edit API model")).toBeTruthy();
   expect((screen.getByTestId("ark-name") as HTMLInputElement).value).toBe("Existing team model");
   fireEvent.click(screen.getByTestId("ark-save"));
   await waitFor(() => expect(state.refresh).toHaveBeenCalledOnce());

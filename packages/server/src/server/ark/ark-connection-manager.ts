@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { projectArkAgentSettings } from "@getpaseo/protocol/ark-agent-settings";
 import { isDeepStrictEqual } from "node:util";
 import {
   ArkConnectionOperationSchema,
@@ -13,6 +14,7 @@ import {
   arkConnectionIdentity,
   normalizeArkConnection,
   normalizeArkConnections,
+  type NormalizedArkConnection,
 } from "@getpaseo/protocol/ark-model-normalization";
 import { findExecutable } from "../../executable-resolution/executable-resolution.js";
 import type { DaemonConfigStore } from "../daemon-config-store.js";
@@ -52,6 +54,7 @@ async function verifyConnection(
   connection: ArkConnection,
   credential: ArkCredential,
   diagnostic: ArkConnectionDiagnostic,
+  operation: ArkConnectionOperation,
 ) {
   if (!credential.value)
     throw new Error(
@@ -65,22 +68,30 @@ async function verifyConnection(
   try {
     const normalized = normalizeArkConnection(connection);
     for (const [id, model] of Object.entries(normalized.models)) {
+      if (operation.target === "provider" || (operation.modelId && operation.modelId !== id))
+        continue;
+      const selected = {
+        ...connection,
+        endpoint: model.endpoint,
+        name: model.name,
+        contextWindow: model.contextWindow,
+        metadata: model.metadata,
+        defaultModelId: id,
+      };
       const metadata = {
         ...model.metadata,
         ...(await dependencies.verify(
-          {
-            ...connection,
-            endpoint: model.endpoint,
-            name: model.name,
-            contextWindow: model.contextWindow,
-            metadata: model.metadata,
-            defaultModelId: id,
-          },
+          operation.target === "agent"
+            ? {
+                ...projectArkAgentSettings(selected, model, operation.agent!),
+                agents: [operation.agent!],
+              }
+            : selected,
           credential.value,
         )),
       };
       connection.models![id]!.metadata = metadata;
-      if (id === connection.defaultModelId) diagnostic.model = metadata;
+      if (id === (operation.modelId ?? connection.defaultModelId)) diagnostic.model = metadata;
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : "Ark connection test failed";
@@ -89,8 +100,45 @@ async function verifyConnection(
     // oxlint-disable-next-line preserve-caught-error
     throw new Error(sanitized, { cause: new Error(sanitized) });
   }
-  diagnostic.verified = true;
+  diagnostic.verified = operation.target !== "provider";
 }
+function checkExpectedConnection(operation: ArkConnectionOperation, connection: ArkConnection) {
+  if (
+    operation.expectedConnection &&
+    !isDeepStrictEqual(
+      normalizeArkConnection(ArkConnectionSchema.parse(operation.expectedConnection)),
+      normalizeArkConnection(connection),
+    )
+  )
+    throw new Error("Ark connection changed on disk; reload and retry");
+}
+
+function removeAgentBinding(
+  operation: ArkConnectionOperation,
+  connection: NormalizedArkConnection,
+  modelId?: string,
+): ArkConnectionResult["cleanup"] {
+  if (operation.action !== "remove-agent") return undefined;
+  const model = connection.models[modelId!];
+  if (!model?.agents.includes(operation.agent!))
+    throw new Error("Agent is not bound to this Ark model");
+  model.agents = model.agents.filter((agent) => agent !== operation.agent);
+  if (model.agentSettings) delete model.agentSettings[operation.agent!];
+  connection.agents = Array.from(
+    new Set(Object.values(connection.models).flatMap((entry) => entry.agents)),
+  );
+  connection.legacyAliases.modelRefs = connection.legacyAliases.modelRefs?.filter(
+    (ref) => !(ref.targetModelId === modelId && ref.agent === operation.agent),
+  );
+  return { scope: "paseo", agent: operation.agent, removedModelIds: [] };
+}
+
+function operationAgents(operation: ArkConnectionOperation, connection: ArkConnection) {
+  if (operation.target === "provider" || operation.target === "model") return [];
+  if (operation.target === "agent") return [operation.agent!];
+  return connection.agents;
+}
+
 export class ArkConnectionManager {
   private readonly dependencies: ArkManagerDependencies;
   constructor(
@@ -122,6 +170,8 @@ export class ArkConnectionManager {
         id = target.id;
         const { connection, modelId } = target;
         diagnostic = arkOfflineDiagnostic(connection, normalized.conflicts);
+        checkExpectedConnection(operation, connection);
+        cleanup = removeAgentBinding(operation, connection, modelId);
         if (operation.action === "rename-provider") connection.providerName = operation.name;
         if (operation.action === "rename-model") connection.models[modelId!]!.name = operation.name;
         if (operation.action === "remove") {
@@ -192,12 +242,17 @@ export class ArkConnectionManager {
   }
   async manage(input: ArkConnectionOperation): Promise<ArkConnectionResult> {
     const operation = ArkConnectionOperationSchema.parse(input);
-    if (["remove", "rename-provider", "rename-model"].includes(operation.action))
+    if (["remove", "remove-agent", "rename-provider", "rename-model"].includes(operation.action))
       return this.manageOffline(operation);
     const { connection, explicitId, before } = this.prepareConnection(operation);
+    if (
+      operation.target === "agent" &&
+      !connection.models[operation.modelId!]?.agents.includes(operation.agent!)
+    )
+      throw new Error("Agent is not bound to this Ark model");
     const credential = await this.dependencies.credential(connection.api_key);
     const agents = await Promise.all(
-      connection.agents.map(async (agent) => ({
+      operationAgents(operation, connection).map(async (agent) => ({
         agent,
         status: (await this.dependencies.executable(agent))
           ? ("available" as const)
@@ -220,10 +275,8 @@ export class ArkConnectionManager {
         "Using a conservative 128,000 token local budget; upstream context capacity is unverified.",
       );
     if (operation.action !== "check")
-      await verifyConnection(this.dependencies, connection, credential, diagnostic);
+      await verifyConnection(this.dependencies, connection, credential, diagnostic, operation);
     if (operation.action === "save") {
-      if (diagnostic.model && connection.defaultModelId)
-        connection.models[connection.defaultModelId]!.metadata = diagnostic.model;
       let guard: (persisted: PersistedConfig) => void = () => {};
       let savedId = connection.id;
       let reused = false;

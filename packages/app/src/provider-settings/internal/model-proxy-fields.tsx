@@ -12,8 +12,11 @@ const options = [
   { id: "external", value: "external" as const, label: "外部模型代理" },
 ];
 interface Props {
-  values: ArkProviderValues;
-  change: <K extends keyof ArkProviderValues>(key: K, value: ArkProviderValues[K]) => void;
+  values: Pick<ArkProviderValues, "proxyMode" | "proxyUrl" | "proxyKey" | "proxyModels">;
+  change: {
+    (key: "proxyMode", value: "direct" | "local" | "external"): void;
+    (key: "proxyUrl" | "proxyKey" | "proxyModels", value: string): void;
+  };
   disabled: boolean;
   serverId: string;
 }

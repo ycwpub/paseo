@@ -56,6 +56,7 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 vi.mock("react-native", () => ({
+  useWindowDimensions: () => ({ width: 1100, height: 1000 }),
   View: ({ children, testID }: { children?: React.ReactNode; testID?: string }) => (
     <div data-testid={testID}>{children}</div>
   ),
@@ -284,7 +285,8 @@ it("shows host and provider fields with defaults; saves a new provider", async (
   expect((screen.getByTestId("ark-base_url") as HTMLInputElement).value).toBe(connection.base_url);
   fireEvent.change(screen.getByTestId("ark-providerName"), { target: { value: "Team provider" } });
   fireEvent.change(screen.getByTestId("ark-wire_api"), { target: { value: "chat_completions" } });
-  fireEvent.click(screen.getByTestId("ark-terminal"));
+  expect(screen.queryByTestId("ark-terminal")).toBeNull();
+  expect(screen.queryByTestId("model-proxy-mode")).toBeNull();
   fireEvent.click(screen.getByTestId("ark-save"));
   await waitFor(() =>
     expect(state.manage).toHaveBeenCalledWith(
@@ -293,7 +295,7 @@ it("shows host and provider fields with defaults; saves a new provider", async (
         connection: expect.objectContaining({
           providerName: "Team provider",
           wire_api: "chat_completions",
-          addTerminal: true,
+          addTerminal: false,
           api_key: "ARK_API_KEY",
         }),
       }),
@@ -301,11 +303,9 @@ it("shows host and provider fields with defaults; saves a new provider", async (
   );
 });
 
-it("shows model fields and all agent choices; saves their combined selection", async () => {
+it("saves model fields without binding Agents from the model form", async () => {
   openModelSheet();
-  fireEvent.click(screen.getByTestId("ark-agent-claude"));
-  fireEvent.click(screen.getByTestId("ark-agent-traecli"));
-  fireEvent.click(screen.getByTestId("ark-agent-opencode"));
+  expect(screen.queryByTestId("ark-agent-claude")).toBeNull();
   fireEvent.change(screen.getByTestId("ark-name"), { target: { value: "Team model" } });
   fireEvent.change(screen.getByTestId("ark-contextWindow"), { target: { value: "64000" } });
   fireEvent.click(screen.getByTestId("ark-save"));
@@ -317,7 +317,7 @@ it("shows model fields and all agent choices; saves their combined selection", a
           id: "ark-existing",
           name: "Team model",
           contextWindow: 64000,
-          agents: ["codex", "claude", "traecli", "opencode"],
+          agents: [],
         }),
       }),
     ),
@@ -356,8 +356,7 @@ it("check reports model not tested when verified is false", async () => {
 it("lists managed connections and opens the provider editor with the stable id", async () => {
   state.config = { arkConnections: { [connection.id]: connection } };
   render(<ArkConnections serverId="remote" />);
-  fireEvent.click(screen.getByTestId("ark-details-ark-existing"));
-  fireEvent.click(screen.getByTestId("ark-edit-ark-existing"));
+  fireEvent.click(screen.getByTestId("edit-provider-ark-existing"));
   expect((screen.getByTestId("ark-base_url") as HTMLInputElement).value).toBe(connection.base_url);
   fireEvent.click(screen.getByTestId("ark-check"));
   await waitFor(() => expect(state.manage.mock.calls[0][0].connection.id).toBe("ark-existing"));
@@ -366,7 +365,7 @@ it("lists managed connections and opens the provider editor with the stable id",
 it("opens the model editor from the provider detail and saves a new model", async () => {
   state.config = { arkConnections: { [connection.id]: connection } };
   render(<ArkConnections serverId="remote" />);
-  fireEvent.click(screen.getByTestId("ark-details-ark-existing"));
+  fireEvent.click(screen.getByTestId("edit-provider-ark-existing"));
   fireEvent.click(screen.getByTestId("ark-add-model-ark-existing"));
   expect(screen.getByTestId("ark-endpoint")).toBeTruthy();
   fireEvent.change(screen.getByTestId("ark-endpoint"), { target: { value: "ep-new" } });
@@ -395,7 +394,6 @@ it("confirms removal and refreshes both config and providers without generic pro
     diagnostic: undefined,
   });
   render(<ArkConnections serverId="remote" />);
-  fireEvent.click(screen.getByTestId("ark-details-ark-existing"));
   fireEvent.click(screen.getByTestId("delete-provider-ark-existing"));
   expect(screen.getByTestId("management-delete-agent").getAttribute("aria-checked")).toBe("false");
   fireEvent.click(screen.getByTestId("management-delete-confirm"));
@@ -413,7 +411,6 @@ it("does not remove when confirmation is cancelled", async () => {
   state.config = { arkConnections: { [connection.id]: connection } };
   state.confirm.mockResolvedValue(false);
   render(<ArkConnections serverId="remote" />);
-  fireEvent.click(screen.getByTestId("ark-details-ark-existing"));
   fireEvent.click(screen.getByTestId("delete-provider-ark-existing"));
   fireEvent.click(screen.getByTestId("management-delete-cancel"));
   await act(async () => {});
@@ -448,11 +445,10 @@ it("preserves a managed connection and shows localized failure when removal fail
   state.config = { arkConnections: { [connection.id]: connection } };
   state.manage.mockRejectedValueOnce(new Error("Unsupported ark_connection_request"));
   render(<ArkConnections serverId="remote" />);
-  fireEvent.click(screen.getByTestId("ark-details-ark-existing"));
   fireEvent.click(screen.getByTestId("delete-provider-ark-existing"));
   fireEvent.click(screen.getByTestId("management-delete-confirm"));
   await waitFor(() => expect(screen.getByText(/更新主机/)).toBeTruthy());
-  expect(screen.getByTestId("ark-edit-ark-existing")).toBeTruthy();
+  expect(screen.getByTestId("edit-provider-ark-existing")).toBeTruthy();
   expect(state.refresh).not.toHaveBeenCalled();
 });
 
@@ -465,7 +461,6 @@ it("ignores late removal UI effects after unmount while refreshing a persisted r
     }),
   );
   const view = render(<ArkConnections serverId="remote" />);
-  fireEvent.click(screen.getByTestId("ark-details-ark-existing"));
   fireEvent.click(screen.getByTestId("delete-provider-ark-existing"));
   fireEvent.click(screen.getByTestId("management-delete-confirm"));
   await waitFor(() => expect(state.manage).toHaveBeenCalledOnce());

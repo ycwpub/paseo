@@ -1,5 +1,20 @@
 # Provider And Model Management
 
+## API Provider Hierarchy
+
+The API provider list offers New, Edit and Delete. Provider editors contain the model list;
+model editors contain the Agent list. Each New/Edit action opens a fresh secondary page with a
+back action. Provider fields are the name, API credential reference, base URL and wire protocol;
+model fields are endpoint, label and context budget. New models start without Agent bindings.
+
+Connection mode and terminal creation belong to each model's Agent binding (`agentSettings`).
+Missing settings inherit the legacy provider fields, preserving existing routing and terminal
+behavior. Explicit settings produce terminals pinned with `--model`; disabling one binding's
+terminal does not disable another model's terminal. Runtime selection projects that binding's
+proxy before transport and Project checks. Remove Agent unbinds only that model and keeps its
+siblings and models. Existing guarded native deletion remains a separate explicit choice for
+provider/model removal. The optional `modelAgentSettings` capability gates new Agent operations.
+
 ## Settings And Picker
 
 Host provider settings and the shared model picker offer provider/model labels, additions and

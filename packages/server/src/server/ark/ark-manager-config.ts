@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { arkAgentSettings } from "@getpaseo/protocol/ark-agent-settings";
 import { isDeepStrictEqual } from "node:util";
 import type {
   ArkAgent,
@@ -337,11 +338,56 @@ function aliasTerminals(
       connection.addTerminal
     ) {
       const agent = ARK_AGENTS.find((value) => terminal.id.endsWith(`-${value}-terminal`));
-      if (agent && providers[terminal.id.replace(/-terminal$/, "")]?.enabled)
+      if (
+        agent &&
+        providers[terminal.id.replace(/-terminal$/, "")]?.enabled &&
+        !Object.values(connection.models).some((model) => model.agentSettings?.[agent])
+      )
         terminals.push({ ...terminal, name: arkProviderLabel(connection, agent) });
     }
   }
   return terminals;
+}
+
+function appendAgentTerminals(
+  connection: NormalizedArkConnection,
+  agent: ArkAgent,
+  canonical: ReturnType<typeof canonicalProvider>,
+  terminalProfiles: NonNullable<MutableDaemonConfig["terminalProfiles"]>,
+) {
+  const { providerId, provider, command, hasModels } = canonical;
+  const boundModels = Object.entries(connection.models).filter(([, model]) =>
+    model.agents.includes(agent),
+  );
+  const explicitSettings = boundModels.some(
+    ([, model]) => model.agentSettings?.[agent] !== undefined,
+  );
+  if (explicitSettings) {
+    for (const [modelId, model] of boundModels) {
+      if (!arkAgentSettings(connection, model, agent).addTerminal) continue;
+      const terminalId = `${providerId}-${encodeURIComponent(modelId)}-terminal`;
+      if (terminalProfiles.some((entry) => entry.id === terminalId))
+        throw new Error(`Terminal ${terminalId} is owned by another configuration`);
+      terminalProfiles.push({
+        id: terminalId,
+        name: `${provider.label} · ${model.name ?? model.endpoint}`,
+        command: command[0]!,
+        args: [...command.slice(1), "--model", modelId],
+        arkConnectionId: connection.id,
+      });
+    }
+  } else if (connection.addTerminal && hasModels) {
+    const terminalId = `${providerId}-terminal`;
+    if (terminalProfiles.some((entry) => entry.id === terminalId))
+      throw new Error(`Terminal ${terminalId} is owned by another configuration`);
+    terminalProfiles.push({
+      id: terminalId,
+      name: provider.label,
+      command: command[0]!,
+      args: command.slice(1),
+      arkConnectionId: connection.id,
+    });
+  }
 }
 
 export function arkConfigPatch(
@@ -360,25 +406,10 @@ export function arkConfigPatch(
   );
   for (const connection of Object.values(connections)) {
     for (const agent of connection.agents) {
-      const { providerId, provider, command, hasModels } = canonicalProvider(
-        home,
-        current,
-        connection,
-        agent,
-      );
+      const canonical = canonicalProvider(home, current, connection, agent);
+      const { providerId, provider } = canonical;
       providers[providerId] = provider;
-      if (connection.addTerminal && hasModels) {
-        const terminalId = `${providerId}-terminal`;
-        if (terminalProfiles.some((entry) => entry.id === terminalId))
-          throw new Error(`Terminal ${terminalId} is owned by another configuration`);
-        terminalProfiles.push({
-          id: terminalId,
-          name: provider.label,
-          command: command[0]!,
-          args: command.slice(1),
-          arkConnectionId: connection.id,
-        });
-      }
+      appendAgentTerminals(connection, agent, canonical, terminalProfiles);
     }
     aliasProviders(current, connection, providers);
     terminalProfiles.push(...aliasTerminals(current, connection, providers));
@@ -394,7 +425,13 @@ export function arkConfigPatch(
     providers,
     removeProviders,
     ...(current.terminalProfiles ||
-    Object.values(connections).some((connection) => connection.addTerminal)
+    Object.values(connections).some(
+      (connection) =>
+        connection.addTerminal ||
+        Object.values(connection.models).some((model) =>
+          model.agents.some((agent) => arkAgentSettings(connection, model, agent).addTerminal),
+        ),
+    )
       ? { terminalProfiles }
       : {}),
   };

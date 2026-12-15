@@ -210,7 +210,6 @@ export function ProcessManagementPanel({
 }) {
   const [form, setForm] = useState<{
     config?: ProcessConfig;
-    preset: "command" | "ferry";
     key: string;
   } | null>(null);
   const [detail, setDetail] = useState<{ id: string; result: ProcessManagementResult } | null>(
@@ -267,15 +266,14 @@ export function ProcessManagementPanel({
       setLocalError(e instanceof Error ? e.message : String(e)),
     );
   }, [onAction]);
-  const add = useCallback(() => setForm({ preset: "command", key: "new" }), []);
-  const addFerry = useCallback(() => setForm({ preset: "ferry", key: "ferry" }), []);
+  const add = useCallback(() => setForm({ key: "new" }), []);
   const closeForm = useCallback(() => setForm(null), []);
   const closeDetail = useCallback(() => {
     selection.current.revision++;
     setDetail(null);
   }, []);
   const edit = useCallback((item: ProcessSnapshot) => {
-    setForm({ config: item.config, preset: item.config.kind, key: item.id });
+    setForm({ config: item.config, key: item.id });
   }, []);
   return (
     <View style={styles.section} testID="process-management-panel">
@@ -292,14 +290,6 @@ export function ProcessManagementPanel({
         <Button testID="process-add" disabled={Boolean(busy)} onPress={add}>
           新增进程
         </Button>
-        <Button
-          testID="process-add-ferry"
-          variant="outline"
-          disabled={Boolean(busy)}
-          onPress={addFerry}
-        >
-          接入 Ferry
-        </Button>
       </View>
       <Text style={styles.muted}>
         同时核对进程、端口和健康状态。服务在主机运行，关闭此窗口不代表停止服务。
@@ -314,7 +304,6 @@ export function ProcessManagementPanel({
         <ProcessForm
           key={form.key}
           config={form.config}
-          preset={form.preset}
           autoStartSupported={data.capabilities.autoStart}
           ferryCapabilities={data.capabilities.ferry}
           busy={Boolean(busy)}
@@ -323,7 +312,7 @@ export function ProcessManagementPanel({
         />
       )}
       {data.processes.length === 0 && (
-        <Text style={styles.muted}>暂无进程配置。添加启动指令和端口，或使用 Ferry 预设。</Text>
+        <Text style={styles.muted}>暂无进程配置。通过新增进程填写启动指令和端口。</Text>
       )}
       {data.processes.map((item) => (
         <ProcessRow key={item.id} item={item} busy={Boolean(busy)} edit={edit} action={action} />

@@ -9,6 +9,8 @@ describe("settings feature routes", () => {
     ["daemon", "host"],
     ["agent-profiles", "agents"],
     ["pair-device", "devices"],
+    ["processes", "system-processes"],
+    ["system-processes", "system-processes"],
     ["host", "host"],
     ["agents", "agents"],
     ["devices", "devices"],

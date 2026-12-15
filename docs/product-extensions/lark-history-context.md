@@ -84,6 +84,10 @@ the validated scope.
 Agent reuse follows the actual root/thread even in private chats. Ordinary private
 messages without a topic still share their command/chat session. An Agent with
 stored turns in multiple scopes cannot donate its existing context.
+Reuse uses the persisted command revision, effective target and prompt, plus the
+selected account or bot credential version. Default reply-field enrichment does
+not replace a topic's Agent. The full identity snapshot remains frozen per turn
+for source and delivery verification; its config hash is not a session revision.
 
 The final `lark_command_current_target` block records the frozen request, source
 ID and candidate quote/parent/root anchors. Historical messages and memory remain

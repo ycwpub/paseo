@@ -5,7 +5,7 @@ import { Readable } from "node:stream";
 import pino from "pino";
 import { expect, test, vi } from "vitest";
 import { LarkCommandIdentityTransport } from "./lark-command-identity-transport.js";
-import { LarkCommandRuntime } from "./lark-command-runtime.js";
+import { LarkCommandRuntime, type LarkCommandRuntimeOptions } from "./lark-command-runtime.js";
 import { LarkCommandStore } from "./lark-command-store.js";
 import { LarkUserStore } from "./user-session/store.js";
 import { LarkUserRuntime } from "./user-session/runtime.js";
@@ -15,7 +15,7 @@ import { handleLarkUserCommandIncoming } from "./lark-user-command-ingress.js";
 import { LarkCommandRecoveredDelivery } from "./lark-command-recovered-delivery.js";
 import { commandIdentityKey } from "./lark-command-config.js";
 
-async function harness() {
+async function harness(options: Pick<LarkCommandRuntimeOptions, "resolveConfig"> = {}) {
   const home = await mkdtemp(path.join(os.tmpdir(), "command-user-transport-"));
   const users = new LarkUserStore(home);
   await users.initialize();
@@ -76,6 +76,7 @@ async function harness() {
   });
   const run = vi.fn(async () => ({ agentId: "agent", text: "answer" }));
   const runtime = new LarkCommandRuntime({
+    ...options,
     store: commands,
     validate: async () => {},
     changed: () => {},
@@ -127,6 +128,54 @@ async function harness() {
     },
   };
 }
+test("same personal topic reuses its persisted Agent when default reply signature is added", async () => {
+  let signature: string | undefined;
+  const h = await harness({
+    resolveConfig: async (config) =>
+      signature === undefined ? config : { ...config, replySignature: signature },
+  });
+  try {
+    h.source.chatType = 2;
+    h.source.rootId = "topic-root";
+    h.source.threadId = "topic-root";
+    h.source.parentId = "topic-root";
+    h.run.mockImplementation(async (input) => {
+      const agentId = input.agentId ?? `topic-agent-${h.run.mock.calls.length}`;
+      await input.onAgent(agentId);
+      return { agentId, text: "answer" };
+    });
+    const execute = () =>
+      handleLarkUserCommandIncoming({
+        accountId: h.account.id,
+        userId: h.account.userId,
+        message: h.source,
+        configs: h.commands.list(),
+        execute: (config, event) => h.runtime.execute(config, event),
+        reply: async () => null,
+      });
+    await execute();
+    signature = "【机器人代答】";
+    h.source.messageId = "101";
+    await execute();
+    const executions = h.commands
+      .listExecutions()
+      .sort((a, b) => a.messageId.localeCompare(b.messageId));
+    expect(executions.map((entry) => entry.status)).toEqual(["completed", "completed"]);
+    expect(executions[0]!.identity!.configUpdatedAt).not.toBe(
+      executions[1]!.identity!.configUpdatedAt,
+    );
+    expect(executions.map((entry) => entry.configurationSnapshot.updatedAt)).toEqual([
+      h.config.updatedAt,
+      h.config.updatedAt,
+    ]);
+    expect(h.run.mock.calls.map(([input]) => input.agentId)).toEqual([null, "topic-agent-1"]);
+    expect(
+      (await LarkCommandStore.open(h.home)).listExecutions().map((entry) => entry.agentId),
+    ).toEqual(["topic-agent-1", "topic-agent-1"]);
+  } finally {
+    await h.close();
+  }
+});
 test.each([
   ["private", undefined, undefined],
   ["private", false, ""],

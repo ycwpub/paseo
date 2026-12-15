@@ -10,6 +10,7 @@ import { formatSystemDateTime } from "@/utils/system-clock";
 import { processStyles as styles } from "./styles";
 
 type Action = (action: ProcessManagementAction) => Promise<unknown>;
+export type SystemProcessView = "processes" | "ports";
 function SystemRow({
   item,
   label,
@@ -71,15 +72,19 @@ export function SystemProcessPanel({
   busy,
   error,
   onAction,
+  view: controlledView,
 }: {
   data: SystemInspection;
   busy: boolean;
   error: string | null;
   onAction: Action;
+  view?: SystemProcessView;
 }) {
-  const [view, setView] = useState<"processes" | "ports">("processes");
+  const [localView, setView] = useState<SystemProcessView>("processes");
+  const view = controlledView ?? localView;
   const [search, setSearch] = useState("");
-  const [page, setPage] = useState(0);
+  const [pagination, setPagination] = useState({ view, page: 0 });
+  const page = pagination.view === view ? pagination.page : 0;
   const [confirming, setConfirming] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const items = useMemo(() => {
@@ -113,20 +118,29 @@ export function SystemProcessPanel({
     );
   }, [data, search, view]);
   const currentPage = Math.min(page, Math.max(0, Math.ceil(items.length / 50) - 1));
-  const changeSearch = useCallback((value: string) => {
-    setSearch(value);
-    setPage(0);
-  }, []);
+  const changeSearch = useCallback(
+    (value: string) => {
+      setSearch(value);
+      setPagination({ view, page: 0 });
+    },
+    [view],
+  );
   const showProcesses = useCallback(() => {
     setView("processes");
-    setPage(0);
+    setPagination({ view: "processes", page: 0 });
   }, []);
   const showPorts = useCallback(() => {
     setView("ports");
-    setPage(0);
+    setPagination({ view: "ports", page: 0 });
   }, []);
-  const previous = useCallback(() => setPage(Math.max(0, currentPage - 1)), [currentPage]);
-  const next = useCallback(() => setPage(currentPage + 1), [currentPage]);
+  const previous = useCallback(
+    () => setPagination({ view, page: Math.max(0, currentPage - 1) }),
+    [currentPage, view],
+  );
+  const next = useCallback(
+    () => setPagination({ view, page: currentPage + 1 }),
+    [currentPage, view],
+  );
   const refresh = useCallback(() => {
     setLocalError(null);
     void onAction({ type: "system-list" }).catch((failure) =>
@@ -180,22 +194,24 @@ export function SystemProcessPanel({
       <Text style={styles.muted}>
         主机上的运行进程、TCP 监听端口与 UDP 绑定。每 5 秒刷新；只终止所选 PID。
       </Text>
-      <View style={styles.row}>
-        <Button
-          testID="system-view-processes"
-          variant={view === "processes" ? "default" : "outline"}
-          onPress={showProcesses}
-        >
-          运行进程 ({data.processes.length})
-        </Button>
-        <Button
-          testID="system-view-ports"
-          variant={view === "ports" ? "default" : "outline"}
-          onPress={showPorts}
-        >
-          监听端口 ({data.ports.length})
-        </Button>
-      </View>
+      {controlledView === undefined && (
+        <View style={styles.row}>
+          <Button
+            testID="system-view-processes"
+            variant={view === "processes" ? "default" : "outline"}
+            onPress={showProcesses}
+          >
+            运行进程 ({data.processes.length})
+          </Button>
+          <Button
+            testID="system-view-ports"
+            variant={view === "ports" ? "default" : "outline"}
+            onPress={showPorts}
+          >
+            监听端口 ({data.ports.length})
+          </Button>
+        </View>
+      )}
       <FormTextInput
         testID="system-search"
         accessibilityLabel="搜索进程和端口"

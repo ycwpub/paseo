@@ -49,8 +49,17 @@ const invalidTimestampData = {
   ...data,
   processes: [{ ...process, startedAt: "unparseable host timestamp" }],
 };
+const legacyFerryData = {
+  ...invalidTimestampData,
+  processes: [
+    {
+      ...invalidTimestampData.processes[0]!,
+      config: { ...process.config, kind: "ferry" as const, port: 8790 },
+    },
+  ],
+};
 const ferryPolicyData = {
-  ...data,
+  ...legacyFerryData,
   capabilities: {
     ...data.capabilities,
     ferry: { autoStart: true, autoRestart: false, recoveryPolicy: "原生登录自启" },
@@ -118,11 +127,12 @@ it("validates fields and saves a newly configured process without starting it", 
   expect(action.mock.calls.every(([value]) => value.type !== "start")).toBe(true);
 });
 
-it("retains editing across status refresh and offers Ferry defaults", async () => {
+it("retains editing across status refresh and opens a blank form without a Ferry preset", async () => {
   const action = vi.fn().mockResolvedValue(data);
   const view = render(
     <ProcessManagementPanel data={data} busy={null} error={null} onAction={action} />,
   );
+  expect(screen.queryByRole("button", { name: "接入 Ferry" })).toBeNull();
   await click("process-edit-svc-ui");
   await fill("process-name", "尚未保存");
   view.rerender(
@@ -130,9 +140,23 @@ it("retains editing across status refresh and offers Ferry defaults", async () =
   );
   expect((screen.getByTestId("process-name") as HTMLInputElement).value).toBe("尚未保存");
   await click("process-cancel");
-  await click("process-add-ferry");
-  expect((screen.getByTestId("process-port") as HTMLInputElement).value).toBe("8790");
-  expect((screen.getByTestId("process-name") as HTMLInputElement).value).toBe("Ferry");
+  await click("process-add");
+  for (const field of ["name", "command", "port", "healthUrl"])
+    expect((screen.getByTestId(`process-${field}`) as HTMLInputElement).value).toBe("");
+  expect(screen.queryByPlaceholderText("Ferry 使用内置状态检查")).toBeNull();
+  await fill("process-name", "Ferry");
+  await fill("process-command", "ferry start --port 18792");
+  await fill("process-port", "18792");
+  await click("process-save");
+  expect(action).toHaveBeenCalledWith({
+    type: "save",
+    config: expect.objectContaining({
+      name: "Ferry",
+      command: "ferry start --port 18792",
+      port: 18792,
+      kind: "command",
+    }),
+  });
 });
 
 it("renders logs and operation errors at phone width", async () => {
@@ -151,25 +175,20 @@ it("renders logs and operation errors at phone width", async () => {
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
 });
 
-it("gates Ferry policies by host capabilities and hides invalid uptime", async () => {
+it("preserves capability checks for existing Ferry configurations and hides invalid uptime", async () => {
   const action = vi.fn().mockResolvedValue(data);
   const view = render(
-    <ProcessManagementPanel
-      data={invalidTimestampData}
-      busy={null}
-      error={null}
-      onAction={action}
-    />,
+    <ProcessManagementPanel data={legacyFerryData} busy={null} error={null} onAction={action} />,
   );
   expect(screen.queryByText(/NaN/)).toBeNull();
-  await click("process-add-ferry");
+  await click("process-edit-svc-ui");
   expect(screen.getByTestId("process-autoStart").getAttribute("aria-disabled")).toBe("true");
   expect(screen.getByTestId("process-autoRestart").getAttribute("aria-disabled")).toBe("true");
   await click("process-cancel");
   view.rerender(
     <ProcessManagementPanel data={ferryPolicyData} busy={null} error={null} onAction={action} />,
   );
-  await click("process-add-ferry");
+  await click("process-edit-svc-ui");
   expect(screen.getByTestId("process-autoStart").getAttribute("aria-disabled")).toBe("true");
   await fill("process-port", "18792");
   expect(screen.getByTestId("process-autoStart").getAttribute("aria-disabled")).not.toBe("true");

@@ -6,6 +6,7 @@ const HOST_SECTION_ENTRIES: Partial<Record<HostSectionSlug, HostSectionSlug>> = 
   daemon: "host",
   "agent-profiles": "agents",
   "pair-device": "devices",
+  processes: "system-processes",
 };
 
 export function getSettingsViewServerId(view: SettingsView): string | null {

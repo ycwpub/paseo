@@ -80,27 +80,23 @@ function parseEnv(value: string): Record<string, string> {
   return parsed as Record<string, string>;
 }
 
-function initialFields(
-  config: ProcessConfig | undefined,
-  preset: "command" | "ferry",
-): ProcessFormFields {
-  const ferry = preset === "ferry";
+function initialFields(config: ProcessConfig | undefined): ProcessFormFields {
   const defaults: ProcessFormFields = {
-    name: ferry ? "Ferry" : "",
-    command: ferry ? "ferry start --port 8790" : "",
+    name: "",
+    command: "",
     executable: "",
     args: "[]",
     env: "{}",
     cwd: "/",
-    port: ferry ? "8790" : "",
-    healthUrl: ferry ? "http://127.0.0.1:8790/v1/models" : "",
+    port: "",
+    healthUrl: "",
     startupTimeoutMs: "15000",
     stopTimeoutMs: "10000",
     stopCommand: "",
     statusCommand: "",
     autoStart: false,
     autoRestart: false,
-    kind: preset,
+    kind: "command",
   };
   if (!config) return defaults;
   return fieldsFromConfig(config, defaults);
@@ -149,8 +145,8 @@ function configFromFields(f: ProcessFormFields, config?: ProcessConfig): Process
   };
 }
 
-export function openProcessForm(config?: ProcessConfig, preset: "command" | "ferry" = "command") {
-  let state = validate(initialFields(config, preset));
+export function openProcessForm(config?: ProcessConfig) {
+  let state = validate(initialFields(config));
   const listeners = new Set<() => void>();
   return {
     getState: () => state,

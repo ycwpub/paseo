@@ -35,13 +35,27 @@ describe("integrated settings pages", () => {
     for (const section of ["hosts", "sidebar", "chat", "layout", "editor", "diagnostics"]) {
       expect(appEntries).toContain(`id: "${section}"`);
     }
-    for (const section of ["voice", "devices", "agents", "connections", "host"]) {
+    for (const section of [
+      "voice",
+      "devices",
+      "agents",
+      "connections",
+      "host",
+      "system-processes",
+    ]) {
       expect(hostEntries).toContain(`id: "${section}"`);
     }
-    for (const alias of ["agent-profiles", "daemon", "pair-device"]) {
+    for (const alias of ["agent-profiles", "daemon", "pair-device", "processes"]) {
       expect(hostEntries).not.toContain(`id: "${alias}"`);
       expect(screen).toContain(`case "${alias}":`);
     }
+  });
+
+  it("opens the legacy process entry on the merged management tab", () => {
+    expect(screen).toContain(
+      '<SystemProcessesScreen serverId={view.serverId} initialTab="managed" />',
+    );
+    expect(screen).not.toContain("<ProcessManagementScreen");
   });
 
   it("gives canonical host and provider detail pages their parent headers", () => {

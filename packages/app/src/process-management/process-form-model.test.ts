@@ -58,12 +58,15 @@ describe("process form", () => {
     expect(openProcessForm().getState().fields.name).toBe("");
   });
 
-  it("seeds a Ferry preset with separate startup and restart switches", () => {
-    const model = openProcessForm(undefined, "ferry");
+  it("treats a user-supplied Ferry command as an ordinary process", () => {
+    const model = validForm();
+    model.setField("name", "Ferry");
+    model.setField("command", "ferry start --port 8790");
+    model.setField("port", "8790");
     expect(model.getConfig()).toMatchObject({
       name: "Ferry",
       port: 8790,
-      kind: "ferry",
+      kind: "command",
       autoStart: false,
     });
     model.setField("autoRestart", true);

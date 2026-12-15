@@ -24,7 +24,7 @@ const TEXT_FIELDS = [
   ["startupTimeoutMs", "启动超时（毫秒）", "15000"],
   ["stopTimeoutMs", "停止宽限（毫秒）", "10000"],
   ["stopCommand", "后台服务停止指令（可选）", "前台命令无需填写"],
-  ["statusCommand", "后台服务状态指令（可选）", "Ferry 使用内置状态检查"],
+  ["statusCommand", "后台服务状态指令（可选）", "填写用于查询后台服务状态的指令"],
 ] as const satisfies ReadonlyArray<readonly [keyof ProcessFormFields, string, string]>;
 
 function ProcessTextField({
@@ -58,14 +58,8 @@ function ProcessTextField({
   );
 }
 
-function formTitle(config: ProcessConfig | undefined, preset: "command" | "ferry") {
-  if (config) return "编辑进程";
-  return preset === "ferry" ? "接入 Ferry" : "新增进程";
-}
-
 export function ProcessForm({
   config,
-  preset,
   busy,
   autoStartSupported,
   ferryCapabilities,
@@ -73,14 +67,13 @@ export function ProcessForm({
   onCancel,
 }: {
   config?: ProcessConfig;
-  preset: "command" | "ferry";
   busy: boolean;
   autoStartSupported: boolean;
   ferryCapabilities?: { autoStart: boolean; autoRestart: boolean; recoveryPolicy: string };
   onSave: (config: ProcessConfig) => Promise<void>;
   onCancel: () => void;
 }) {
-  const [model] = useState(() => openProcessForm(config, preset));
+  const [model] = useState(() => openProcessForm(config));
   const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
   const [error, setError] = useState<string | null>(null);
   const ferry = state.fields.kind === "ferry";
@@ -110,7 +103,7 @@ export function ProcessForm({
   return (
     <View style={settingsStyles.card} testID="process-form">
       <View style={styles.card}>
-        <Text style={styles.heading}>{formTitle(config, preset)}</Text>
+        <Text style={styles.heading}>{config ? "编辑进程" : "新增进程"}</Text>
         <Text style={styles.muted}>
           指令在所选主机执行。保存后可手动启动；已运行的服务需先停止再修改启动配置。
         </Text>

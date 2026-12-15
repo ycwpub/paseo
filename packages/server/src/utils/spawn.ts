@@ -12,6 +12,7 @@ import {
   type ProcessEnvRecord,
 } from "../server/paseo-env.js";
 import { resolveProjectNetworkProcess } from "./project-network-process.js";
+import { isArkLauncherCommand } from "../server/ark/ark-launch-command.js";
 
 export { stripAppImageRuntimeEnv, stripLinuxDesktopRuntimeEnv };
 
@@ -54,6 +55,9 @@ export function spawnProcess(
           resolvedBaseEnv,
           ...(envOverlay ? [envOverlay] : []),
         );
+  // The packaged executable is an Electron Helper. Only our own Ark entrypoint
+  // needs Node mode; all other external runtime controls remain sanitized.
+  if (isArkLauncherCommand(command, args)) childEnv.ELECTRON_RUN_AS_NODE = "1";
   const networkProcess = resolveProjectNetworkProcess({
     command,
     args,
@@ -83,6 +87,7 @@ export async function execCommand(
           resolvedBaseEnv,
           ...(envOverlay ? [envOverlay] : []),
         );
+  if (isArkLauncherCommand(command, args)) childEnv.ELECTRON_RUN_AS_NODE = "1";
   const networkProcess = resolveProjectNetworkProcess({
     command,
     args,

@@ -11,6 +11,7 @@ import {
 import { findExecutable } from "../../executable-resolution/executable-resolution.js";
 import { loadPersistedConfigAsync } from "../persisted-config.js";
 import { writePrivateFileAtomic } from "../private-files.js";
+import { createExternalCommandProcessEnv } from "../paseo-env.js";
 import { resolveArkCredential } from "./ark-credentials.js";
 import { buildArkNativeLaunch } from "./ark-native-config.js";
 import { startArkProxy } from "./ark-proxy.js";
@@ -182,7 +183,10 @@ async function runChild(
   env: NodeJS.ProcessEnv,
   onSpawn?: (pid?: number) => Promise<void>,
 ): Promise<number> {
-  const child = spawn(command, args, { env, stdio: "inherit" });
+  const child = spawn(command, args, {
+    env: createExternalCommandProcessEnv(command, env),
+    stdio: "inherit",
+  });
   let timer: NodeJS.Timeout | undefined;
   const forward = (signal: NodeJS.Signals) => {
     child.kill(signal);

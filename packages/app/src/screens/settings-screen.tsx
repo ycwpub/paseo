@@ -71,7 +71,8 @@ import { TerminalSection } from "@/screens/settings/terminal/terminal-section";
 import { SidebarNavSection } from "@/screens/settings/sidebar/sidebar-nav-section";
 import { FilesSection } from "@/screens/settings/files-section";
 import { ClientHostDetailPage, ClientHostsSection } from "@/screens/settings/client-hosts-page";
-import { ProviderDetailPage } from "@/provider-settings";
+import { ApiProviderDetailPage } from "@/provider-settings/internal/api-provider-detail-page";
+import { useArkSettingsView } from "@/provider-settings/internal/ark-settings-view";
 import { HostVoicePage } from "@/screens/settings/voice/voice-page";
 import {
   useAppSettings,
@@ -1594,7 +1595,11 @@ export default function SettingsScreen(props: SettingsScreenProps) {
   );
 }
 
-function SettingsScreenContent({ view, openAddHostIntent = null }: SettingsScreenProps) {
+function SettingsScreenContent({
+  view: sourceView,
+  openAddHostIntent = null,
+}: SettingsScreenProps) {
+  const view = useArkSettingsView(sourceView);
   const router = useRouter();
   const securityRequestHeader = useSecurityRequestPageNavigation();
   const { theme } = useUnistyles();
@@ -1803,6 +1808,10 @@ function SettingsScreenContent({ view, openAddHostIntent = null }: SettingsScree
   }, [activeHostServerId, isCompactLayout, router, view]);
 
   const handleBackFromDetail = useCallback(() => {
+    if (view.kind === "provider" && view.apiPage) {
+      returnFromSettings(view);
+      return;
+    }
     if (view.kind === "script-tool" || view.kind === "process-editor") {
       returnFromSettings(view);
       return;
@@ -1859,9 +1868,10 @@ function SettingsScreenContent({ view, openAddHostIntent = null }: SettingsScree
       }
       if (view.kind === "provider") {
         return (
-          <ProviderDetailPage
+          <ApiProviderDetailPage
             serverId={view.serverId}
             provider={view.providerId}
+            apiPage={view.apiPage}
             onBack={handleBackFromDetail}
           />
         );

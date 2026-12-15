@@ -20,12 +20,14 @@ export function ArkAgentList({
   modelId,
   onEdit,
   onSaved,
+  showTitle = true,
 }: {
   serverId: string;
   connection: ArkConnection;
   modelId: string;
   onEdit: (agent?: ArkAgent) => void;
   onSaved?: (result: ArkConnectionResult) => void;
+  showTitle?: boolean;
 }) {
   const supported = useHostFeature(serverId, "modelAgentSettings");
   const model = normalizeArkConnection(connection).models[modelId];
@@ -33,7 +35,7 @@ export function ArkAgentList({
   if (!model) return null;
   return (
     <View style={managementStyles.body} testID="ark-agent-list">
-      <Text>Agent 列表</Text>
+      {showTitle ? <Text>Agent 列表</Text> : null}
       <Button
         variant="outline"
         onPress={add}

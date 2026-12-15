@@ -27,6 +27,24 @@ describe("returnFromSettings", () => {
     mocks.navigateToLastWorkspace.mockReturnValue(false);
   });
 
+  test.each([
+    {
+      apiPage: { kind: "agent" as const, modelId: "team/model", agent: "claude" as const },
+      parent: "/settings/hosts/host-1/providers/ark-1?apiPage=model&modelId=team%2Fmodel",
+    },
+    {
+      apiPage: { kind: "model" as const, modelId: "team/model" },
+      parent: "/settings/hosts/host-1/providers/ark-1?apiPage=provider",
+    },
+    {
+      apiPage: undefined,
+      parent: "/settings/hosts/host-1/providers",
+    },
+  ])("returns provider details to their parent: $parent", ({ apiPage, parent }) => {
+    returnFromSettings({ kind: "provider", serverId: "host-1", providerId: "ark-1", apiPage });
+    expect(mocks.dismissTo).toHaveBeenCalledWith(parent);
+  });
+
   test("returns a host memory detail to the memory content list", () => {
     returnFromSettings({
       kind: "memory",

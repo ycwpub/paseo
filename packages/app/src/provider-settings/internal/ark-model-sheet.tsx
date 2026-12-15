@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { type ArkConnection } from "@getpaseo/protocol/ark-models";
-import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
+import { ArkEditorFrame, type ArkEditorPresentation } from "./ark-editor-frame";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { useArkModelForm } from "./ark-connection-form";
@@ -21,6 +21,7 @@ export interface ArkModelSheetProps {
   onSaved: (result: ArkConnectionResult, refreshFailed?: boolean) => void;
   frame?: ProviderSheetFrame;
   children?: ReactNode;
+  presentation?: ArkEditorPresentation;
 }
 
 export function ArkModelSheet(props: ArkModelSheetProps) {
@@ -41,6 +42,7 @@ function ArkModelEditor({
   onSaved,
   frame,
   children,
+  presentation,
 }: ArkModelSheetProps & { frame?: ProviderSheetFrame }) {
   const { t } = useTranslation();
   const form = useArkModelForm({ serverId, visible, connection, modelId, onSaved });
@@ -79,7 +81,9 @@ function ArkModelEditor({
 
   if (!supported) return <ModelManagementUpgrade />;
   return (
-    <AdaptiveModalSheet
+    <ArkEditorFrame
+      presentation={presentation}
+      sectionTitle="模型信息"
       header={header}
       visible={visible}
       onClose={handleClose}
@@ -154,7 +158,7 @@ function ArkModelEditor({
         {diagnostic ? <ArkDiagnostic diagnostic={diagnostic} /> : null}
         {children}
       </View>
-    </AdaptiveModalSheet>
+    </ArkEditorFrame>
   );
 }
 

@@ -1,4 +1,5 @@
 import { router, type Href } from "expo-router";
+import { arkPageParent, type ArkPage } from "@/provider-settings/internal/ark-page-route";
 import {
   openHostOverview,
   openProjectSettings,
@@ -26,7 +27,8 @@ import {
 } from "@/utils/host-routes";
 
 export type SettingsView =
-  | Exclude<CoreSettingsView, { kind: "host" }>
+  | Exclude<CoreSettingsView, { kind: "host" | "provider" }>
+  | (Extract<CoreSettingsView, { kind: "provider" }> & { apiPage?: ArkPage })
   | {
       kind: "host";
       serverId: string;
@@ -98,11 +100,20 @@ function isProjectResourceView(
 }
 
 export function returnFromSettings(view: SettingsView): void {
+  if (view.kind === "provider") {
+    router.dismissTo(
+      arkPageParent(view.serverId, view.providerId, view.apiPage ?? { kind: "provider" }),
+    );
+    return;
+  }
   if (isCoreSettingsView(view)) {
     returnFromCoreSettings(view);
     return;
   }
+  returnFromFeatureSettings(view);
+}
 
+function returnFromFeatureSettings(view: Exclude<SettingsView, CoreSettingsView>) {
   let parent: Href;
   if (view.kind === "host") {
     parent = buildSettingsRoute();

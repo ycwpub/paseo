@@ -7,7 +7,7 @@ import {
   type ArkConnection,
   type ArkConnectionResult,
 } from "@getpaseo/protocol/ark-models";
-import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
+import { ArkEditorFrame, type ArkEditorPresentation } from "./ark-editor-frame";
 import { Button } from "@/components/ui/button";
 import { CheckboxRow } from "@/components/ui/checkbox";
 import { SelectField } from "@/components/ui/select-field";
@@ -27,6 +27,7 @@ export function ArkAgentSheet(props: {
   onClose: () => void;
   onSaved: (result: ArkConnectionResult) => void;
   frame?: ProviderSheetFrame;
+  presentation?: ArkEditorPresentation;
 }) {
   const supported = useHostFeature(props.serverId, "modelAgentSettings");
   return supported ? (
@@ -47,6 +48,7 @@ function ArkAgentEditor({
   onClose,
   onSaved,
   frame,
+  presentation,
 }: Parameters<typeof ArkAgentSheet>[0]) {
   const { t } = useTranslation();
   const form = useArkAgentForm(serverId, connection, modelId, agent, onSaved);
@@ -83,7 +85,9 @@ function ArkAgentEditor({
     void run("save");
   }, [run]);
   return (
-    <AdaptiveModalSheet
+    <ArkEditorFrame
+      presentation={presentation}
+      sectionTitle="Agent 配置"
       visible
       onClose={back}
       header={header}
@@ -151,6 +155,6 @@ function ArkAgentEditor({
         ) : null}
         {diagnostic ? <ArkDiagnostic diagnostic={diagnostic} /> : null}
       </View>
-    </AdaptiveModalSheet>
+    </ArkEditorFrame>
   );
 }

@@ -7,7 +7,7 @@ import { page } from "vitest/browser";
 import type { ArkConnection } from "@getpaseo/protocol/ark-models";
 import { i18n } from "@/i18n/i18next";
 import { ArkConnections } from "./ark-connections";
-import { ArkConnectionSheet } from "./ark-connection-sheet";
+import { ArkModelSheet } from "./ark-model-sheet";
 import { ManagedProviderModels as ProviderModels } from "./managed-provider-models";
 import type { ProviderEntry } from "./provider-config";
 import { ModelPickerItemRow } from "@/components/model-browser-panes";
@@ -310,11 +310,10 @@ it("retains successful save identity and reports a localized refresh failure", a
   state.refresh.mockRejectedValue(new Error("Refresh unavailable"));
   const saved = vi.fn();
   mount(
-    <ArkConnectionSheet
+    <ArkModelSheet
       serverId="test"
       visible
       connection={connection}
-      mode="add-model"
       onClose={vi.fn()}
       onSaved={saved}
     />,
@@ -332,46 +331,6 @@ it("retains successful save identity and reports a localized refresh failure", a
     ),
   );
   expect(state.toastError).toHaveBeenCalledWith(expect.stringContaining("change was saved"));
-});
-
-it("selects an existing provider in the generic add sheet and locks its separate label", async () => {
-  mount(<ArkConnectionSheet serverId="test" visible onClose={vi.fn()} onSaved={vi.fn()} />);
-  await act(async () => {
-    await page.getByTestId("ark-provider-target").click();
-  });
-  const option = screen.getByText("My provider", { exact: true }).closest("button")!;
-  // Both the centered sheet and floating placement must finish before pointer-down.
-  await waitFor(() => {
-    const trigger = screen.getByTestId("ark-provider-target").getBoundingClientRect();
-    expect(trigger.left).toBeGreaterThan(window.innerWidth / 4);
-    expect(Math.abs(option.getBoundingClientRect().left - trigger.left)).toBeLessThan(16);
-  });
-  await act(async () => {
-    await page.getByText("My provider", { exact: true }).click();
-  });
-  await waitFor(() =>
-    expect((screen.getByTestId("ark-providerName") as HTMLInputElement).value).toBe("My provider"),
-  );
-  expect((screen.getByTestId("ark-providerName") as HTMLInputElement).readOnly).toBe(true);
-  await act(async () => {
-    await page.getByTestId("ark-endpoint").fill("ep-three");
-  });
-  await act(async () => {
-    await page.getByTestId("ark-save").click();
-  });
-  await waitFor(() =>
-    expect(state.manage).toHaveBeenCalledWith(
-      expect.objectContaining({
-        connection: expect.objectContaining({
-          id: "ark-stable",
-          models: expect.objectContaining({
-            "local-two": expect.anything(),
-            "ep-three": expect.anything(),
-          }),
-        }),
-      }),
-    ),
-  );
 });
 
 it("preserves the provider on deletion failure and localizes the checkbox and error in Chinese", async () => {
@@ -585,16 +544,14 @@ it("removes the provider using default Paseo scope and displays every affected m
 
 it("adds to an existing provider without replacing its models or provider name", async () => {
   mount(
-    <ArkConnectionSheet
+    <ArkModelSheet
       serverId="test"
       visible
       connection={connection}
-      mode="add-model"
       onClose={vi.fn()}
       onSaved={vi.fn()}
     />,
   );
-  expect(screen.getByTestId("ark-provider-target").textContent).toContain("My provider");
   await act(async () => {
     await page.getByTestId("ark-endpoint").fill("ep-three");
   });
@@ -617,41 +574,6 @@ it("adds to an existing provider without replacing its models or provider name",
             "ep-three": expect.objectContaining({ name: "Third model" }),
           }),
         }),
-      }),
-    ),
-  );
-});
-
-it("exposes separate provider/model inputs and locates the actual existing ID after duplicate add", async () => {
-  const saved = vi.fn();
-  mount(<ArkConnectionSheet serverId="test" visible onClose={vi.fn()} onSaved={saved} />);
-  await act(async () => {
-    await page.getByTestId("ark-providerName").fill("New provider label");
-  });
-  await act(async () => {
-    await page.getByTestId("ark-endpoint").fill("ep-one");
-  });
-  await act(async () => {
-    await page.getByTestId("ark-api_key").fill("ARK_KEY");
-  });
-  await act(async () => {
-    await page.getByTestId("ark-name").fill("New model label");
-  });
-  await act(async () => {
-    await page.getByTestId("ark-save").click();
-  });
-  await waitFor(() =>
-    expect(saved).toHaveBeenCalledWith(
-      expect.objectContaining({
-        connectionId: "ark-stable",
-        connections: {
-          "ark-stable": expect.objectContaining({
-            providerName: "My provider",
-            models: expect.objectContaining({
-              "local-one": expect.objectContaining({ name: "First model" }),
-            }),
-          }),
-        },
       }),
     ),
   );

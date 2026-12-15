@@ -167,6 +167,7 @@ export function ManagedModelRow({
   endpoint,
   source,
   arkProvider,
+  onEdit,
 }: {
   serverId: string;
   provider: string;
@@ -175,7 +176,9 @@ export function ManagedModelRow({
   endpoint?: string;
   source?: "builtin" | "custom";
   arkProvider?: boolean;
+  onEdit?: () => void;
 }) {
+  const { t } = useTranslation();
   return (
     <View style={managementStyles.modelRow}>
       <View style={managementStyles.identity}>
@@ -183,6 +186,17 @@ export function ManagedModelRow({
         <Text style={managementStyles.id}>{id}</Text>
         {endpoint ? <Text style={managementStyles.id}>{endpoint}</Text> : null}
       </View>
+      {onEdit ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          onPress={onEdit}
+          accessibilityLabel={t("arkConnections.editAction") + ": " + label}
+          testID={`edit-model-${id}`}
+        >
+          {t("arkConnections.editAction")}
+        </Button>
+      ) : null}
       <ManagedModelActions
         serverId={serverId}
         provider={provider}

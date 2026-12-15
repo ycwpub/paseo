@@ -1,8 +1,10 @@
 import { useCallback, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import type { ArkConnection, ArkConnectionResult } from "@getpaseo/protocol/ark-models";
-import { createArkMultiForm, type ArkEditorMode } from "./ark-multi-form";
 import { ArkOperationContext, useModelManagement } from "./model-management-state";
+import type { ArkFormStore } from "./ark-form-store";
+import { createArkProviderForm } from "./ark-provider-form";
+import { createArkModelForm } from "./ark-model-form";
 
 export function arkOperationErrorKey(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
@@ -36,24 +38,15 @@ export function arkWarningKey(warning: string): string {
   return "arkConnections.otherWarning";
 }
 
-export function useArkConnectionForm({
-  serverId,
-  connection,
-  mode = "edit",
-  modelId,
-  onSaved,
-}: {
-  serverId: string;
-  visible: boolean;
-  connection?: ArkConnection;
-  mode?: ArkEditorMode;
-  modelId?: string;
-  onSaved: (result: ArkConnectionResult, refreshFailed?: boolean) => void;
-}) {
+function useArkForm<Values>(
+  serverId: string,
+  createForm: () => ArkFormStore<Values>,
+  onSaved: (result: ArkConnectionResult, refreshFailed?: boolean) => void,
+) {
   const { t } = useTranslation();
   const { manageArk, supported } = useModelManagement(serverId);
   const operationScope = useContext(ArkOperationContext);
-  const [form] = useState(() => createArkMultiForm(connection, mode, modelId));
+  const [form] = useState(createForm);
   const state = useSyncExternalStore(form.subscribe, form.getState, form.getState);
   useEffect(() => () => form.close(), [form]);
   const run = useCallback(
@@ -80,9 +73,36 @@ export function useArkConnectionForm({
   return {
     ...state,
     change: form.change,
-    selectProvider: form.selectProvider,
     close: form.close,
     run,
-    supported: supported,
+    supported,
   };
+}
+
+export function useArkProviderForm({
+  serverId,
+  connection,
+  onSaved,
+}: {
+  serverId: string;
+  visible: boolean;
+  connection?: ArkConnection;
+  onSaved: (result: ArkConnectionResult, refreshFailed?: boolean) => void;
+}) {
+  return useArkForm(serverId, () => createArkProviderForm(connection), onSaved);
+}
+
+export function useArkModelForm({
+  serverId,
+  connection,
+  modelId,
+  onSaved,
+}: {
+  serverId: string;
+  visible: boolean;
+  connection: ArkConnection;
+  modelId?: string;
+  onSaved: (result: ArkConnectionResult, refreshFailed?: boolean) => void;
+}) {
+  return useArkForm(serverId, () => createArkModelForm(connection, modelId), onSaved);
 }

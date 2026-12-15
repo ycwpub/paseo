@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
-import { ArkConnectionSheet } from "./ark-connection-sheet";
+import { ArkProviderSheet } from "./ark-provider-sheet";
 import { ArkProviderDetailSheet } from "./ark-provider-detail";
 import { ManagedProviderActions } from "./managed-provider-actions";
 import {
@@ -79,14 +79,14 @@ function ConnectedArkConnections({
           {!connections.length ? (
             <Text>{t(isLoading ? "arkConnections.loading" : "arkConnections.empty")}</Text>
           ) : null}
-          <SettingsRow label={t("arkConnections.add")}>
+          <SettingsRow label={t("arkConnections.addProvider")}>
             <Button variant="outline" onPress={add} testID="ark-connections-add">
-              {t("arkConnections.add")}
+              {t("arkConnections.addProvider")}
             </Button>
           </SettingsRow>
         </SettingsCard>
       </SettingsSection>
-      <ArkConnectionSheet
+      <ArkProviderSheet
         serverId={serverId}
         visible={editing}
         onClose={close}

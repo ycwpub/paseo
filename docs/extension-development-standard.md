@@ -1,5 +1,11 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-15 lark-progress-messages
+
+机器人设置增加“发送过程/思考信息”，默认关闭，旧配置缺失时也关闭。开关按机器人独立保存和重载；旧主机通过 `larkProgressMessages` 能力提示升级。任务同步关闭时不发送 queued/running 卡片，最终卡片不含 trace；最终结果、失败/中断结果与交互问题沿用原投递路径。开启时保留同一话题卡片更新、trace 限长和完成时隐藏策略。关闭期间仍校验投递归属。
+
+Owned: `lark-progress-messages-toggle.tsx`、协议与存储/输出定向测试；共享 channel section、service、websocket 只接线。验收包含旧消息、双向切换、JSON 重载、多机器人隔离、默认无过程发送和最终卡片投递；不向真实飞书发送消息，冻结上限保持 492。
+
 ## 2026-12-15 lark-agent-autonomous-history
 
 Agent 的飞书来源记录与查询范围分离：`history index` 默认原话题或聊天，`history topic --thread` 读取同源群其他话题，`history group` 同时读取群主消息和话题回复；全文、引用、附件支持相同 scope/thread/time 选择。默认读取至本次查询时刻，start/end 与分页由 Agent 决定，不以初始 30 条或源消息时间限制整个检索。游标绑定调用、范围、话题及时间条件；所有消息保留 chat/thread/root 出处。

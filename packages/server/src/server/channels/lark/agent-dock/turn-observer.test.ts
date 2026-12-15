@@ -16,6 +16,69 @@ function stream(
   return { type: "agent_stream", agentId: "a", event };
 }
 describe("native Lark turn observer", () => {
+  it("forwards bounded reasoning and assistant progress only while enabled", async () => {
+    let enabled = false;
+    const update = vi.fn(async () => {});
+    const observer = new LarkNativeTurnObserver({
+      source: async () => ({ binding, origin: "web" }),
+      blocked: () => false,
+      progressMessagesEnabled: () => enabled,
+      update,
+    });
+    await observer.handle(stream({ type: "turn_started", provider: "claude", turnId: "progress" }));
+    await observer.handle(
+      stream({
+        type: "timeline",
+        provider: "claude",
+        turnId: "progress",
+        item: { type: "reasoning", text: "hidden thought" },
+      }),
+    );
+    expect(update).toHaveBeenCalledOnce();
+    enabled = true;
+    await observer.handle(
+      stream({
+        type: "timeline",
+        provider: "claude",
+        turnId: "progress",
+        item: { type: "reasoning", text: "visible thought" },
+      }),
+    );
+    expect(update).toHaveBeenLastCalledWith(
+      binding,
+      expect.objectContaining({
+        state: "running",
+        trace: ["visible thought"],
+      }),
+    );
+    await observer.handle(
+      stream({
+        type: "timeline",
+        provider: "claude",
+        turnId: "progress",
+        item: { type: "assistant_message", text: "answer" },
+      }),
+    );
+    expect(update).toHaveBeenLastCalledWith(
+      binding,
+      expect.objectContaining({
+        state: "running",
+        text: "answer",
+      }),
+    );
+    await observer.handle(
+      stream({ type: "turn_completed", provider: "claude", turnId: "progress" }),
+    );
+    expect(update).toHaveBeenLastCalledWith(
+      binding,
+      expect.objectContaining({
+        state: "completed",
+        text: "answer",
+        trace: ["visible thought"],
+      }),
+    );
+    await observer.close();
+  });
   it("retries the exact turn attribution when acceptance follows turn_started", async () => {
     let accepted = false;
     const update = vi.fn(async () => {});
@@ -38,6 +101,53 @@ describe("native Lark turn observer", () => {
     expect(update).toHaveBeenLastCalledWith(
       binding,
       expect.objectContaining({ turnId: "race", state: "completed", text: "Accepted answer" }),
+    );
+    await observer.close();
+  });
+  it("bounds accumulated reasoning while leaving the final answer intact", async () => {
+    const update = vi.fn(async () => {});
+    const observer = new LarkNativeTurnObserver({
+      source: async () => ({ binding, origin: "web" }),
+      blocked: () => false,
+      progressMessagesEnabled: () => true,
+      update,
+    });
+    await observer.handle(stream({ type: "turn_started", provider: "claude", turnId: "bounded" }));
+    for (let index = 0; index < 25; index++)
+      await observer.handle(
+        stream({
+          type: "timeline",
+          provider: "claude",
+          turnId: "bounded",
+          item: { type: "reasoning", text: `思考${index}` },
+        }),
+      );
+    expect(update.mock.calls.at(-1)?.[1].trace).toHaveLength(20);
+    await observer.handle(
+      stream({
+        type: "timeline",
+        provider: "claude",
+        turnId: "bounded",
+        item: { type: "reasoning", text: "思".repeat(5000) },
+      }),
+    );
+    expect(
+      Buffer.byteLength(update.mock.calls.at(-1)?.[1].trace?.join("\n") ?? ""),
+    ).toBeLessThanOrEqual(12000);
+    await observer.handle(
+      stream({
+        type: "timeline",
+        provider: "claude",
+        turnId: "bounded",
+        item: { type: "assistant_message", text: "完整最终答案" },
+      }),
+    );
+    await observer.handle(
+      stream({ type: "turn_completed", provider: "claude", turnId: "bounded" }),
+    );
+    expect(update).toHaveBeenLastCalledWith(
+      binding,
+      expect.objectContaining({ text: "完整最终答案", state: "completed" }),
     );
     await observer.close();
   });

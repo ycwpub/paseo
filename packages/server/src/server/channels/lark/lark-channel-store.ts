@@ -49,6 +49,7 @@ const LegacyStoredLarkChannelConfigBaseSchema = z.object({
   replyMentionSender: z.boolean().optional(),
   answerEvaluationEnabled: z.boolean().optional(),
   voiceMessageEnabled: z.boolean().optional(),
+  progressMessagesEnabled: z.boolean().optional(),
   autoArchiveAgent: z.boolean().optional(),
   autoDeleteAgent: z.boolean().optional(),
   autoArchiveDays: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
@@ -183,6 +184,7 @@ export interface ConfigureLarkChannelStoreInput {
   replyMentionSender?: boolean;
   answerEvaluationEnabled?: boolean;
   voiceMessageEnabled?: boolean;
+  progressMessagesEnabled?: boolean;
   autoArchiveAgent?: boolean;
   autoDeleteAgent?: boolean;
   autoArchiveDays?: number;
@@ -236,6 +238,8 @@ function applyBotReplySettings(
     config.answerEvaluationEnabled = input.answerEvaluationEnabled;
   if (input.voiceMessageEnabled !== undefined)
     config.voiceMessageEnabled = input.voiceMessageEnabled;
+  if (input.progressMessagesEnabled !== undefined)
+    config.progressMessagesEnabled = input.progressMessagesEnabled;
   if (input.agentDock !== undefined)
     config.agentDock = LarkAgentDockSettingsSchema.parse(input.agentDock);
 }
@@ -252,6 +256,7 @@ function createDefaultConfig(): StoredLarkChannelConfig {
     replyMentionSender: true,
     answerEvaluationEnabled: false,
     voiceMessageEnabled: false,
+    progressMessagesEnabled: false,
     autoArchiveAgent: false,
     autoDeleteAgent: false,
     autoArchiveDays: 1,
@@ -368,6 +373,7 @@ function normalizeBot(
       replyMentionSender: bot.config.replyMentionSender !== false,
       answerEvaluationEnabled: bot.config.answerEvaluationEnabled === true,
       voiceMessageEnabled: bot.config.voiceMessageEnabled === true,
+      progressMessagesEnabled: bot.config.progressMessagesEnabled === true,
       autoArchiveAgent: bot.config.autoArchiveAgent === true,
       autoDeleteAgent: bot.config.autoDeleteAgent === true,
       autoArchiveDays: bot.config.autoArchiveDays ?? 1,
@@ -465,6 +471,7 @@ function buildBotStatus(
     replyMentionSender: bot.config.replyMentionSender !== false,
     answerEvaluationEnabled: bot.config.answerEvaluationEnabled === true,
     voiceMessageEnabled: bot.config.voiceMessageEnabled === true,
+    progressMessagesEnabled: bot.config.progressMessagesEnabled === true,
     autoArchiveAgent: bot.config.autoArchiveAgent === true,
     autoDeleteAgent: bot.config.autoDeleteAgent === true,
     autoArchiveDays: bot.config.autoArchiveDays ?? 1,
@@ -491,6 +498,7 @@ function buildEmptyStatus(): Omit<LarkChannelStatus, "activeBotId" | "bots"> {
     replyMentionSender: true,
     answerEvaluationEnabled: false,
     voiceMessageEnabled: false,
+    progressMessagesEnabled: false,
     autoArchiveAgent: false,
     autoDeleteAgent: false,
     autoArchiveDays: 1,
@@ -584,6 +592,7 @@ export class LarkChannelStore {
           replyMentionSender: activeStatus.replyMentionSender,
           answerEvaluationEnabled: activeStatus.answerEvaluationEnabled,
           voiceMessageEnabled: activeStatus.voiceMessageEnabled,
+          progressMessagesEnabled: activeStatus.progressMessagesEnabled,
           autoArchiveAgent: activeStatus.autoArchiveAgent,
           autoDeleteAgent: activeStatus.autoDeleteAgent,
           autoArchiveDays: activeStatus.autoArchiveDays,

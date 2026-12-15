@@ -1826,6 +1826,8 @@ export class LarkChannelService {
     if (!this.voiceStopped && this.host.agentDockTurnSource && !this.agentDockTurnObserver) {
       this.agentDockTurnObserver = new LarkNativeTurnObserver({
         source: this.host.agentDockTurnSource,
+        progressMessagesEnabled: (binding) =>
+          this.store.getBot(binding.botId)?.config.progressMessagesEnabled === true,
         blocked: (agentId) =>
           this.voiceStopped ||
           this.pendingRelays.has(agentId) ||
@@ -1973,7 +1975,10 @@ export class LarkChannelService {
     if (!bot || bot.config.appId !== binding.appId)
       throw new Error("Native Lark turn sync binding unauthorized");
     const settings = LarkAgentDockSettingsSchema.parse(bot.config.agentDock ?? {});
-    await sync.update(binding, turn, settings.turnSync, settings.trace);
+    await sync.update(binding, turn, settings.turnSync, {
+      ...settings.trace,
+      progressMessagesEnabled: bot.config.progressMessagesEnabled === true,
+    });
   }
 
   async dispatchAgentDockOutput(

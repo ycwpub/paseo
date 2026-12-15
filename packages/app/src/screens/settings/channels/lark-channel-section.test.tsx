@@ -1216,6 +1216,33 @@ describe("LarkChannelSection", () => {
     },
   );
 
+  test.each([undefined, false, true])(
+    "restores and saves progress messages preference %s",
+    async (enabled) => {
+      const bot = makeBot({ progressMessagesEnabled: enabled });
+      channelState.current.status = makeStatus([bot]);
+      channelState.current.configure.mockResolvedValue(makeStatus([bot]));
+      render(<LarkChannelSection serverId="server-1" />);
+      fireEvent.click(screen.getByTestId("host-page-lark-bot-edit-bot-1"));
+      const toggle = screen.getByLabelText("发送过程/思考信息") as HTMLInputElement;
+      expect(toggle.checked).toBe(enabled === true);
+      fireEvent.click(toggle);
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() =>
+        expect(channelState.current.configure).toHaveBeenCalledWith(
+          expect.objectContaining({ botId: bot.id, progressMessagesEnabled: enabled !== true }),
+        ),
+      );
+    },
+  );
+
+  test("new bots default progress off after selecting a bot with progress enabled", async () => {
+    channelState.current.status = makeStatus([makeBot({ progressMessagesEnabled: true })]);
+    render(<LarkChannelSection serverId="server-1" />);
+    fireEvent.click(screen.getByRole("button", { name: "添加" }));
+    expect((screen.getByLabelText("发送过程/思考信息") as HTMLInputElement).checked).toBe(false);
+  });
+
   test("edits bot archive and delete timing with exclusive actions", async () => {
     const bot = makeBot({ autoArchiveAgent: true, autoDeleteAgent: false, autoArchiveDays: 3 });
     channelState.current.status = makeStatus([bot]);

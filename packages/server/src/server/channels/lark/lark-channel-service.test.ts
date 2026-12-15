@@ -675,58 +675,64 @@ describe("LarkChannelService", () => {
     await h.service.stop();
   });
 
-  test("native AgentDock sync uses owned durable topic delivery and rejects foreign scopes", async () => {
-    const h = await createHarness();
-    const transport = enableTransport(h);
-    const event = transportIncoming();
-    await h.store.recordThreadConversation(h.botId, {
-      agentId: "synced",
-      chatId: event.chatId,
-      threadId: event.threadId!,
-      rootMessageId: event.rootMessageId,
-      userId: "ou_1",
-      title: "sync",
-      now: new Date().toISOString(),
-    });
-    await h.service.start();
-    const binding = {
-      botId: h.botId,
-      appId: "cli_test",
-      chatId: event.chatId,
-      agentId: "synced",
-      replyMessageId: event.rootMessageId!,
-      operatorOpenId: "ou_1",
-    };
-    await h.service.syncAgentDockTurn(binding, {
-      turnId: "web-turn",
-      origin: "api",
-      state: "running",
-      text: "progress",
-    });
-    await h.service.syncAgentDockTurn(binding, {
-      turnId: "web-turn",
-      origin: "api",
-      state: "completed",
-      text: "answer",
-    });
-    expect(transport.sent).toHaveLength(1);
-    expect(transport.sent[0]?.replyMessageId).toBe(binding.replyMessageId);
-    expect(h.adapter.patchCard).toHaveBeenCalledOnce();
-    await expect(
-      h.service.syncAgentDockTurn(
-        { ...binding, chatId: "foreign" },
-        { turnId: "bad", origin: "api", state: "running", text: "no" },
-      ),
-    ).rejects.toThrow(/unauthorized/);
-    await expect(
-      h.service.syncAgentDockTurn(
-        { ...binding, replyMessageId: undefined },
-        { turnId: "bad2", origin: "api", state: "running", text: "no" },
-      ),
-    ).rejects.toThrow(/unauthorized/);
-    expect(transport.sent).toHaveLength(1);
-    await h.service.stop();
-  });
+  test.each([undefined, false, true])(
+    "native AgentDock sync with progress %s preserves final delivery and scope checks",
+    async (enabled) => {
+      const h = await createHarness();
+      if (enabled !== undefined)
+        await h.store.configure({ botId: h.botId, progressMessagesEnabled: enabled });
+      const transport = enableTransport(h);
+      const event = transportIncoming();
+      await h.store.recordThreadConversation(h.botId, {
+        agentId: "synced",
+        chatId: event.chatId,
+        threadId: event.threadId!,
+        rootMessageId: event.rootMessageId,
+        userId: "ou_1",
+        title: "sync",
+        now: new Date().toISOString(),
+      });
+      await h.service.start();
+      const binding = {
+        botId: h.botId,
+        appId: "cli_test",
+        chatId: event.chatId,
+        agentId: "synced",
+        replyMessageId: event.rootMessageId!,
+        operatorOpenId: "ou_1",
+      };
+      await h.service.syncAgentDockTurn(binding, {
+        turnId: "web-turn",
+        origin: "api",
+        state: "running",
+        text: "progress",
+      });
+      expect(transport.sent).toHaveLength(enabled === true ? 1 : 0);
+      await h.service.syncAgentDockTurn(binding, {
+        turnId: "web-turn",
+        origin: "api",
+        state: "completed",
+        text: "answer",
+      });
+      expect(transport.sent).toHaveLength(1);
+      expect(transport.sent[0]?.replyMessageId).toBe(binding.replyMessageId);
+      expect(h.adapter.patchCard).toHaveBeenCalledTimes(enabled === true ? 1 : 0);
+      await expect(
+        h.service.syncAgentDockTurn(
+          { ...binding, chatId: "foreign" },
+          { turnId: "bad", origin: "api", state: "running", text: "no" },
+        ),
+      ).rejects.toThrow(/unauthorized/);
+      await expect(
+        h.service.syncAgentDockTurn(
+          { ...binding, replyMessageId: undefined },
+          { turnId: "bad2", origin: "api", state: "running", text: "no" },
+        ),
+      ).rejects.toThrow(/unauthorized/);
+      expect(transport.sent).toHaveLength(1);
+      await h.service.stop();
+    },
+  );
 
   test("native AgentDock output cards submit through shared authority and lock callbacks", async () => {
     const submit = vi.fn(async () => {});
@@ -780,6 +786,7 @@ describe("LarkChannelService", () => {
 
   test("native AgentDock sync reconciles an orphan sent before its metadata update", async () => {
     const h = await createHarness();
+    await h.store.configure({ botId: h.botId, progressMessagesEnabled: true });
     const transport = enableTransport(h);
     const event = transportIncoming();
     await h.store.recordThreadConversation(h.botId, {

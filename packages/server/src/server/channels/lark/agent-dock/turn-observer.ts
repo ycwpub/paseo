@@ -1,5 +1,7 @@
 import type { AgentManagerEvent } from "../../../agent/agent-manager.js";
+import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { LarkOutputBinding, SyncTurn } from "./output.js";
+import { boundTrace } from "./output.js";
 
 export interface LarkNativeTurnSource {
   binding: LarkOutputBinding;
@@ -10,11 +12,13 @@ export interface LarkNativeTurnObserverHost {
   /** Resolve immutable origin and destination from the shared turn authority, not Agent labels. */
   source(agentId: string, turnId: string): Promise<LarkNativeTurnSource | null>;
   blocked(agentId: string): boolean;
+  progressMessagesEnabled?(binding: LarkOutputBinding): boolean;
   update(binding: LarkOutputBinding, turn: SyncTurn): Promise<void>;
 }
 interface ObservedTurn extends LarkNativeTurnSource {
   turnId: string;
   text: string;
+  trace: string[];
 }
 
 /** Native stream adapter. Missing turn IDs or attribution never acquire a delivery destination. */
@@ -63,14 +67,24 @@ export class LarkNativeTurnObserver {
     const turn = this.turns.get(event.agentId);
     if (terminalState(stream.type)) this.awaitingAttribution.delete(event.agentId);
     if (!turn || turn.turnId !== stream.turnId) return;
-    if (stream.type === "timeline" && stream.item.type === "assistant_message") {
-      turn.text = stream.item.text;
+    if (stream.type === "timeline") {
+      await this.handleTimeline(turn, stream.item);
       return;
     }
     const state = terminalState(stream.type);
     if (!state) return;
     await this.publish(turn, state);
     if (this.turns.get(event.agentId) === turn) this.turns.delete(event.agentId);
+  }
+  private async handleTimeline(turn: ObservedTurn, item: AgentTimelineItem): Promise<void> {
+    if (item.type === "assistant_message") turn.text = item.text;
+    if (!this.host.progressMessagesEnabled?.(turn.binding)) return;
+    if (item.type === "reasoning") {
+      turn.trace = boundTrace([...turn.trace, item.text], { limit: 20, maxBytes: 12000 }, false);
+    } else if (item.type !== "assistant_message") {
+      return;
+    }
+    if (turn.origin !== "schedule") await this.publish(turn, "running");
   }
   private async start(agentId: string, turnId: string): Promise<void> {
     if (this.turns.get(agentId)?.turnId === turnId) return;
@@ -87,7 +101,13 @@ export class LarkNativeTurnObserver {
       throw new Error("Native Lark observed turn limit reached");
     const previous = this.turns.get(agentId);
     if (previous) await this.publish(previous, "interrupted");
-    const turn = { ...source, binding: { ...source.binding }, turnId, text: "" };
+    const turn: ObservedTurn = {
+      ...source,
+      binding: { ...source.binding },
+      turnId,
+      text: "",
+      trace: [],
+    };
     this.turns.set(agentId, turn);
     // A scheduled turn may finish with NO_REPLY. Do not leak an empty progress card first.
     if (turn.origin !== "schedule") await this.publish(turn, "running");
@@ -99,6 +119,7 @@ export class LarkNativeTurnObserver {
       syncOverride: turn.syncOverride,
       state,
       text: turn.text,
+      ...(turn.trace.length ? { trace: turn.trace.slice() } : {}),
     });
   }
   async close(): Promise<void> {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { SettingsSection, SettingsCard, SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
@@ -13,6 +13,7 @@ import type { ArkAgent, ArkConnection } from "@getpaseo/protocol/ark-models";
 
 const bodyStyle = { padding: 16, gap: 12 };
 const actionsStyle = { flexDirection: "row", flexWrap: "wrap", gap: 8 } as const;
+const syncDefaultStyle = { paddingLeft: 28 } as const;
 const stages = {
   absent: "未安装",
   python: "准备 Python 环境",
@@ -71,6 +72,7 @@ function useGatewayController(serverId: string) {
             ...result,
             logs: previous?.logs,
             profilePath: previous?.profilePath,
+            profilePaths: previous?.profilePaths,
           }));
       } catch (e) {
         if (active && owner.active) setError(e instanceof Error ? e.message : "读取失败");
@@ -346,22 +348,24 @@ function GatewayProfile({
       </Field>
       <Text>生成独立启动文件的 Agent</Text>
       {agentOptions.map((option) => (
-        <GatewayAgent
-          key={option.value}
-          agent={option.value}
-          checked={agents.includes(option.value)}
-          toggle={toggleAgent}
-        />
+        <Fragment key={option.value}>
+          <GatewayAgent
+            agent={option.value}
+            checked={agents.includes(option.value)}
+            toggle={toggleAgent}
+          />
+          {option.value === "claude" && agents.includes("claude") ? (
+            <CheckboxRow
+              checked={makeDefault}
+              onToggle={toggle}
+              accessibilityLabel="同步为 Claude 默认连接"
+              style={syncDefaultStyle}
+            >
+              <Text>同步为 Claude 默认连接（保留原配置备份）</Text>
+            </CheckboxRow>
+          ) : null}
+        </Fragment>
       ))}
-      {agents.includes("claude") ? (
-        <CheckboxRow
-          checked={makeDefault}
-          onToggle={toggle}
-          accessibilityLabel="同步为 Claude 默认连接"
-        >
-          <Text>同步为 Claude 默认连接（保留原配置备份）</Text>
-        </CheckboxRow>
-      ) : null}
       <Button variant="outline" disabled={busy || !providerId || !agents.length} onPress={generate}>
         生成独立启动文件
       </Button>

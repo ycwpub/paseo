@@ -893,7 +893,8 @@ node scripts/check-upstream-file-budget.mjs \
 独立 Agent 启动文件支持多选。安装目录位于 `ModelGateways/local`，脱离
 Paseo.app 和 `.paseo`。进程管理委托同一登录服务的启停和日志，模型提供方界面
 通过 `modelGateway` 能力门控发送管理 RPC，旧主机不收到未知操作。
-Claude 默认设置同步先备份再合并，原有临时令牌会话需重新启动。
+Claude 默认设置同步作为 Claude 的下级选项，先备份再合并，原有临时令牌会话需重新启动。
+生成的多个独立启动文件路径在状态刷新后仍可见，代理管理失败显示具体原因。
 共享 session、websocket、client 与 process service 仅作薄接线，预算保持 492、无 overlay。
 功能与迁移边界见 [独立模型代理](product-extensions/model-gateway.md)。
 

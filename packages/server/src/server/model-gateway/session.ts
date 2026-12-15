@@ -17,13 +17,13 @@ export function dispatchModelGateway(
           type: "model_gateway.manage.response",
           payload: { requestId: message.requestId, result, error: null },
         }),
-      () =>
+      (error: unknown) =>
         emit({
           type: "model_gateway.manage.response",
           payload: {
             requestId: message.requestId,
             result: null,
-            error: "模型代理操作失败，请检查安装状态、连接配置和端口。",
+            error: error instanceof Error ? error.message : "模型代理操作失败。",
           },
         }),
     );

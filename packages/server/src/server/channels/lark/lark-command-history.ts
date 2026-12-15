@@ -8,6 +8,13 @@ import {
 import type { LarkCommandIdentityTransport } from "./lark-command-identity-transport.js";
 import { appendLarkCommandCurrentTarget } from "./lark-command-current-target.js";
 
+function initialQueryScope(
+  sourceScope: string,
+  personalScope?: "topic" | "group",
+): "topic" | "group" {
+  return personalScope ?? (sourceScope === "chat" ? "group" : "topic");
+}
+
 /** Prepare each turn after Agent binding and before model dispatch. */
 export async function prepareLarkCommandHistory(input: {
   run: LarkCommandRunInput;
@@ -19,9 +26,10 @@ export async function prepareLarkCommandHistory(input: {
 }): Promise<string> {
   const { run, contexts, agentId } = input;
   const selected = commandIdentity(run.execution.configurationSnapshot);
+  let context = contexts.getCurrentLarkInvocationContext(agentId);
   try {
-    let context = contexts.getCurrentLarkInvocationContext(agentId);
     let transport: LarkHistoryTransport;
+    let queryScope: "group" | "topic" | undefined;
     if (selected.type === "user") {
       const history = await run.admission.wait(input.identities.personalHistory(run.execution));
       const source = history.source;
@@ -44,7 +52,8 @@ export async function prepareLarkCommandHistory(input: {
           run.execution.configurationSnapshot.target.cwd!,
         ),
       );
-      transport = history.transport;
+      transport = history.agentTransport ?? history.transport;
+      queryScope = history.defaultScope;
     } else {
       if (
         !context ||
@@ -59,27 +68,32 @@ export async function prepareLarkCommandHistory(input: {
     if (!context) throw new Error("指令历史调用不可用");
     // Reuse first-page bodies; only cards need an additional representation read.
     const cached = new Map<string, unknown>();
-    const reader = new LarkInvocationHistoryReader(context, {
-      list: async (query) => {
-        const page = await transport.list(query);
-        for (const raw of page.items) {
-          const message = raw as { message_id?: string } | null;
-          if (message?.message_id) cached.set(message.message_id, raw);
-        }
-        return page;
+    const reader = new LarkInvocationHistoryReader(
+      context,
+      {
+        list: async (query) => {
+          const page = await transport.list(query);
+          for (const raw of page.items) {
+            const message = raw as { message_id?: string } | null;
+            if (message?.message_id) cached.set(message.message_id, raw);
+          }
+          return page;
+        },
+        get: (id, userCardContent) => {
+          const raw = cached.get(id) as { msg_type?: string } | undefined;
+          return raw && (!userCardContent || raw.msg_type !== "interactive")
+            ? Promise.resolve(raw)
+            : transport.get(id, userCardContent);
+        },
+        resource: (id, key, type) => transport.resource(id, key, type),
       },
-      get: (id, userCardContent) => {
-        const raw = cached.get(id) as { msg_type?: string } | undefined;
-        return raw && (!userCardContent || raw.msg_type !== "interactive")
-          ? Promise.resolve(raw)
-          : transport.get(id, userCardContent);
-      },
-      resource: (id, key, type) => transport.resource(id, key, type),
-    });
+      { scope: initialQueryScope(context.historyScope, queryScope) },
+      true,
+    );
     const needsRoot = Boolean(context.rootMessageId && context.rootMessageId !== context.messageId);
     const index = await run.admission.wait(reader.index({ limit: needsRoot ? 29 : 30 }));
     index.messages = index.messages.filter((entry) => entry.messageId !== context!.messageId);
-    if (needsRoot && !index.messages.some((entry) => entry.messageId === context.rootMessageId))
+    if (needsRoot && !index.messages.some((entry) => entry.messageId === context!.rootMessageId))
       index.messages.unshift({
         messageId: context.rootMessageId!,
         senderType: null,
@@ -128,8 +142,26 @@ export async function prepareLarkCommandHistory(input: {
       run.execution,
       context,
     );
-  } catch {
+  } catch (error) {
     run.admission.assertActive();
+    const reason = error instanceof Error ? error.message : "";
+    if (
+      context &&
+      /^(?:thread_history_unavailable|message_unavailable|history_scope_unresolved|Lark full message exceeds)/u.test(
+        reason,
+      )
+    ) {
+      await run.admission.wait(input.identities.verify(run.execution));
+      run.admission.assertActive();
+      return appendLarkCommandCurrentTarget(
+        contexts.appendPrompt(
+          `${input.prompt}\n\nhistory_preload_unavailable: 本次历史预读失败，不代表没有历史。请自主使用话题或 group 历史 CLI 查询同群资料；回答时说明读取限制。`,
+          context,
+        ),
+        run.execution,
+        context,
+      );
+    }
     // oxlint-disable-next-line preserve-caught-error -- Never expose protocol request credentials.
     throw new Error(
       "指令历史读取失败：无法确认原话题或所选身份的读取权限，请核对源消息话题与账号连接后重试。",

@@ -219,3 +219,78 @@ test("spoofing the owning agent ID without its launch credential is rejected", a
     }),
   ).rejects.toThrow("identity credential");
 });
+
+test("group selection reads another topic and later messages without changing the source", async () => {
+  const record = await context();
+  const api = transport();
+  api.list.mockResolvedValue({
+    items: [message("om_b", { thread_id: "topic_b", root_id: "root_b", create_time: "3000" })],
+    nextToken: "more",
+  });
+  api.get.mockResolvedValue(
+    message("om_b", { thread_id: "topic_b", root_id: "root_b", create_time: "3000" }),
+  );
+  const reader = new LarkInvocationHistoryReader(record, api, { scope: "group", endTime: 4000 });
+  expect((await reader.index()).messages.map((m) => m.messageId)).toEqual(["om_b"]);
+  expect((await reader.attachment("om_b", "file_key_1")).bytes.toString()).toBe("pdf-content");
+  expect(record.threadId).toBe("omt_topic");
+  expect(api.list).toHaveBeenCalledWith(
+    expect.objectContaining({ threadId: null, beforeTime: 4000 }),
+  );
+});
+
+test("explicit topic selection enforces that topic, source chat and selected time", async () => {
+  const api = transport();
+  api.list.mockResolvedValue({
+    items: [
+      message("ok", { thread_id: "topic_b", root_id: "root_b", create_time: "3000" }),
+      message("early", { thread_id: "topic_b", create_time: "1000" }),
+      message("a"),
+      message("foreign", { chat_id: "other", thread_id: "topic_b" }),
+    ],
+    nextToken: null,
+  });
+  const reader = new LarkInvocationHistoryReader(await context(), api, {
+    scope: "topic",
+    threadId: "topic_b",
+    startTime: 2500,
+    endTime: 3500,
+  });
+  expect((await reader.index()).messages.map((m) => m.messageId)).toEqual(["ok"]);
+  api.get.mockResolvedValue(message("foreign", { chat_id: "other", thread_id: "topic_b" }));
+  await expect(reader.message("foreign")).rejects.toThrow("outside");
+});
+
+test("cursors freeze query time and cannot be moved across scope, thread or time", async () => {
+  const record = await context();
+  const api = transport();
+  const first = await new LarkInvocationHistoryReader(record, api, { scope: "group" }).index();
+  const next = new LarkInvocationHistoryReader(record, api, { scope: "group" });
+  await next.index({ cursor: first.nextCursor! });
+  const calls = api.list.mock.calls as unknown as [{ beforeTime: number }][];
+  expect(calls[1][0].beforeTime).toBe(calls[0][0].beforeTime);
+  for (const selection of [
+    { scope: "topic", threadId: "topic_b" },
+    { scope: "group", startTime: 2500 },
+  ]) {
+    await expect(
+      new LarkInvocationHistoryReader(
+        record,
+        api,
+        selection as { scope: "group" | "topic"; threadId?: string; startTime?: number },
+      ).index({ cursor: first.nextCursor! }),
+    ).rejects.toThrow("cursor");
+  }
+});
+
+test("unresolved source topic can explicitly query the same group", async () => {
+  const record = await context({ threadId: null, rootMessageId: null, parentMessageId: "unknown" });
+  expect(
+    (
+      await new LarkInvocationHistoryReader(record, transport(), {
+        scope: "group",
+        endTime: 4000,
+      }).index()
+    ).messages,
+  ).toHaveLength(1);
+});

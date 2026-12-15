@@ -142,3 +142,18 @@ it.each([{}, { "200": { id: "200", channelId: "10" } }, { "100": { id: "100", ch
     });
   },
 );
+
+it.each([0, 1])(
+  "autonomous topic cursor %s verifies ownership before reading replies",
+  async (cursor) => {
+    await withGateway(
+      { "100": { id: "100", channelId: "20", lastMessagePosition: 2 } },
+      async (client, commands) => {
+        await expect(
+          client.threadHistory("10", "100", cursor, 10, undefined, true),
+        ).rejects.toMatchObject({ code: "LARK_THREAD_INCOMPLETE" });
+        expect(commands).toEqual([8111]);
+      },
+    );
+  },
+);

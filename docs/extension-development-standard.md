@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-15 lark-agent-autonomous-history
+
+Agent 的飞书来源记录与查询范围分离：`history index` 默认原话题或聊天，`history topic --thread` 读取同源群其他话题，`history group` 同时读取群主消息和话题回复；全文、引用、附件支持相同 scope/thread/time 选择。默认读取至本次查询时刻，start/end 与分页由 Agent 决定，不以初始 30 条或源消息时间限制整个检索。游标绑定调用、范围、话题及时间条件；所有消息保留 chat/thread/root 出处。
+
+个人指令保留本人源消息校验；个人替身和群处理器新增独立任务绑定，按任务快照读取账号，允许其他人触发替身。任务、配置修订、Agent、源群、账号版本/用户/区域在读取前后重新核验；CLI 不运行会改写任务的 daemon 恢复。初始预读失败向模型报告 `history_preload_unavailable` 并保留历史入口，身份失效和取消仍阻止调用。个人协议分页覆盖主消息、老话题新回复及位置零，不把过滤时间当成根目录扫描截止条件。
+
+Owned: `lark-personal-agent-history.ts`、`lark-personal-task-history.ts`；扩展 `lark-invocation-history.ts`、`lark-history-command.ts`、`lark-history-transport.ts`、CLI `commands/lark/history.ts` 和生成 Skill。共享 `lark-channel-service.ts` 只补齐绑定与提示接线。定向验证入口包括 `test:lark-agent-history`、`test:lark-command-history`、`test:lark-task-history`，以及 Reader/CLI/个人协议测试；不向真实群发送测试消息。
+
 ## 2026-12-15 lark-command-reply-signature
 
 指令任务支持独立「回答提示」，默认【机器人代答】，留空不附加；继承机器人配置、
@@ -100,8 +108,8 @@ native runner 和渠道 service 仅接线；本地 CLI 使用只读账号加载�
 
 ## 2026-12-14 lark-private-history-context
 
-个人替身私聊任务按源会话读取历史，忽略协议中以消息自身 ID 填充的伪话题 ID；
-群聊继续按原话题读取并保留读取失败。已有失败任务的明确重试共用修复后的入口。
+个人替身私聊任务按源会话读取历史；普通群无根消息和父消息的自身 ID 伪话题也按源群读取。
+真实话题群和群回复继续按原话题读取并保留读取失败。已有失败任务的明确重试共用修复后的入口。
 `lark-channel-service.ts` 仅调整历史读取接线；独立
 `lark-substitute-task-failure-display.ts` 将已知详情读取错误标为“历史消息读取”，
 任务列表传入原错误并提示重试与检查源会话可见性。所属文档同步说明私聊语义。

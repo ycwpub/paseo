@@ -184,8 +184,10 @@ import {
 import { createLarkHistoryTransport } from "./lark-history-transport.js";
 import {
   LarkHistoryAuthorizationError,
+  isLarkHistoryAuthorizationFailure,
   type LarkHistoryTransport,
 } from "./lark-invocation-history.js";
+import { personalTaskHistoryBinding } from "./lark-personal-task-history.js";
 import type { LarkReminderService } from "./lark-reminder-service.js";
 import type { LarkDirectoryService } from "./lark-directory-service.js";
 import {
@@ -3938,10 +3940,21 @@ export class LarkChannelService {
       read.accountId,
       snapshot?.readAccountVersion,
     );
-    const events = await readPersonalTaskHistory(client, event.chatId, window, {
-      // Personal p2p messages can carry their own message ID as a thread ID.
-      threadId: event.chatType === "p2p" ? null : event.threadId,
-    });
+    let threadId = event.chatType === "p2p" ? null : event.threadId;
+    // Ordinary group root messages also carry their own ID as a placeholder.
+    // Confirm the group mode before changing scope; topic groups keep strict reads.
+    if (
+      threadId &&
+      event.rawMessage?.chatType === 2 &&
+      event.threadId === event.messageId &&
+      !event.rootMessageId &&
+      !event.parentMessageId
+    ) {
+      const chat = (await client.lookup?.([event.chatId], []))?.chats.get(event.chatId);
+      if (chat?.id === event.chatId && chat.type === 2 && ![2, 3].includes(chat.chatMode))
+        threadId = null;
+    }
+    const events = await readPersonalTaskHistory(client, event.chatId, window, { threadId });
     this.userIdentity.runtime.requireConnection(read.accountId, snapshot?.readAccountVersion);
     return events;
   }
@@ -4349,11 +4362,24 @@ export class LarkChannelService {
   ): Promise<void> {
     const identity = task.identity!;
     const limits = getLarkSubstituteMessageContext(mode);
+    let historyWarning = "";
     const supplementalEvents = await collectLarkSubstituteMessageContext({
       latestEvent: event,
       bufferedEvents: [],
       limits,
-      listChatMessages: (window) => this.taskHistory(mode, event, window, task.identity),
+      listChatMessages: async (window) => {
+        try {
+          return await this.taskHistory(mode, event, window, task.identity);
+        } catch (error) {
+          if (isLarkHistoryAuthorizationFailure(error)) throw error;
+          this.requireTaskIdentity(identity);
+          if (!this.substituteTaskStore.isCurrentSource(task))
+            throw new Error("任务来源已变更", { cause: error });
+          historyWarning =
+            "\nhistory_preload_unavailable: 历史预读失败，不代表没有历史；请自主使用 group 或 topic 历史 CLI 查询。";
+          return [];
+        }
+      },
     });
     const variables = await buildLarkPromptVariables({
       event,
@@ -4371,7 +4397,15 @@ export class LarkChannelService {
       ...createModeSubstituteTrigger(matched, event),
       customPrompt: renderLarkPromptTemplate(mode.customPrompt, variables),
     };
-    const prompt = formatLarkSubstitutePrompt(formatLarkUserPrompt(event), trigger);
+    const invocation =
+      identity.read.type === "user"
+        ? await this.createPersonalTaskInvocation("substitute", task, event)
+        : null;
+    const formattedPrompt =
+      formatLarkSubstitutePrompt(formatLarkUserPrompt(event), trigger) + historyWarning;
+    const prompt = invocation
+      ? this.invocationContexts.appendPrompt(formattedPrompt, invocation)
+      : formattedPrompt;
     const target = this.resolveTarget({ ...bot.config, target: mode.target }, event, prompt, {
       channel: "lark",
       "lark.substituteModeId": mode.id,
@@ -4425,6 +4459,7 @@ export class LarkChannelService {
     await this.registerIdentityBotTransport(task, event, snapshot.id, target.cwd, (text) =>
       formatLarkSubstituteReply(text, trigger),
     );
+    if (invocation) await this.invocationContexts.bind(invocation, snapshot.id, target.cwd);
     this.identitySubstituteRelays.set(snapshot.id, {
       taskId: task.id,
       lastAssistantMessage: await this.agentManager.getLastAssistantMessage(snapshot.id),
@@ -7137,6 +7172,7 @@ export class LarkChannelService {
     );
     if (!running || (isCurrent && !isCurrent())) return;
     let supplementalEvents: NormalizedLarkMessageEvent[] = [];
+    let historyWarning = "";
     try {
       supplementalEvents =
         (processor.processingType === "bash" && larkGroupProcessorRequiresRuleAgent(processor)) ||
@@ -7153,8 +7189,19 @@ export class LarkChannelService {
                 groupPreviousMessageCount: processor.context.previousMessageCount,
                 groupFollowingMessageCount: processor.context.followingMessageCount,
               },
-              listChatMessages: async (window) =>
-                this.taskHistory(processor, event, window, task.identity),
+              listChatMessages: async (window) => {
+                try {
+                  return await this.taskHistory(processor, event, window, task.identity);
+                } catch (error) {
+                  if (signal || isLarkHistoryAuthorizationFailure(error)) throw error;
+                  if (task.identity) this.requireTaskIdentity(task.identity);
+                  if (!this.groupMessageProcessorStore.get(processor.id)?.enabled)
+                    throw new Error("群处理器已停用", { cause: error });
+                  historyWarning =
+                    "\nhistory_preload_unavailable: 历史预读失败，不代表没有历史；请自主使用 group 或 topic 历史 CLI 查询。";
+                  return [];
+                }
+              },
             })
           : [];
     } catch (error) {
@@ -7217,7 +7264,8 @@ export class LarkChannelService {
         }),
       })) +
       "\n" +
-      larkGroupTaskResultPrompt(task.id);
+      larkGroupTaskResultPrompt(task.id) +
+      historyWarning;
     const invocationContext = await this.createGroupTaskInvocation(task, processor, bot, event);
     const prompt =
       processor.includeInvocationContext !== false && invocationContext
@@ -7262,7 +7310,8 @@ export class LarkChannelService {
     bot: Pick<StoredLarkChannelBot, "id" | "config">,
     event: NormalizedLarkMessageEvent,
   ) {
-    if (task.identity?.read.type === "user") return undefined;
+    if (task.identity?.read.type === "user")
+      return this.createPersonalTaskInvocation("group_processor", task, event);
     return await this.invocationContexts.create({
       receivingBotId: processor.botId,
       receivingAppId: bot.config.appId ?? "",
@@ -7270,6 +7319,28 @@ export class LarkChannelService {
       historyAppId: bot.config.appId ?? "",
       userId: event.openId,
       userOpenId: event.openId,
+      chatId: event.chatId,
+      threadId: event.threadId,
+      rootMessageId: event.rootMessageId,
+      parentMessageId: event.parentMessageId ?? null,
+      messageId: event.messageId,
+      quotedMessageId: event.quotedMessageId ?? null,
+      beforeTime: event.createTime,
+    });
+  }
+
+  private async createPersonalTaskInvocation(
+    kind: "substitute" | "group_processor",
+    task: LarkSubstituteTask | LarkGroupMessageProcessorTask,
+    event: NormalizedLarkMessageEvent,
+  ) {
+    return this.invocationContexts.create({
+      personalTask: personalTaskHistoryBinding(kind, task),
+      receivingBotId: "",
+      receivingAppId: "",
+      historyBotId: "",
+      historyAppId: "",
+      userId: event.openId,
       chatId: event.chatId,
       threadId: event.threadId,
       rootMessageId: event.rootMessageId,
@@ -7532,9 +7603,10 @@ export class LarkChannelService {
   ) {
     if (task.identity && !this.usesBotTaskTransport(processor)) {
       await this.registerIdentityBotTransport(task, event, agentId, cwd);
+      const bound = context ? await this.invocationContexts.bind(context, agentId, cwd) : undefined;
       return {
         accepted: true,
-        context: this.getCurrentLarkInvocationContext(agentId) ?? undefined,
+        context: bound ?? this.getCurrentLarkInvocationContext(agentId) ?? undefined,
       };
     }
     if (!context) return { accepted: true, context: undefined };

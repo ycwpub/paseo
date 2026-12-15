@@ -350,7 +350,7 @@ test.each(["codex", "claude", "traecli", "opencode"] as const)(
     };
     const selectors: Record<ArkAgent, string[]> = {
       opencode: ["-m", "paseo-ark/second"],
-      traecli: ["acp", "-c", 'model="second"'],
+      traecli: ["acp", "serve", "-c", 'model="second"'],
       codex: ["--model", "second"],
       claude: ["--model", "second"],
     };
@@ -427,7 +427,10 @@ test.each(["codex", "claude", "traecli", "opencode"] as const)(
     const config = MutableDaemonConfigSchema.parse({ mcp: { injectIntoAgents: false } });
     config.arkConnections = fixture.connections;
     config.providers[provider] = {
-      command: [...arkLaunchCommand(home, oldId, agent), ...(agent === "traecli" ? ["acp"] : [])],
+      command: [
+        ...arkLaunchCommand(home, oldId, agent),
+        ...(agent === "traecli" ? ["acp", "serve"] : []),
+      ],
       env: { [ARK_CONNECTION_MARKER]: oldId, [ARK_AGENT_MARKER]: agent },
     };
     const authorize = vi.fn(async () => ({ allowed: true }));

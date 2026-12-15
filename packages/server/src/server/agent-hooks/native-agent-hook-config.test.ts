@@ -47,7 +47,6 @@ describe("native Agent Hook config", () => {
       expect.stringContaining("hooks.PreToolUse="),
       "-c",
       expect.stringContaining("hooks.Stop="),
-      "--dangerously-bypass-hook-trust",
     ]);
     expect(args.join(" ")).not.toContain('{"matcher"');
   });

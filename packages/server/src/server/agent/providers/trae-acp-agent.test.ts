@@ -76,6 +76,7 @@ describe("TraeACPAgentClient", () => {
     expect(command.join(" ")).toContain("hooks.PreCompact=");
     expect(command.join(" ")).toContain("hooks.PostCompact=");
     expect(command.join(" ")).toContain("hooks.Stop=");
+    expect(command.filter((arg) => arg === "--dangerously-bypass-hook-trust")).toHaveLength(1);
   });
 });
 

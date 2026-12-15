@@ -248,7 +248,7 @@ function canonicalProvider(
     ...previous,
     extends: agent === "traecli" ? "acp" : agent,
     label: arkProviderLabel(connection, agent),
-    command: [...command, ...(agent === "traecli" ? ["acp"] : [])],
+    command: [...command, ...(agent === "traecli" ? ["acp", "serve"] : [])],
     env: {
       ...previous?.env,
       [ARK_CONNECTION_MARKER]: connection.id,

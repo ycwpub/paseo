@@ -77,7 +77,8 @@ function sessionKey(
     execution.rootId || execution.threadId
       ? ["topic", execution.rootId || execution.threadId]
       : ["chat", chatType === "p2p" ? "private" : execution.messageId],
-    execution.identity?.configUpdatedAt ?? config.updatedAt,
+    // The identity hash covers reply defaults too; only a persisted edit changes this revision.
+    config.updatedAt,
     execution.identity?.readAccountVersion ?? execution.identity?.readBotCredentialFingerprint,
     config.target,
     config.prompt,

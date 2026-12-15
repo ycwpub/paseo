@@ -4,7 +4,7 @@ import type { ArkConnectionResult } from "@getpaseo/protocol/ark-models";
 import { SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/contexts/toast-api-context";
-import { ArkConnectionSheet } from "./ark-connection-sheet";
+import { ArkProviderSheet } from "./ark-provider-sheet";
 import { savedArkProviderId } from "./model-management-state";
 
 /** A managed connection entry composed into the native provider catalog. */
@@ -41,17 +41,17 @@ export function ArkCatalogEntry({
   );
   return (
     <>
-      <SettingsRow label={t("arkConnections.add")} hint={t("arkConnections.hostHint")}>
+      <SettingsRow label={t("arkConnections.addProvider")} hint={t("arkConnections.hostHint")}>
         <Button
           variant="outline"
           onPress={open}
           disabled={busy !== null}
           testID="provider-catalog-add-ark"
         >
-          {t("arkConnections.add")}
+          {t("arkConnections.addProvider")}
         </Button>
       </SettingsRow>
-      <ArkConnectionSheet serverId={host} visible={editing} onClose={cancel} onSaved={saved} />
+      <ArkProviderSheet serverId={host} visible={editing} onClose={cancel} onSaved={saved} />
     </>
   );
 }

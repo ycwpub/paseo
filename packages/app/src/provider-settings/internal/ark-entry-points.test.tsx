@@ -102,8 +102,8 @@ vi.mock("./ark-connections", () => ({
     <div data-testid="managed-ark-list">{serverId}</div>
   ),
 }));
-vi.mock("./ark-connection-sheet", () => ({
-  ArkConnectionSheet: ({
+vi.mock("./ark-provider-sheet", () => ({
+  ArkProviderSheet: ({
     visible,
     onClose,
     onSaved,

@@ -5,7 +5,8 @@ import type { ArkConnection, ArkConnectionResult } from "@getpaseo/protocol/ark-
 import { normalizeArkConnection } from "@getpaseo/protocol/ark-model-normalization";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
-import { ArkConnectionSheet } from "./ark-connection-sheet";
+import { ArkModelSheet } from "./ark-model-sheet";
+import { ArkProviderSheet } from "./ark-provider-sheet";
 import { ManagedModelRow } from "./managed-model-actions";
 import { ManagedProviderActions } from "./managed-provider-actions";
 import { managementStyles } from "./management-styles";
@@ -16,6 +17,33 @@ import {
   ModelManagementUpgrade,
   useModelManagementCapability,
 } from "./model-management-capability";
+
+function ArkModelListRow({
+  serverId,
+  connection,
+  id,
+  model,
+  onEdit,
+}: {
+  serverId: string;
+  connection: ArkConnection;
+  id: string;
+  model: { name?: string; endpoint: string };
+  onEdit: (id: string) => void;
+}) {
+  const edit = useCallback(() => onEdit(id), [id, onEdit]);
+  return (
+    <ManagedModelRow
+      serverId={serverId}
+      provider={connection.id}
+      arkProvider
+      id={id}
+      label={model.name ?? model.endpoint}
+      endpoint={model.endpoint}
+      onEdit={edit}
+    />
+  );
+}
 
 export function ArkProviderDetailSheet({
   serverId,
@@ -92,16 +120,20 @@ export function ArkProviderDetail({
   const supported = useModelManagementCapability(serverId);
   const { config } = useDaemonConfig(serverId);
   const operation = useContext(ArkOperationContext);
-  const [editor, setEditor] = useState<"edit" | "add-model" | null>(null);
-  const add = useCallback(() => setEditor("add-model"), []);
-  const edit = useCallback(() => setEditor("edit"), []);
-  const closeEditor = useCallback(() => setEditor(null), []);
+  const [editingProvider, setEditingProvider] = useState(false);
+  const [editingModel, setEditingModel] = useState<"new" | string | null>(null);
+  const addModel = useCallback(() => setEditingModel("new"), []);
+  const editProvider = useCallback(() => setEditingProvider(true), []);
+  const editModel = useCallback((id: string) => setEditingModel(id), []);
+  const closeProvider = useCallback(() => setEditingProvider(false), []);
+  const closeModel = useCallback(() => setEditingModel(null), []);
   const normalized = normalizeArkConnection(connection);
   const models = Object.entries(normalized.models);
   const label = connection.providerName ?? connection.id;
   const saved = useCallback(
     (result: ArkConnectionResult) => {
-      setEditor(null);
+      setEditingProvider(false);
+      setEditingModel(null);
       onSaved?.(result);
     },
     [onSaved],
@@ -116,7 +148,7 @@ export function ArkProviderDetail({
   if (!supported) return <ModelManagementUpgrade />;
   return (
     <View style={managementStyles.body}>
-      <Text>{connection.id}</Text>
+      <Text style={managementStyles.id}>{connection.id}</Text>
       <Text>
         {connection.base_url} · {connection.wire_api}
       </Text>
@@ -132,32 +164,38 @@ export function ArkProviderDetail({
         onDeleteOpened={onDeleteOpened}
       />
       <View style={managementStyles.actions}>
-        <Button variant="outline" onPress={add} testID={`ark-add-model-${connection.id}`}>
+        <Button variant="outline" onPress={addModel} testID={`ark-add-model-${connection.id}`}>
           {t("modelManagement.addModel")}
         </Button>
-        <Button variant="outline" onPress={edit} testID={`ark-edit-${connection.id}`}>
-          {t("arkConnections.edit")}
+        <Button variant="outline" onPress={editProvider} testID={`ark-edit-${connection.id}`}>
+          {t("arkConnections.editProvider")}
         </Button>
       </View>
       <Text>{t("modelManagement.models")}</Text>
       {models.map(([id, model]) => (
-        <ManagedModelRow
+        <ArkModelListRow
           key={id}
           serverId={serverId}
-          provider={connection.id}
-          arkProvider
+          connection={connection}
           id={id}
-          label={model.name ?? model.endpoint}
-          endpoint={model.endpoint}
+          model={model}
+          onEdit={editModel}
         />
       ))}
       {!models.length ? <Text>{t("modelManagement.empty")}</Text> : null}
-      <ArkConnectionSheet
+      <ArkProviderSheet
         serverId={serverId}
-        visible={editor !== null}
+        visible={editingProvider}
         connection={connection}
-        mode={editor ?? undefined}
-        onClose={closeEditor}
+        onClose={closeProvider}
+        onSaved={saved}
+      />
+      <ArkModelSheet
+        serverId={serverId}
+        visible={editingModel !== null}
+        connection={connection}
+        modelId={editingModel === "new" ? undefined : (editingModel ?? undefined)}
+        onClose={closeModel}
         onSaved={saved}
       />
     </View>

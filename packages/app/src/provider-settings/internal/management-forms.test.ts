@@ -1,7 +1,8 @@
 import { expect, it, vi } from "vitest";
 import type { ArkConnection, ArkConnectionResult } from "@getpaseo/protocol/ark-models";
-import { createArkMultiForm, initialArkValues, parseArkMultiValues } from "./ark-multi-form";
 import { createManagementForm } from "./management-form";
+import { createArkProviderForm } from "./ark-provider-form";
+import { createArkModelForm, initialArkModelValues, parseArkModelValues } from "./ark-model-form";
 
 const connection: ArkConnection = {
   id: "ark-saved",
@@ -18,9 +19,9 @@ const connection: ArkConnection = {
     two: { endpoint: "ep-two", name: "Two", agents: ["codex"] },
   },
 };
-it("sends the opened baseline and retains input on a configuration conflict", async () => {
+it("sends the opened provider baseline and retains input on a configuration conflict", async () => {
   const opened = structuredClone(connection);
-  const form = createArkMultiForm(opened);
+  const form = createArkProviderForm(opened);
   opened.models!.two.name = "External replacement";
   form.change("providerName", "My unsaved input");
   const execute = vi.fn(async () => {
@@ -40,35 +41,27 @@ it("sends the opened baseline and retains input on a configuration conflict", as
   });
   expect(saved).not.toHaveBeenCalled();
 });
-it("owns the selected provider identity and display independently of live catalog objects", () => {
-  const form = createArkMultiForm();
-  const target = { ...connection };
-  form.selectProvider(target);
-  target.providerName = "Catalog changed";
-  expect(form.getState().providerTarget).toEqual({ id: "ark-saved", label: "Saved provider" });
-  expect(form.getState().values.providerName).toBe("Saved provider");
-  form.selectProvider();
-  expect(form.getState().providerTarget.id).toBe("new");
-  expect(form.getState().values.endpoint).toBe("");
-});
 it("keeps duplicate labels and merges new model Agent bindings", () => {
   const values = {
-    ...initialArkValues(connection, "add-model"),
+    ...initialArkModelValues(undefined, connection.agents),
     endpoint: "ep-one",
     name: "Overwrite",
     agents: ["claude" as const],
   };
-  const result = parseArkMultiValues(values, connection, "add-model");
+  const result = parseArkModelValues(values, connection);
   expect(result.success).toBe(true);
   if (!result.success) return;
   expect(result.data.models?.one).toMatchObject({ name: "One", agents: ["codex", "claude"] });
   expect(result.data.models?.two.name).toBe("Two");
 });
 it("does not overwrite another saved model when an edit selects its endpoint", () => {
-  const result = parseArkMultiValues(
-    { ...initialArkValues(connection, "edit", "one"), endpoint: "ep-two", name: "Overwrite" },
+  const result = parseArkModelValues(
+    {
+      ...initialArkModelValues(connection.models!.one, connection.agents),
+      endpoint: "ep-two",
+      name: "Overwrite",
+    },
     connection,
-    "edit",
     "one",
   );
   expect(result.success).toBe(true);
@@ -106,7 +99,7 @@ it("notifies success once for an active management form", async () => {
   expect(saved).toHaveBeenCalledOnce();
 });
 it("ignores late Ark results after close and preserves saved result identity", async () => {
-  const form = createArkMultiForm(connection, "add-model");
+  const form = createArkModelForm(connection);
   form.change("endpoint", "ep-three");
   let finish!: (value: ArkConnectionResult) => void;
   const execute = vi.fn(

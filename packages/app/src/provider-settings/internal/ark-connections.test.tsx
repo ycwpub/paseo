@@ -3,7 +3,8 @@ import React from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ArkConnection, ArkConnectionResult } from "@getpaseo/protocol/ark-models";
-import { ArkConnectionSheet } from "./ark-connection-sheet";
+import { ArkProviderSheet } from "./ark-provider-sheet";
+import { ArkModelSheet } from "./ark-model-sheet";
 import { ArkConnections } from "./ark-connections";
 import { arkConnectionTranslations } from "@/i18n/resources/ark-connections";
 import { modelManagementEnglish, modelManagementChinese } from "@/i18n/resources/model-management";
@@ -218,6 +219,16 @@ const connection: ArkConnection = {
   agents: ["codex"],
   addTerminal: false,
 };
+const emptyModelConnection: ArkConnection = {
+  id: "ark-existing",
+  endpoint: "",
+  api_key: "ARK_API_KEY",
+  base_url: "https://ark-cn-beijing.bytedance.net/api/v3",
+  wire_api: "responses",
+  agents: ["codex"],
+  addTerminal: false,
+  models: {},
+};
 const result: ArkConnectionResult = {
   connections: { [connection.id]: connection },
   providerIds: [],
@@ -250,42 +261,73 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 const noop = () => {};
-function openSheet() {
-  render(<ArkConnectionSheet serverId="remote" visible onClose={noop} onSaved={noop} />);
-  fireEvent.change(screen.getByTestId("ark-endpoint"), { target: { value: "ep-example" } });
+function openProviderSheet() {
+  render(<ArkProviderSheet serverId="remote" visible onClose={noop} onSaved={noop} />);
   fireEvent.change(screen.getByTestId("ark-api_key"), { target: { value: "ARK_API_KEY" } });
 }
+function openModelSheet() {
+  render(
+    <ArkModelSheet
+      serverId="remote"
+      visible
+      connection={emptyModelConnection}
+      onClose={noop}
+      onSaved={noop}
+    />,
+  );
+  fireEvent.change(screen.getByTestId("ark-endpoint"), { target: { value: "ep-example" } });
+}
 
-it("shows host, four fields, defaults and all agent choices; saves their combined selection", async () => {
-  openSheet();
+it("shows host and provider fields with defaults; saves a new provider", async () => {
+  openProviderSheet();
   expect(screen.getByText(/Linux development/)).toBeTruthy();
   expect((screen.getByTestId("ark-base_url") as HTMLInputElement).value).toBe(connection.base_url);
+  fireEvent.change(screen.getByTestId("ark-providerName"), { target: { value: "Team provider" } });
+  fireEvent.change(screen.getByTestId("ark-wire_api"), { target: { value: "chat_completions" } });
+  fireEvent.click(screen.getByTestId("ark-terminal"));
+  fireEvent.click(screen.getByTestId("ark-save"));
+  await waitFor(() =>
+    expect(state.manage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "save",
+        connection: expect.objectContaining({
+          providerName: "Team provider",
+          wire_api: "chat_completions",
+          addTerminal: true,
+          api_key: "ARK_API_KEY",
+        }),
+      }),
+    ),
+  );
+});
+
+it("shows model fields and all agent choices; saves their combined selection", async () => {
+  openModelSheet();
   fireEvent.click(screen.getByTestId("ark-agent-claude"));
   fireEvent.click(screen.getByTestId("ark-agent-traecli"));
   fireEvent.click(screen.getByTestId("ark-agent-opencode"));
-  fireEvent.click(screen.getByTestId("ark-terminal"));
-  fireEvent.change(screen.getByTestId("ark-wire_api"), { target: { value: "chat_completions" } });
   fireEvent.change(screen.getByTestId("ark-name"), { target: { value: "Team model" } });
   fireEvent.change(screen.getByTestId("ark-contextWindow"), { target: { value: "64000" } });
   fireEvent.click(screen.getByTestId("ark-save"));
   await waitFor(() =>
-    expect(state.manage).toHaveBeenCalledWith({
-      action: "save",
-      connection: expect.objectContaining({
-        agents: ["codex", "claude", "traecli", "opencode"],
-        wire_api: "chat_completions",
-        addTerminal: true,
-        name: "Team model",
-        contextWindow: 64000,
+    expect(state.manage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "save",
+        connection: expect.objectContaining({
+          id: "ark-existing",
+          name: "Team model",
+          contextWindow: 64000,
+          agents: ["codex", "claude", "traecli", "opencode"],
+        }),
       }),
-    }),
+    ),
   );
 });
 
 it("localizes warnings and CLI statuses without claiming native runtime validation", async () => {
   state.language = "zh-CN";
-  openSheet();
-  fireEvent.click(screen.getByTestId("ark-test"));
+  openProviderSheet();
+  fireEvent.click(screen.getByTestId("ark-check"));
   await waitFor(() =>
     expect(screen.getByTestId("ark-diagnostic").textContent).toContain("模型测试通过"),
   );
@@ -296,8 +338,6 @@ it("localizes warnings and CLI statuses without claiming native runtime validati
   expect(text).toContain("本地预算");
   expect(text).not.toContain("English host warning");
   expect(text).not.toContain("must be verified separately");
-  fireEvent.change(screen.getByTestId("ark-name"), { target: { value: "changed" } });
-  expect(screen.queryByTestId("ark-diagnostic")).toBeNull();
 });
 
 it("check reports model not tested when verified is false", async () => {
@@ -305,7 +345,7 @@ it("check reports model not tested when verified is false", async () => {
     ...result,
     diagnostic: { ...result.diagnostic, verified: false },
   });
-  openSheet();
+  openProviderSheet();
   fireEvent.click(screen.getByTestId("ark-check"));
   await waitFor(() =>
     expect(screen.getByTestId("ark-diagnostic").textContent).toContain("Model not tested"),
@@ -313,14 +353,37 @@ it("check reports model not tested when verified is false", async () => {
   expect(screen.queryByText("Model test passed")).toBeNull();
 });
 
-it("lists managed connections and opens edits with the stable connection id", async () => {
+it("lists managed connections and opens the provider editor with the stable id", async () => {
   state.config = { arkConnections: { [connection.id]: connection } };
   render(<ArkConnections serverId="remote" />);
   fireEvent.click(screen.getByTestId("ark-details-ark-existing"));
   fireEvent.click(screen.getByTestId("ark-edit-ark-existing"));
-  expect((screen.getByTestId("ark-endpoint") as HTMLInputElement).value).toBe("ep-example");
+  expect((screen.getByTestId("ark-base_url") as HTMLInputElement).value).toBe(connection.base_url);
   fireEvent.click(screen.getByTestId("ark-check"));
   await waitFor(() => expect(state.manage.mock.calls[0][0].connection.id).toBe("ark-existing"));
+});
+
+it("opens the model editor from the provider detail and saves a new model", async () => {
+  state.config = { arkConnections: { [connection.id]: connection } };
+  render(<ArkConnections serverId="remote" />);
+  fireEvent.click(screen.getByTestId("ark-details-ark-existing"));
+  fireEvent.click(screen.getByTestId("ark-add-model-ark-existing"));
+  expect(screen.getByTestId("ark-endpoint")).toBeTruthy();
+  fireEvent.change(screen.getByTestId("ark-endpoint"), { target: { value: "ep-new" } });
+  fireEvent.click(screen.getByTestId("ark-save"));
+  await waitFor(() =>
+    expect(state.manage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "save",
+        connection: expect.objectContaining({
+          id: "ark-existing",
+          models: expect.objectContaining({
+            "ep-new": expect.objectContaining({ endpoint: "ep-new" }),
+          }),
+        }),
+      }),
+    ),
+  );
 });
 
 it("confirms removal and refreshes both config and providers without generic provider patches", async () => {
@@ -372,7 +435,7 @@ it.each([
       credential: { envVar: "ARK_API_KEY", status, message: "Raw English credential error" },
     },
   });
-  openSheet();
+  openProviderSheet();
   fireEvent.click(screen.getByTestId("ark-check"));
   await waitFor(() => expect(screen.getByTestId("ark-diagnostic").textContent).toContain(label));
   expect(screen.getByTestId("ark-diagnostic").textContent).not.toContain(

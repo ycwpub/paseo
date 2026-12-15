@@ -111,7 +111,10 @@ test.each(["codex", "opencode", "claude", "traecli"] as const)(
       },
     };
     config.providers[provider] = {
-      command: [...arkLaunchCommand(home, id, agent), ...(agent === "traecli" ? ["acp"] : [])],
+      command: [
+        ...arkLaunchCommand(home, id, agent),
+        ...(agent === "traecli" ? ["acp", "serve"] : []),
+      ],
       env: { [ARK_CONNECTION_MARKER]: id, [ARK_AGENT_MARKER]: agent },
     };
     const gateway = new ArkProjectGateway({

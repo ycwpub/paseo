@@ -151,7 +151,10 @@ export class ArkProjectGateway {
     });
     if (
       provider?.enabled === false ||
-      !isDeepStrictEqual(provider?.command, [...expected, ...(agent === "traecli" ? ["acp"] : [])])
+      !isDeepStrictEqual(provider?.command, [
+        ...expected,
+        ...(agent === "traecli" ? ["acp", "serve"] : []),
+      ])
     )
       throw new Error("Ark provider binding changed; reload configuration");
     return {

@@ -86,6 +86,5 @@ export function buildTraeConfiguredHookArgs(
     const matchers = [...(existingByEvent[event] ?? []), hookMatcher(context, event)];
     args.push("-c", buildTraeHookOverride(event, matchers));
   }
-  args.push("--dangerously-bypass-hook-trust");
   return args;
 }

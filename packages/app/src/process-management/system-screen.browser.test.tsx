@@ -7,11 +7,13 @@ import type { ProcessManagementResult } from "@getpaseo/protocol/process-managem
 import { SystemProcessesScreen } from "./system-screen";
 
 const runtime = vi.hoisted(() => ({
+  push: vi.fn(),
   manage: vi.fn(),
   unsubscribe: vi.fn(),
   clients: new Map<string, { subscribeRawMessages: ReturnType<typeof vi.fn> }>(),
   unsupported: new Set<string>(),
 }));
+vi.mock("expo-router", () => ({ router: { push: runtime.push } }));
 vi.mock("@getpaseo/client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@getpaseo/client")>()),
   manageProcess: runtime.manage,
@@ -236,6 +238,8 @@ it("opens the legacy entry on managed and resets the tab and form when switching
   selected("process-tab-managed");
   expect(runtime.manage.mock.calls.every(([, action]) => action.type === "list")).toBe(true);
   await click("process-add");
+  expect(runtime.push).toHaveBeenLastCalledWith("/settings/hosts/host-a/process-editor/new");
+  expect(screen.queryByTestId("process-form")).toBeNull();
   view.rerender(
     <QueryClientProvider client={cache}>
       <SystemProcessesScreen serverId="host-b" />

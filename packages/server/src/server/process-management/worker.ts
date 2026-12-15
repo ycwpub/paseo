@@ -8,7 +8,13 @@ import type { ProcessConfig } from "@getpaseo/protocol/process-management";
 import { acquireLock } from "./lock.js";
 import { ServiceStore, type Runtime, IdentitySchema, type Identity } from "./store.js";
 import { belongsTo, health, identity, listeners, matches } from "./system.js";
-import { assertFerryControl, inspectFerry, prepareFerry, shutdownFerry } from "./ferry.js";
+import {
+  assertFerryControl,
+  inspectFerry,
+  prepareFerry,
+  shutdownFerry,
+  matchesFerryCommand,
+} from "./ferry.js";
 import { NativeFerryLaunchd } from "./launchd.js";
 import { DurableLogTransport } from "./transport.js";
 import { writeJsonFileAtomic } from "../atomic-file.js";
@@ -192,6 +198,7 @@ async function adoptService(
         throw new Error("Takeover identity or port changed before adoption");
       runtime.identity = adoption.identity;
       runtime.ownedGroup = false;
+      if (config.kind === "ferry") runtime.externalFerry = true;
       runtime.status = "running";
       await fs.rm(join(store.directory(id), "takeover.json"));
       await store.event(id, "takeover", "Worker adopted the explicitly verified listener");
@@ -229,18 +236,20 @@ async function stopService(
 ) {
   const { home, id, store, runtime, stop } = context;
   runtime.status = "stopping";
+  let privateFerry = false;
   if (config.kind === "ferry" && runtime.identity) {
     const checked = await inspectFerry(home, config);
     if (checked && checked.pid !== runtime.identity.pid)
       throw new Error("Ferry process identity changed; refusing stop");
     if (checked) {
+      privateFerry = true;
       await shutdownFerry(home, config, runtime.identity);
       const deadline = Date.now() + config.stopTimeoutMs;
       while (Date.now() < deadline && (await matches(runtime.identity))) await sleep(50);
     }
   }
   await stop(config, runtime);
-  if (config.kind === "ferry") await new NativeFerryLaunchd(home).stop(id);
+  if (privateFerry) await new NativeFerryLaunchd(home).stop(id);
   runtime.status = "stopped";
   runtime.error = null;
   runtime.nextRestartAt = 0;
@@ -284,16 +293,21 @@ async function observeService(
   }
 }
 
+function usesPrivateFerry(config: ProcessConfig, runtime: Runtime): boolean {
+  return config.kind === "ferry" && config.port !== 8790 && !runtime.externalFerry;
+}
+
 async function launchService(
   context: WorkerContext,
   config: Awaited<ReturnType<ServiceStore["config"]>>,
 ) {
   const { home, id, store, transport, runtime, log } = context;
+  const privateFerry = usesPrivateFerry(config, runtime);
   const env = {
     ...resolveEnvironment(config),
-    ...(config.kind === "ferry" ? await prepareFerry(home, id) : {}),
+    ...(privateFerry ? await prepareFerry(home, id) : {}),
   };
-  const native = config.kind === "ferry" && process.platform === "darwin";
+  const native = privateFerry && process.platform === "darwin";
   if (native) await new NativeFerryLaunchd(home).start(config);
   const descriptors = native ? null : await transport.descriptors();
   const child = native
@@ -340,7 +354,15 @@ async function awaitReady(
       (runtime.identity && (await matches(runtime.identity))))
   ) {
     if (config.kind === "ferry") {
-      const candidate = await inspectFerry(home, config);
+      const ports = await listeners(config.port);
+      const shared =
+        (config.port === 8790 || runtime.externalFerry) && ports.length === 1
+          ? await identity(ports[0])
+          : null;
+      const candidate =
+        shared && (await matchesFerryCommand(config, shared))
+          ? shared
+          : await inspectFerry(home, config);
       if (candidate) {
         runtime.identity = candidate;
         runtime.ownedGroup = false;
@@ -383,7 +405,7 @@ async function startService(
     await store.event(id, "auto-restart", `Automatic restart ${runtime.restartCount}`);
   }
   if ((await listeners(config.port)).length)
-    throw new Error("Port is occupied; explicit takeover required");
+    throw new Error("端口已被占用且未核验控制目标，请刷新后重试");
   if (config.kind === "ferry") assertFerryControl(config);
   const childPid = await launchService(context, config);
   const ready = await awaitReady(context, config, childPid);
@@ -454,8 +476,8 @@ export async function runWorker(home: string, id: string): Promise<void> {
           runtime.ownedGroup = false;
         }
       }
-      if (await applyControl(context, config)) break;
       try {
+        if (await applyControl(context, config)) break;
         await observeService(context, config);
         if (
           !runtime.identity &&
@@ -466,6 +488,7 @@ export async function runWorker(home: string, id: string): Promise<void> {
           await startService(context, config);
         }
       } catch (error) {
+        runtime.appliedRevision = (await store.control(id)).revision;
         runtime.error = await store.redactForService(
           id,
           error instanceof Error ? error.message : String(error),

@@ -8,6 +8,7 @@ import { LaunchdAdapter, NativeFerryLaunchd } from "./launchd.js";
 import { initialRuntime } from "./store.js";
 import * as system from "./system.js";
 import * as ferry from "./ferry.js";
+import { SystemProcesses } from "./system-processes.js";
 
 const homes: string[] = [];
 afterEach(async () => {
@@ -125,6 +126,9 @@ it("observes native Ferry identity without persisting snapshot observations", as
 });
 it("waits for worker-applied takeover and preserves the adoption revision", async () => {
   const { service, config } = await fixture();
+  vi.spyOn(SystemProcesses.prototype, "list").mockResolvedValue({
+    processes: [{ pid: candidate.pid, canKill: true }],
+  } as never);
   vi.spyOn(system, "listeners").mockResolvedValue([candidate.pid]);
   vi.spyOn(system, "identity").mockResolvedValue(candidate);
   vi.spyOn(system, "matches").mockResolvedValue(true);
@@ -174,6 +178,29 @@ it("returns paginated events alongside logs", async () => {
     eventCursor: first.eventCursor!,
   });
   expect(next.events?.map((event) => event.message)).toEqual(["second"]);
+});
+it.each(["start", "stop", "restart"] as const)(
+  "refuses %s when multiple external listeners are ambiguous",
+  async (type) => {
+    const { service, config } = await fixture();
+    vi.spyOn(system, "matches").mockResolvedValue(false);
+    vi.spyOn(system, "listeners").mockResolvedValue([candidate.pid, 12346]);
+    await expect(service.manage({ type, id: config.id })).rejects.toThrow("多个监听");
+    expect((await service.store.runtime(config.id)).worker).toBeNull();
+  },
+);
+it("protects Paseo and other users during external manual control", async () => {
+  const { service, config } = await fixture();
+  vi.spyOn(system, "matches").mockResolvedValue(false);
+  vi.spyOn(system, "listeners").mockResolvedValue([candidate.pid]);
+  vi.spyOn(system, "identity").mockResolvedValue(candidate);
+  vi.spyOn(SystemProcesses.prototype, "list").mockResolvedValue({
+    processes: [
+      { pid: candidate.pid, canKill: false, protectedReason: "受保护的系统或 Paseo 进程" },
+    ],
+  } as never);
+  await expect(service.manage({ type: "stop", id: config.id })).rejects.toThrow("保护");
+  expect((await service.store.runtime(config.id)).worker).toBeNull();
 });
 it("preserves raw credentials when saving a name-only edit of public configuration", async () => {
   const { service, config } = await fixture();
@@ -259,6 +286,9 @@ it("refuses configuration changes while only the worker is alive", async () => {
 });
 it("times out takeover unless the worker applies the requested revision", async () => {
   const { service, config } = await fixture();
+  vi.spyOn(SystemProcesses.prototype, "list").mockResolvedValue({
+    processes: [{ pid: candidate.pid, canKill: true }],
+  } as never);
   vi.spyOn(system, "listeners").mockResolvedValue([candidate.pid]);
   vi.spyOn(system, "identity").mockResolvedValue(candidate);
   vi.spyOn(system, "matches").mockResolvedValue(true);
@@ -317,7 +347,7 @@ it("rejects shared Ferry login policy before creating any native plist", async (
     startupTimeoutMs: 1000,
     stopTimeoutMs: 1000,
   };
-  await expect(service.manage({ type: "save", config })).rejects.toThrow("read-only");
+  await expect(service.manage({ type: "save", config })).rejects.toThrow("手动启停");
   await expect(access(new NativeFerryLaunchd(home).path(config.id))).rejects.toThrow();
   await expect(
     access(join(service.store.directory(config.id), "ferry-native.plist")),
@@ -326,7 +356,9 @@ it("rejects shared Ferry login policy before creating any native plist", async (
   await expect(
     access(join(service.store.directory(config.id), "ferry-native.plist")),
   ).rejects.toThrow();
-  await expect(service.manage({ type: "start", id: config.id })).rejects.toThrow("read-only");
+  expect(() =>
+    ferry.assertFerryControl({ ...config, autoStart: false, executable: "ferry" }),
+  ).not.toThrow();
   await service.manage({ type: "remove", id: config.id });
 });
 it("runs a real isolated HTTP service, refuses live edits, and stops without automatic resurrection", async () => {

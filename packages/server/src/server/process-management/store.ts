@@ -36,6 +36,7 @@ export const RuntimeSchema = z.object({
   error: z.string().nullable(),
   appliedRevision: z.string(),
   ownedGroup: z.boolean(),
+  externalFerry: z.boolean().optional(),
 });
 export type Runtime = z.infer<typeof RuntimeSchema>;
 export const initialRuntime = (): Runtime => ({

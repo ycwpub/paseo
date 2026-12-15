@@ -1,5 +1,5 @@
 import React from "react";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { ProcessManagementPanel } from "./process-panel";
@@ -7,6 +7,9 @@ import type {
   ProcessManagementResult,
   ProcessSnapshot,
 } from "@getpaseo/protocol/process-management";
+
+const navigation = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock("expo-router", () => ({ router: navigation }));
 
 vi.mock("@/utils/confirm-dialog", () => ({ confirmDialog: async () => true }));
 
@@ -37,32 +40,21 @@ const data: ProcessManagementResult = {
   processes: [process],
   capabilities: { autoStart: true, platform: "darwin" },
 };
-const refreshedData: ProcessManagementResult = {
-  ...data,
-  processes: [{ ...process, restartCount: 2 }],
-};
 const externalData: ProcessManagementResult = {
   ...data,
   processes: [{ ...process, status: "external" }],
 };
-const invalidTimestampData = {
-  ...data,
-  processes: [{ ...process, startedAt: "unparseable host timestamp" }],
-};
-const legacyFerryData = {
-  ...invalidTimestampData,
-  processes: [
-    {
-      ...invalidTimestampData.processes[0]!,
-      config: { ...process.config, kind: "ferry" as const, port: 8790 },
-    },
-  ],
-};
-const ferryPolicyData = {
-  ...legacyFerryData,
-  capabilities: {
-    ...data.capabilities,
-    ferry: { autoStart: true, autoRestart: false, recoveryPolicy: "原生登录自启" },
+const externalKinds = {
+  command: externalData,
+  ferry: {
+    ...externalData,
+    processes: [
+      {
+        ...process,
+        status: "external" as const,
+        config: { ...process.config, kind: "ferry" as const },
+      },
+    ],
   },
 };
 const multipleProcessesData = {
@@ -94,69 +86,21 @@ async function fill(id: string, value: string) {
 
 it("shows real status and submits start/stop/restart by service id", async () => {
   const action = vi.fn().mockResolvedValue(data);
-  render(<ProcessManagementPanel data={data} busy={null} error={null} onAction={action} />);
+  render(
+    <ProcessManagementPanel
+      serverId="host-a"
+      data={data}
+      busy={null}
+      error={null}
+      onAction={action}
+    />,
+  );
   expect(screen.getByText("PID 12345")).toBeTruthy();
   expect(screen.getByText("运行中")).toBeTruthy();
   await click("process-stop-svc-ui");
   expect(action).toHaveBeenCalledWith({ type: "stop", id: "svc-ui" });
   await click("process-restart-svc-ui");
   expect(action).toHaveBeenCalledWith({ type: "restart", id: "svc-ui" });
-});
-
-it("validates fields and saves a newly configured process without starting it", async () => {
-  const action = vi.fn().mockResolvedValue(data);
-  render(<ProcessManagementPanel data={data} busy={null} error={null} onAction={action} />);
-  await click("process-add");
-  await fill("process-name", "新服务");
-  await fill("process-command", "npm run start");
-  await fill("process-port", "70000");
-  expect(screen.getByTestId("process-save").getAttribute("aria-disabled")).toBe("true");
-  await fill("process-port", "18792");
-  await click("process-save");
-  await waitFor(() =>
-    expect(action).toHaveBeenCalledWith({
-      type: "save",
-      config: expect.objectContaining({
-        name: "新服务",
-        command: "npm run start",
-        port: 18792,
-        autoStart: false,
-      }),
-    }),
-  );
-  expect(action.mock.calls.every(([value]) => value.type !== "start")).toBe(true);
-});
-
-it("retains editing across status refresh and opens a blank form without a Ferry preset", async () => {
-  const action = vi.fn().mockResolvedValue(data);
-  const view = render(
-    <ProcessManagementPanel data={data} busy={null} error={null} onAction={action} />,
-  );
-  expect(screen.queryByRole("button", { name: "接入 Ferry" })).toBeNull();
-  await click("process-edit-svc-ui");
-  await fill("process-name", "尚未保存");
-  view.rerender(
-    <ProcessManagementPanel data={refreshedData} busy={null} error={null} onAction={action} />,
-  );
-  expect((screen.getByTestId("process-name") as HTMLInputElement).value).toBe("尚未保存");
-  await click("process-cancel");
-  await click("process-add");
-  for (const field of ["name", "command", "port", "healthUrl"])
-    expect((screen.getByTestId(`process-${field}`) as HTMLInputElement).value).toBe("");
-  expect(screen.queryByPlaceholderText("Ferry 使用内置状态检查")).toBeNull();
-  await fill("process-name", "Ferry");
-  await fill("process-command", "ferry start --port 18792");
-  await fill("process-port", "18792");
-  await click("process-save");
-  expect(action).toHaveBeenCalledWith({
-    type: "save",
-    config: expect.objectContaining({
-      name: "Ferry",
-      command: "ferry start --port 18792",
-      port: 18792,
-      kind: "command",
-    }),
-  });
 });
 
 it("renders logs and operation errors at phone width", async () => {
@@ -167,33 +111,18 @@ it("renders logs and operation errors at phone width", async () => {
     events: [{ at: "2026-12-15T00:00:00Z", type: "start", message: "启动成功" }],
   });
   render(
-    <ProcessManagementPanel data={data} busy={null} error="端口被其他程序占用" onAction={action} />,
+    <ProcessManagementPanel
+      serverId="host-a"
+      data={data}
+      busy={null}
+      error="端口被其他程序占用"
+      onAction={action}
+    />,
   );
   await click("process-logs-svc-ui");
   await expect.element(page.getByText("服务已启动", { exact: true })).toBeVisible();
   expect(screen.getByText("端口被其他程序占用")).toBeTruthy();
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
-});
-
-it("preserves capability checks for existing Ferry configurations and hides invalid uptime", async () => {
-  const action = vi.fn().mockResolvedValue(data);
-  const view = render(
-    <ProcessManagementPanel data={legacyFerryData} busy={null} error={null} onAction={action} />,
-  );
-  expect(screen.queryByText(/NaN/)).toBeNull();
-  await click("process-edit-svc-ui");
-  expect(screen.getByTestId("process-autoStart").getAttribute("aria-disabled")).toBe("true");
-  expect(screen.getByTestId("process-autoRestart").getAttribute("aria-disabled")).toBe("true");
-  await click("process-cancel");
-  view.rerender(
-    <ProcessManagementPanel data={ferryPolicyData} busy={null} error={null} onAction={action} />,
-  );
-  await click("process-edit-svc-ui");
-  expect(screen.getByTestId("process-autoStart").getAttribute("aria-disabled")).toBe("true");
-  await fill("process-port", "18792");
-  expect(screen.getByTestId("process-autoStart").getAttribute("aria-disabled")).not.toBe("true");
-  expect(screen.getByTestId("process-autoRestart").getAttribute("aria-disabled")).toBe("true");
-  expect(screen.getByText("原生登录自启")).toBeTruthy();
 });
 
 it("reads filtered log pages and preserves explicit external removal semantics", async () => {
@@ -203,8 +132,16 @@ it("reads filtered log pages and preserves explicit external removal semantics",
     cursor: "page-1",
     eventCursor: "event-page-1",
   });
-  render(<ProcessManagementPanel data={externalData} busy={null} error={null} onAction={action} />);
-  expect(screen.queryByTestId("process-stop-svc-ui")).toBeNull();
+  render(
+    <ProcessManagementPanel
+      serverId="host-a"
+      data={externalData}
+      busy={null}
+      error={null}
+      onAction={action}
+    />,
+  );
+  expect(screen.getByTestId("process-stop-svc-ui")).toBeTruthy();
   await click("process-logs-svc-ui");
   await click("process-logs-stderr");
   await fill("process-logs-since", "2026-12-15T00:00:00Z");
@@ -238,6 +175,7 @@ it("keeps closed log selection closed when an older request finishes", async () 
     .mockResolvedValue({ ...data, logs: "B 日志" });
   render(
     <ProcessManagementPanel
+      serverId="host-a"
       data={multipleProcessesData}
       busy={null}
       error={null}
@@ -256,3 +194,45 @@ it("keeps closed log selection closed when an older request finishes", async () 
   });
   expect(screen.queryByText("运行日志与事件")).toBeNull();
 });
+
+it("navigates add and edit to separate host pages without embedding a form", async () => {
+  render(
+    <ProcessManagementPanel
+      serverId="host-a"
+      data={data}
+      busy={null}
+      error={null}
+      onAction={vi.fn()}
+    />,
+  );
+  await click("process-add");
+  expect(navigation.push).toHaveBeenLastCalledWith("/settings/hosts/host-a/process-editor/new");
+  expect(screen.queryByTestId("process-form")).toBeNull();
+  await click("process-edit-svc-ui");
+  expect(navigation.push).toHaveBeenLastCalledWith("/settings/hosts/host-a/process-editor/svc-ui");
+  expect(screen.queryByTestId("process-form")).toBeNull();
+});
+it.each(["command", "ferry"] as const)(
+  "provides direct manual control for external %s",
+  async (kind) => {
+    const action = vi.fn().mockResolvedValue(data);
+    const external = externalKinds[kind];
+    render(
+      <ProcessManagementPanel
+        serverId="host-a"
+        data={external}
+        busy={null}
+        error={null}
+        onAction={action}
+      />,
+    );
+    expect(screen.getByText("运行中")).toBeTruthy();
+    expect(screen.getByTestId("process-start-svc-ui").getAttribute("aria-disabled")).toBe("true");
+    expect(screen.queryByTestId("process-takeover-svc-ui")).toBeNull();
+    expect(screen.queryByText(/仅观察/)).toBeNull();
+    await click("process-stop-svc-ui");
+    expect(action).toHaveBeenLastCalledWith({ type: "stop", id: "svc-ui" });
+    await click("process-restart-svc-ui");
+    expect(action).toHaveBeenLastCalledWith({ type: "restart", id: "svc-ui" });
+  },
+);

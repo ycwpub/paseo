@@ -117,6 +117,13 @@ export function buildTeamSettingsRoute(serverId: string, teamId?: string) {
   return `/settings/hosts/${encodeSegment(normalizedServerId)}/teams/${encodeSegment(target)}` as const;
 }
 
+export function buildProcessEditorSettingsRoute(serverId: string, processId?: string) {
+  const normalized = trimNonEmpty(serverId);
+  if (!normalized) throw new Error("buildProcessEditorSettingsRoute requires a non-empty serverId");
+  const target = trimNonEmpty(processId) ?? "new";
+  return `/settings/hosts/${encodeSegment(normalized)}/process-editor/${encodeSegment(target)}` as const;
+}
+
 export function buildInstructionTemplatesSettingsRoute(serverId: string) {
   const normalizedServerId = trimNonEmpty(serverId);
   if (!normalizedServerId) {

@@ -29,6 +29,7 @@ import { HostResourceSyncPage } from "@/screens/settings/shared/host-resource-sy
 import { HOST_RESOURCE_SYNC_PAGE_TITLES } from "@/screens/settings/shared/host-resource-sync-model";
 import { PluginPage, type PluginPageSubject } from "@/plugins/gallery/plugin-page";
 import { ScriptToolSettingsPage } from "@/screens/settings/tools/script-tool-settings-page";
+import { ProcessEditorScreen } from "@/process-management/process-editor-screen";
 
 export interface SettingsDetailHeader {
   title: string;
@@ -138,6 +139,10 @@ export function renderNestedSettingsContent(
     case "script-tool":
       return (
         <ScriptToolSettingsPage serverId={view.serverId} toolId={view.toolId} onDone={onDone} />
+      );
+    case "process-editor":
+      return (
+        <ProcessEditorScreen serverId={view.serverId} processId={view.processId} onDone={onDone} />
       );
     default:
       return undefined;

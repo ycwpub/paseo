@@ -216,12 +216,14 @@ export class LarkAnswerEvaluationService {
     carrierId: string,
     delivery: LarkEvaluationCardDelivery,
     answerPreview: string,
+    answerDelivery?: LarkAnswerDelivery,
   ): void {
     const record = this.records.get(carrierId);
     if (!record) throw new Error("Lark answer evaluation target not found");
     const candidate = new Map(this.records);
     candidate.set(carrierId, {
       ...record,
+      ...(answerDelivery ? { delivery: { ...answerDelivery } } : {}),
       policySnapshot: {
         ...record.policySnapshot,
         larkAnswerPreview: answerPreview.slice(0, 240),

@@ -134,12 +134,17 @@ export function LarkAnswerEvaluationSection({ serverId }: { serverId: string }) 
               {t("settings.lark.answerEvaluations.preview")}
             </Text>
             <Text style={settingsStyles.rowHint}>
+              {t("settings.lark.answerEvaluations.previewAnswer")}
+            </Text>
+            <Text style={settingsStyles.rowHint}>
               {t("settings.lark.answerEvaluations.question")}
             </Text>
             <View style={styles.ratings}>
               {(["positive", "progress", "negative"] as const).map((rating) => (
                 <View key={rating} style={styles.rating}>
-                  <Text style={settingsStyles.rowHint}>{t(ratingKey(rating))}</Text>
+                  <Text style={settingsStyles.rowHint}>
+                    {t(`settings.lark.answerEvaluations.buttonRating.${rating}`)}
+                  </Text>
                 </View>
               ))}
             </View>

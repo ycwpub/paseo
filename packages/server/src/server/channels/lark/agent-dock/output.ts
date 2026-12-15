@@ -109,6 +109,13 @@ export interface TracePolicy {
   limit: number;
   maxBytes: number;
   hideOnComplete?: boolean;
+  progressMessagesEnabled?: boolean;
+}
+function shouldPublishSyncTurn(turn: SyncTurn, policy: TracePolicy): boolean {
+  return (
+    ["completed", "failed", "interrupted"].includes(turn.state) ||
+    policy.progressMessagesEnabled === true
+  );
 }
 export function boundTrace(
   trace: readonly string[],
@@ -190,11 +197,15 @@ export class LarkTurnSync {
   ) {
     if (!(await this.host.authorize(binding)))
       throw new Error("Lark turn sync binding unauthorized");
+    if (!shouldPublishSyncTurn(turn, tracePolicy)) return;
     const previous = this.ledger.get("sync-card", key);
     if (previous?.state === "complete") return;
     const record = previous ? SyncRecordSchema.parse(previous.data) : null;
     const terminal = ["completed", "failed", "interrupted"].includes(turn.state);
-    const trace = boundTrace(turn.trace ?? [], tracePolicy, terminal);
+    const trace =
+      tracePolicy.progressMessagesEnabled === true
+        ? boundTrace(turn.trace ?? [], tracePolicy, terminal)
+        : [];
     const text = `[${classifyTurnSource(turn.origin).label}] ${turn.state}\n${turn.text}${trace.length ? `\n\n${trace.join("\n")}` : ""}`;
     if (Buffer.byteLength(text) > 28000)
       throw new Error(

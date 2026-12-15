@@ -52,12 +52,17 @@ describe("native Lark non-channel output", () => {
     };
     const sync = new LarkTurnSync(await ledger(), host);
     const destination = { ...binding, operatorOpenId: "ou_user" };
-    await sync.update(destination, {
-      turnId: "t",
-      origin: "board-mention",
-      state: "running",
-      text: "",
-    });
+    await sync.update(
+      destination,
+      {
+        turnId: "t",
+        origin: "board-mention",
+        state: "running",
+        text: "",
+      },
+      undefined,
+      { limit: 20, maxBytes: 12000, progressMessagesEnabled: true },
+    );
     expect(JSON.stringify(host.send.mock.calls)).toContain("text_tag");
     expect(JSON.stringify(host.send.mock.calls)).not.toContain("<at id=");
     await sync.update(destination, {
@@ -114,12 +119,17 @@ describe("native Lark non-channel output", () => {
       live: async () => false,
     };
     const sync = new LarkTurnSync(store, host);
-    await sync.update(binding, {
-      turnId: "turn",
-      origin: "api",
-      state: "running",
-      text: "working",
-    });
+    await sync.update(
+      binding,
+      {
+        turnId: "turn",
+        origin: "api",
+        state: "running",
+        text: "working",
+      },
+      undefined,
+      { limit: 20, maxBytes: 12000, progressMessagesEnabled: true },
+    );
     await new LarkTurnSync(await LarkCapabilityLedger.open(store.filePath), host).recover();
     expect(host.send).toHaveBeenCalledOnce();
     expect(host.patch).toHaveBeenLastCalledWith(
@@ -192,12 +202,17 @@ describe("native Lark non-channel output", () => {
       delivered: vi.fn(async () => ({ messageId: "card" })),
     };
     const sync = new LarkTurnSync(store, host);
-    await sync.update(binding, {
-      turnId: "turn",
-      origin: "api",
-      state: "running",
-      text: "working",
-    });
+    await sync.update(
+      binding,
+      {
+        turnId: "turn",
+        origin: "api",
+        state: "running",
+        text: "working",
+      },
+      undefined,
+      { limit: 20, maxBytes: 12000, progressMessagesEnabled: true },
+    );
     const record = store.list("sync-card")[0]!;
     const { messageId: _messageId, ...prepared } = record.data;
     await store.set("sync-card", record.key, "pending", prepared);

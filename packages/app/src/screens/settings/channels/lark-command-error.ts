@@ -14,6 +14,7 @@ const FIELD_NAMES: Record<string, string> = {
   botId: "飞书机器人",
   command: "指令名",
   prompt: "自定义提示词",
+  replySignature: "回答提示",
   target: "目标配置",
   cwd: "Project 路径",
   projectId: "Project",

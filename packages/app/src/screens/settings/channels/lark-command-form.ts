@@ -2,7 +2,10 @@ import type {
   LarkCommandConfig,
   LarkCommandConfigCreateInput,
 } from "@getpaseo/protocol/channel/lark/command-types";
-import { LarkCommandConfigCreateInputSchema } from "@getpaseo/protocol/channel/lark/command-types";
+import {
+  DEFAULT_LARK_COMMAND_REPLY_SIGNATURE,
+  LarkCommandConfigCreateInputSchema,
+} from "@getpaseo/protocol/channel/lark/command-types";
 import {
   createLarkProjectBinding,
   rollbackLarkProjectBinding,
@@ -69,6 +72,7 @@ type CommandSettings = Pick<
   LarkCommandConfigCreateInput,
   | "replyMode"
   | "replyMentionSender"
+  | "replySignature"
   | "voiceMessageEnabled"
   | "answerEvaluationEnabled"
   | "autoArchiveAgent"
@@ -82,6 +86,7 @@ export type LarkCommandBot = CommandSettings & {
 const DEFAULT_SETTINGS = {
   replyMode: "thread" as const,
   replyMentionSender: true,
+  replySignature: DEFAULT_LARK_COMMAND_REPLY_SIGNATURE,
   voiceMessageEnabled: false,
   answerEvaluationEnabled: false,
   autoArchiveAgent: false,
@@ -92,6 +97,7 @@ function commandSettings(config: CommandSettings): Required<CommandSettings> {
   return {
     replyMode: config.replyMode ?? DEFAULT_SETTINGS.replyMode,
     replyMentionSender: config.replyMentionSender ?? true,
+    replySignature: config.replySignature ?? DEFAULT_LARK_COMMAND_REPLY_SIGNATURE,
     voiceMessageEnabled: config.voiceMessageEnabled ?? false,
     answerEvaluationEnabled: config.answerEvaluationEnabled ?? false,
     autoArchiveAgent: config.autoArchiveAgent ?? false,
@@ -177,7 +183,14 @@ export function effectiveLarkCommandConfig(
   const identity = larkCommandIdentity(config);
   if (config.targetMode === "inherit" && identity.type === "bot") {
     const bot = bots.find((entry) => entry.id === identity.botId);
-    return bot ? { target: bot.target, ...commandSettings(bot) } : null;
+    return bot
+      ? {
+          target: bot.target,
+          ...commandSettings(bot),
+          replyMentionSender: config.replyMentionSender ?? true,
+          replySignature: config.replySignature ?? DEFAULT_LARK_COMMAND_REPLY_SIGNATURE,
+        }
+      : null;
   }
   return { target: config.target, ...commandSettings(config) };
 }
@@ -400,6 +413,7 @@ export function buildLarkCommandInput(
     botId: form.identity.type === "bot" ? form.identity.botId : undefined,
     identity: form.identity,
     targetMode: form.targetMode,
+    replyMentionSender: form.replyMentionSender ?? true,
     ...(form.targetMode === "custom"
       ? {
           ...commandSettings(form),
@@ -407,6 +421,7 @@ export function buildLarkCommandInput(
             form.identity.type === "bot" ? form.answerEvaluationEnabled : undefined,
         }
       : {}),
+    replySignature: (form.replySignature ?? DEFAULT_LARK_COMMAND_REPLY_SIGNATURE).trim(),
     command,
     enabled: form.enabled,
     target:

@@ -27,6 +27,25 @@ const botBase = {
   domain: "feishu" as const,
   substitute: { enabled: false, openId: null, name: null },
 };
+test.each([undefined, "", "【值班助手】"])(
+  "inherited answer label %s belongs to the command",
+  (replySignature) => {
+    expect(
+      effectiveLarkCommandConfig({ ...config, targetMode: "inherit", replySignature }, botBase)
+        .replySignature,
+    ).toBe(replySignature ?? "【机器人代答】");
+  },
+);
+test.each([undefined, true, false])(
+  "inherited reply mention %s belongs to the command",
+  (enabled) => {
+    const effective = effectiveLarkCommandConfig(
+      { ...config, targetMode: "inherit", replyMentionSender: enabled },
+      { ...botBase, replyMentionSender: enabled === false },
+    );
+    expect(effective.replyMentionSender).toBe(enabled !== false);
+  },
+);
 test("inherit tracks current bot settings and deep copies all target/reply/retention values", () => {
   const bot = {
     ...botBase,
@@ -56,7 +75,7 @@ test("inherit tracks current bot settings and deep copies all target/reply/reten
   expect(first).toMatchObject({
     target: { teamId: "team", model: "current", projectId: "current", thinkingOptionId: "high" },
     replyMode: "quote",
-    replyMentionSender: false,
+    replyMentionSender: true,
     voiceMessageEnabled: true,
     answerEvaluationEnabled: true,
     autoDeleteAgent: true,

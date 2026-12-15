@@ -206,7 +206,12 @@ test.each(["self", "other", "unknown-self", "unknown-other"] as const)(
         expect(h.service.commandTasks.store.listExecutions()).toEqual([
           expect.objectContaining({ status: "completed", result: "command-answer" }),
         ]);
-        expect(h.personalSends).toEqual([expect.objectContaining({ text: "command-answer" })]);
+        expect(h.personalSends).toEqual([
+          expect.objectContaining({
+            text: "@1 【机器人代答】\n\ncommand-answer",
+            mentions: [{ userId: "1", content: "1", offset: 0 }],
+          }),
+        ]);
       } else {
         expect(h.created).toEqual([]);
         expect(h.service.commandTasks.store.listExecutions()).toEqual([]);

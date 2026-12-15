@@ -66,6 +66,7 @@ const commandSettings = {
   targetMode: "inherit",
   replyMode: "quote",
   replyMentionSender: false,
+  replySignature: "【值班助手】",
   voiceMessageEnabled: true,
   answerEvaluationEnabled: false,
   autoArchiveAgent: true,
@@ -104,6 +105,39 @@ const identityDelivery = {
 test("accepts legacy bot configs and user identity configs without botId", () => {
   expect(LarkCommandConfigCreateInputSchema.parse(input)).toEqual(input);
   expect(LarkCommandConfigCreateInputSchema.parse(userInput)).toEqual(userInput);
+});
+
+test.each([undefined, "", "【机器人代答】", "【值班助手】"])(
+  "answer label %s survives protocol messages",
+  (replySignature) => {
+    const create = {
+      type: "channel.lark.command.create.request",
+      requestId: "req",
+      config: { ...input, replySignature },
+    };
+    expect(SessionInboundMessageSchema.parse(create)).toEqual(create);
+    const update = {
+      type: "channel.lark.command.update.request",
+      requestId: "req",
+      id: "config",
+      config: { replySignature },
+    };
+    expect(SessionInboundMessageSchema.parse(update)).toEqual(update);
+    expect(LarkCommandConfigSchema.parse({ ...config, replySignature }).replySignature).toBe(
+      replySignature,
+    );
+  },
+);
+
+test("answer labels have a bounded length without making legacy fields required", () => {
+  expect(
+    LarkCommandConfigCreateInputSchema.safeParse({ ...input, replySignature: "x".repeat(1000) })
+      .success,
+  ).toBe(true);
+  expect(
+    LarkCommandConfigCreateInputSchema.safeParse({ ...input, replySignature: "x".repeat(1001) })
+      .success,
+  ).toBe(false);
 });
 
 test("preserves inheritance, reply and retention settings in Session create and partial update", () => {

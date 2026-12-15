@@ -137,7 +137,11 @@ test("service returns a resumed native turn to the originating personal command 
     );
     expect(sendText).toHaveBeenCalledOnce();
     expect(sendText).toHaveBeenCalledWith(
-      expect.objectContaining({ chatId: "200", text: result.finalText }),
+      expect.objectContaining({
+        chatId: "200",
+        text: `@Self 【机器人代答】\n\n${result.finalText}`,
+        mentions: [{ userId: "1", content: "Self", offset: 0 }],
+      }),
     );
     expect(h.service.commandTasks.store.getExecution(execution.id)).toMatchObject({
       result: result.finalText,

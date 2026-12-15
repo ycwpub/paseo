@@ -21,6 +21,8 @@ import { commandIdentity } from "./lark-command-config.js";
 import { personalCommandHuman } from "./lark-user-command-source.js";
 import { writePrivateBinaryAtomic } from "../async-storage.js";
 import { resolvePersonalReplyTarget } from "./user-session/reply-target.js";
+import { larkCommandReplyText, personalCommandReplyInput } from "./lark-command-reply-mention.js";
+import { extractLarkReplyMentionDirective } from "./lark-reply-mention.js";
 import { larkBotCredentialFingerprint } from "./lark-bot-permission-binding.js";
 import type { LarkCommandDeliveryObserver } from "./lark-command-delivery-bindings.js";
 import {
@@ -243,10 +245,13 @@ export class LarkCommandIdentityTransport {
     const previous = this.options.store.getExecution(execution.id)?.identityDelivery;
     if (previous) throw new Error("投递结果已记录，请核对结果；不会自动重发。");
     if (commandIdentity(execution.configurationSnapshot).type === "bot") {
+      const directive = extractLarkReplyMentionDirective(text);
+      const replyText = larkCommandReplyText(execution.configurationSnapshot, directive.text);
+      text = directive.mentionUser ? replyText : `<!-- paseo:lark-route=none -->${replyText}`;
       const delivery: LarkTaskIdentityDelivery = {
         requestId: randomUUID(),
         chatId: event.chatId,
-        body: text,
+        body: replyText,
         status: "sending" as const,
       };
       const stored = await this.options.store.updateExecution(
@@ -330,10 +335,11 @@ export class LarkCommandIdentityTransport {
         client,
       ),
     );
+    const replyInput = personalCommandReplyInput(execution, event.text, text);
     const delivery = {
       requestId: randomUUID(),
       chatId: event.chatId,
-      body: text,
+      body: replyInput.text,
       status: "sending" as const,
     };
     const stored = await this.options.store.updateExecution(
@@ -352,7 +358,7 @@ export class LarkCommandIdentityTransport {
       const sent = await admission.wait(
         client.sendText({
           chatId: event.chatId,
-          text,
+          ...replyInput,
           requestId: delivery.requestId,
           ...replyTarget,
         }),

@@ -3,6 +3,7 @@ import type {
   LarkCommandConfigCreateInput,
   LarkCommandConfigUpdateInput,
 } from "@getpaseo/protocol/channel/lark/command-types";
+import { DEFAULT_LARK_COMMAND_REPLY_SIGNATURE } from "@getpaseo/protocol/channel/lark/command-types";
 import {
   larkTaskIdentityKey,
   type LarkTaskIdentity,
@@ -66,7 +67,8 @@ export function effectiveLarkCommandConfig<T extends LarkCommandConfigCreateInpu
     targetMode: command.targetMode ?? "custom",
     target: settings.target,
     replyMode: settings.replyMode ?? (identity.type === "user" ? "direct" : "thread"),
-    replyMentionSender: settings.replyMentionSender ?? true,
+    replyMentionSender: command.replyMentionSender ?? true,
+    replySignature: (command.replySignature ?? DEFAULT_LARK_COMMAND_REPLY_SIGNATURE).trim(),
     voiceMessageEnabled: settings.voiceMessageEnabled ?? false,
     answerEvaluationEnabled: identity.type === "bot" && (settings.answerEvaluationEnabled ?? false),
     autoArchiveAgent: settings.autoArchiveAgent ?? false,

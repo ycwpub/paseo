@@ -38,6 +38,8 @@ import {
 import { useLarkUserIdentity } from "./use-lark-user-identity";
 import { LarkCommandTargetFields, LarkCommandTargetPreview } from "./lark-command-target-fields";
 import { larkCommandErrorMessage } from "./lark-command-error";
+import { LarkReplyMentionField } from "./lark-reply-mention-field";
+import { LarkCommandReplySignatureField } from "./lark-command-reply-signature-field";
 
 interface EditorProps {
   serverId: string;
@@ -189,11 +191,16 @@ function LoadedCommandEditor({
       description: (value: string) => model.setField("description", value),
       command: (value: string) => model.setField("command", value),
       prompt: (value: string) => model.setField("prompt", value),
+      replySignature: (value: string) => model.setField("replySignature", value),
       enabled: (value: boolean) => model.setField("enabled", value),
     }),
     [model],
   );
   const identityValue = larkTaskIdentityKey(form.identity);
+  const toggleReplyMention = useCallback(
+    () => model.setField("replyMentionSender", model.getState().form.replyMentionSender === false),
+    [model],
+  );
   const account = users.accounts.find(
     (entry) => form.identity.type === "user" && entry.id === form.identity.accountId,
   );
@@ -386,6 +393,17 @@ function LoadedCommandEditor({
             disabled={disabled}
           />
         </Field>
+        <LarkReplyMentionField
+          checked={form.replyMentionSender !== false}
+          onToggle={toggleReplyMention}
+          supported={commands.supported}
+          isSaving={disabled}
+        />
+        <LarkCommandReplySignatureField
+          value={form.replySignature}
+          onChange={fields.replySignature}
+          disabled={disabled}
+        />
         {form.targetMode === "custom" ? (
           <LarkCommandTargetFields
             key={identityValue}

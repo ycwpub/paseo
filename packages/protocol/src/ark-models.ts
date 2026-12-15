@@ -89,6 +89,15 @@ export const ArkConnectionInputSchema = z.object({
   models: z.record(ArkModelIdSchema, ArkModelSchema).optional(),
   defaultModelId: ArkModelIdSchema.optional(),
   legacyAliases: ArkLegacyAliasesSchema.optional(),
+  // COMPAT(modelGateway): optional for existing hosts and stored connections.
+  proxy: z
+    .object({
+      mode: z.enum(["direct", "local", "external"]),
+      base_url: ArkBaseUrlSchema.optional(),
+      api_key: ArkCredentialEnvVarSchema.optional(),
+      models: z.record(z.string(), z.string().min(1)).optional(),
+    })
+    .optional(),
 });
 
 export const ArkConnectionSchema = ArkConnectionInputSchema.extend({ id: ArkConnectionIdSchema });

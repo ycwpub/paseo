@@ -1,15 +1,15 @@
 const en = {
-  title: "Ark connections",
-  add: "Connect Ark model",
-  edit: "Edit Ark connection",
-  addProvider: "New Ark provider",
-  editProvider: "Edit Ark provider",
-  addModel: "New Ark model",
-  editModel: "Edit Ark model",
+  title: "API model providers",
+  add: "Connect API model",
+  edit: "Edit API model provider",
+  addProvider: "New API model provider",
+  editProvider: "Edit API model provider",
+  addModel: "New API model",
+  editModel: "Edit API model",
   editAction: "Edit",
   remove: "Remove",
-  empty: "No managed Ark connections. Existing custom providers are unchanged.",
-  loading: "Loading Ark connections...",
+  empty: "No managed API model providers. Existing custom providers are unchanged.",
+  loading: "Loading API model providers...",
   host: "Current host: {{host}}",
   hostHint: "Credentials and agent CLIs are resolved on this host, not on the app device.",
   fields: {
@@ -24,7 +24,7 @@ const en = {
     contextWindow: "Context window in tokens (optional)",
   },
   credentialHint:
-    "Enter an environment variable NAME, such as ARK_API_KEY. Never paste the secret value.",
+    "Enter an environment variable NAME, such as MODEL_API_KEY. Never paste the secret value.",
   terminal: "Add terminal profiles for selected agents",
   check: "Check host",
   test: "Test model",
@@ -34,7 +34,7 @@ const en = {
   saving: "Testing and saving...",
   checkHint: "Check reads credentials and checks CLI availability without calling the model.",
   testHint:
-    "Test verifies the upstream model and a tool roundtrip plus CLI availability. It does not run agent-native tools.",
+    "Test checks a text response through the selected connection and CLI availability. Tools, streaming and agent runtime require separate validation.",
   modelPassed: "Model test passed",
   modelUntested: "Model not tested",
   runtimeUnverified:
@@ -66,12 +66,12 @@ const en = {
   },
   saved: "Saved. Model test passed; agent runtime remains unverified.",
   savedUntested: "Saved. Model test status and agent runtime remain unverified.",
-  removed: "Ark connection removed",
-  removeTitle: "Remove Ark connection?",
+  removed: "API model provider removed",
+  removeTitle: "Remove API model provider?",
   removeMessage:
     "Remove {{name}} and its managed providers and terminal profiles? Custom providers are not removed.",
   validation: {
-    endpoint: "Use an Ark endpoint starting with ep-.",
+    endpoint: "Use a model ID accepted by the provider.",
     api_key: "Use an environment variable name, not the API key value.",
     base_url:
       "Use an HTTP(S) base URL without credentials, query, fragment or a full request path.",
@@ -81,18 +81,18 @@ const en = {
     contextWindow: "Enter a positive whole number of tokens.",
   },
   errors: {
-    disconnected: "Connect this host before managing Ark connections.",
+    disconnected: "Connect this host before managing API model providers.",
     unsupported:
-      "This host does not support Ark connections or did not respond. Update the host daemon and reconnect.",
+      "This host does not support API model providers or did not respond. Update the host daemon and reconnect.",
     credential:
       "The API key environment variable is missing, empty or unreadable on this host. Check host credentials.",
     agent: "A selected agent CLI is unavailable on this host. Run Check host for details.",
     conflict: "The connection or its managed entries changed. Reload settings and retry.",
     identityConflict:
       "Another connection already uses this base URL, protocol and API key variable. Use that connection or change these settings. Inputs are preserved.",
-    auth: "Ark rejected authentication or permissions. Check the host API key and endpoint access.",
+    auth: "The provider rejected authentication or permissions. Check the host API key and endpoint access.",
     failed:
-      "Ark operation failed. Check the endpoint, protocol, host credentials and network, then retry. Inputs are preserved.",
+      "Model provider operation failed. Check the endpoint, protocol, host credentials and network, then retry. Inputs are preserved.",
     notSaved: "The host did not save the connection. Review diagnostics and retry.",
     notRemoved: "The host did not remove the connection. Reload settings and retry.",
     refresh:
@@ -101,17 +101,17 @@ const en = {
 };
 
 const zhCN: typeof en = {
-  title: "Ark 连接",
-  add: "接入 Ark 模型",
-  edit: "编辑 Ark 连接",
-  addProvider: "新建 Ark 供应商",
-  editProvider: "编辑 Ark 供应商",
-  addModel: "新建 Ark 模型",
-  editModel: "编辑 Ark 模型",
+  title: "模型提供方",
+  add: "接入 API 模型",
+  edit: "编辑模型提供方",
+  addProvider: "新建模型提供方",
+  editProvider: "编辑模型提供方",
+  addModel: "新建 API 模型",
+  editModel: "编辑 API 模型",
   editAction: "编辑",
   remove: "移除",
-  empty: "暂无托管 Ark 连接。现有自定义提供商保持不变。",
-  loading: "正在加载 Ark 连接...",
+  empty: "暂无托管模型提供方。现有自定义提供商保持不变。",
+  loading: "正在加载模型提供方...",
   host: "当前主机：{{host}}",
   hostHint: "凭据和智能体 CLI 在此主机上读取和检查，而不是在应用设备上。",
   fields: {
@@ -125,7 +125,7 @@ const zhCN: typeof en = {
     name: "展示名",
     contextWindow: "上下文窗口 token 数（可选）",
   },
-  credentialHint: "填写环境变量名称，例如 ARK_API_KEY。请勿粘贴密钥值。",
+  credentialHint: "填写环境变量名称，例如 MODEL_API_KEY。请勿粘贴密钥值。",
   terminal: "为所选智能体添加终端配置",
   check: "检查主机",
   test: "测试模型",
@@ -134,7 +134,8 @@ const zhCN: typeof en = {
   testing: "正在测试模型...",
   saving: "正在测试并保存...",
   checkHint: "检查仅读取凭据并检查 CLI 是否可用，不调用模型。",
-  testHint: "测试验证上游模型、工具调用往返及 CLI 是否可用，不执行智能体原生工具。",
+  testHint:
+    "测试验证所选连接的文本响应及 CLI 是否可用；工具调用、流式输出和智能体运行时需单独验证。",
   modelPassed: "模型测试通过",
   modelUntested: "模型尚未测试",
   runtimeUnverified: "智能体运行时尚未验证。CLI 已安装不代表原生工具执行已通过验证。",
@@ -154,11 +155,11 @@ const zhCN: typeof en = {
   agents: { available: "已安装", missing: "未安装", unsupported: "不支持", error: "检查失败" },
   saved: "已保存。模型测试通过，智能体运行时尚未验证。",
   savedUntested: "已保存。模型测试状态和智能体运行时尚未验证。",
-  removed: "已移除 Ark 连接",
-  removeTitle: "移除 Ark 连接？",
+  removed: "已移除模型提供方",
+  removeTitle: "移除模型提供方？",
   removeMessage: "移除「{{name}}」及其托管提供商和终端配置？不会移除自定义提供商。",
   validation: {
-    endpoint: "请填写以 ep- 开头的 Ark 接入点。",
+    endpoint: "请填写提供方支持的模型 ID。",
     api_key: "请填写环境变量名称，而不是 API Key 密钥值。",
     base_url: "请填写 HTTP(S) 基础地址，不含凭据、查询参数、片段或完整请求路径。",
     wire_api: "请选择支持的协议。",
@@ -167,15 +168,15 @@ const zhCN: typeof en = {
     contextWindow: "请填写正整数 token 数。",
   },
   errors: {
-    disconnected: "请先连接此主机，再管理 Ark 连接。",
-    unsupported: "此主机不支持 Ark 连接或未响应，请更新主机 daemon 并重新连接。",
+    disconnected: "请先连接此主机，再管理模型提供方。",
+    unsupported: "此主机不支持模型提供方或未响应，请更新主机 daemon 并重新连接。",
     credential: "此主机的 API Key 环境变量未设置、为空或无法读取，请检查主机凭据。",
     agent: "所选智能体 CLI 在此主机不可用，请点击「检查主机」查看详情。",
     conflict: "此连接或其托管配置已变更，请重新加载设置后重试。",
     identityConflict:
       "已有连接使用相同的基础 URL、协议和 API Key 环境变量。请使用已有连接或修改这些设置，输入已保留。",
-    auth: "Ark 拒绝了认证或权限，请检查主机 API Key 和接入点访问权限。",
-    failed: "Ark 操作失败，请检查接入点、协议、主机凭据和网络后重试。已保留输入。",
+    auth: "提供方拒绝了认证或权限，请检查主机 API Key 和接入点访问权限。",
+    failed: "模型提供方操作失败，请检查接入点、协议、主机凭据和网络后重试。已保留输入。",
     notSaved: "主机未保存此连接，请检查诊断结果后重试。",
     notRemoved: "主机未移除此连接，请重新加载设置后重试。",
     refresh: "变更已保存，但无法刷新主机设置。请重新加载设置后继续。",

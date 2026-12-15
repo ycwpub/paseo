@@ -1,5 +1,6 @@
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { ArkConnections } from "./ark-connections";
+import { ModelGatewayPanel } from "./model-gateway-panel";
 import { ProviderList, type ProviderListProps } from "./provider-list";
 
 /** Keep the native provider list and managed connections in independent sections. */
@@ -9,6 +10,7 @@ export function ArkProviderList(props: ProviderListProps) {
     <>
       <ProviderList {...props} />
       <ArkConnections serverId={props.serverId} frame={props.sheetFrame} connected={connected} />
+      <ModelGatewayPanel serverId={props.serverId} />
     </>
   );
 }

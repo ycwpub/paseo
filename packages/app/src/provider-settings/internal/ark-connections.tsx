@@ -66,7 +66,7 @@ function ConnectedArkConnections({
   if (!supported) return <ModelManagementUpgrade />;
   return (
     <>
-      <SettingsSection title={t("arkConnections.title")} testID="ark-connections">
+      <SettingsSection title="兼容 API 模型提供方" testID="ark-connections">
         <SettingsCard>
           {connections.map((connection) => (
             <ArkProviderListRow

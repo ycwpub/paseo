@@ -1,5 +1,6 @@
 import type { PersonaParityRuntime } from "./persona-parity/runtime.js";
 import { ProcessManagementService } from "./process-management/service.js";
+import { dispatchModelGateway } from "./model-gateway/session.js";
 import { ProcessManagementSession } from "./process-management/session.js";
 import { ProjectLifecycleSession } from "./project/project-lifecycle-session.js";
 import { ProjectLifecycleProjection } from "./project/project-lifecycle-projection.js";
@@ -3494,6 +3495,12 @@ export class Session {
   private async dispatchInboundMessage(msg: SessionInboundMessage, source?: object): Promise<void> {
     const promise =
       this.processManagementSession.dispatch(msg, this.delivery, source) ??
+      dispatchModelGateway(
+        msg,
+        this.paseoHome,
+        () => this.daemonConfigStore.get().arkConnections,
+        (message) => this.emit(message),
+      ) ??
       this.confirmedRecoverySession.dispatch(msg, source) ??
       this.queuedInputSession.dispatch(msg, source) ??
       this.runLivenessSession.dispatch(msg, source) ??

@@ -63,6 +63,7 @@ vi.mock("@/runtime/host-runtime", () => ({
 vi.mock("@/hooks/use-daemon-config", () => ({
   useDaemonConfig: () => ({ config: state.config, patchConfig: state.patch }),
 }));
+vi.mock("@/plugins/text-assist", () => ({ HostTextAssistControl: () => null }));
 vi.mock("@/hooks/use-providers-snapshot", () => ({
   useProvidersSnapshot: () => ({ refresh: state.refresh, entries: state.entries }),
 }));

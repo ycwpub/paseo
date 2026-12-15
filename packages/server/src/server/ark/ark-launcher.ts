@@ -12,10 +12,9 @@ import { findExecutable } from "../../executable-resolution/executable-resolutio
 import { loadPersistedConfigAsync } from "../persisted-config.js";
 import { writePrivateFileAtomic } from "../private-files.js";
 import { createExternalCommandProcessEnv } from "../paseo-env.js";
-import { resolveArkCredential } from "./ark-credentials.js";
 import { buildArkNativeLaunch } from "./ark-native-config.js";
-import { startArkProxy } from "./ark-proxy.js";
-import { acquireArkManagedTransport, ARK_PROJECT_ENV } from "./ark-managed-transport.js";
+import { ARK_PROJECT_ENV } from "./ark-managed-transport.js";
+import { resolveModelTransport } from "../model-gateway/transport.js";
 import {
   ARK_SELECTED_MODEL_ENV,
   extractArkModelArguments,
@@ -112,12 +111,6 @@ async function resolveArkLauncherTransport(
   agent: ArkAgent,
   modelIds: string[],
 ) {
-  const hasManagedTransport = Object.values(ARK_PROJECT_ENV).some(
-    (key) => process.env[key] !== undefined,
-  );
-  if (hasManagedTransport) return acquireArkManagedTransport(process.env, id, agent, modelIds);
-  if (process.env.PASEO_PROJECT_NETWORK_ISOLATION === "1")
-    throw new Error("Managed Ark Project transport was not prepared");
   const config = await loadPersistedConfigAsync(home);
   const connections = config.daemon?.arkConnections ?? {};
   const selection = resolveArkLaunchModel({
@@ -128,16 +121,10 @@ async function resolveArkLauncherTransport(
     canonicalModelId: process.env[ARK_SELECTED_MODEL_ENV],
   });
   const { connection, modelId } = selection;
-  const credential = await resolveArkCredential(connection.api_key);
-  if (!credential.value)
-    throw new Error(`API Key environment variable ${connection.api_key}: ${credential.status}`);
-  const proxy = await startArkProxy({
-    baseUrl: connection.base_url,
-    wireApi: connection.wire_api,
-    endpoint: connection.endpoint,
-    apiKey: credential.value,
-  });
-  return { ...proxy, connection, modelId };
+  const transport = await resolveModelTransport(connection, agent);
+  if (process.env.PASEO_PROJECT_NETWORK_ISOLATION === "1" && connection.proxy?.mode === "local")
+    throw new Error("严格项目模式不支持本机共享模型代理，请使用经项目授权的外部代理。");
+  return { ...transport, connection, modelId, close: async () => {} };
 }
 function assembleArkLaunchEnvironment(
   connection: ArkConnection,

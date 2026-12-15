@@ -64,6 +64,45 @@ const response = (requestId: string, value: unknown = result, error: string | nu
 });
 
 describe("manageArkConnection", () => {
+  it("correlates independent gateway actions and validates the generated response", async () => {
+    const f = await connect();
+    const first = f.client.requestModelGateway({
+      type: "install",
+      port: 4600,
+      providerIds: ["ark-test"],
+    });
+    const second = f.client.requestModelGateway({ type: "status" });
+    const installed = {
+      stage: "python",
+      port: 4600,
+      providerIds: ["ark-test"],
+      running: false,
+      supported: true,
+      directory: "/independent",
+    };
+    const reply = (index: number, value: unknown) => ({
+      type: "model_gateway.manage.response",
+      payload: { requestId: f.sent[index]!.requestId, result: value, error: null },
+    });
+    expect(f.sent[0]).toMatchObject({
+      type: "model_gateway.manage.request",
+      action: { type: "install", port: 4600 },
+    });
+    expect(
+      validateWSOutboundMessage({ type: "session", message: reply(0, installed) }).success,
+    ).toBe(true);
+    expect(
+      validateWSOutboundMessage({
+        type: "session",
+        message: reply(0, { ...installed, stage: "unknown" }),
+      }).success,
+    ).toBe(false);
+    f.respond(reply(1, { ...installed, stage: "ready" }));
+    f.respond(reply(0, installed));
+    await expect(first).resolves.toMatchObject({ result: installed, error: null });
+    await expect(second).resolves.toMatchObject({ result: { stage: "ready" }, error: null });
+  });
+
   it.each(["test", "save"] as const)(
     "allows %s verification to take longer than the normal RPC deadline",
     async (action) => {

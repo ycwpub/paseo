@@ -45,12 +45,13 @@ export function normalizeArkBaseUrl(baseUrl: string): string {
 }
 
 export function arkConnectionIdentity(
-  connection: Pick<ArkConnection, "base_url" | "wire_api" | "api_key">,
+  connection: Pick<ArkConnection, "base_url" | "wire_api" | "api_key" | "proxy">,
 ): string {
   return JSON.stringify([
     normalizeArkBaseUrl(connection.base_url),
     connection.wire_api,
     connection.api_key,
+    connection.proxy?.mode === "direct" ? undefined : connection.proxy,
   ]);
 }
 

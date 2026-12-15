@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { gatewayProcessAction, gatewayProcessSnapshot } from "../model-gateway/process.js";
 import { SystemProcesses } from "./system-processes.js";
 import { isAbsolute, join } from "node:path";
 import { promises as fs } from "node:fs";
@@ -133,6 +134,11 @@ export class ProcessManagementService {
   }
   async manage(input: ProcessManagementAction): Promise<ProcessManagementResult> {
     const action = ProcessManagementActionSchema.parse(input);
+    const gatewayResult = await gatewayProcessAction(this.home, action);
+    if (gatewayResult) {
+      const result = await this.manage({ type: "list" });
+      return { ...result, ...gatewayResult };
+    }
     if (action.type === "system-list" || action.type === "system-kill") {
       return {
         processes: [],
@@ -158,6 +164,7 @@ export class ProcessManagementService {
     const processes = await Promise.all(
       (await this.store.listIds()).map((id) => this.snapshot(id)),
     );
+    processes.push(...(await gatewayProcessSnapshot(this.home)));
     const result: ProcessManagementResult = {
       processes,
       capabilities: {

@@ -3044,6 +3044,14 @@ export class DaemonClientCore {
     });
   }
 
+  requestModelGateway(action: import("@getpaseo/protocol/model-gateway").ModelGatewayAction) {
+    return this.sendCorrelatedSessionRequest({
+      message: { type: "model_gateway.manage.request", action },
+      responseType: "model_gateway.manage.response",
+      timeout: 90000,
+    });
+  }
+
   supportsPersonaParity(): boolean {
     return this.isConnected && this.getLastServerInfoMessage()?.features?.personaParity === true;
   }

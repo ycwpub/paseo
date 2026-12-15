@@ -17,6 +17,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { ArkAgent, ArkConnection } from "@getpaseo/protocol/ark-models";
 import { normalizeArkConnections } from "@getpaseo/protocol/ark-model-normalization";
 import { runArkLauncher } from "./ark-launcher.js";
+import { AGENT_WIRE_API } from "../model-gateway/transport.js";
 import { ArkRuntimeLedger } from "./ark-runtime-ledger.js";
 import { AgentManager } from "../agent/agent-manager.js";
 import { AgentStorage } from "../agent/agent-storage.js";
@@ -341,7 +342,7 @@ test.each(["codex", "claude", "traecli", "opencode"] as const)(
         endpoint: "stale",
         base_url,
         api_key: "ARK_KEY",
-        wire_api: "responses",
+        wire_api: AGENT_WIRE_API[agent],
         agents: [agent],
         addTerminal: false,
         models: { first: { endpoint: "ep-first" }, second: { endpoint: "ep-SECOND" } },
@@ -400,7 +401,7 @@ test.each(["codex", "claude", "traecli", "opencode"] as const)(
         base_url,
         endpoint: "ep-FIRST",
         api_key: "ARK_KEY",
-        wire_api: "responses",
+        wire_api: AGENT_WIRE_API[agent],
         agents: [agent],
         addTerminal: false,
         models: {
@@ -628,7 +629,8 @@ test("live child artifacts survive configuration rename/delete and ledger cleanu
   cleanups.push(() => rm(home, { recursive: true, force: true }));
   await nativeFixture("codex", home);
   let release: (() => void) | undefined;
-  const server = createServer((_request, response) => {
+  const server = createServer((request, response) => {
+    request.resume();
     release = () => response.end(JSON.stringify({ id: "ok", output: [] }));
   });
   const id = "ark-live",

@@ -1,37 +1,19 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isDeepStrictEqual } from "node:util";
 import { ArkAgentSchema, type ArkAgent, type ArkConnection } from "@getpaseo/protocol/ark-models";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import type { ProjectCallAuthorizer } from "../project-call-permissions/project-call-authorizer.js";
-import { projectFetch } from "../project-call-permissions/project-http-client.js";
-import { createProjectPinnedFetch } from "../project-call-permissions/project-egress-proxy-server.js";
-import { resolveArkCredential } from "./ark-credentials.js";
+import type { resolveArkCredential } from "./ark-credentials.js";
 import { ARK_AGENT_MARKER, ARK_CONNECTION_MARKER, arkLaunchCommand } from "./ark-launch-command.js";
-import { ARK_PROJECT_ENV, ARK_PROJECT_PATH } from "./ark-managed-transport.js";
-import { createArkProxyHandler } from "./ark-proxy.js";
 import { ARK_AGENT_MODEL_ENV } from "./ark-agent-model.js";
 import {
   ARK_SELECTED_MODEL_ENV,
   extractArkModelArguments,
   resolveArkModel,
 } from "./ark-model-resolver.js";
+import { AGENT_WIRE_API, connectionRoute } from "../model-gateway/transport.js";
 
-const MAX_LEASES = 128;
-const LEASE_LIFETIME_MS = 60 * 60 * 1000;
-interface ActiveLease {
-  workspaceId: string;
-  port: number;
-  agent: ArkAgent;
-  connection: ArkConnection;
-  modelId: string;
-  expiresAt: number;
-  timer: NodeJS.Timeout;
-  handler: ReturnType<typeof createArkProxyHandler>;
-}
 export class ArkProjectGateway {
-  private readonly leases = new Map<string, ActiveLease>();
-  private readonly secureFetch: typeof fetch;
   constructor(
     private readonly options: {
       enabled(): boolean;
@@ -39,89 +21,8 @@ export class ArkProjectGateway {
       fetchImplementation?: typeof fetch;
       credential?: typeof resolveArkCredential;
     },
-  ) {
-    this.secureFetch =
-      options.fetchImplementation ??
-      createProjectPinnedFetch({ isEnforcementEnabled: options.enabled });
-  }
-
-  issue(input: {
-    connection: ArkConnection;
-    modelId?: string;
-    agent: ArkAgent;
-    workspaceId: string;
-    agentId?: string;
-    port: number;
-    apiKey: string;
-  }) {
-    if (
-      !this.options.enabled() ||
-      !input.workspaceId ||
-      !input.apiKey ||
-      !input.connection.agents.includes(input.agent) ||
-      !Number.isSafeInteger(input.port) ||
-      input.port < 1 ||
-      input.port > 65535
-    )
-      throw new Error("Managed Ark Project transport is unavailable");
-    if (this.leases.size >= MAX_LEASES) throw new Error("Managed Ark Project lease limit reached");
-    const selection = resolveArkModel({
-      connections: { [input.connection.id]: input.connection },
-      connectionId: input.connection.id,
-      agent: input.agent,
-      modelId: input.modelId,
-    });
-    const id = randomBytes(16).toString("hex");
-    const handler = createArkProxyHandler({
-      baseUrl: input.connection.base_url,
-      endpoint: selection.connection.endpoint,
-      wireApi: input.connection.wire_api,
-      apiKey: input.apiKey,
-      fetchImplementation: async (url, init) => {
-        if (!this.options.enabled() || !this.leases.has(id))
-          throw new Error("Ark Project lease was revoked");
-        return projectFetch(String(url), {
-          ...init,
-          workspaceId: input.workspaceId,
-          agentId: input.agentId,
-          source: "ark_model",
-          authorize: this.options.authorize,
-          fetchImplementation: this.secureFetch,
-          // Model bodies are not tool-call audit payloads. Never capture the upstream credential.
-          recordRequest: false,
-          auditDeniedOriginOnly: true,
-          redirect: "error",
-        });
-      },
-    });
-    const timer = setTimeout(() => this.revoke(id), LEASE_LIFETIME_MS);
-    timer.unref();
-    this.leases.set(id, {
-      workspaceId: input.workspaceId,
-      port: input.port,
-      agent: input.agent,
-      connection: structuredClone(selection.connection),
-      modelId: selection.modelId,
-      expiresAt: Date.now() + LEASE_LIFETIME_MS,
-      timer,
-      handler,
-    });
-    return {
-      baseUrl: `http://127.0.0.1:${input.port}${ARK_PROJECT_PATH}${id}/v1`,
-      token: handler.token,
-      env: {
-        [ARK_PROJECT_ENV.port]: String(input.port),
-        [ARK_PROJECT_ENV.lease]: id,
-        [ARK_PROJECT_ENV.token]: handler.token,
-      },
-      revoke: () => this.revoke(id),
-    };
-  }
-
-  releasePreparedProvider(env: Record<string, string> | undefined): void {
-    const id = env?.[ARK_PROJECT_ENV.lease];
-    if (id && this.leases.get(id)?.handler.token === env?.[ARK_PROJECT_ENV.token]) this.revoke(id);
-  }
+  ) {}
+  releasePreparedProvider(_env: Record<string, string> | undefined): void {}
 
   async prepareProvider(input: {
     home: string;
@@ -224,97 +125,30 @@ export class ArkProjectGateway {
     agentId?: string;
     networkEnv: Record<string, string>;
   }) {
-    const credential = await (this.options.credential ?? resolveArkCredential)(
-      input.connection.api_key,
-    );
-    if (!credential.value)
-      throw new Error(
-        `API Key environment variable ${input.connection.api_key}: ${credential.status}`,
-      );
-    return this.issue({
-      ...input,
-      workspaceId: input.workspaceId ?? "",
-      port: Number(input.networkEnv.PASEO_PROJECT_PROXY_PORT),
-      apiKey: credential.value,
-    }).env;
+    const mode = connectionRoute(input.connection, input.agent);
+    if (mode === "local")
+      throw new Error("严格项目模式不支持本机共享模型代理；网关上游权限须由独立网关管理。");
+    const base =
+      mode === "external" ? input.connection.proxy!.base_url! : input.connection.base_url;
+    const route =
+      AGENT_WIRE_API[input.agent] === "chat_completions"
+        ? "chat/completions"
+        : AGENT_WIRE_API[input.agent];
+    const url = base.replace(/\/+$/, "") + "/" + route;
+    const decision = await this.options.authorize({
+      workspaceId: input.workspaceId,
+      agentId: input.agentId,
+      source: "model_provider",
+      request: { kind: "http", url, method: "POST" },
+      auditDeniedOriginOnly: true,
+    });
+    if (!decision.allowed) throw new Error("项目未授权此模型提供方或代理地址。");
+    // Native CLI traffic remains subject to the existing OS/network egress enforcement.
+    return {};
   }
-
-  private revoke(id: string) {
-    const lease = this.leases.get(id);
-    this.leases.delete(id);
-    if (lease) {
-      clearTimeout(lease.timer);
-      lease.handler.close();
-    }
-  }
-  revokeWorkspace(workspaceId: string) {
-    for (const [id, lease] of this.leases) if (lease.workspaceId === workspaceId) this.revoke(id);
-  }
-  close() {
-    for (const id of this.leases.keys()) this.revoke(id);
-  }
-
-  private authorizedLease(id: string, url: URL, request: IncomingMessage): ActiveLease | undefined {
-    const lease = this.leases.get(id);
-    if (
-      !lease ||
-      url.origin !== `http://127.0.0.1:${request.socket.localPort}` ||
-      lease.port !== request.socket.localPort ||
-      !this.options.enabled() ||
-      lease.expiresAt <= Date.now()
-    )
-      return undefined;
-    const rawToken = request.headers.authorization ?? request.headers["x-api-key"];
-    const supplied = Buffer.from(
-      typeof rawToken === "string" ? rawToken.replace(/^Bearer /i, "") : "",
-    );
-    const expected = Buffer.from(lease.handler.token);
-    return supplied.length === expected.length && timingSafeEqual(supplied, expected)
-      ? lease
-      : undefined;
-  }
-
-  handle(request: IncomingMessage, response: ServerResponse): boolean {
-    const base = `http://127.0.0.1:${request.socket.localPort}`;
-    let url: URL;
-    try {
-      url = new URL(request.url ?? "/", base);
-    } catch {
-      return false;
-    }
-    if (!url.pathname.startsWith(ARK_PROJECT_PATH)) return false;
-    const match = new RegExp(`^${ARK_PROJECT_PATH}([a-f0-9]{32})(/.*)$`).exec(url.pathname);
-    const lease = match ? this.authorizedLease(match[1]!, url, request) : undefined;
-    if (!lease || !match) {
-      response.writeHead(403).end();
-      return true;
-    }
-    const route = match[2]!;
-    if (route === "/config" && !url.search) {
-      if (request.method === "GET") {
-        response.setHeader("content-type", "application/json");
-        response.end(
-          JSON.stringify({
-            connection: lease.connection,
-            modelId: lease.modelId,
-            agent: lease.agent,
-          }),
-        );
-      } else if (request.method === "DELETE") {
-        this.revoke(match[1]!);
-        response.writeHead(204).end();
-      } else response.writeHead(404).end();
-      return true;
-    }
-    if (
-      !/^\/v1\/(models|responses|chat\/completions|messages)$/.test(route) ||
-      (url.search && !(route === "/v1/messages" && url.search === "?beta=true"))
-    ) {
-      response.writeHead(404).end();
-      return true;
-    }
-    request.url = route + url.search;
-    void lease.handler.handle(request, response);
-    return true;
+  revokeWorkspace(_workspaceId: string) {}
+  close() {}
+  handle(_request: IncomingMessage, _response: ServerResponse): boolean {
+    return false;
   }
 }

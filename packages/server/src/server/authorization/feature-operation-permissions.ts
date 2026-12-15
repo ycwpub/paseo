@@ -6,6 +6,7 @@ type Requirement = DaemonPermission | readonly DaemonPermission[];
 /** Feature operations use the same permission for a request and its direct response. */
 export const FEATURE_INBOUND_PERMISSION = {
   "process_management.manage.request": "daemon.manage",
+  "model_gateway.manage.request": "daemon.manage",
   "channel.lark.command.list.request": "daemon.read",
   "channel.lark.command.create.request": "daemon.manage",
   "channel.lark.command.update.request": "daemon.manage",

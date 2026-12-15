@@ -4,10 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { OpenCodeBridge } from "../agent/providers/opencode/bridge.js";
-import {
-  createMacSeatbeltProfile,
-  resolveMacSeatbeltProcess,
-} from "../../utils/mac-seatbelt-process.js";
 import { runArkLauncher } from "./ark-launcher.js";
 import type { ArkConnection } from "@getpaseo/protocol/ark-models";
 
@@ -40,7 +36,7 @@ vi.mock("../persisted-config.js", () => ({
   }),
 }));
 vi.mock("./ark-credentials.js", () => ({ resolveArkCredential: fixture.credential }));
-vi.mock("./ark-proxy.js", () => ({ startArkProxy: fixture.proxy }));
+vi.mock("../model-gateway/transport.js", () => ({ resolveModelTransport: fixture.proxy }));
 vi.mock("node:child_process", () => ({
   spawn: (_command: string, args: string[], options: { env: NodeJS.ProcessEnv }) => {
     fixture.args = args;
@@ -121,7 +117,10 @@ test("launcher receives a prepared selected model even when the native adapter s
   fixture.connection.defaultModelId = "first";
   vi.stubEnv("PASEO_ARK_MODEL_ID", "second");
   await launch("codex", ["app-server"]);
-  expect(fixture.proxy).toHaveBeenCalledWith(expect.objectContaining({ endpoint: "ep-SECOND" }));
+  expect(fixture.proxy).toHaveBeenCalledWith(
+    expect.objectContaining({ endpoint: "ep-SECOND" }),
+    "codex",
+  );
   expect(fixture.args.filter((arg) => arg.startsWith("model="))).toEqual(['model="ep-SECOND"']);
   expect(fixture.env.PASEO_ARK_MODEL_ID).toBeUndefined();
 });
@@ -135,7 +134,10 @@ test("Claude SDK launch retains its prepared endpoint when another local ID over
   fixture.connection.defaultModelId = "first";
   vi.stubEnv("PASEO_ARK_MODEL_ID", "first");
   expect(await launch("claude", ["/sdk/cli.js", "--model", "ep-SECOND", "--print"])).toBe(0);
-  expect(fixture.proxy).toHaveBeenCalledWith(expect.objectContaining({ endpoint: "ep-SECOND" }));
+  expect(fixture.proxy).toHaveBeenCalledWith(
+    expect.objectContaining({ endpoint: "ep-SECOND" }),
+    "claude",
+  );
   expect(fixture.args).toEqual(["--model", "ep-SECOND", "--print"]);
 });
 
@@ -167,7 +169,10 @@ test("prepared canonical selection is not reinterpreted as an overlapping legacy
     "--",
     "app-server",
   ]);
-  expect(fixture.proxy).toHaveBeenCalledWith(expect.objectContaining({ endpoint: "ep-first" }));
+  expect(fixture.proxy).toHaveBeenCalledWith(
+    expect.objectContaining({ endpoint: "ep-first" }),
+    "codex",
+  );
 });
 test.each(["{secret-malformed", "[]", "null", '{"provider":[]}'])(
   "actual launcher rejects malformed inherited config without echoing content: %s",
@@ -252,36 +257,12 @@ test("empty provider error does not depend on a native CLI being installed", asy
   expect(fixture.proxy).not.toHaveBeenCalled();
 });
 
-test("strict managed launcher never reads an upstream credential or starts a listener after wrapping", async () => {
-  const port = "43123",
-    lease = "a".repeat(32),
-    token = "b".repeat(64);
-  const network = {
-    PASEO_PROJECT_NETWORK_ISOLATION: "1",
-    PASEO_PROJECT_PROXY_PORT: port,
-    PASEO_PROJECT_PROXY_TOKEN: "abcdefghijklmnop",
-    PASEO_ARK_PROJECT_PORT: port,
-    PASEO_ARK_PROJECT_LEASE: lease,
-    PASEO_ARK_PROJECT_TOKEN: token,
-  };
-  const wrapped = resolveMacSeatbeltProcess({
-    command: "/bin/ark-launcher",
-    args: [],
-    env: network,
-  });
-  expect(wrapped.args[1]).toBe(createMacSeatbeltProfile(Number(port)));
-  expect(wrapped.args[1]).not.toContain("network-bind");
-  for (const [key, value] of Object.entries(wrapped.env!)) vi.stubEnv(key, value);
-  vi.spyOn(globalThis, "fetch").mockResolvedValue(
-    new Response(
-      JSON.stringify({ connection: fixture.connection, modelId: "ep-example", agent: "codex" }),
-      {
-        headers: { "content-type": "application/json" },
-      },
-    ),
-  );
-  await launch("codex");
-  expect(fixture.credential).not.toHaveBeenCalled();
-  expect(fixture.proxy).not.toHaveBeenCalled();
-  expect(JSON.stringify(fixture.env)).not.toContain("upstream-secret");
+test("strict local model gateway is rejected", async () => {
+  fixture.connection.proxy = { mode: "local" };
+  vi.stubEnv("PASEO_PROJECT_NETWORK_ISOLATION", "1");
+  try {
+    await expect(launch("codex")).rejects.toThrow("严格项目");
+  } finally {
+    delete fixture.connection.proxy;
+  }
 });

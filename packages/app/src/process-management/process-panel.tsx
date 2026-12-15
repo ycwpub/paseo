@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import type {
-  ProcessConfig,
   ProcessManagementAction,
   ProcessManagementResult,
   ProcessSnapshot,
@@ -10,7 +9,8 @@ import { Button } from "@/components/ui/button";
 import { settingsStyles } from "@/styles/settings";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { formatSystemDateTime } from "@/utils/system-clock";
-import { ProcessForm } from "./process-form";
+import { router } from "expo-router";
+import { buildProcessEditorSettingsRoute } from "@/utils/host-feature-routes";
 import { ProcessLogs } from "./process-logs";
 import { processStyles as styles } from "./styles";
 
@@ -25,7 +25,7 @@ const STATUS_LABELS: Record<string, string> = {
   restarting: "等待重启",
   backoff: "等待重启",
   paused: "重启已暂停",
-  external: "外部运行",
+  external: "运行中",
   unknown: "状态未知",
 };
 const PORT_LABELS: Record<string, string> = {
@@ -61,13 +61,6 @@ async function confirmProcessAction(type: string, external: boolean) {
       cancelLabel: "取消",
       destructive: true,
     });
-  if (type === "takeover")
-    return confirmDialog({
-      title: "接管外部服务",
-      message: "接管后，Paseo 将可以停止和重启此服务。",
-      confirmLabel: "接管管理",
-      cancelLabel: "取消",
-    });
   return true;
 }
 
@@ -83,7 +76,6 @@ function ProcessRow({
   action: (type: "start" | "stop" | "restart" | "remove" | "takeover" | "logs", id: string) => void;
 }) {
   const id = item.id;
-  const takeover = useCallback(() => action("takeover", id), [action, id]);
   const start = useCallback(() => action("start", id), [action, id]);
   const stop = useCallback(() => action("stop", id), [action, id]);
   const restart = useCallback(() => action("restart", id), [action, id]);
@@ -126,44 +118,32 @@ function ProcessRow({
           </Text>
         )}
         <View style={styles.row}>
-          {item.status === "external" && item.config.kind === "ferry" && (
-            <Text style={styles.muted}>已有 Ferry 实例仅观察；使用独立端口创建受管实例。</Text>
-          )}
-          {item.status === "external" && item.config.kind !== "ferry" && (
-            <Button testID={`process-takeover-${id}`} size="sm" disabled={busy} onPress={takeover}>
-              接管管理
-            </Button>
-          )}
-          {item.status !== "external" && (
-            <>
-              <Button
-                testID={`process-start-${id}`}
-                size="sm"
-                disabled={busy || item.status === "running"}
-                onPress={start}
-              >
-                启动
-              </Button>
-              <Button
-                testID={`process-stop-${id}`}
-                size="sm"
-                variant="outline"
-                disabled={busy || item.status === "stopped"}
-                onPress={stop}
-              >
-                停止
-              </Button>
-              <Button
-                testID={`process-restart-${id}`}
-                size="sm"
-                variant="outline"
-                disabled={busy}
-                onPress={restart}
-              >
-                重启
-              </Button>
-            </>
-          )}
+          <Button
+            testID={`process-start-${id}`}
+            size="sm"
+            disabled={busy || ["running", "external", "starting", "stopping"].includes(item.status)}
+            onPress={start}
+          >
+            启动
+          </Button>
+          <Button
+            testID={`process-stop-${id}`}
+            size="sm"
+            variant="outline"
+            disabled={busy || ["stopped", "starting", "stopping"].includes(item.status)}
+            onPress={stop}
+          >
+            停止
+          </Button>
+          <Button
+            testID={`process-restart-${id}`}
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onPress={restart}
+          >
+            重启
+          </Button>
           <Button
             testID={`process-edit-${id}`}
             size="sm"
@@ -198,20 +178,18 @@ function ProcessRow({
 }
 
 export function ProcessManagementPanel({
+  serverId,
   data,
   busy,
   error,
   onAction,
 }: {
+  serverId: string;
   data: ProcessManagementResult;
   busy: string | null;
   error: string | null;
   onAction: (action: ProcessManagementAction) => Promise<ProcessManagementResult>;
 }) {
-  const [form, setForm] = useState<{
-    config?: ProcessConfig;
-    key: string;
-  } | null>(null);
   const [detail, setDetail] = useState<{ id: string; result: ProcessManagementResult } | null>(
     null,
   );
@@ -254,27 +232,22 @@ export function ProcessManagementPanel({
     },
     [run],
   );
-  const save = useCallback(
-    async (config: ProcessConfig) => {
-      await onAction({ type: "save", config });
-      setForm(null);
-    },
-    [onAction],
-  );
   const refresh = useCallback(() => {
     void onAction({ type: "list" }).catch((e) =>
       setLocalError(e instanceof Error ? e.message : String(e)),
     );
   }, [onAction]);
-  const add = useCallback(() => setForm({ key: "new" }), []);
-  const closeForm = useCallback(() => setForm(null), []);
+  const add = useCallback(() => router.push(buildProcessEditorSettingsRoute(serverId)), [serverId]);
   const closeDetail = useCallback(() => {
     selection.current.revision++;
     setDetail(null);
   }, []);
-  const edit = useCallback((item: ProcessSnapshot) => {
-    setForm({ config: item.config, key: item.id });
-  }, []);
+  const edit = useCallback(
+    (item: ProcessSnapshot) => {
+      router.push(buildProcessEditorSettingsRoute(serverId, item.id));
+    },
+    [serverId],
+  );
   return (
     <View style={styles.section} testID="process-management-panel">
       <View style={styles.row}>
@@ -300,17 +273,6 @@ export function ProcessManagementPanel({
         </Text>
       )}
       {busy && <Text style={styles.muted}>正在执行操作…</Text>}
-      {form && (
-        <ProcessForm
-          key={form.key}
-          config={form.config}
-          autoStartSupported={data.capabilities.autoStart}
-          ferryCapabilities={data.capabilities.ferry}
-          busy={Boolean(busy)}
-          onSave={save}
-          onCancel={closeForm}
-        />
-      )}
       {data.processes.length === 0 && (
         <Text style={styles.muted}>暂无进程配置。通过新增进程填写启动指令和端口。</Text>
       )}

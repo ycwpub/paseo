@@ -17,7 +17,12 @@ import { ServiceStore } from "./store.js";
 import { belongsTo, health, identity, listeners, matches } from "./system.js";
 import { acquireLock } from "./lock.js";
 import { LaunchdAdapter, workerArguments } from "./launchd.js";
-import { assertFerryControl, canonicalizeFerry, inspectFerry } from "./ferry.js";
+import {
+  assertFerryControl,
+  canonicalizeFerry,
+  inspectFerry,
+  matchesFerryCommand,
+} from "./ferry.js";
 import { writeJsonFileAtomic } from "../atomic-file.js";
 
 function snapshotPortStatus(
@@ -200,22 +205,6 @@ export class ProcessManagementService {
       return;
     }
     const config = await this.store.config(action.id);
-    if (action.type === "takeover") {
-      if (config.kind === "ferry")
-        throw new Error("External Ferry is read-only; use a new private instance");
-      const ports = await listeners(config.port);
-      if (ports.length !== 1) throw new Error("Takeover requires exactly one verified listener");
-      const candidate = await identity(ports[0]);
-      const binding = config.executable
-        ? [config.executable, ...(config.args ?? [])].join(" ")
-        : config.command;
-      if (!candidate || candidate.commandLine !== binding)
-        throw new Error("External listener does not match configured command exactly");
-      await this.requestState(action.id, "running", 30000, candidate);
-      return;
-    }
-    if (action.type === "restart")
-      await this.requestState(action.id, "stopped", config.stopTimeoutMs + 10000);
     if (action.type === "remove") {
       const runtime = await this.store.runtime(action.id);
       if (
@@ -228,12 +217,46 @@ export class ProcessManagementService {
       await fs.rm(this.store.directory(action.id), { recursive: true });
       return;
     }
+    const adoption = await this.externalIdentity(config, action.type === "takeover");
+    if (action.type === "takeover" && !adoption)
+      throw new Error("接管需要一个已核验的外部监听进程");
+    if (action.type === "restart")
+      await this.requestState(action.id, "stopped", config.stopTimeoutMs + 10000, adoption);
     if (config.kind === "ferry" && action.type !== "stop") assertFerryControl(config);
     await this.requestState(
       action.id,
       action.type === "stop" ? "stopped" : "running",
       config.startupTimeoutMs + config.stopTimeoutMs + 10000,
+      action.type === "restart" ? undefined : adoption,
     );
+  }
+  private async externalIdentity(config: ProcessConfig & { id: string }, force = false) {
+    const runtime = await this.store.runtime(config.id);
+    if (!force && (await matches(runtime.identity))) return undefined;
+    if (config.kind === "ferry" && (await inspectFerry(this.home, config))) return undefined;
+    const ports = await listeners(config.port);
+    if (!ports.length) return undefined;
+    if (ports.length !== 1) throw new Error("端口存在多个监听进程，无法确定控制目标");
+    const candidate = await identity(ports[0]);
+    const binding = config.executable
+      ? [config.executable, ...(config.args ?? [])].join(" ")
+      : config.command;
+    if (
+      !candidate ||
+      !(
+        candidate.commandLine === binding ||
+        (config.kind === "ferry" && (await matchesFerryCommand(config, candidate)))
+      )
+    )
+      throw new Error(
+        "External listener does not match configured command; 外部进程与启动配置不匹配",
+      );
+    const row = (await this.systemProcesses.list()).processes.find(
+      (item) => item.pid === candidate.pid,
+    );
+    if (!row?.canKill) throw new Error(row?.protectedReason ?? "无法核验外部进程所属用户");
+    if (!(await matches(candidate))) throw new Error("外部进程身份已变化，请刷新后重试");
+    return candidate;
   }
   private async saveConfiguration(input: ProcessConfig): Promise<void> {
     const id = input.id ?? randomUUID();
@@ -298,12 +321,11 @@ export class ProcessManagementService {
         )
           return;
         if (
-          desired === "running" &&
-          (runtime.status === "failed" ||
-            runtime.status === "paused" ||
-            runtime.status === "restarting")
+          runtime.status === "failed" ||
+          runtime.status === "paused" ||
+          runtime.status === "restarting"
         )
-          throw new Error(runtime.error ?? "Service startup failed");
+          throw new Error(runtime.error ?? "进程控制失败");
       }
       await sleep(100);
     }

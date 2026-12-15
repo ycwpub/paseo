@@ -26,6 +26,7 @@ function ConnectedProcessManagement({ serverId }: { serverId: string }) {
     );
   return (
     <ProcessManagementPanel
+      serverId={serverId}
       data={state.query.data}
       busy={state.busy}
       error={state.error ?? state.query.error?.message ?? null}

@@ -1470,6 +1470,13 @@ function resolveSettingsDetailHeader(input: {
       onBack: callbacks.backFromDetail,
     };
   }
+  if (view.kind === "process-editor") {
+    return {
+      title: view.processId ? "编辑进程" : "新增进程",
+      Icon: SquareTerminal,
+      onBack: callbacks.backFromDetail,
+    };
+  }
   if (view.kind === "script-tool") {
     return {
       title: t(
@@ -1796,7 +1803,7 @@ function SettingsScreenContent({ view, openAddHostIntent = null }: SettingsScree
   }, [activeHostServerId, isCompactLayout, router, view]);
 
   const handleBackFromDetail = useCallback(() => {
-    if (view.kind === "script-tool") {
+    if (view.kind === "script-tool" || view.kind === "process-editor") {
       returnFromSettings(view);
       return;
     }

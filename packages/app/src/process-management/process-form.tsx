@@ -117,7 +117,7 @@ export function ProcessForm({
         )}
         {ferry && (
           <Text style={styles.muted}>
-            Ferry 的 8790 端口仅观察；启停和登录自启请使用独立空闲端口。
+            Ferry 支持手动启停。历史共享实例的登录自启和自动恢复策略保持关闭。
           </Text>
         )}
         {TEXT_FIELDS.map((field) => (

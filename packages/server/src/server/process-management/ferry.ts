@@ -1,5 +1,7 @@
 import { promises as fs } from "node:fs";
-import { join, isAbsolute } from "node:path";
+import { join, isAbsolute, basename } from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { z } from "zod";
 import type { ProcessConfig } from "@getpaseo/protocol/process-management";
 import { ServiceStore, type Identity } from "./store.js";
@@ -8,7 +10,7 @@ import { identity, listeners, matches } from "./system.js";
 export function canonicalizeFerry(config: ProcessConfig): ProcessConfig {
   if (config.kind !== "ferry") return config;
   if (config.port === 8790 && (config.autoStart || config.autoRestart))
-    throw new Error("Shared Ferry port 8790 is read-only; disable both policies");
+    throw new Error("历史共享 Ferry 仅支持手动启停，请关闭登录自启和自动恢复");
   if (config.autoRestart)
     throw new Error("Bounded native Ferry automatic restart is unsupported; disable this setting");
   const match = /^(?:"([^"]+)"|'([^']+)'|([^\s;'"`$|&<>]+))(?:\s+start(?:\s+--port\s+\d+)?)?$/.exec(
@@ -98,10 +100,31 @@ export async function inspectFerry(
   return current;
 }
 export function assertFerryControl(config: ProcessConfig) {
-  if (config.port === 8790)
-    throw new Error("Shared Ferry port 8790 is read-only; choose an isolated port");
   if (!config.executable || !isAbsolute(config.cwd))
     throw new Error("Ferry configuration is incomplete");
+}
+export async function matchesFerryCommand(
+  config: ProcessConfig,
+  candidate: Identity,
+): Promise<boolean> {
+  if (!config.executable) return false;
+  const path = isAbsolute(config.executable)
+    ? config.executable
+    : (
+        await promisify(execFile)("which", [config.executable], { cwd: config.cwd, timeout: 5000 })
+      ).stdout.trim();
+  const executable = await fs.realpath(path);
+  const commands = new Set(
+    [path, executable].map((value) => `${value} __daemon --port ${config.port}`),
+  );
+  if (commands.has(candidate.commandLine)) return true;
+  // Node-based Ferry entrypoints are launched through their real script path.
+  const separator = candidate.commandLine.indexOf(" ");
+  const interpreter = candidate.commandLine.slice(0, separator);
+  return (
+    /^node(?:js)?$/.test(basename(interpreter)) &&
+    commands.has(candidate.commandLine.slice(separator + 1))
+  );
 }
 export async function shutdownFerry(
   home: string,

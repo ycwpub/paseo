@@ -27,6 +27,7 @@ export function getSettingsViewServerId(view: SettingsView): string | null {
     case "mcp-server":
     case "skill":
     case "script-tool":
+    case "process-editor":
       return view.serverId;
     default:
       return null;
@@ -69,5 +70,6 @@ export function getHostSectionAfterHostSwitch(view: SettingsView): HostSectionSl
   if (view.kind === "script-tool") {
     return "tools";
   }
+  if (view.kind === "process-editor") return "system-processes";
   return null;
 }

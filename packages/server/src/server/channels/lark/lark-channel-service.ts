@@ -134,6 +134,7 @@ import type { AgentManager, AgentManagerEvent, ManagedAgent } from "../../agent/
 import type { AgentStorage } from "../../agent/agent-storage.js";
 import type { AgentMessageDelivery } from "../../agent/agent-messages/delivery.js";
 import { sendPromptToAgent } from "../../agent/agent-prompt.js";
+import { respondToAgentPermission } from "../../agent/permission-response.js";
 import type { BoundCreateAgentCommand } from "../../agent/create-agent/create.js";
 import type { AssistantStore } from "../../assistants/assistant-store.js";
 import { buildAssistantInitialPrompt } from "../../assistants/assistant-prompt.js";
@@ -147,6 +148,7 @@ import {
   type LarkChannelClientAdapter,
   type LarkChannelEventSubscription,
 } from "./lark-client-adapter.js";
+import { LarkPersonalQuestionService } from "./lark-personal-question.js";
 import type { LarkDirectoryMessageContext } from "./lark-directory-message-name-refresh.js";
 import {
   LarkChannelStore,
@@ -917,6 +919,7 @@ export class LarkChannelService {
 
   private readonly paseoHome: string;
   readonly commandTasks: LarkCommandRuntime;
+  private readonly personalQuestions: LarkPersonalQuestionService;
   private readonly commandRecoveredDelivery: LarkCommandRecoveredDelivery;
   private readonly commandIdentityTransport: LarkCommandIdentityTransport;
   private readonly commandTransports = new Map<
@@ -1360,6 +1363,25 @@ export class LarkChannelService {
         }
       },
       onError: (error) => this.logger.error({ err: error }, "Lark command task failed"),
+    });
+    this.personalQuestions = new LarkPersonalQuestionService({
+      sendText: async (accountId, chatId, text) => {
+        const { client } = this.userIdentity.runtime.requireConnection(accountId);
+        const requestId = randomUUID();
+        await this.userIdentity.store.recordCommandEcho(accountId, requestId);
+        const sent = await client.sendText({ chatId, text, requestId });
+        await this.userIdentity.store.recordCommandEcho(accountId, requestId, sent.messageId);
+        return sent;
+      },
+      respond: async (agentId, requestId, response) => {
+        await respondToAgentPermission({
+          agentManager: this.agentManager,
+          agentId,
+          requestId,
+          response,
+          logger: this.logger,
+        });
+      },
     });
     this.commandRecoveredDelivery = new LarkCommandRecoveredDelivery({
       runtime: this.commandTasks,
@@ -3924,7 +3946,9 @@ export class LarkChannelService {
     return events;
   }
 
+  // oxlint-disable-next-line complexity -- Personal dispatch chains question replies, commands, and substitutes.
   private async observePersonalTaskMessage(input: PersonalMessageObservation): Promise<boolean> {
+    if (await this.consumePersonalQuestionReply(input)) return true;
     if (
       this.commandIdentityTransport.isEcho(
         input.accountId,
@@ -10297,12 +10321,56 @@ export class LarkChannelService {
     return event.rootMessageId ?? event.messageId;
   }
 
+  private async consumePersonalQuestionReply(input: PersonalMessageObservation): Promise<boolean> {
+    const personalAccount = this.userIdentity.store.account(input.accountId);
+    if (!personalAccount) return false;
+    return this.personalQuestions.consumeReply({
+      accountId: input.accountId,
+      chatId: input.message.chatId,
+      fromId: input.message.fromId,
+      userId: personalAccount.userId,
+      reply: input.message.content,
+    });
+  }
+
+  private async handlePersonalQuestionAgentEvent(event: AgentManagerEvent): Promise<void> {
+    if (event.type !== "agent_stream") return;
+    if (event.event.type === "permission_requested") {
+      const request = event.event.request;
+      if (request.kind !== "question") return;
+      const context = this.resolvePersonalQuestionContext(event.agentId);
+      if (!context) return;
+      await this.personalQuestions.publish(context, request).catch((error) => {
+        this.logger.warn({ err: error }, "Lark personal question delivery failed");
+      });
+    } else if (event.event.type === "permission_resolved") {
+      this.personalQuestions.resolve(event.agentId, event.event.requestId);
+    }
+  }
+
+  private resolvePersonalQuestionContext(
+    agentId: string,
+  ): { agentId: string; accountId: string; chatId: string } | null {
+    const labels = this.agentManager.getAgent(agentId)?.labels ?? {};
+    const chatId = labels["lark.chatId"];
+    if (!chatId) return null;
+    let accountId: string | undefined;
+    if (labels["lark.identityType"] === "user") {
+      accountId = labels["lark.userAccountId"];
+    } else if (labels["lark.commandIdentity"]?.startsWith("user:")) {
+      accountId = labels["lark.commandIdentity"].slice("user:".length);
+    }
+    if (!accountId) return null;
+    return { agentId, accountId, chatId };
+  }
+
   private async handleAgentManagerEvent(
     event: AgentManagerEvent,
     replayingAdmission = false,
   ): Promise<void> {
     if (this.transport.bufferStagedEvent(event)) return;
     await this.transport.handleAgentEvent(event);
+    await this.handlePersonalQuestionAgentEvent(event);
     await this.commandRecoveredDelivery.handle(event);
     await this.observeAgentDockTurn(event);
     if (

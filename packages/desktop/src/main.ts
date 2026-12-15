@@ -101,7 +101,10 @@ import {
   managedBrowserProfileSlug,
 } from "./features/browser-egress.js";
 import { buildBrowserPopupWebPreferences } from "./features/browser-webviews/window-open.js";
-import { parseOpenProjectPathFromArgv } from "./open-project-routing.js";
+import {
+  parseDesktopProjectPathFromArgv as parseOpenProjectPathFromArgv,
+  runDesktopStartupForArgv,
+} from "./window/ark-desktop-routing.js";
 import { getDesktopSettingsStore } from "./settings/desktop-settings-electron.js";
 import { clampWindowStateToWorkAreas, createWindowStateStore } from "./settings/window-state.js";
 import {
@@ -115,7 +118,7 @@ import {
   stopDesktopManagedDaemonOnQuitIfNeeded,
 } from "./daemon/quit-lifecycle.js";
 import { parseOpenNewWindowRequest } from "./window/open-new-window-request.js";
-import { runDesktopStartup } from "./desktop-startup.js";
+import { isInternalArkLaunchRequest } from "./window/ark-launch-request.js";
 import { registerBrowserAutomationIpc } from "./features/browser-automation/ipc.js";
 import { BrowserKeyboard } from "./features/browser-keyboard/index.js";
 import { installAppUpdateOnQuit } from "./features/auto-updater.js";
@@ -1140,6 +1143,10 @@ function setupSingleInstanceLock(): boolean {
   }
 
   app.on("second-instance", (_event, commandLine) => {
+    if (isInternalArkLaunchRequest(commandLine)) {
+      log.warn("[ark-launch] ignored internal launcher request received by desktop");
+      return;
+    }
     const agentTarget = parseInternalLinkFromArgv(commandLine);
     if (agentTarget) {
       void bootstrapComplete.then(() => focusExistingWindowOnAgent(agentTarget));
@@ -1315,7 +1322,7 @@ async function bootstrap(): Promise<void> {
   });
 }
 
-void runDesktopStartup({
+void runDesktopStartupForArgv(process.argv, {
   hasPendingGuiLaunchRequest: Boolean(pendingOpenProjectPath || pendingAgentNavigation),
   runCliPassthroughIfRequested,
   inheritLoginShellEnv,

@@ -1803,6 +1803,10 @@ function SettingsScreenContent({ view, openAddHostIntent = null }: SettingsScree
   }, [activeHostServerId, isCompactLayout, router, view]);
 
   const handleBackFromDetail = useCallback(() => {
+    if (view.kind === "provider" && view.apiPage) {
+      returnFromSettings(view);
+      return;
+    }
     if (view.kind === "script-tool" || view.kind === "process-editor") {
       returnFromSettings(view);
       return;
@@ -1862,6 +1866,7 @@ function SettingsScreenContent({ view, openAddHostIntent = null }: SettingsScree
           <ProviderDetailPage
             serverId={view.serverId}
             provider={view.providerId}
+            apiPage={view.apiPage}
             onBack={handleBackFromDetail}
           />
         );

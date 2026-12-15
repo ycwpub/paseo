@@ -15,9 +15,11 @@ const state = vi.hoisted(() => ({
   invalidate: vi.fn(),
   confirm: vi.fn(),
   success: vi.fn(),
+  push: vi.fn(),
   config: { arkConnections: {} as Record<string, ArkConnection> },
   language: "en" as "en" | "zh-CN",
 }));
+vi.mock("expo-router", () => ({ router: { push: state.push } }));
 vi.mock("@/runtime/host-runtime", () => ({
   useHostRuntimeClient: () => ({ manageArkConnection: state.manage }),
   useHostRuntimeIsConnected: () => true,
@@ -353,36 +355,23 @@ it("check reports model not tested when verified is false", async () => {
   expect(screen.queryByText("Model test passed")).toBeNull();
 });
 
-it("lists managed connections and opens the provider editor with the stable id", async () => {
+it("opens a provider as an independent settings page without mounting an editor modal", () => {
   state.config = { arkConnections: { [connection.id]: connection } };
   render(<ArkConnections serverId="remote" />);
   fireEvent.click(screen.getByTestId("edit-provider-ark-existing"));
-  expect((screen.getByTestId("ark-base_url") as HTMLInputElement).value).toBe(connection.base_url);
-  fireEvent.click(screen.getByTestId("ark-check"));
-  await waitFor(() => expect(state.manage.mock.calls[0][0].connection.id).toBe("ark-existing"));
+  expect(state.push).toHaveBeenCalledWith(
+    "/settings/hosts/remote/providers/ark-existing?apiPage=provider",
+  );
+  expect(screen.queryByTestId("ark-base_url")).toBeNull();
 });
 
-it("opens the model editor from the provider detail and saves a new model", async () => {
-  state.config = { arkConnections: { [connection.id]: connection } };
+it("creates a provider on an independent page", () => {
   render(<ArkConnections serverId="remote" />);
-  fireEvent.click(screen.getByTestId("edit-provider-ark-existing"));
-  fireEvent.click(screen.getByTestId("ark-add-model-ark-existing"));
-  expect(screen.getByTestId("ark-endpoint")).toBeTruthy();
-  fireEvent.change(screen.getByTestId("ark-endpoint"), { target: { value: "ep-new" } });
-  fireEvent.click(screen.getByTestId("ark-save"));
-  await waitFor(() =>
-    expect(state.manage).toHaveBeenCalledWith(
-      expect.objectContaining({
-        action: "save",
-        connection: expect.objectContaining({
-          id: "ark-existing",
-          models: expect.objectContaining({
-            "ep-new": expect.objectContaining({ endpoint: "ep-new" }),
-          }),
-        }),
-      }),
-    ),
+  fireEvent.click(screen.getByTestId("ark-connections-add"));
+  expect(state.push).toHaveBeenCalledWith(
+    "/settings/hosts/remote/providers/new-api-provider?apiPage=provider&create=1",
   );
+  expect(screen.queryByTestId("ark-base_url")).toBeNull();
 });
 
 it("confirms removal and refreshes both config and providers without generic provider patches", async () => {

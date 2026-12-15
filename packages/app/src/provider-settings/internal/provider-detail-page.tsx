@@ -7,21 +7,38 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { ProviderDetail, useProviderDetail } from "./provider-detail";
 import { ProviderGlyph } from "./provider-glyph";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { findArkProvider } from "./model-management-state";
+import { ArkProviderPage } from "./ark-provider-page";
+import type { ArkPage } from "./ark-page-route";
+
+interface ProviderDetailPageProps {
+  serverId: string;
+  provider: string;
+  onBack: () => void;
+  apiPage?: ArkPage;
+}
+
+export function ProviderDetailPage(props: ProviderDetailPageProps) {
+  const { config } = useDaemonConfig(props.serverId);
+  const ark = findArkProvider(config?.arkConnections ?? {}, props.provider);
+  if (props.apiPage || ark)
+    return (
+      <ArkProviderPage
+        serverId={props.serverId}
+        provider={props.provider}
+        apiPage={props.apiPage}
+      />
+    );
+  return <OrdinaryProviderDetailPage {...props} />;
+}
 
 /**
  * A provider's detail as a Settings page, shaped like a project's. On wide layouts the page is
  * titled "Providers > name" and "Providers" goes back. On compact layouts the screen titles it
  * "Providers" and the page names the provider.
  */
-export function ProviderDetailPage({
-  serverId,
-  provider,
-  onBack,
-}: {
-  serverId: string;
-  provider: string;
-  onBack: () => void;
-}) {
+function OrdinaryProviderDetailPage({ serverId, provider, onBack }: ProviderDetailPageProps) {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   const detail = useProviderDetail({ serverId, provider, onRemoved: onBack });

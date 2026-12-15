@@ -2,10 +2,15 @@
 
 ## API Provider Hierarchy
 
-The API provider list offers New, Edit and Delete. Provider editors contain the model list;
-model editors contain the Agent list. Each New/Edit action opens a fresh secondary page with a
-back action. Provider fields are the name, API credential reference, base URL and wire protocol;
-model fields are endpoint, label and context budget. New models start without Agent bindings.
+The API provider list offers New, Edit and Delete. Settings opens an independent route for each
+provider, model and Agent. The provider page has separate technical-information and model-list
+sections; the model page has separate model-information and Agent-list sections. Lists sit outside
+the forms. Each New/Edit action opens a fresh page with an immediate-parent return action. Route
+parameters preserve stable model IDs and support deep links and refresh. Saving a new record replaces
+the creation URL with its saved identity. Invalid or removed selections show a notice rather than
+opening a creation form. Provider fields are the name, API credential reference, base URL and wire
+protocol; model fields are endpoint, label and context budget. New models start without Agent bindings.
+Catalog/setup overlays retain their existing sheet presentation and share the same form models.
 
 Connection mode and terminal creation belong to each model's Agent binding (`agentSettings`).
 Missing settings inherit the legacy provider fields, preserving existing routing and terminal

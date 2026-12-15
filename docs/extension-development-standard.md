@@ -1,5 +1,15 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-15 api-provider-independent-pages
+
+API 模型提供方设置采用独立页面：Provider 页分技术信息与模型列表，Model 页分
+模型信息与 Agent 列表，Agent 页管理连接、代理及终端配置。下级列表位于表单之外，
+新建与编辑使用独立 URL，保存新对象替换为真实 ID，返回按 Provider/Model/Agent
+逐层定位。无效或已删除对象显示提示，保存失败保留输入；catalog/setup 保留弹窗。
+实现位于 `provider-settings/internal/ark-{provider-page,page-route,editor-frame}*`，
+共享设置路由与导航仅做薄接线，复用既有表单、删除确认和主机能力门控。单元及
+Chromium 验收覆盖导航、保存、删除和 390px 窄屏，不代表真实供应商服务验收。
+
 ## 2026-12-15 api-provider-agent-hierarchy
 
 API 提供方 → 模型 → Agent 逐层列表及可返回的二级编辑页。连接方式和终端设置存于

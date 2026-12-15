@@ -2918,6 +2918,8 @@ export const zhCN: TranslationResources = {
       providers: "Providers",
       usage: "使用情况",
       modelApi: "模型 API",
+      processes: "进程管理",
+      systemProcesses: "进程与端口",
       executionProfile: "执行配置",
       externalSession: "外部会话",
       terminals: "Terminals",

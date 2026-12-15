@@ -95,6 +95,11 @@ export {
 import { z } from "zod";
 import { CliToolsListRequestSchema, CliToolsListResponseSchema } from "./tools/cli-tool-catalog.js";
 import {
+  ProcessManagementRequestSchema,
+  ProcessManagementResponseSchema,
+  ProcessManagementChangedSchema,
+} from "./process-management.js";
+import {
   CliToolsInspectRequestSchema,
   CliToolsInspectResponseSchema,
   CliToolsSaveRequestSchema,
@@ -4154,6 +4159,7 @@ export const SubscriptionReleaseResponseSchema = z.object({
 });
 
 export type SessionInboundSchemaOptions = [
+  typeof ProcessManagementRequestSchema,
   typeof CliToolsListRequestSchema,
   typeof HelperInstallStatusRequestSchema,
   typeof HelperInstallStartRequestSchema,
@@ -4431,6 +4437,7 @@ export const SessionInboundMessageSchema: z.ZodDiscriminatedUnion<
   SessionInboundSchemaOptions,
   "type"
 > = z.discriminatedUnion("type", [
+  ProcessManagementRequestSchema,
   CliToolsListRequestSchema,
   HelperInstallStatusRequestSchema,
   HelperInstallStartRequestSchema,
@@ -4885,6 +4892,8 @@ export const ServerInfoStatusPayloadSchema = z
     // COMPAT(providersSnapshot): added in v0.1.48, remove gating when all clients use snapshot
     features: z
       .object({
+        processManagement: z.boolean().optional(),
+        systemProcesses: z.boolean().optional(),
         cliToolCatalog: z.boolean().optional(),
         customScriptTools: z.boolean().optional(),
         usageAnalytics: z.boolean().optional(),
@@ -9140,6 +9149,8 @@ export const AgentSkillsImportLegacySelectionResponseSchema = z.object({
 });
 
 type SessionOutboundSchemaTuple = [
+  typeof ProcessManagementResponseSchema,
+  typeof ProcessManagementChangedSchema,
   typeof CliToolsListResponseSchema,
   typeof HelperInstallStatusResponseSchema,
   typeof HelperInstallStartResponseSchema,
@@ -9447,6 +9458,8 @@ export const SessionOutboundMessageSchema: z.ZodDiscriminatedUnion<
   SessionOutboundSchemaOptions,
   "type"
 > = z.discriminatedUnion("type", [
+  ProcessManagementResponseSchema,
+  ProcessManagementChangedSchema,
   CliToolsListResponseSchema,
   HelperInstallStatusResponseSchema,
   HelperInstallStartResponseSchema,

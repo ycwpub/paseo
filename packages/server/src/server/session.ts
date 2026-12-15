@@ -1,4 +1,6 @@
 import type { PersonaParityRuntime } from "./persona-parity/runtime.js";
+import { ProcessManagementService } from "./process-management/service.js";
+import { ProcessManagementSession } from "./process-management/session.js";
 import { ProjectLifecycleSession } from "./project/project-lifecycle-session.js";
 import { ProjectLifecycleProjection } from "./project/project-lifecycle-projection.js";
 import { stopProjectWorkspaceTerminals } from "./project/project-lifecycle-resources.js";
@@ -1050,6 +1052,7 @@ export class Session {
     | null;
   private readonly sessionLogger: pino.Logger;
   private readonly paseoHome: string;
+  private readonly processManagementSession: ProcessManagementSession;
   private readonly projectIcons: ProjectIconReader;
   private readonly worktreesRoot: string | undefined;
   private readonly daemonState: DaemonStateGuard;
@@ -1365,6 +1368,10 @@ export class Session {
     this.onWorkspaceRecovered = onWorkspaceRecovered ?? null;
     this.pushNotifications = pushNotifications;
     this.paseoHome = paseoHome;
+    this.processManagementSession = new ProcessManagementSession(
+      new ProcessManagementService(paseoHome),
+      (message) => this.emit(message),
+    );
     this.messageReceipts = options.messageReceipts;
     this.agentMessages = options.agentMessages;
     this.ownsAgentQueue = !options.agentQueue;
@@ -3486,6 +3493,7 @@ export class Session {
   // oxlint-disable-next-line complexity
   private async dispatchInboundMessage(msg: SessionInboundMessage, source?: object): Promise<void> {
     const promise =
+      this.processManagementSession.dispatch(msg, this.delivery, source) ??
       this.confirmedRecoverySession.dispatch(msg, source) ??
       this.queuedInputSession.dispatch(msg, source) ??
       this.runLivenessSession.dispatch(msg, source) ??
@@ -11952,6 +11960,7 @@ export class Session {
       this.unsubscribeTerminalWorkspaceContributionEvents = null;
     }
     await cleanup(() => this.providerCatalogSession.dispose());
+    await cleanup(() => this.processManagementSession.dispose());
 
     await cleanup(() => this.terminalController.dispose());
 

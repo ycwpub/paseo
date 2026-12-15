@@ -23,6 +23,12 @@ const ROOT_STOP_FLAGS = new Set(["-v", "--version", "-h", "--help"]);
 
 const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
   {
+    name: "process",
+    args: [],
+    description: "Manage durable host services",
+    load: async () => (await import("./commands/process/index.js")).createProcessCommand(),
+  },
+  {
     name: "host",
     args: [],
     description: "Manage hosts connected to the selected daemon",

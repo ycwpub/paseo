@@ -2838,6 +2838,8 @@ export const ja: TranslationResources = {
       providers: "プロバイダー",
       usage: "使用状況",
       modelApi: "Model API",
+      processes: "进程管理",
+      systemProcesses: "进程与端口",
       executionProfile: "Execution profile",
       externalSession: "External sessions",
       terminals: "ターミナル",

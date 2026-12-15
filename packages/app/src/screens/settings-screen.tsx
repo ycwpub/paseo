@@ -95,6 +95,8 @@ import { confirmDialog } from "@/utils/confirm-dialog";
 import { BackHeader } from "@/components/headers/back-header";
 import { ScreenHeader } from "@/components/headers/screen-header";
 import { useAddHost } from "@/hosts/add-host";
+import { ProcessManagementScreen } from "@/process-management/process-management-screen";
+import { SystemProcessesScreen } from "@/process-management/system-screen";
 import { PairDeviceSection } from "@/components/pair-device-section";
 import { KeyboardShortcutsSection } from "@/screens/settings/keyboard-shortcuts-section";
 import { EditorSection } from "@/screens/settings/editor-section";
@@ -296,6 +298,12 @@ const HOST_SECTION_ITEMS: HostSectionItem[] = [
   },
   { id: "usage", labelKey: "settings.hostSections.usage", icon: Gauge },
   { id: "model-api", labelKey: "settings.hostSections.modelApi", icon: Cpu },
+  { id: "processes", labelKey: "settings.hostSections.processes", icon: SquareTerminal },
+  {
+    id: "system-processes",
+    labelKey: "settings.hostSections.systemProcesses",
+    icon: SquareTerminal,
+  },
   {
     id: "execution-profile",
     labelKey: "settings.hostSections.executionProfile",
@@ -369,6 +377,10 @@ function renderHostSettingsContent(
       return <HostUsagePage serverId={view.serverId} />;
     case "model-api":
       return <HostModelApiPage serverId={view.serverId} />;
+    case "processes":
+      return <ProcessManagementScreen serverId={view.serverId} />;
+    case "system-processes":
+      return <SystemProcessesScreen serverId={view.serverId} />;
     case "execution-profile":
       return <HostExecutionProfilePage serverId={view.serverId} />;
     case "external-session":

@@ -212,6 +212,30 @@ describe("Lark protocol protobuf", () => {
     expect(message.raw.content).not.toBe(bytes.toString("base64"));
   });
 
+  it("retains image and file keys from pure media message bodies", () => {
+    const imageBytes = encode("messages.PutMessageRequest.Content", {
+      imageKey: "img_v3_02abc",
+      cryptoToken: "img_v3_02abc",
+    });
+    const image = decodeMessage({ id: "message", type: 5, content: imageBytes }, false);
+    expect(JSON.parse(String(image.raw.content))).toMatchObject({
+      imageKey: "img_v3_02abc",
+      text: "[图片]",
+    });
+
+    const fileBytes = encode("messages.PutMessageRequest.Content", {
+      fileKey: "file_v3_02xyz",
+      fileName: "report.pdf",
+      fileSize: "4096",
+    });
+    const file = decodeMessage({ id: "message", type: 3, content: fileBytes }, false);
+    expect(JSON.parse(String(file.raw.content))).toMatchObject({
+      fileKey: "file_v3_02xyz",
+      fileName: "report.pdf",
+      text: "[文件]",
+    });
+  });
+
   it("preserves a JSON card's actions while deriving text only from its visible body", () => {
     const card = {
       elements: [

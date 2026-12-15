@@ -16,7 +16,6 @@ interface DownloadPorts {
   fetcher: typeof fetch;
   jar: CookieJar;
   region: LarkRegion;
-  userId: string;
   userAgent: string;
   lifetime: AbortSignal;
 }
@@ -80,14 +79,8 @@ async function openResource(
     (message) => message.messageId === input.messageId,
   );
   assertDownloadActive(signal);
-  if (
-    !source ||
-    source.fromId !== ports.userId ||
-    !source.fromId ||
-    !personalCommandHuman(source.raw) ||
-    source.raw.status === 2
-  )
-    throw new Error("个人附件源消息不是本人发送或已失效");
+  if (!source || !source.fromId || !personalCommandHuman(source.raw) || source.raw.status === 2)
+    throw new Error("个人附件源消息不可用或已失效");
   const resource = personalCommandResources(source).find(
     (candidate) => candidate.key === input.key && candidate.type === input.type,
   );

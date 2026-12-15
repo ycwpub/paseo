@@ -1263,6 +1263,14 @@ export function decodePersonalMessagePayload(
         4: "TextContent",
         2: "PostContent",
         14: "CardContent",
+        // Image/file/video bodies are stored exactly as sent and share the
+        // PutMessageRequest.Content wire schema (imageKey=2, fileKey=6,
+        // cryptoToken=10, fileName=11), unlike text/post/card which have a
+        // distinct read schema. Without this, a pure image message decodes to
+        // `{}` and its imageKey is dropped before resource extraction.
+        3: "PutMessageRequest.Content",
+        5: "PutMessageRequest.Content",
+        15: "PutMessageRequest.Content",
       };
       const contentType = contentTypes[messageType];
       body = contentType ? decodeObject(`messages.${contentType}`, bytes) : {};

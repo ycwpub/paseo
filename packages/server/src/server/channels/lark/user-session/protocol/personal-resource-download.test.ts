@@ -98,6 +98,13 @@ test.each(["feishu", "lark"] as const)(
   },
 );
 
+test("downloads an image sent by another human in a viewable chat", async () => {
+  const h = harness();
+  h.state.sources = [{ ...source(), fromId: "other-user" }];
+  const stream = await h.client.downloadResource({ messageId, key: imageKey, type: "image" });
+  expect(await read(stream)).toBe("image-bytes");
+});
+
 test("stop during asynchronous source lookup prevents the old account download", async () => {
   const h = harness();
   let release = () => {};

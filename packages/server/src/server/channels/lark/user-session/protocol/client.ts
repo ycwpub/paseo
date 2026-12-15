@@ -1268,7 +1268,6 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
       fetcher: this.fetcher,
       jar: this.jar,
       region: this.region,
-      userId: this.credentials.userId,
       userAgent: USER_AGENT,
       lifetime: this.downloadLifetime.signal,
     });

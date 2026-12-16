@@ -75,6 +75,8 @@ test.each(["codex", "claude", "traecli", "opencode"] as const)(
     }
     if (agent === "codex") {
       expect(launch.args).toContain("model_context_window=64000");
+    }
+    if (agent === "codex" || agent === "traecli") {
       expect(launch.args).toContain('model_reasoning_effort="high"');
     }
   },

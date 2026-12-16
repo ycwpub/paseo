@@ -10,6 +10,7 @@ export interface ArkModelValues {
   endpoint: string;
   name: string;
   contextWindow: string;
+  reasoningEfforts: string;
   agents: ArkAgent[];
 }
 
@@ -24,16 +25,30 @@ export function initialArkModelValues(
     endpoint: model?.endpoint ?? "",
     name: model?.name ?? "",
     contextWindow: model?.contextWindow?.toString() ?? "",
+    reasoningEfforts: model?.metadata?.reasoningEfforts?.join(", ") ?? "",
     agents: model?.agents ?? agents,
   };
 }
 
+function parseReasoningEfforts(value: string): string[] | undefined {
+  const efforts = value
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  return efforts.length ? efforts : undefined;
+}
+
 function editedModel(values: ArkModelValues, previous?: ConnectionModel): BoundModel {
+  const reasoningEfforts = parseReasoningEfforts(values.reasoningEfforts);
+  const metadata = { ...previous?.metadata };
+  if (reasoningEfforts) metadata.reasoningEfforts = reasoningEfforts;
+  else delete metadata.reasoningEfforts;
   return {
     ...(previous?.endpoint === values.endpoint ? previous : {}),
     endpoint: values.endpoint,
     name: values.name.trim() || undefined,
     contextWindow: values.contextWindow ? Number(values.contextWindow) : undefined,
+    metadata: Object.keys(metadata).length ? metadata : undefined,
     agents: values.agents,
     agentSettings: previous?.agentSettings,
   };

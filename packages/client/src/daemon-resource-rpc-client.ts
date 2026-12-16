@@ -114,6 +114,7 @@ import {
   MiniappContactRpcClient,
   type MiniappContactRequestOptions,
 } from "./miniapp-contact-rpc-client.js";
+import type { CliLoginProfile } from "@getpaseo/protocol/tools/cli-login-profiles";
 
 type ResponsePayload<TType extends SessionOutboundMessage["type"]> =
   Extract<SessionOutboundMessage, { type: TType }> extends { payload: infer TPayload }
@@ -263,6 +264,42 @@ export class DaemonResourceRpcClient {
       requestId: options.requestId,
       message: { type: "daemon.bytedcli_lark_auth.verify.request" },
       responseType: "daemon.bytedcli_lark_auth.verify.response",
+    });
+  }
+
+  listCliLoginProfiles(options: { requestId?: string } = {}) {
+    return this.request({
+      requestId: options.requestId,
+      message: { type: "daemon.cli_login_profiles.list.request" },
+      responseType: "daemon.cli_login_profiles.list.response",
+    });
+  }
+
+  saveCliLoginProfile(profile: CliLoginProfile, options: { requestId?: string } = {}) {
+    return this.request({
+      requestId: options.requestId,
+      message: { type: "daemon.cli_login_profile.save.request", profile },
+      responseType: "daemon.cli_login_profile.save.response",
+    });
+  }
+
+  deleteCliLoginProfile(id: string, options: { requestId?: string } = {}) {
+    return this.request({
+      requestId: options.requestId,
+      message: { type: "daemon.cli_login_profile.delete.request", id },
+      responseType: "daemon.cli_login_profile.delete.response",
+    });
+  }
+
+  runCliLoginProfile(
+    id: string,
+    operation: "status" | "login" | "refresh" | "credential",
+    options: { requestId?: string } = {},
+  ) {
+    return this.request({
+      requestId: options.requestId,
+      message: { type: "daemon.cli_login_profile.run.request", id, operation },
+      responseType: "daemon.cli_login_profile.run.response",
     });
   }
 

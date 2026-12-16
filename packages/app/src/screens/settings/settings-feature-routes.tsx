@@ -30,6 +30,7 @@ import { HostResourceSyncPage } from "@/screens/settings/shared/host-resource-sy
 import { HOST_RESOURCE_SYNC_PAGE_TITLES } from "@/screens/settings/shared/host-resource-sync-model";
 import { PluginPage, type PluginPageSubject } from "@/plugins/gallery/plugin-page";
 import { ScriptToolSettingsPage } from "@/screens/settings/tools/script-tool-settings-page";
+import { CliLoginProfileSettingsPage } from "@/screens/settings/tools/cli-login-profile-settings-page";
 import { ProcessEditorScreen } from "@/process-management/process-editor-screen";
 import { UsageScreen } from "@/usage/usage-screen";
 import { ModelScenarioEditor } from "@/model-scenarios/model-scenario-editor";
@@ -55,6 +56,7 @@ function InstalledPluginSettingsPage({
   return <PluginPage serverId={view.serverId} subject={subject} onBack={onBack} />;
 }
 
+// oxlint-disable-next-line complexity -- Nested settings are an exhaustive route switch keyed by view kind.
 export function renderNestedSettingsContent(
   view: SettingsView,
   onDone: () => void,
@@ -152,6 +154,14 @@ export function renderNestedSettingsContent(
     case "script-tool":
       return (
         <ScriptToolSettingsPage serverId={view.serverId} toolId={view.toolId} onDone={onDone} />
+      );
+    case "cli-login-profile":
+      return (
+        <CliLoginProfileSettingsPage
+          serverId={view.serverId}
+          profileId={view.profileId}
+          onDone={onDone}
+        />
       );
     case "process-editor":
       return (

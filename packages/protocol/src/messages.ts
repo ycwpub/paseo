@@ -97,6 +97,16 @@ export {
 import { z } from "zod";
 import { CliToolsListRequestSchema, CliToolsListResponseSchema } from "./tools/cli-tool-catalog.js";
 import {
+  CliLoginProfilesListRequestSchema,
+  CliLoginProfilesListResponseSchema,
+  CliLoginProfileSaveRequestSchema,
+  CliLoginProfileSaveResponseSchema,
+  CliLoginProfileDeleteRequestSchema,
+  CliLoginProfileDeleteResponseSchema,
+  CliLoginProfileRunRequestSchema,
+  CliLoginProfileRunResponseSchema,
+} from "./tools/cli-login-profiles.js";
+import {
   ProcessManagementRequestSchema,
   ProcessManagementResponseSchema,
   ProcessManagementChangedSchema,
@@ -4181,6 +4191,7 @@ export type SessionInboundSchemaOptions = [
   typeof ProcessManagementRequestSchema,
   typeof ModelGatewayRequestSchema,
   typeof CliToolsListRequestSchema,
+  typeof CliLoginProfilesListRequestSchema,
   typeof HelperInstallStatusRequestSchema,
   typeof HelperInstallStartRequestSchema,
   typeof HelperInstallSubscribeRequestSchema,
@@ -4450,6 +4461,9 @@ export type SessionInboundSchemaOptions = [
   typeof CliToolsSaveRequestSchema,
   typeof CliToolsDeleteRequestSchema,
   typeof CliToolsRunRequestSchema,
+  typeof CliLoginProfileSaveRequestSchema,
+  typeof CliLoginProfileDeleteRequestSchema,
+  typeof CliLoginProfileRunRequestSchema,
   typeof ArkConnectionRequestSchema,
 ];
 
@@ -4460,6 +4474,7 @@ export const SessionInboundMessageSchema: z.ZodDiscriminatedUnion<
   ProcessManagementRequestSchema,
   ModelGatewayRequestSchema,
   CliToolsListRequestSchema,
+  CliLoginProfilesListRequestSchema,
   HelperInstallStatusRequestSchema,
   HelperInstallStartRequestSchema,
   HelperInstallSubscribeRequestSchema,
@@ -4730,6 +4745,9 @@ export const SessionInboundMessageSchema: z.ZodDiscriminatedUnion<
   CliToolsSaveRequestSchema,
   CliToolsDeleteRequestSchema,
   CliToolsRunRequestSchema,
+  CliLoginProfileSaveRequestSchema,
+  CliLoginProfileDeleteRequestSchema,
+  CliLoginProfileRunRequestSchema,
   ArkConnectionRequestSchema,
 ]);
 
@@ -9186,6 +9204,7 @@ type SessionOutboundSchemaTuple = [
   typeof ModelGatewayResponseSchema,
   typeof ProcessManagementChangedSchema,
   typeof CliToolsListResponseSchema,
+  typeof CliLoginProfilesListResponseSchema,
   typeof HelperInstallStatusResponseSchema,
   typeof HelperInstallStartResponseSchema,
   typeof HelperInstallSubscribeResponseSchema,
@@ -9482,6 +9501,9 @@ type SessionOutboundSchemaTuple = [
   typeof CliToolsSaveResponseSchema,
   typeof CliToolsDeleteResponseSchema,
   typeof CliToolsRunResponseSchema,
+  typeof CliLoginProfileSaveResponseSchema,
+  typeof CliLoginProfileDeleteResponseSchema,
+  typeof CliLoginProfileRunResponseSchema,
   typeof ArkConnectionResponseSchema,
 ];
 
@@ -9496,6 +9518,7 @@ export const SessionOutboundMessageSchema: z.ZodDiscriminatedUnion<
   ModelGatewayResponseSchema,
   ProcessManagementChangedSchema,
   CliToolsListResponseSchema,
+  CliLoginProfilesListResponseSchema,
   HelperInstallStatusResponseSchema,
   HelperInstallStartResponseSchema,
   HelperInstallSubscribeResponseSchema,
@@ -9793,6 +9816,9 @@ export const SessionOutboundMessageSchema: z.ZodDiscriminatedUnion<
   CliToolsSaveResponseSchema,
   CliToolsDeleteResponseSchema,
   CliToolsRunResponseSchema,
+  CliLoginProfileSaveResponseSchema,
+  CliLoginProfileDeleteResponseSchema,
+  CliLoginProfileRunResponseSchema,
   ArkConnectionResponseSchema,
 ]);
 

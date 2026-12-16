@@ -41,6 +41,7 @@ import {
   Smartphone,
   MessageCircle,
   Wrench,
+  KeyRound,
   Brain,
   BookOpen,
   Sparkles,
@@ -151,6 +152,7 @@ import {
 } from "@/screens/settings/security/security-request-page-navigation";
 import { HostHooksPage } from "@/screens/settings/hooks/host-hooks-page";
 import { ToolCatalogPage } from "@/screens/settings/tools/tool-catalog-page";
+import { CliLoginProfilesSection } from "@/screens/settings/tools/cli-login-profiles-section";
 import { MetadataGenerationPage } from "@/screens/settings/metadata-generation-page";
 import ProjectsScreen from "@/screens/projects-screen";
 import { MEMORY_SETTINGS_PAGE_TITLES } from "@/screens/settings/memory/memory-settings-page-titles";
@@ -358,7 +360,12 @@ function renderHostSettingsContent(
     case "mcp":
       return <HostMcpPage serverId={view.serverId} />;
     case "tools":
-      return <ToolCatalogPage serverId={view.serverId} />;
+      return (
+        <>
+          <ToolCatalogPage serverId={view.serverId} />
+          <CliLoginProfilesSection serverId={view.serverId} />
+        </>
+      );
     case "skills":
       return <HostSkillsPage serverId={view.serverId} />;
     case "workspaces":
@@ -1487,6 +1494,15 @@ function resolveSettingsDetailHeader(input: {
       onBack: callbacks.backFromDetail,
     };
   }
+  if (view.kind === "cli-login-profile") {
+    return {
+      title: t(
+        `settings.host.tools.cliLogin.${view.profileId !== undefined ? "editTitle" : "createTitle"}`,
+      ),
+      Icon: KeyRound,
+      onBack: callbacks.backFromDetail,
+    };
+  }
   return getResourceDetailHeader(view, callbacks.backFromDetail);
 }
 
@@ -1814,6 +1830,7 @@ function SettingsScreenContent({
     }
     if (
       view.kind === "script-tool" ||
+      view.kind === "cli-login-profile" ||
       view.kind === "process-editor" ||
       view.kind === "model-scenario" ||
       view.kind === "usage-budget"

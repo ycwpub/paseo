@@ -11,7 +11,12 @@ import { acquireLock } from "../process-management/lock.js";
 import { gatewayDirectory } from "./paths.js";
 import { installGatewayPython, installLiteLLM, writeGatewayConfiguration } from "./installer.js";
 import { GatewayAutostart } from "./autostart.js";
-import { readGatewayRoutes, mergeGatewayRoutes, type GatewayRoute } from "./routes.js";
+import {
+  readGatewayModels,
+  readGatewayRoutes,
+  mergeGatewayRoutes,
+  type GatewayRoute,
+} from "./routes.js";
 
 function supportsLocalGateway(): boolean {
   return process.platform === "darwin" || process.platform === "linux";
@@ -35,6 +40,16 @@ async function portAvailable(port: number) {
     server.once("error", () => reject(new Error(`本地端口 ${port} 已被占用。`)));
     server.listen(port, "127.0.0.1", () => server.close(() => resolve()));
   });
+}
+async function gatewayModelStatus(directory: string, installed: boolean) {
+  try {
+    const models = await readGatewayModels(directory);
+    if (models === undefined && installed) throw new Error("Missing installed model configuration");
+    return { models, routeCount: models?.length };
+  } catch {
+    // Do not expose parser errors: snapshots can contain upstream credentials.
+    return { modelsError: "读取已接入模型失败，请检查独立目录中的模型配置。" };
+  }
 }
 export class ModelGatewayService {
   readonly directory: string;
@@ -66,6 +81,7 @@ export class ModelGatewayService {
         (text) => JSON.parse(text) as { port: number; providerIds?: string[]; aliases?: string[] },
       )
       .catch(() => undefined);
+    const installed = active !== undefined || previous?.stage === "ready";
     return {
       stage: previous?.stage ?? "absent",
       port:
@@ -73,7 +89,7 @@ export class ModelGatewayService {
           ? (active?.port ?? previous?.port)
           : (previous?.port ?? active?.port),
       providerIds: active?.providerIds ?? previous?.providerIds ?? [],
-      routeCount: active?.aliases?.length,
+      ...(await gatewayModelStatus(this.directory, installed)),
       directory: this.directory,
       supported: supportsLocalGateway(),
       running: supportsLocalGateway() && (await this.autostart.running()),

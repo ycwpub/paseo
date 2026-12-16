@@ -2,6 +2,8 @@ import { expect, it } from "vitest";
 import { ArkConnectionSchema } from "./ark-models.js";
 import { normalizeArkConnection } from "./ark-model-normalization.js";
 import { SessionInboundMessageSchema } from "./messages.js";
+import { ModelGatewayResponseSchema } from "./model-gateway.js";
+import { validateWSOutboundMessage } from "./validation/ws-outbound.js";
 
 it("preserves external proxy settings through legacy multi-model normalization", () => {
   const connection = ArkConnectionSchema.parse({
@@ -37,7 +39,7 @@ it.each([1023, 65536, 4500.5])("rejects invalid gateway port %s at the wire boun
   ).toBe(false);
 });
 
-it("accepts gateway installation and rejects an empty provider selection", () => {
+it("accepts generic gateway installation with an empty legacy provider selection", () => {
   const request = {
     type: "model_gateway.manage.request",
     requestId: "install",
@@ -49,7 +51,7 @@ it("accepts gateway installation and rejects an empty provider selection", () =>
       ...request,
       action: { ...request.action, providerIds: [] },
     }).success,
-  ).toBe(false);
+  ).toBe(true);
 });
 
 it("accepts a single-agent or multi-agent profile action", () => {
@@ -76,4 +78,52 @@ it("accepts a single-agent or multi-agent profile action", () => {
       action: { ...request.action, agents: [] },
     }).success,
   ).toBe(false);
+});
+
+it("preserves public model details and accepts statuses from older hosts", () => {
+  const result = {
+    stage: "ready",
+    port: 4600,
+    providerIds: [],
+    running: true,
+    supported: true,
+    directory: "/independent",
+  };
+  const response = {
+    type: "model_gateway.manage.response",
+    payload: { requestId: "status", result, error: null },
+  };
+  expect(ModelGatewayResponseSchema.parse(response)).toEqual(response);
+  const detailed = {
+    ...response,
+    payload: {
+      ...response.payload,
+      result: {
+        ...result,
+        routeCount: 1,
+        models: [
+          {
+            alias: "provider/model",
+            model: "model",
+            baseUrl: "https://api.example/v1",
+            wireApi: "responses",
+          },
+        ],
+      },
+    },
+  };
+  expect(ModelGatewayResponseSchema.parse(detailed)).toEqual(detailed);
+  expect(validateWSOutboundMessage({ type: "session", message: detailed })).toMatchObject({
+    success: true,
+    data: { message: detailed },
+  });
+  const failed = {
+    ...response,
+    payload: { ...response.payload, result: { ...result, modelsError: "读取已接入模型失败" } },
+  };
+  expect(ModelGatewayResponseSchema.parse(failed)).toEqual(failed);
+  expect(validateWSOutboundMessage({ type: "session", message: failed })).toMatchObject({
+    success: true,
+    data: { message: failed },
+  });
 });

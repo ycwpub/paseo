@@ -126,3 +126,115 @@ it("does not restart a running service when the selected route is unchanged", as
   expect(service.autostart.stop).not.toHaveBeenCalled();
   expect(service.autostart.start).not.toHaveBeenCalled();
 });
+
+it("reports public model details from routes instead of stale active aliases", async () => {
+  await writeGatewayConfiguration(directory, 4600, [route("first"), route("second")]);
+  await writePrivateFileAtomic(
+    path.join(directory, "active.json"),
+    JSON.stringify({ port: 4600, providerIds: [], aliases: ["stale"] }),
+  );
+  // Status does not need upstream or gateway credentials to describe registered models.
+  await rm(path.join(directory, "credentials.json"));
+  // The current route snapshot wins over an outdated legacy model list.
+  await writePrivateFileAtomic(
+    path.join(directory, "config.yaml"),
+    JSON.stringify({ model_list: [] }),
+  );
+  const before = await readFile(path.join(directory, "routes.json"), "utf8");
+  const status = await service.status();
+  expect(status.routeCount).toBe(2);
+  expect(status.models).toEqual(
+    ["first", "second"].map((model) => ({
+      alias: "provider/" + model,
+      model,
+      baseUrl: "https://upstream.example/v1",
+      wireApi: "responses",
+    })),
+  );
+  expect(JSON.stringify(status)).not.toContain("private-upstream-key");
+  expect(JSON.stringify(status)).not.toContain('"apiKey"');
+  expect(await readFile(path.join(directory, "routes.json"), "utf8")).toBe(before);
+  expect(service.autostart.start).not.toHaveBeenCalled();
+  expect(service.autostart.stop).not.toHaveBeenCalled();
+});
+it("describes legacy models without aliases or any readable credential snapshot", async () => {
+  await writePrivateFileAtomic(
+    path.join(directory, "active.json"),
+    JSON.stringify({ port: 4600, providerIds: ["old"] }),
+  );
+  const models = [
+    { model: "openai/first", mode: "responses", wireApi: "responses" },
+    { model: "anthropic/second", mode: "chat", wireApi: "messages" },
+    { model: "openai/third", mode: "chat", wireApi: "chat_completions" },
+  ];
+  const config = JSON.stringify({
+    model_list: models.map(({ model, mode }, index) => ({
+      model_name: "old/" + index,
+      litellm_params: {
+        model,
+        api_base: "https://legacy.example/v1",
+        api_key: "os.environ/PRIVATE_KEY",
+      },
+      model_info: { mode },
+    })),
+  });
+  await writePrivateFileAtomic(path.join(directory, "config.yaml"), config);
+  await writePrivateFileAtomic(path.join(directory, "credentials.json"), "unreadable-secret");
+  const status = await service.status();
+  expect(status.routeCount).toBe(3);
+  expect(status.models).toEqual(
+    models.map(({ model, wireApi }, index) => ({
+      alias: "old/" + index,
+      model: model.replace(/^(openai|anthropic)\//, ""),
+      baseUrl: "https://legacy.example/v1",
+      wireApi,
+    })),
+  );
+  expect(JSON.stringify(status)).not.toMatch(/PRIVATE_KEY|unreadable-secret/);
+  expect(await readFile(path.join(directory, "config.yaml"), "utf8")).toBe(config);
+  await expect(stat(path.join(directory, "routes.json"))).rejects.toMatchObject({ code: "ENOENT" });
+});
+it("distinguishes an installed empty gateway from one with no installation", async () => {
+  const absent = await service.status();
+  expect(absent.models).toBeUndefined();
+  expect(absent.routeCount).toBeUndefined();
+  expect(absent.modelsError).toBeUndefined();
+  await writeGatewayConfiguration(directory, 4600, []);
+  expect(await service.status()).toMatchObject({ models: [], routeCount: 0 });
+});
+it.each(["{private-secret", "{}", '[{"alias":"missing-fields","apiKey":"secret"}]'])(
+  "reports unreadable model snapshots without a stale count or private contents: %s",
+  async (contents) => {
+    await writeGatewayConfiguration(directory, 4600, [route("first")]);
+    await writePrivateFileAtomic(path.join(directory, "routes.json"), contents);
+    const status = await service.status();
+    expect(status.modelsError).toContain("读取已接入模型失败");
+    expect(status.models).toBeUndefined();
+    expect(status.routeCount).toBeUndefined();
+    expect(JSON.stringify(status)).not.toContain("secret");
+    expect(status.port).toBe(4600);
+  },
+);
+it("reports missing installed configuration instead of claiming zero models", async () => {
+  await writeGatewayConfiguration(directory, 4600, [route("first")]);
+  await rm(path.join(directory, "routes.json"));
+  await rm(path.join(directory, "config.yaml"));
+  expect(await service.status()).toMatchObject({
+    modelsError: expect.stringContaining("读取已接入模型失败"),
+  });
+});
+it("reports malformed legacy model lists and preserves the installation error", async () => {
+  await writePrivateFileAtomic(
+    path.join(directory, "config.yaml"),
+    JSON.stringify({ model_list: [{ api_key: "legacy-secret" }] }),
+  );
+  await writePrivateFileAtomic(
+    path.join(directory, "status.json"),
+    JSON.stringify({ stage: "failed", error: "原有安装失败" }),
+  );
+  const status = await service.status();
+  expect(status.modelsError).toContain("读取已接入模型失败");
+  expect(status.error).toBe("原有安装失败");
+  expect(status.routeCount).toBeUndefined();
+  expect(JSON.stringify(status)).not.toContain("legacy-secret");
+});

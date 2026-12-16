@@ -4,6 +4,7 @@ import { useFetchQuery } from "@/data/query";
 import { collectModelScenarioReferences } from "@getpaseo/protocol/model-scenarios";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useHostFeature } from "@/runtime/host-features";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
 
 const events = [
   "channel.lark.status_changed",
@@ -12,12 +13,16 @@ const events = [
   "channel.lark.group_processor.changed",
 ] as const;
 export function useModelScenarioReferences(serverId: string) {
+  const { config } = useDaemonConfig(serverId);
   const client = useHostRuntimeClient(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
   const supported = useHostFeature(serverId, "modelScenarios");
   const personalSupported = useHostFeature(serverId, "larkUserIdentity");
   const queryClient = useQueryClient();
-  const queryKey = useMemo(() => ["model-scenario-references", serverId], [serverId]);
+  const queryKey = useMemo(
+    () => ["model-scenario-references", serverId, config?.modelScenarios],
+    [serverId, config?.modelScenarios],
+  );
   const enabled = Boolean(client && connected && supported);
   const query = useFetchQuery({
     queryKey,
@@ -48,6 +53,7 @@ export function useModelScenarioReferences(serverId: string) {
           ).values(),
         ],
         processors: processors.processors,
+        scenarios: config?.modelScenarios,
       });
     },
   });

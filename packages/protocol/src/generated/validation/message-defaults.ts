@@ -175,7 +175,13 @@ const d32: DefaultsNode = {
     { k: "o", p: {} },
   ],
 };
-const d33: DefaultsNode = { k: "a", e: { k: "o", p: { priority: { k: "d", v: 100 } } } };
+const d33: DefaultsNode = {
+  k: "a",
+  e: {
+    k: "o",
+    p: { provider: { k: "d", v: "" }, model: { k: "d", v: "" }, priority: { k: "d", v: 100 } },
+  },
+};
 const d34: DefaultsNode = {
   k: "a",
   e: { k: "o", p: { models: d33, provider: { k: "d", v: "" }, model: { k: "d", v: "" } } },

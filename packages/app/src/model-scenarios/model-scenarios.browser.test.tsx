@@ -390,6 +390,118 @@ test("saves a provider/model priority array, edits priorities and removes a cand
   });
 });
 
+test("each candidate independently selects a scene or custom model parameters", async () => {
+  await page.viewport(1100, 1800);
+  state.config = {
+    modelScenarios: [
+      {
+        id: "scene",
+        name: "生产场景",
+        provider: "codex",
+        model: "m2",
+        thinkingOptionId: "high",
+        speed: "priority",
+        planMode: true,
+      },
+    ],
+  };
+  const model = openLarkCommandForm({ config: null, botId: "bot", bots: [] });
+  model.setField("targetMode", "custom");
+  model.setField("name", "日报");
+  model.setField("command", "report");
+  model.setField("cwd", "/repo");
+  model.setField("models", [
+    { provider: "claude", model: "m1", priority: 100 },
+    { provider: "codex", model: "m1", priority: 10 },
+  ]);
+  function Task() {
+    const snapshot = useSyncExternalStore(model.subscribe, model.getState);
+    return (
+      <div style={taskStyle}>
+        <LarkCommandTargetFields
+          serverId="isolated"
+          model={model}
+          state={snapshot}
+          projectOptions={[]}
+          targetOptions={[]}
+          entries={entries}
+          supportsDirectorylessProjects
+          disabled={false}
+        />
+      </div>
+    );
+  }
+  mount(<Task />);
+  await page.getByRole("button", { name: "候选 2 模型场景 (自定义参数)", exact: true }).click();
+  await page.getByRole("button", { name: "生产场景", exact: true }).click();
+  await expect
+    .element(page.getByRole("button", { name: "候选 2 模型场景 (生产场景)", exact: true }))
+    .toBeVisible();
+  expect(screen.queryByTestId("model-scenario-selector")).toBeNull();
+  await page.getByTestId("model-candidate-thinking-0").click();
+  await page.getByRole("button", { name: "中", exact: true }).click();
+  await page.getByTestId("model-candidate-0-speed").click();
+  await page.getByRole("button", { name: "普通", exact: true }).click();
+  expect(buildLarkCommandInput(model.getState().form, "project").target.models).toMatchObject([
+    {
+      provider: "claude",
+      model: "m1",
+      priority: 100,
+      thinkingOptionId: "medium",
+      speed: "default",
+    },
+    { modelScenarioId: "scene", priority: 10 },
+  ]);
+  await state.patch({
+    modelScenarios: [{ ...state.config.modelScenarios[0]!, name: "生产场景（更新）", model: "m1" }],
+  });
+  await expect
+    .element(page.getByRole("button", { name: "候选 2 模型场景 (生产场景（更新）)", exact: true }))
+    .toBeVisible();
+  await page.screenshot({
+    path: "/Users/bytedance/paseo/model-candidate-scenes-20261216.png",
+    fullPage: true,
+  });
+  await page
+    .getByRole("button", { name: "候选 2 模型场景 (生产场景（更新）)", exact: true })
+    .click();
+  await page.getByRole("button", { name: "自定义参数", exact: true }).click();
+  expect(model.getState().form.models?.[1]).toMatchObject({
+    provider: "codex",
+    model: "m1",
+    modelScenarioId: null,
+    priority: 10,
+  });
+  expect(model.getState().form.models?.[0]).toMatchObject({
+    thinkingOptionId: "medium",
+    speed: "default",
+  });
+});
+
+test("command preview resolves a candidate scene instead of its stored model snapshot", async () => {
+  state.config = {
+    modelScenarios: [
+      { id: "scene", name: "生产场景", provider: "codex", model: "m2", thinkingOptionId: null },
+    ],
+  };
+  const bot = {
+    id: "bot",
+    target: {
+      kind: "workspace" as const,
+      cwd: "/repo",
+      workspaceId: null,
+      provider: "codex",
+      model: "stale",
+      models: [{ provider: "codex", model: "stale", priority: 100, modelScenarioId: "scene" }],
+    },
+  };
+  const model = openLarkCommandForm({ config: null, botId: "bot", bots: [bot] });
+  mount(<LarkCommandTargetPreview serverId="isolated" effective={model.getState().effective} />);
+  await expect.element(page.getByText(/Provider：Codex · 模型：模型二/)).toBeVisible();
+  await state.patch({ modelScenarios: [{ ...state.config.modelScenarios[0]!, model: "m1" }] });
+  await expect.element(page.getByText(/Provider：Codex · 模型：模型一/)).toBeVisible();
+});
+
 test("creates and edits on secondary pages, then deletes an unreferenced scenario", async () => {
   mount();
   await page.getByRole("button", { name: "新建", exact: true }).click();

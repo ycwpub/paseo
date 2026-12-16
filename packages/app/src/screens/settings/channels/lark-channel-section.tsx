@@ -1,4 +1,5 @@
 import { LarkReplyModeField } from "./lark-reply-mode-field";
+import { SingleModelFields } from "@/model-scenarios/single-model-fields";
 import { useLocalSearchParams } from "expo-router";
 import {
   OptionalExecutionParameterFields,
@@ -11,6 +12,7 @@ import {
 } from "@/model-scenarios/model-scenario-field";
 import {
   modelScenarioThinking,
+  modelScenarioModels,
   modelScenarioModelDisabled,
   modelScenarioProviderDisabled,
 } from "@/model-scenarios/model-scenario-controls";
@@ -973,41 +975,50 @@ function CredentialsCard(props: CredentialsCardProps) {
         ) : (
           <Text style={settingsStyles.rowHint}>请更新主机端以设置机器人会话自动归档与删除。</Text>
         )}
-        <SelectField
-          label="模型提供方"
-          value={props.provider}
-          selectedDisplay={props.selectedProviderDisplay}
-          options={props.providerOptions}
-          onChange={props.onProviderChange}
-          placeholder="选择模型提供方"
-          emptyText="该主机没有可用模型提供方"
-          loading={props.providersLoading}
-          searchable
-          testID="host-page-lark-provider"
-          disabled={modelScenarioProviderDisabled(props.modelScenarioId, props.executionParameters)}
-        />
-        <SelectField
-          label="模型"
-          value={props.model}
-          selectedDisplay={props.selectedModelDisplay}
-          options={props.modelOptions}
-          onChange={props.onModelChange}
-          placeholder="选择模型"
-          emptyText="该模型提供方 没有可用模型"
-          loading={props.providersLoading}
-          searchable
-          testID="host-page-lark-model"
-          disabled={modelScenarioModelDisabled(
-            props.modelScenarioId,
-            props.provider,
-            props.executionParameters,
-          )}
-        />
+        <SingleModelFields
+          scenarioId={props.modelScenarioId}
+          parameters={props.executionParameters}
+        >
+          <SelectField
+            label="模型提供方"
+            value={props.provider}
+            selectedDisplay={props.selectedProviderDisplay}
+            options={props.providerOptions}
+            onChange={props.onProviderChange}
+            placeholder="选择模型提供方"
+            emptyText="该主机没有可用模型提供方"
+            loading={props.providersLoading}
+            searchable
+            testID="host-page-lark-provider"
+            disabled={modelScenarioProviderDisabled(
+              props.modelScenarioId,
+              props.executionParameters,
+            )}
+          />
+          <SelectField
+            label="模型"
+            value={props.model}
+            selectedDisplay={props.selectedModelDisplay}
+            options={props.modelOptions}
+            onChange={props.onModelChange}
+            placeholder="选择模型"
+            emptyText="该模型提供方 没有可用模型"
+            loading={props.providersLoading}
+            searchable
+            testID="host-page-lark-model"
+            disabled={modelScenarioModelDisabled(
+              props.modelScenarioId,
+              props.provider,
+              props.executionParameters,
+            )}
+          />
+        </SingleModelFields>
         <OptionalModelScenarioField
           serverId={props.modelScenarioServerId}
           value={props.modelScenarioId}
           disabled={props.saving}
           onChange={props.onModelScenarioChange}
+          models={modelScenarioModels(props.executionParameters)}
         />
         <OptionalExecutionParameterFields
           parameters={props.executionParameters}
@@ -1017,18 +1028,23 @@ function CredentialsCard(props: CredentialsCardProps) {
           scenarioId={props.modelScenarioId}
           disabled={props.saving}
         />
-        <SelectField
-          label="思考模式"
-          value={props.thinkingOptionId}
-          selectedDisplay={props.selectedThinkingDisplay}
-          options={props.thinkingOptions}
-          onChange={props.onThinkingChange}
-          placeholder="选择思考模式"
-          emptyText="该模型没有可用思考模式"
-          loading={props.providersLoading}
-          testID="host-page-lark-thinking-mode"
-          disabled={!props.model || props.thinkingOptions.length === 0}
-        />
+        <SingleModelFields
+          scenarioId={props.modelScenarioId}
+          parameters={props.executionParameters}
+        >
+          <SelectField
+            label="思考模式"
+            value={props.thinkingOptionId}
+            selectedDisplay={props.selectedThinkingDisplay}
+            options={props.thinkingOptions}
+            onChange={props.onThinkingChange}
+            placeholder="选择思考模式"
+            emptyText="该模型没有可用思考模式"
+            loading={props.providersLoading}
+            testID="host-page-lark-thinking-mode"
+            disabled={!props.model || props.thinkingOptions.length === 0}
+          />
+        </SingleModelFields>
         <SelectField
           label="安全模式"
           value={props.modeId}

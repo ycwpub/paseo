@@ -20,12 +20,26 @@ test("model scenarios persist, replace as an array and survive a fresh store", a
       speed: "fast",
       planMode: true,
       models: [
-        { provider: "claude", model: "m1", priority: 100 },
-        { provider: "codex", model: "gpt", priority: 10 },
+        {
+          provider: "claude",
+          model: "m1",
+          priority: 100,
+          thinkingOptionId: "high",
+          speed: "default",
+          planMode: false,
+        },
+        { provider: "codex", model: "gpt", priority: 10, modelScenarioId: "fallback" },
       ],
     };
-    await store.patch({ modelScenarios: [scenario] });
-    expect(loadPersistedConfig(home).daemon?.modelScenarios).toEqual([scenario]);
+    const fallback = {
+      id: "fallback",
+      name: "备用场景",
+      provider: "codex",
+      model: "gpt",
+      thinkingOptionId: "high",
+    };
+    await store.patch({ modelScenarios: [scenario, fallback] });
+    expect(loadPersistedConfig(home).daemon?.modelScenarios).toEqual([scenario, fallback]);
     const changed = {
       ...scenario,
       model: "m2",

@@ -67,6 +67,114 @@ function waitForProbeAbort(signal: AbortSignal) {
   );
 }
 describe("Lark model routing adapter", () => {
+  it("applies each fallback candidate's own parameters during selection and execution", async () => {
+    const { agent, manager } = fixture();
+    const scenarios = [
+      {
+        id: "saved",
+        name: "已有场景",
+        provider: "b",
+        model: "current",
+        thinkingOptionId: "high",
+        speed: "fast",
+        planMode: true,
+      },
+    ];
+    const target = {
+      provider: "a",
+      model: "high",
+      cwd: "/p",
+      models: [
+        {
+          provider: "a",
+          model: "high",
+          priority: 100,
+          thinkingOptionId: "low",
+          speed: "default",
+          planMode: false,
+        },
+        { provider: "b", model: "stale", priority: 10, modelScenarioId: "saved" },
+      ],
+    };
+    agent.labels[MODEL_ROUTING_LABEL] = JSON.stringify(target);
+    const routing = new LarkModelRouting(manager as unknown as AgentManager, () => scenarios, {
+      probe: async () => {},
+    });
+    try {
+      expect(routing.select(target)).toMatchObject({
+        thinkingOptionId: "low",
+        speed: "default",
+        planMode: false,
+      });
+      await routing.manager.runAgent(agent.id, "request");
+      expect(manager.setAgentThinkingOption).toHaveBeenCalledWith(agent.id, "low");
+      expect(manager.switchAgentProvider).toHaveBeenCalledWith(
+        agent.id,
+        expect.objectContaining({
+          toProvider: "b",
+          model: "current",
+          thinkingOptionId: "high",
+          providerOptions: { fast_mode: true, plan_mode: true },
+        }),
+      );
+      scenarios[0]!.model = "renamed";
+      expect(routing.select(target)).toMatchObject({
+        provider: "b",
+        model: "renamed",
+        thinkingOptionId: "high",
+      });
+    } finally {
+      routing.stop();
+    }
+  });
+  it("applies fallback scene parameters when creating an Agent", async () => {
+    const { create, manager } = fixture();
+    const scenarios = [
+      {
+        id: "saved",
+        name: "已有场景",
+        provider: "b",
+        model: "current",
+        thinkingOptionId: "high",
+        speed: "fast",
+        planMode: true,
+      },
+    ];
+    const routing = new LarkModelRouting(manager as unknown as AgentManager, () => scenarios, {
+      probe: async () => {},
+    });
+    try {
+      await routing.wrapCreate(create as unknown as BoundCreateAgentCommand)({
+        kind: "mcp",
+        provider: "a",
+        title: "task",
+        cwd: "/p",
+        config: { model: "high", thinkingOptionId: "low" },
+        notifyOnFinish: false,
+        labels: {
+          [MODEL_ROUTING_LABEL]: JSON.stringify({
+            provider: "a",
+            model: "high",
+            cwd: "/p",
+            models: [
+              models[0],
+              { provider: "b", model: "stale", priority: 10, modelScenarioId: "saved" },
+            ],
+          }),
+        },
+      });
+      expect(create.mock.calls[1]![0]).toMatchObject({
+        provider: "b",
+        config: {
+          model: "current",
+          thinkingOptionId: "high",
+          providerOptions: { fast_mode: true, plan_mode: true },
+        },
+      });
+    } finally {
+      routing.stop();
+    }
+  });
   it("retries on the same Agent ID and hides intermediate terminal events from Lark subscribers", async () => {
     const { agent, manager, routing } = fixture();
     const events: AgentManagerEvent[] = [];

@@ -12,7 +12,10 @@ import {
   useModelScenarioParameters,
   type ModelScenario,
 } from "@/model-scenarios/model-scenario-field";
-import { modelScenarioSelectionId } from "@/model-scenarios/model-scenario-controls";
+import {
+  hasCustomModelCandidates,
+  modelScenarioSelectionId,
+} from "@/model-scenarios/model-scenario-controls";
 import { useExecutionParameterFields } from "@/model-scenarios/execution-parameter-fields";
 import { buildProviderOptions, buildModelOptions } from "./lark-agent-options";
 import { useLarkCommandTargetNames } from "./use-lark-command-target-names";
@@ -198,33 +201,38 @@ export function LarkCommandTargetFields({
         value={form.modelScenarioId}
         disabled={disabled}
         onChange={changeScenario}
+        models={form.models}
       />
-      <SelectField
-        label="Provider"
-        value={effectiveProvider}
-        options={providerOptions}
-        selectedDisplay={display(
-          providerOptions,
-          effectiveProvider,
-          locked ? null : displays.provider,
-        )}
-        onChange={provider}
-        placeholder="默认（沿用助手/团队或主机）"
-        emptyText="暂无可用 Provider"
-        disabled={disabled || locked}
-        testID="lark-command-provider"
-      />
-      <SelectField
-        label="模型"
-        value={effectiveModel}
-        options={modelOptions}
-        selectedDisplay={display(modelOptions, effectiveModel, locked ? null : displays.model)}
-        onChange={selectedModel}
-        placeholder="默认（沿用助手/团队或 Provider）"
-        emptyText="暂无可用模型"
-        disabled={disabled || locked}
-        testID="lark-command-model"
-      />
+      {!hasCustomModelCandidates(form.modelScenarioId, form.models) ? (
+        <>
+          <SelectField
+            label="Provider"
+            value={effectiveProvider}
+            options={providerOptions}
+            selectedDisplay={display(
+              providerOptions,
+              effectiveProvider,
+              locked ? null : displays.provider,
+            )}
+            onChange={provider}
+            placeholder="默认（沿用助手/团队或主机）"
+            emptyText="暂无可用 Provider"
+            disabled={disabled || locked}
+            testID="lark-command-provider"
+          />
+          <SelectField
+            label="模型"
+            value={effectiveModel}
+            options={modelOptions}
+            selectedDisplay={display(modelOptions, effectiveModel, locked ? null : displays.model)}
+            onChange={selectedModel}
+            placeholder="默认（沿用助手/团队或 Provider）"
+            emptyText="暂无可用模型"
+            disabled={disabled || locked}
+            testID="lark-command-model"
+          />
+        </>
+      ) : null}
       <LarkAgentSettingsFields
         executionParameters={executionParameters}
         providerEntry={providerEntry}

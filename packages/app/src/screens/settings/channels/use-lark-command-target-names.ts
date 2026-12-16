@@ -1,10 +1,9 @@
-import { orderedModelCandidates, type ModelScenario } from "@getpaseo/protocol/model-scenarios";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { LarkCommandConfigCreateInput } from "@getpaseo/protocol/channel/lark/command-types";
 import { useAssistants } from "@/hooks/use-assistants";
 import { useTeams } from "@/hooks/use-teams";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
-import { useModelScenario } from "@/model-scenarios/model-scenario-field";
+import { useModelScenarioParameters } from "@/model-scenarios/model-scenario-field";
 import { larkCommandTargetLabel } from "./lark-command-form";
 
 type Target = LarkCommandConfigCreateInput["target"];
@@ -32,13 +31,10 @@ function targetName(
 }
 
 function modelNames(
-  target: Target | null | undefined,
-  scene: ModelScenario | null,
+  selection: { provider: string; model: string },
   entries?: ProviderSnapshotEntry[],
 ) {
-  const candidate = orderedModelCandidates(scene ?? target ?? {})[0];
-  const provider = candidate?.provider ?? target?.provider;
-  const model = candidate?.model ?? target?.model;
+  const { provider, model } = selection;
   const entry = entries?.find((item) => item.provider === provider);
   return {
     provider: entry?.label?.trim() || provider || "默认",
@@ -56,9 +52,14 @@ export function useLarkCommandTargetNames(serverId: string, target?: Target | nu
     cwd: target?.cwd ?? null,
     enabled: Boolean(target),
   });
-  const scene = useModelScenario(serverId, target?.modelScenarioId);
+  const selection = useModelScenarioParameters(serverId, {
+    provider: target?.provider ?? null,
+    model: target?.model ?? null,
+    modelScenarioId: target?.modelScenarioId,
+    models: target?.models,
+  });
   return {
     target: targetName(target, assistants, teams),
-    ...modelNames(target, scene, entries),
+    ...modelNames(selection, entries),
   };
 }

@@ -2,6 +2,7 @@ import { useCallback } from "react";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { SelectField, type SelectFieldOption } from "@/components/ui/select-field";
 import { buildModeOptions, buildThinkingOptions } from "./lark-agent-options";
+import { hasCustomModelCandidates } from "@/model-scenarios/model-scenario-controls";
 import {
   ExecutionParameterFields,
   type ExecutionParameterFieldsProps,
@@ -84,17 +85,22 @@ export function LarkAgentSettingsFields({
         disabled={disabled || (!modes.length && allowedModeIds === undefined)}
         hint={modeHint(allowedModeIds !== undefined, modes.length > 0)}
       />
-      <SelectField
-        label="智能等级"
-        value={thinkingOptionId ?? ""}
-        selectedDisplay={selectedDisplay(thinkingOptions, thinkingOptionId)}
-        options={thinkingOptions}
-        onChange={changeThinking}
-        placeholder="选择智能等级"
-        emptyText="该模型暂无可选思考强度"
-        disabled={disabled || !thinking.length}
-        hint={thinking.length ? "设置所选模型的思考强度。" : "该模型未提供可选思考强度。"}
-      />
+      {!hasCustomModelCandidates(
+        executionParameters?.scenarioId,
+        executionParameters?.value.models,
+      ) ? (
+        <SelectField
+          label="智能等级"
+          value={thinkingOptionId ?? ""}
+          selectedDisplay={selectedDisplay(thinkingOptions, thinkingOptionId)}
+          options={thinkingOptions}
+          onChange={changeThinking}
+          placeholder="选择智能等级"
+          emptyText="该模型暂无可选思考强度"
+          disabled={disabled || !thinking.length}
+          hint={thinking.length ? "设置所选模型的思考强度。" : "该模型未提供可选思考强度。"}
+        />
+      ) : null}
       {executionParameters ? (
         <ExecutionParameterFields
           {...executionParameters}

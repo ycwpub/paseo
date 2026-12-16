@@ -1760,6 +1760,21 @@ model adherence.
 
 ### CLI tool catalog and Git maintenance
 
+CLI login profiles support an explicit built-in `bytedcli` preset. The editor displays official
+`auth status`, `auth login --begin`, `auth login --complete` and `auth status --force-refresh`
+commands; only the executable path is editable in this mode. `cliLoginBytedcli` gates save/run
+on older Hosts. Generic profiles keep their existing argv behavior. Optional `loginState`
+updates badges after status, login, refresh and credential operations using authentication truth
+rather than the CLI's exit code. Credentials display only account and expiry summaries.
+Owned implementation lives in protocol `tools/cli-login-profiles.ts`, server
+`tools/bytedcli-login-{runner,pending}.ts` and App `screens/settings/tools/cli-login-profile*`.
+The profile store and server-info payload only wire the native adapter. Two-step completion
+tokens stay in the Host's private `cli-login-pending` directory (0700/files 0600), expire locally,
+survive network failures and are cleared on success, terminal failure, profile deletion or
+executable change. Per-profile serialization and a shared 50-second execution budget bound RPCs.
+Verification includes JSON fixtures, real generic/native child processes, form model tests,
+Chromium preset/upgrade/badge regressions and isolated-daemon status/credential queries.
+
 Custom Bash/Python tools extend the same Host `tools.json` registry. Settings → Host → Tools
 owns script creation, editing, deletion and saved-version test runs. The add/edit actions open
 separate detail routes; successful save returns to the Host tools list. Deletion lives beside Edit

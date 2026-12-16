@@ -10,9 +10,12 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { settingsStyles } from "@/styles/settings";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useHostFeature } from "@/runtime/host-features";
 import { buildCliLoginProfileSettingsRoute } from "@/utils/host-feature-routes";
 import {
   maskSecrets,
+  cliLoginStatusBadgeKey,
+  type CliLoginCommandResult,
   type CliLoginProfileGateway,
   type CliLoginProfileOperation,
 } from "./cli-login-profiles-model";
@@ -56,13 +59,11 @@ function CliLoginProfileRow({
 }) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState<CliLoginProfileOperation | null>(null);
-  const [result, setResult] = useState<{
-    operation: CliLoginProfileOperation;
-    exitCode: number | null;
-    stdout: string;
-    stderr: string;
-    error: string | null;
-  } | null>(null);
+  const [result, setResult] = useState<
+    (CliLoginCommandResult & { operation: CliLoginProfileOperation }) | null
+  >(null);
+  const bytedcliSupported = useHostFeature(serverId, "cliLoginBytedcli");
+  const canRun = connected && (profile.adapter !== "bytedcli" || bytedcliSupported);
   const [runError, setRunError] = useState<string | null>(null);
   const deletion = useCliLoginProfileDeletion({
     serverId,
@@ -73,7 +74,7 @@ function CliLoginProfileRow({
 
   const run = useCallback(
     async (operation: CliLoginProfileOperation) => {
-      if (!gateway || !connected || busy) return;
+      if (!gateway || !canRun || busy) return;
       setBusy(operation);
       setRunError(null);
       try {
@@ -86,17 +87,20 @@ function CliLoginProfileRow({
         setBusy(null);
       }
     },
-    [busy, connected, gateway, profile.id],
+    [busy, canRun, gateway, profile.id],
   );
 
   const statusBadge = useMemo(() => {
-    if (result?.operation !== "status") {
-      return { label: t("settings.host.tools.cliLogin.statusUnknown"), variant: "muted" as const };
-    }
-    if (result.exitCode === 0) {
-      return { label: t("settings.host.tools.cliLogin.statusOk"), variant: "success" as const };
-    }
-    return { label: t("settings.host.tools.cliLogin.statusError"), variant: "error" as const };
+    const key = cliLoginStatusBadgeKey(result);
+    const variants = {
+      statusOk: "success",
+      statusPending: "warning",
+      statusError: "error",
+      statusLoggedOut: "error",
+      statusUnknown: "muted",
+    } as const;
+    const variant = variants[key];
+    return { label: t(`settings.host.tools.cliLogin.${key}`), variant };
   }, [result, t]);
 
   const { deleteProfile } = deletion;
@@ -144,7 +148,7 @@ function CliLoginProfileRow({
           <Button
             size="sm"
             variant="ghost"
-            disabled={!connected || busy !== null}
+            disabled={!canRun || busy !== null}
             loading={busy === "status"}
             onPress={runStatus}
           >
@@ -153,7 +157,7 @@ function CliLoginProfileRow({
           <Button
             size="sm"
             variant="default"
-            disabled={!connected || busy !== null}
+            disabled={!canRun || busy !== null}
             loading={busy === "login"}
             onPress={runLogin}
           >
@@ -162,7 +166,7 @@ function CliLoginProfileRow({
           <Button
             size="sm"
             variant="ghost"
-            disabled={!connected || busy !== null}
+            disabled={!canRun || busy !== null}
             loading={busy === "refresh"}
             onPress={runRefresh}
           >
@@ -171,13 +175,19 @@ function CliLoginProfileRow({
           <Button
             size="sm"
             variant="ghost"
-            disabled={!connected || busy !== null}
+            disabled={!canRun || busy !== null}
             loading={busy === "credential"}
             onPress={runCredential}
           >
             {t("settings.host.tools.cliLogin.credential")}
           </Button>
         </View>
+        {profile.adapter === "bytedcli" && !bytedcliSupported ? (
+          <Alert
+            variant="warning"
+            description={t("settings.host.tools.cliLogin.bytedcliUnsupported")}
+          />
+        ) : null}
         {deletion.error ? (
           <Text accessibilityRole="alert" style={settingsStyles.rowError}>
             {deletion.error}

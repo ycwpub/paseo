@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { openCliLoginProfileForm } from "./cli-login-profile-form-model";
+import { useHostFeature } from "@/runtime/host-features";
 import type { CliLoginProfile } from "@getpaseo/protocol/tools/cli-login-profiles";
 
 export function useCliLoginProfileFormModel({
@@ -16,15 +17,16 @@ export function useCliLoginProfileFormModel({
 }) {
   const gateway = useHostRuntimeClient(serverId);
   const connected = useHostRuntimeIsConnected(serverId) && Boolean(gateway);
+  const bytedcliSupported = useHostFeature(serverId, "cliLoginBytedcli");
   const [model] = useState(() =>
-    openCliLoginProfileForm({ serverId, profile, gateway, connected }),
+    openCliLoginProfileForm({ serverId, profile, gateway, connected, bytedcliSupported }),
   );
   const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
 
   useEffect(() => () => model.close(), [model]);
   useEffect(() => {
-    model.applyRuntime({ gateway, connected });
-  }, [model, gateway, connected]);
+    model.applyRuntime({ gateway, connected, bytedcliSupported });
+  }, [model, gateway, connected, bytedcliSupported]);
 
   const refresh = useCallback(async () => {
     try {

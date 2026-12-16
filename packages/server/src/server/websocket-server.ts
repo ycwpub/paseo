@@ -2936,6 +2936,7 @@ export class VoiceAssistantWebSocketServer {
         speechSettings: true,
         pushNotificationPreferences: true,
         daemonToolsConfig: true,
+        cliLoginBytedcli: true,
         idleRuntimeCleanupSetting: true,
         resumeOnStartupSetting: true,
         metadataGenerationInstructions: true,

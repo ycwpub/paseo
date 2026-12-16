@@ -6,12 +6,38 @@ export const CliLoginProfileSchema = z.object({
     .regex(/^[a-z][a-z0-9-]*$/, "CLI ID 只能由小写字母、数字和连字符组成，且以字母开头"),
   name: z.string().trim().min(1, "名称不能为空"),
   command: z.string().trim().min(1, "可执行命令不能为空"),
+  // COMPAT(cliLoginBytedcli): added in v0.19.2, remove gate after 2027-06-16.
+  adapter: z.literal("bytedcli").optional(),
   statusArgs: z.array(z.string().min(1, "参数不能为空")).min(1, "查询登录态的命令参数不能为空"),
   loginArgs: z.array(z.string().min(1, "参数不能为空")).min(1, "登录命令参数不能为空"),
   refreshArgs: z.array(z.string().min(1, "参数不能为空")).default([]),
   credentialArgs: z.array(z.string().min(1, "参数不能为空")).default([]),
 });
 export type CliLoginProfile = z.infer<typeof CliLoginProfileSchema>;
+
+export type CliLoginProfileOperation = "status" | "login" | "refresh" | "credential";
+export const CliLoginStateSchema = z.enum([
+  "authenticated",
+  "unauthenticated",
+  "pending",
+  "unknown",
+]);
+export type CliLoginState = z.infer<typeof CliLoginStateSchema>;
+
+/** Official commands; the Host supplies the private completion token on refresh. */
+export function createBytedcliLoginProfile(command = "bytedcli"): CliLoginProfile {
+  const prefix = ["--no-auto-upgrade", "--json", "auth"];
+  return {
+    id: "bytedcli",
+    name: "bytedcli",
+    command,
+    adapter: "bytedcli",
+    statusArgs: [...prefix, "status"],
+    loginArgs: [...prefix, "login", "--begin"],
+    refreshArgs: [...prefix, "status", "--force-refresh"],
+    credentialArgs: [...prefix, "status"],
+  };
+}
 
 export const CliLoginProfilesConfigSchema = z
   .object({
@@ -29,6 +55,7 @@ export interface CliLoginCommandResult {
   stdout: string;
   stderr: string;
   error: string | null;
+  loginState?: CliLoginState;
 }
 
 // ---- RPC：列出配置 ----
@@ -96,6 +123,7 @@ export const CliLoginProfileRunResponseSchema = z.object({
         stdout: z.string(),
         stderr: z.string(),
         error: z.string().nullable(),
+        loginState: CliLoginStateSchema.optional(),
       })
       .nullable(),
     error: z.string().nullable(),

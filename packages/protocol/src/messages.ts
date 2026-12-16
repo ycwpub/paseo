@@ -80,6 +80,7 @@ export {
   type PluginSource,
 } from "./plugin-config.js";
 import { TerminalProfileSchema } from "./terminal-profile.js";
+import { ModelScenariosSchema } from "./model-scenarios.js";
 export { TerminalProfileSchema, type TerminalProfile } from "./terminal-profile.js";
 import { NotificationPreferencesSchema } from "./notification-preferences.js";
 export {
@@ -529,6 +530,8 @@ export const MutableDaemonConfigSchema = z
     resumePrompt: z.string().optional(),
     appendSystemPrompt: z.string().default(""),
     terminalProfiles: z.array(TerminalProfileSchema).optional(),
+    // COMPAT(modelScenarios): older hosts omit the registry.
+    modelScenarios: ModelScenariosSchema.optional(),
     agentProfiles: z.array(AgentProfileSchema).optional(),
     skills: z.object({ selection: AgentSkillSelectionSchema.optional() }).optional(),
     pluginsEnabled: z.boolean().optional(),
@@ -595,6 +598,7 @@ export const MutableDaemonConfigPatchSchema = z
     resumePrompt: z.string().optional(),
     appendSystemPrompt: z.string().optional(),
     terminalProfiles: z.array(TerminalProfileSchema).optional(),
+    modelScenarios: ModelScenariosSchema.optional(),
     agentProfiles: z.array(AgentProfileSchema).optional(),
     pluginsEnabled: z.boolean().optional(),
     plugins: z.record(PluginIdSchema, PluginSourceSchema).optional(),
@@ -4915,6 +4919,8 @@ export const ServerInfoStatusPayloadSchema = z
         modelGatewayRouting: z.boolean().optional(),
         // COMPAT(modelAgentSettings): old hosts omit per-model Agent management.
         modelAgentSettings: z.boolean().optional(),
+        // COMPAT(modelScenarios): older hosts omit reusable task model settings.
+        modelScenarios: z.boolean().optional(),
         systemProcesses: z.boolean().optional(),
         cliToolCatalog: z.boolean().optional(),
         customScriptTools: z.boolean().optional(),

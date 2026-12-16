@@ -2,6 +2,8 @@ import type {
   LarkCommandConfig,
   LarkCommandConfigCreateInput,
 } from "@getpaseo/protocol/channel/lark/command-types";
+import type { ModelScenarioExecutionParameters } from "@getpaseo/protocol/model-scenarios";
+import { buildModelScenarioCommandTarget } from "@/model-scenarios/command-target";
 import {
   DEFAULT_LARK_COMMAND_REPLY_SIGNATURE,
   LarkCommandConfigCreateInputSchema,
@@ -105,7 +107,8 @@ function commandSettings(config: CommandSettings): Required<CommandSettings> {
     autoArchiveDays: config.autoArchiveDays ?? 1,
   };
 }
-export interface LarkCommandForm extends CommandSettings {
+export interface LarkCommandForm extends CommandSettings, ModelScenarioExecutionParameters {
+  modelScenarioId?: string | null;
   name: string;
   description: string;
   botId: string;
@@ -159,9 +162,13 @@ export function createLarkCommandForm(
     command: `/${config.command.replace(/^\//u, "")}`,
     enabled: config.enabled,
     provider: config.target.provider ?? "",
+    modelScenarioId: config.target.modelScenarioId ?? null,
     model: config.target.model ?? null,
     modeId: config.target.modeId ?? null,
     thinkingOptionId: config.target.thinkingOptionId ?? null,
+    speed: config.target.speed,
+    models: config.target.models,
+    planMode: config.target.planMode,
     cwd: config.target.cwd ?? "",
     target: config.target,
     prompt: config.prompt,
@@ -211,9 +218,13 @@ export function changeLarkCommandTargetMode(
     targetMode,
     cwd: effective.target.cwd ?? "",
     provider: effective.target.provider ?? "",
+    modelScenarioId: effective.target.modelScenarioId ?? null,
     model: effective.target.model ?? null,
     modeId: effective.target.modeId ?? null,
     thinkingOptionId: effective.target.thinkingOptionId ?? null,
+    speed: effective.target.speed ?? null,
+    models: effective.target.models,
+    planMode: effective.target.planMode ?? null,
     projectMode: "existing",
     newProjectName: "",
   };
@@ -225,7 +236,15 @@ export function changeLarkCommandProvider(
 ): LarkCommandForm {
   return form.provider === provider
     ? form
-    : { ...form, provider, model: null, modeId: null, thinkingOptionId: null };
+    : {
+        ...form,
+        provider,
+        model: null,
+        modeId: null,
+        thinkingOptionId: null,
+        speed: null,
+        planMode: null,
+      };
 }
 
 export interface LarkCommandDisplay {
@@ -271,6 +290,7 @@ export function openLarkCommandForm(input: {
           ...form.target,
           cwd: form.cwd || null,
           provider: form.provider || null,
+          modelScenarioId: form.modelScenarioId,
           model: form.model,
           modeId: form.modeId,
           thinkingOptionId: form.thinkingOptionId,
@@ -374,6 +394,8 @@ export function openLarkCommandForm(input: {
         ...form,
         model: model || null,
         thinkingOptionId: form.model === (model || null) ? form.thinkingOptionId : null,
+        speed: form.model === (model || null) ? form.speed : null,
+        planMode: form.model === (model || null) ? form.planMode : null,
       };
       displays = { ...displays, model: display };
       publish();
@@ -424,18 +446,7 @@ export function buildLarkCommandInput(
     replySignature: (form.replySignature ?? DEFAULT_LARK_COMMAND_REPLY_SIGNATURE).trim(),
     command,
     enabled: form.enabled,
-    target:
-      form.targetMode === "inherit"
-        ? form.target
-        : {
-            ...form.target,
-            cwd: form.cwd.trim(),
-            projectId,
-            provider,
-            model: form.model?.trim() || null,
-            modeId: form.modeId,
-            thinkingOptionId: form.thinkingOptionId,
-          },
+    target: buildModelScenarioCommandTarget({ form, projectId, provider }),
     prompt: form.prompt,
   });
   if (!parsed.success) throw new Error(larkCommandErrorMessage(parsed.error));

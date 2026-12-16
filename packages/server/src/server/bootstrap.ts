@@ -640,6 +640,7 @@ export interface PaseoDaemonConfig {
   enableTerminalAgentHooks?: boolean;
   appendSystemPrompt?: string;
   terminalProfiles?: TerminalProfile[];
+  modelScenarios?: MutableDaemonConfig["modelScenarios"];
   arkConnections?: MutableDaemonConfig["arkConnections"];
   agentProfiles?: AgentProfile[];
   staticDir: string;
@@ -877,6 +878,7 @@ function createInitialMutableDaemonConfig(config: PaseoDaemonConfig): MutableDae
     resumePrompt: config.resumePrompt ?? "Resume working.",
     appendSystemPrompt: config.appendSystemPrompt ?? "",
     arkConnections: config.arkConnections ?? {},
+    modelScenarios: config.modelScenarios ?? [],
     pluginsEnabled: config.pluginsEnabled ?? false,
     plugins: config.plugins ?? {},
     skills: { selection: config.skillSelection },
@@ -3167,6 +3169,7 @@ async function assemblePaseoDaemon({
       );
   }
   larkChannelService = new LarkChannelService({
+    getModelScenarios: () => daemonConfigStore.get().modelScenarios ?? [],
     projectArchiveSettings,
     requestProjectArchiveSweep: () => projectAutoArchiveService?.requestSweep(),
     paseoHome: config.paseoHome,

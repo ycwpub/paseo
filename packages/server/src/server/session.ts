@@ -1,6 +1,7 @@
 import type { PersonaParityRuntime } from "./persona-parity/runtime.js";
 import { ProcessManagementService } from "./process-management/service.js";
 import { dispatchModelGateway } from "./model-gateway/session.js";
+import { assertModelScenarioRemoval } from "@getpaseo/protocol/model-scenarios";
 import { ProcessManagementSession } from "./process-management/session.js";
 import { ProjectLifecycleSession } from "./project/project-lifecycle-session.js";
 import { ProjectLifecycleProjection } from "./project/project-lifecycle-projection.js";
@@ -4207,15 +4208,25 @@ export class Session {
               }),
           );
       case "set_daemon_config_request":
-        return this.daemonConfigStore.patch(msg.config).then((config) => {
-          return this.emit({
-            type: "set_daemon_config_response",
-            payload: {
-              requestId: msg.requestId,
-              config: toWireDaemonConfig(config),
-            },
+        return this.daemonConfigStore
+          .patch((current) => {
+            if (msg.config.modelScenarios !== undefined)
+              assertModelScenarioRemoval(
+                current.modelScenarios ?? [],
+                msg.config.modelScenarios,
+                this.larkChannelService?.getModelScenarioReferences() ?? [],
+              );
+            return msg.config;
+          })
+          .then((config) => {
+            return this.emit({
+              type: "set_daemon_config_response",
+              payload: {
+                requestId: msg.requestId,
+                config: toWireDaemonConfig(config),
+              },
+            });
           });
-        });
       case "read_project_config_request":
         return this.projectConfigSession.handleReadProjectConfigRequest(msg);
       case "write_project_config_request":

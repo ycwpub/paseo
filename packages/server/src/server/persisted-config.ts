@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { PluginRegistriesSchema } from "@getpaseo/protocol/plugin-registry";
+import { ModelScenariosSchema } from "@getpaseo/protocol/model-scenarios";
 import path from "node:path";
 import { z } from "zod";
 
@@ -379,6 +380,7 @@ export const PersistedConfigSchema = z
         enableTerminalAgentHooks: z.boolean().optional(),
         appendSystemPrompt: z.string().optional(),
         terminalProfiles: z.array(TerminalProfileSchema).optional(),
+        modelScenarios: ModelScenariosSchema.optional(),
         arkConnections: ArkConnectionsSchema.optional(),
         agentProfiles: z.array(AgentProfileSchema).optional(),
         cors: z

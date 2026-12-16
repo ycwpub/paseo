@@ -3,8 +3,14 @@ import type { AgentManager } from "../../../agent/agent-manager.js";
 import type { LarkUserMode } from "@getpaseo/protocol/channel/lark/user-identity";
 import type { PersonalAgentInput } from "./runtime.js";
 import { LarkUserError } from "./errors.js";
+import {
+  modelScenarioAgentMatches,
+  modelScenarioProviderOptions,
+  type ModelScenario,
+  type ModelScenarioExecutionParameters,
+} from "@getpaseo/protocol/model-scenarios";
 
-interface Target {
+interface Target extends ModelScenarioExecutionParameters {
   provider: string;
   cwd: string;
   workspaceId: string | null;
@@ -15,10 +21,14 @@ interface Target {
   initialPrompt: string;
   labels: Record<string, string>;
 }
+function routesModels(target: LarkUserMode["target"]) {
+  return Boolean(target.modelScenarioId || target.models?.length);
+}
 export function personalAgentRunner(options: {
   createAgent: BoundCreateAgentCommand;
   manager: AgentManager;
   resolve: (mode: LarkUserMode, prompt: string, labels: Record<string, string>) => Target | null;
+  getModelScenarios?: () => readonly ModelScenario[];
 }) {
   return async (input: PersonalAgentInput) => {
     const labels = {
@@ -31,6 +41,15 @@ export function personalAgentRunner(options: {
     const target = options.resolve(input.mode, input.prompt, labels);
     if (!target) throw new LarkUserError("Agent 或 Project 配置不可用，请检查替身配置。");
     let agentId = input.agentId;
+    if (agentId && routesModels(input.mode.target)) {
+      const agent = options.manager.getAgent(agentId);
+      if (
+        !agent ||
+        !modelScenarioAgentMatches(input.mode.target, options.getModelScenarios?.() ?? [], agent)
+      )
+        agentId = null;
+    }
+    if (agentId) await options.manager.setLabels(agentId, target.labels);
     if (!agentId) {
       const title = `${input.classification ? "规则判定" : "个人替身"}：${input.mode.name}`;
       const { snapshot, initialPromptError } = await options.createAgent({
@@ -46,6 +65,7 @@ export function personalAgentRunner(options: {
           ...(target.model ? { model: target.model } : {}),
           ...(target.modeId ? { modeId: target.modeId } : {}),
           ...(target.thinkingOptionId ? { thinkingOptionId: target.thinkingOptionId } : {}),
+          providerOptions: modelScenarioProviderOptions(target),
           systemPrompt: "你是个人身份替身，只生成回答草稿。不要调用消息工具发送回复。",
         },
         labels: target.labels,

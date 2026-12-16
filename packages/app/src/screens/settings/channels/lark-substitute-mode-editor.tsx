@@ -65,6 +65,16 @@ import { WeekdayMultiSelectField } from "./weekday-multi-select-field";
 import { LarkTaskListScopeField } from "./lark-task-list-scope-field";
 import { buildProviderOptions, buildModelOptions } from "./lark-agent-options";
 import { LarkAgentSettingsFields } from "./lark-agent-settings-fields";
+import {
+  ModelScenarioField,
+  useModelScenarioParameters,
+  type ModelScenario,
+} from "@/model-scenarios/model-scenario-field";
+import { modelScenarioSelectionId } from "@/model-scenarios/model-scenario-controls";
+import {
+  useExecutionParameterFields,
+  type ExecutionParameterFieldsProps,
+} from "@/model-scenarios/execution-parameter-fields";
 import { LarkPromptSettingsFields } from "./lark-prompt-settings-fields";
 import type { LarkPromptSettings } from "./lark-prompt-settings-form-model";
 import { AutoArchiveFields } from "@/projects/config/auto-archive-fields";
@@ -314,6 +324,8 @@ function useSubstituteModeForm(
             model: null,
             modeId: null,
             thinkingOptionId: null,
+            speed: null,
+            planMode: null,
           },
     );
   }, []);
@@ -325,6 +337,8 @@ function useSubstituteModeForm(
             ...current,
             model: value,
             thinkingOptionId: null,
+            speed: null,
+            planMode: null,
           },
     );
   }, []);
@@ -696,7 +710,36 @@ export function LarkSubstituteModeEditor({
     () => buildProviderOptions(providerEntries),
     [providerEntries],
   );
-  const providerEntry = providerEntries.find((entry) => entry.provider === form.provider) ?? null;
+  const {
+    provider: effectiveProvider,
+    model: effectiveModel,
+    locked,
+    modelDisabled,
+  } = useModelScenarioParameters(serverId, form);
+  const changeScenario = useCallback(
+    (selectedScene: ModelScenario | null) =>
+      controller.setForm((current) => ({
+        ...current,
+        modelScenarioId: modelScenarioSelectionId(selectedScene),
+        provider: null,
+        model: null,
+        thinkingOptionId: null,
+        speed: null,
+        planMode: null,
+      })),
+    [controller],
+  );
+  const changeExecution = useCallback<ExecutionParameterFieldsProps["onChange"]>(
+    (value) => controller.setForm((current) => ({ ...current, ...value })),
+    [controller],
+  );
+  const executionParameters = useExecutionParameterFields({
+    serverId,
+    target: form,
+    onChange: changeExecution,
+  });
+  const providerEntry =
+    providerEntries.find((entry) => entry.provider === effectiveProvider) ?? null;
   const modelOptionList = useMemo(
     () => buildModelOptions(providerEntry?.models ?? []),
     [providerEntry?.models],
@@ -1108,32 +1151,40 @@ export function LarkSubstituteModeEditor({
           />
           <SelectField
             label="模型提供方"
-            value={form.provider}
-            selectedDisplay={optionDisplay(providerOptionList, form.provider)}
+            value={effectiveProvider}
+            selectedDisplay={optionDisplay(providerOptionList, effectiveProvider)}
             options={providerOptionList}
             onChange={controller.setProvider}
+            disabled={locked}
             placeholder="选择模型提供方"
             emptyText="暂无可用模型提供方"
             searchable
           />
           <SelectField
             label="模型"
-            value={form.model}
-            selectedDisplay={optionDisplay(modelOptionList, form.model)}
+            value={effectiveModel}
+            selectedDisplay={optionDisplay(modelOptionList, effectiveModel)}
             options={modelOptionList}
             onChange={controller.setModel}
             placeholder="选择模型"
             emptyText="该提供方暂无模型"
             searchable
-            disabled={!form.provider}
+            disabled={modelDisabled}
           />
           <LarkAgentSettingsFields
+            executionParameters={executionParameters}
             providerEntry={providerEntry}
-            model={form.model}
+            model={effectiveModel}
             modeId={form.modeId}
             thinkingOptionId={form.thinkingOptionId}
             onModeChange={controller.setModeId}
             onThinkingChange={controller.setThinkingOptionId}
+          />
+          <ModelScenarioField
+            serverId={serverId}
+            value={form.modelScenarioId}
+            disabled={isSaving}
+            onChange={changeScenario}
           />
           <SelectField
             label="助手或团队"

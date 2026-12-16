@@ -29,6 +29,7 @@ export function getSettingsViewServerId(view: SettingsView): string | null {
     case "script-tool":
     case "process-editor":
     case "usage-budget":
+    case "model-scenario":
       return view.serverId;
     default:
       return null;
@@ -38,6 +39,7 @@ export function getSettingsViewServerId(view: SettingsView): string | null {
 const DETAIL_HOST_SECTIONS: Partial<Record<SettingsView["kind"], HostSectionSlug>> = {
   "process-editor": "system-processes",
   "usage-budget": "usage",
+  "model-scenario": "providers",
 };
 
 export function getHostSectionAfterHostSwitch(view: SettingsView): HostSectionSlug | null {

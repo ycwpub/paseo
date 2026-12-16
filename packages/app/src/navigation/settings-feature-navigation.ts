@@ -47,6 +47,7 @@ export type SettingsView =
   | { kind: "script-tool"; serverId: string; toolId?: string }
   | { kind: "process-editor"; serverId: string; processId?: string }
   | { kind: "usage-budget"; serverId: string }
+  | { kind: "model-scenario"; serverId: string; scenarioId?: string }
   | { kind: "memory-page"; serverId: string; page: HostMemorySettingsPage }
   | { kind: "resource-sync"; serverId: string; page: HostResourceSyncPage }
   | {
@@ -115,6 +116,14 @@ export function returnFromSettings(view: SettingsView): void {
 }
 
 function returnFromFeatureSettings(view: Exclude<SettingsView, CoreSettingsView>) {
+  if (view.kind === "model-scenario") {
+    router.dismissTo(buildSettingsHostSectionRoute(view.serverId, "providers"));
+    return;
+  }
+  return returnFromOtherFeatureSettings(view);
+}
+
+function returnFromOtherFeatureSettings(view: Exclude<SettingsView, CoreSettingsView>) {
   let parent: Href;
   if (view.kind === "host") {
     parent = buildSettingsRoute();

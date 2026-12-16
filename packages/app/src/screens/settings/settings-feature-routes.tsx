@@ -32,6 +32,7 @@ import { PluginPage, type PluginPageSubject } from "@/plugins/gallery/plugin-pag
 import { ScriptToolSettingsPage } from "@/screens/settings/tools/script-tool-settings-page";
 import { ProcessEditorScreen } from "@/process-management/process-editor-screen";
 import { UsageScreen } from "@/usage/usage-screen";
+import { ModelScenarioEditor } from "@/model-scenarios/model-scenario-editor";
 
 export interface SettingsDetailHeader {
   title: string;
@@ -59,6 +60,14 @@ export function renderNestedSettingsContent(
   onDone: () => void,
 ): ReactNode | undefined {
   switch (view.kind) {
+    case "model-scenario":
+      return (
+        <ModelScenarioEditor
+          serverId={view.serverId}
+          scenarioId={view.scenarioId}
+          onDone={onDone}
+        />
+      );
     case "usage-budget":
       return <UsageScreen key={view.serverId} serverId={view.serverId} />;
     case "plugin":
@@ -154,6 +163,15 @@ export function renderNestedSettingsContent(
 }
 
 export function getResourceDetailHeader(
+  view: SettingsView,
+  onBack: () => void,
+): SettingsDetailHeader | null {
+  if (view.kind === "model-scenario")
+    return { title: view.scenarioId ? "编辑模型场景" : "新建模型场景", Icon: Sparkles, onBack };
+  return getOtherResourceDetailHeader(view, onBack);
+}
+
+function getOtherResourceDetailHeader(
   view: SettingsView,
   onBack: () => void,
 ): SettingsDetailHeader | null {

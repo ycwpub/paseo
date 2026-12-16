@@ -58,6 +58,7 @@ interface SupportedMutableConfigPatch {
   resumePrompt?: string;
   appendSystemPrompt?: string;
   terminalProfiles?: MutableDaemonConfig["terminalProfiles"];
+  modelScenarios?: MutableDaemonConfig["modelScenarios"];
   arkConnections?: MutableDaemonConfigPatch["arkConnections"];
   removeArkConnections?: string[];
   agentProfiles?: MutableDaemonConfig["agentProfiles"];
@@ -343,6 +344,7 @@ const RELOADABLE_PATHS = [
   "daemon.enableTerminalAgentHooks",
   "daemon.appendSystemPrompt",
   "daemon.terminalProfiles",
+  "daemon.modelScenarios",
   "daemon.arkConnections",
   "daemon.agentProfiles",
   "app.baseUrl",
@@ -388,6 +390,7 @@ const PERSISTED_TO_MUTABLE_PATH = new Map<string, string>([
   ["daemon.enableTerminalAgentHooks", "enableTerminalAgentHooks"],
   ["daemon.appendSystemPrompt", "appendSystemPrompt"],
   ["daemon.terminalProfiles", "terminalProfiles"],
+  ["daemon.modelScenarios", "modelScenarios"],
   ["daemon.arkConnections", "arkConnections"],
   ["daemon.agentProfiles", "agentProfiles"],
   ["app.baseUrl", "app.baseUrl"],
@@ -486,6 +489,7 @@ function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMut
       ? { appendSystemPrompt: patch.appendSystemPrompt }
       : {}),
     ...(patch.terminalProfiles !== undefined ? { terminalProfiles: patch.terminalProfiles } : {}),
+    ...(patch.modelScenarios !== undefined ? { modelScenarios: patch.modelScenarios } : {}),
     ...(patch.arkConnections !== undefined ? { arkConnections: patch.arkConnections } : {}),
     ...(patch.removeArkConnections !== undefined
       ? { removeArkConnections: patch.removeArkConnections }
@@ -1404,6 +1408,7 @@ function mergeMutableDaemonPatch(
   }
   if (patch.appendSystemPrompt !== undefined) next.appendSystemPrompt = patch.appendSystemPrompt;
   if (patch.terminalProfiles !== undefined) next.terminalProfiles = patch.terminalProfiles;
+  if (patch.modelScenarios !== undefined) next.modelScenarios = patch.modelScenarios;
   if (patch.arkConnections !== undefined || patch.removeArkConnections !== undefined) {
     next.arkConnections = mergeArkConnections(next.arkConnections, patch);
   }

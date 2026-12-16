@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ModelScenarioExecutionParametersSchema } from "../../model-scenarios.js";
 import { LarkAnswerCardActionsSchema } from "./answer-card-actions.js";
 import { LarkReplyModeSchema } from "./reply-mode.js";
 import { LarkDirectorySchema } from "./directory-types.js";
@@ -18,7 +19,10 @@ export const LarkChannelConnectionStatusSchema = z.enum([
 export type LarkChannelConnectionStatus = z.infer<typeof LarkChannelConnectionStatusSchema>;
 
 const LarkChannelWorkspaceTargetSchema = z.object({
+  ...ModelScenarioExecutionParametersSchema.shape,
   kind: z.literal("workspace"),
+  // COMPAT(modelScenarios): legacy targets use direct provider/model fields.
+  modelScenarioId: z.string().min(1).nullable().optional(),
   provider: z.string().nullable().optional(),
   model: z.string().nullable().optional(),
   modeId: z.string().nullable().optional(),
@@ -30,7 +34,9 @@ const LarkChannelWorkspaceTargetSchema = z.object({
 });
 
 const LarkChannelAssistantTargetSchema = z.object({
+  ...ModelScenarioExecutionParametersSchema.shape,
   kind: z.literal("assistant"),
+  modelScenarioId: z.string().min(1).nullable().optional(),
   assistantId: z.string().nullable(),
   provider: z.string().nullable().optional(),
   model: z.string().nullable().optional(),
@@ -43,7 +49,9 @@ const LarkChannelAssistantTargetSchema = z.object({
 });
 
 const LarkChannelTeamTargetSchema = z.object({
+  ...ModelScenarioExecutionParametersSchema.shape,
   kind: z.literal("team"),
+  modelScenarioId: z.string().min(1).nullable().optional(),
   teamId: z.string().nullable(),
   provider: z.string().nullable().optional(),
   model: z.string().nullable().optional(),

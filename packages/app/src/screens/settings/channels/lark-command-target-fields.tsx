@@ -7,6 +7,13 @@ import { Switch } from "@/components/ui/switch";
 import { settingsStyles } from "@/styles/settings";
 import { LarkProjectBindingFields } from "./lark-project-binding-fields";
 import { LarkAgentSettingsFields } from "./lark-agent-settings-fields";
+import {
+  ModelScenarioField,
+  useModelScenarioParameters,
+  type ModelScenario,
+} from "@/model-scenarios/model-scenario-field";
+import { modelScenarioSelectionId } from "@/model-scenarios/model-scenario-controls";
+import { useExecutionParameterFields } from "@/model-scenarios/execution-parameter-fields";
 import { buildProviderOptions, buildModelOptions } from "./lark-agent-options";
 import {
   larkCommandTargetKey,
@@ -58,6 +65,7 @@ function display(
   return fallback ?? options.find((option) => option.value === value) ?? { label: value || "默认" };
 }
 export function LarkCommandTargetFields({
+  serverId,
   model,
   state,
   projectOptions,
@@ -66,6 +74,7 @@ export function LarkCommandTargetFields({
   supportsDirectorylessProjects,
   disabled,
 }: {
+  serverId: string;
   model: LarkCommandFormModel;
   state: LarkCommandFormState;
   projectOptions: SelectFieldOption<string>[];
@@ -75,7 +84,23 @@ export function LarkCommandTargetFields({
   disabled: boolean;
 }) {
   const { form, displays } = state;
-  const providerEntry = entries.find((entry) => entry.provider === form.provider) ?? null;
+  const {
+    provider: effectiveProvider,
+    model: effectiveModel,
+    locked,
+  } = useModelScenarioParameters(serverId, form);
+  const changeScenario = useCallback(
+    (selectedScene: ModelScenario | null) => {
+      model.setField("modelScenarioId", modelScenarioSelectionId(selectedScene));
+      model.setField("provider", "");
+      model.setField("model", null);
+      model.setField("thinkingOptionId", null);
+      model.setField("speed", null);
+      model.setField("planMode", null);
+    },
+    [model],
+  );
+  const providerEntry = entries.find((entry) => entry.provider === effectiveProvider) ?? null;
   const providerOptions = [
     { id: "default", value: "", label: "默认（沿用助手/团队或主机）" },
     ...buildProviderOptions(entries),
@@ -111,6 +136,13 @@ export function LarkCommandTargetFields({
       newProjectName: (value: string) => model.setField("newProjectName", value),
       mode: (value: string | null) => model.setField("modeId", value),
       thinking: (value: string | null) => model.setField("thinkingOptionId", value),
+      execution: (
+        value: import("@getpaseo/protocol/model-scenarios").ModelScenarioExecutionParameters,
+      ) => {
+        model.setField("models", value.models);
+        model.setField("speed", value.speed);
+        model.setField("planMode", value.planMode);
+      },
       reply: (value: "direct" | "quote" | "thread") => model.setField("replyMode", value),
       voice: (value: boolean) => model.setField("voiceMessageEnabled", value),
       evaluation: (value: boolean) => model.setField("answerEvaluationEnabled", value),
@@ -131,6 +163,11 @@ export function LarkCommandTargetFields({
     }),
     [model],
   );
+  const executionParameters = useExecutionParameterFields({
+    serverId,
+    target: form,
+    onChange: fields.execution,
+  });
   return (
     <>
       <SelectField
@@ -160,31 +197,42 @@ export function LarkCommandTargetFields({
         onCwdChange={project}
         onNewProjectNameChange={fields.newProjectName}
       />
+      <ModelScenarioField
+        serverId={serverId}
+        value={form.modelScenarioId}
+        disabled={disabled}
+        onChange={changeScenario}
+      />
       <SelectField
         label="Provider"
-        value={form.provider}
+        value={effectiveProvider}
         options={providerOptions}
-        selectedDisplay={display(providerOptions, form.provider, displays.provider)}
+        selectedDisplay={display(
+          providerOptions,
+          effectiveProvider,
+          locked ? null : displays.provider,
+        )}
         onChange={provider}
         placeholder="默认（沿用助手/团队或主机）"
         emptyText="暂无可用 Provider"
-        disabled={disabled}
+        disabled={disabled || locked}
         testID="lark-command-provider"
       />
       <SelectField
         label="模型"
-        value={form.model ?? ""}
+        value={effectiveModel}
         options={modelOptions}
-        selectedDisplay={display(modelOptions, form.model ?? "", displays.model)}
+        selectedDisplay={display(modelOptions, effectiveModel, locked ? null : displays.model)}
         onChange={selectedModel}
         placeholder="默认（沿用助手/团队或 Provider）"
         emptyText="暂无可用模型"
-        disabled={disabled}
+        disabled={disabled || locked}
         testID="lark-command-model"
       />
       <LarkAgentSettingsFields
+        executionParameters={executionParameters}
         providerEntry={providerEntry}
-        model={form.model}
+        model={effectiveModel}
         modeId={form.modeId}
         thinkingOptionId={form.thinkingOptionId}
         onModeChange={fields.mode}

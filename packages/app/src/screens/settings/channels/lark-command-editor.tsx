@@ -37,6 +37,7 @@ import {
 } from "./use-lark-commands";
 import { useLarkUserIdentity } from "./use-lark-user-identity";
 import { LarkCommandTargetFields, LarkCommandTargetPreview } from "./lark-command-target-fields";
+import { larkCommandDisplay } from "./lark-command-display";
 import { larkCommandErrorMessage } from "./lark-command-error";
 import { LarkReplyMentionField } from "./lark-reply-mention-field";
 import { LarkCommandReplySignatureField } from "./lark-command-reply-signature-field";
@@ -326,7 +327,11 @@ function LoadedCommandEditor({
           label="执行身份"
           value={identityValue}
           options={identityOptions}
-          selectedDisplay={state.displays.identity ?? null}
+          selectedDisplay={larkCommandDisplay(
+            identityOptions,
+            identityValue,
+            state.displays.identity,
+          )}
           onChange={identity}
           placeholder="选择执行身份"
           emptyText="暂无机器人或个人账号，请先添加身份"
@@ -354,7 +359,11 @@ function LoadedCommandEditor({
         {!commands.inheritanceSupported && form.identity.type === "bot" ? (
           <Text style={settingsStyles.rowHint}>{LARK_COMMAND_INHERIT_UPGRADE_HINT}</Text>
         ) : null}
-        <LarkCommandTargetPreview effective={effective} projectName={projectName} />
+        <LarkCommandTargetPreview
+          serverId={serverId}
+          effective={effective}
+          projectName={projectName}
+        />
         {form.identity.type === "bot" && effective ? (
           <Text style={settingsStyles.rowHint}>
             回答评价：{effective.answerEvaluationEnabled ? "开启" : "关闭"}

@@ -21,6 +21,18 @@ Owned：`protocol/model-scenarios.ts`、App `model-scenarios/` 及设置路由�
 AgentManager 配合模拟供应商验证降级及恢复；不调用外部真实模型或向飞书发送
 消息。保留个人问答话题和持久化接线；冻结上限保持 492，禁止源码 overlay。
 
+指令任务编辑页的身份、助手/团队、项目、Provider 和模型优先使用当前目录显示名，
+目录未加载或所选对象缺失时保留 ID 回退；目录加载及改名不改变保存的配置 ID。
+`use-lark-command-target-names.ts` 统一列表和继承预览的目标、Provider 与模型名称，
+场景使用最高优先级候选。Chromium 回归覆盖先显示 ID、异步名称加载、目录改名、
+场景继承与原 ID 保持，不向共享主机写配置。
+
+替身和群消息处理任务列表的读取、回答身份复用 `lark-task-identity-name.ts`，
+使用当前账号和机器人目录名称，目录缺失时回退原 ID。个人账号替身的模型字段
+由 `lark-user-model-field.tsx` 提供显示名选择、默认模型及自定义模型 ID 输入，
+按任务工作目录读取模型目录。定向 Chromium 回归覆盖异步名称加载、改名、
+重开、未知模型保留和保存 ID；定时及企微任务已使用目录名称优先规则。
+
 ## 2026-12-16 lark-personal-question-thread
 
 补充信息问答回到原话题：问题文本、无效回答提示、跳过提示都按指令执行记录的

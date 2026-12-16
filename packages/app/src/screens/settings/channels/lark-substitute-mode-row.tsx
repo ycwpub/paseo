@@ -5,12 +5,14 @@ import type { LarkChannelBotStatus, LarkSubstituteMode } from "@getpaseo/protoco
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { settingsStyles } from "@/styles/settings";
-import { getLarkBotLabel } from "./lark-substitute-mode-form-model";
+import type { LarkUserAccount } from "@getpaseo/protocol/channel/lark/user-identity";
+import { larkTaskIdentityName } from "./lark-task-identity-name";
 import { resolveLarkTaskIdentities } from "@getpaseo/protocol/channel/lark/task-identity";
 
 export function LarkSubstituteModeRow({
   mode,
-  bot,
+  bots,
+  accounts,
   bordered,
   disabled,
   onOpenTasks,
@@ -19,7 +21,8 @@ export function LarkSubstituteModeRow({
   onDelete,
 }: {
   mode: LarkSubstituteMode;
-  bot: LarkChannelBotStatus | undefined;
+  bots: readonly LarkChannelBotStatus[];
+  accounts: readonly LarkUserAccount[];
   bordered: boolean;
   disabled: boolean;
   onOpenTasks?: (mode: LarkSubstituteMode) => void;
@@ -35,23 +38,14 @@ export function LarkSubstituteModeRow({
   );
   const handleDelete = useCallback(() => onDelete(mode.id), [mode.id, onDelete]);
   const identities = resolveLarkTaskIdentities(mode);
-  let readLabel: string;
-  if (identities.read.type === "user") {
-    readLabel = `用户 ${identities.read.accountId}`;
-  } else if (bot) {
-    readLabel = getLarkBotLabel(bot);
-  } else {
-    readLabel = `机器人 ${identities.read.botId}`;
-  }
+  const readLabel = larkTaskIdentityName(identities.read, accounts, bots);
+  const replyLabel = larkTaskIdentityName(identities.reply, accounts, bots);
   return (
     <View style={bordered ? [styles.modeRow, settingsStyles.rowBorder] : styles.modeRow}>
       <View style={[settingsStyles.rowContent, styles.modeContent]}>
         <Text style={settingsStyles.rowTitle}>{mode.name}</Text>
         <Text style={settingsStyles.rowHint}>
-          读取：{readLabel} · 延迟 {mode.delaySeconds} 秒 ·{" "}
-          {identities.reply.type === "user"
-            ? `用户 ${identities.reply.accountId}`
-            : `机器人 ${identities.reply.botId}`}
+          读取：{readLabel} · 延迟 {mode.delaySeconds} 秒 · {replyLabel}
           身份回答 ·{" "}
           {mode.privateScan.enabled
             ? `私聊每 ${mode.privateScan.intervalMinutes} 分钟扫描`

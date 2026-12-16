@@ -9,7 +9,10 @@ import type { ModelScenario } from "@getpaseo/protocol/model-scenarios";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { ModelScenarioEditor } from "./model-scenario-editor";
 import { ModelScenarioList } from "./model-scenario-list";
-import { LarkCommandTargetFields } from "@/screens/settings/channels/lark-command-target-fields";
+import {
+  LarkCommandTargetFields,
+  LarkCommandTargetPreview,
+} from "@/screens/settings/channels/lark-command-target-fields";
 import {
   openLarkCommandForm,
   buildLarkCommandInput,
@@ -84,6 +87,12 @@ const entries = [
 entries.push({ ...entries[0], provider: "codex", label: "Codex" });
 vi.mock("@/hooks/use-providers-snapshot", () => ({
   useProvidersSnapshot: () => ({ entries, isLoading: false, error: null }),
+}));
+vi.mock("@/hooks/use-assistants", () => ({
+  useAssistants: () => ({ assistants: [{ id: "assistant-id", name: "日报助手" }] }),
+}));
+vi.mock("@/hooks/use-teams", () => ({
+  useTeams: () => ({ teams: [{ id: "team-id", name: "日报团队" }] }),
 }));
 vi.mock("@/runtime/host-runtime", () => {
   const client = {
@@ -190,6 +199,157 @@ afterEach(() => {
   state.navigate = undefined;
   vi.unstubAllGlobals();
 });
+
+test.each(["assistant", "team"] as const)(
+  "command %s fields replace stored IDs with loaded names and follow renames",
+  async (kind) => {
+    await page.viewport(1100, 1800);
+    const id = "c8cd2b22-3a16-41a5-814e-38ec0f1e966b";
+    const cwd = "/Users/bytedance/.paseo/projects/prj_82c47bfc9aa93057";
+    const key = `${kind}:${id}`;
+    const prefix = kind === "assistant" ? "助手" : "团队";
+    const model = openLarkCommandForm({ config: null, botId: "bot", bots: [] });
+    model.setField("targetMode", "custom");
+    model.setTarget(key, { label: `${prefix} · ${id}` });
+    model.setProject(cwd, { label: cwd }, "project");
+    model.setProvider("codex", { label: "codex" });
+    model.setModel("m1", { label: "m1" });
+    function Task() {
+      const snapshot = useSyncExternalStore(model.subscribe, model.getState);
+      const [version, setVersion] = useState(0);
+      const nextVersion = useCallback(() => setVersion(version + 1), [version]);
+      const suffix = version === 2 ? "（已改名）" : "";
+      const catalog = version
+        ? [
+            {
+              ...entries[1],
+              label: `模型供应商${suffix}`,
+              models: [{ ...entries[1]!.models![0]!, label: `模型显示名${suffix}` }],
+            },
+          ]
+        : [];
+      return (
+        <div style={taskStyle}>
+          <button type="button" onClick={nextVersion}>
+            加载或更新目录
+          </button>
+          <LarkCommandTargetFields
+            serverId="isolated"
+            model={model}
+            state={snapshot}
+            projectOptions={
+              version ? [{ id: "project", value: cwd, label: `业务项目${suffix}` }] : []
+            }
+            targetOptions={
+              version ? [{ id: key, value: key, label: `${prefix} · 日报${prefix}${suffix}` }] : []
+            }
+            entries={catalog}
+            supportsDirectorylessProjects
+            disabled={false}
+          />
+        </div>
+      );
+    }
+    mount(<Task />);
+    await expect
+      .element(page.getByRole("button", { name: `Agent 目标 (${prefix} · ${id})`, exact: true }))
+      .toBeVisible();
+    await page.getByRole("button", { name: "加载或更新目录", exact: true }).click();
+    await expect
+      .element(
+        page.getByRole("button", { name: `Agent 目标 (${prefix} · 日报${prefix})`, exact: true }),
+      )
+      .toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "已有项目 (业务项目)", exact: true }))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Provider (模型供应商)", exact: true }))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "模型 (模型显示名)", exact: true }))
+      .toBeVisible();
+    await page.getByRole("button", { name: "加载或更新目录", exact: true }).click();
+    await expect
+      .element(
+        page.getByRole("button", {
+          name: `Agent 目标 (${prefix} · 日报${prefix}（已改名）)`,
+          exact: true,
+        }),
+      )
+      .toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Provider (模型供应商（已改名）)", exact: true }))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "模型 (模型显示名（已改名）)", exact: true }))
+      .toBeVisible();
+    expect(model.getState().form).toMatchObject({ cwd, provider: "codex", model: "m1" });
+    expect(model.getState().form.target).toMatchObject(
+      kind === "assistant" ? { assistantId: id } : { teamId: id },
+    );
+    if (kind === "assistant")
+      await page.screenshot({
+        path: "/Users/bytedance/paseo/lark-command-display-names-20261216.png",
+        fullPage: true,
+      });
+  },
+);
+
+test.each(["assistant", "team"] as const)(
+  "inherited command preview resolves %s and model scenario display names",
+  async (kind) => {
+    state.config = {
+      modelScenarios: [
+        {
+          id: "scene",
+          name: "生产场景",
+          provider: "codex",
+          model: "m1",
+          thinkingOptionId: null,
+          models: [{ provider: "codex", model: "m2", priority: 200 }],
+        },
+      ],
+    };
+    const bot = {
+      id: "bot",
+      target: {
+        ...(kind === "assistant"
+          ? { kind, assistantId: "assistant-id" }
+          : { kind, teamId: "team-id" }),
+        workspaceId: null,
+        cwd: "/project",
+        modelScenarioId: "scene",
+        provider: "codex",
+        model: "m1",
+      },
+    };
+    const model = openLarkCommandForm({ config: null, botId: "bot", bots: [bot] });
+    mount(
+      <LarkCommandTargetPreview
+        serverId="isolated"
+        effective={model.getState().effective}
+        projectName="业务项目"
+      />,
+    );
+    await expect
+      .element(
+        page.getByText(kind === "assistant" ? /目标：助手 · 日报助手/ : /目标：团队 · 日报团队/),
+      )
+      .toBeVisible();
+    await expect.element(page.getByText(/Provider：Codex · 模型：模型二/)).toBeVisible();
+    await state.patch({
+      modelScenarios: [
+        {
+          ...state.config.modelScenarios[0],
+          models: [{ provider: "codex", model: "m1", priority: 300 }],
+        },
+      ],
+    });
+    await expect.element(page.getByText(/Provider：Codex · 模型：模型一/)).toBeVisible();
+    expect(model.getState().form.targetMode).toBe("inherit");
+  },
+);
 
 test("saves a provider/model priority array, edits priorities and removes a candidate", async () => {
   state.config = {

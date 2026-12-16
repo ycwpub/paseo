@@ -120,7 +120,8 @@ export function LarkSubstituteModeSection({
           <LarkSubstituteModeRow
             key={mode.id}
             mode={mode}
-            bot={bots.find((entry) => entry.id === mode.botId)}
+            bots={bots}
+            accounts={userData.accounts}
             bordered={index > 0}
             disabled={substituteModes.isMutating}
             onOpenTasks={tasksSupported ? onOpenTasks : undefined}

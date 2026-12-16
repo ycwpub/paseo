@@ -15,6 +15,7 @@ import { settingsStyles } from "@/styles/settings";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { useProjects } from "@/hooks/use-projects";
 import { groupLarkCommands } from "./lark-command-groups";
+import { useLarkCommandTargetNames } from "./use-lark-command-target-names";
 import { useLarkUserIdentity } from "./use-lark-user-identity";
 import { larkCommandErrorMessage } from "./lark-command-error";
 import {
@@ -57,6 +58,7 @@ function CommandRow({
   const identity = larkCommandIdentity(config);
   const tasksQuery = useLarkCommandExecutions(serverId, config.id, identity);
   const target = effective?.target ?? config.target;
+  const names = useLarkCommandTargetNames(serverId, target);
   const edit = useCallback(() => onEdit(config), [onEdit, config]);
   const tasks = useCallback(() => onOpenTasks(config), [onOpenTasks, config]);
   const remove = useCallback(() => onDelete(config), [onDelete, config]);
@@ -75,8 +77,7 @@ function CommandRow({
         {" · "}
         {config.targetMode === "inherit" ? "继承机器人当前配置" : "独立配置"} · Project：
         {projectName}
-        {" · "}Provider：{target.provider ?? "默认"} · 模型：
-        {target.model ?? "默认（沿用助手/团队或 Provider）"}
+        {" · "}目标：{names.target} · Provider：{names.provider} · 模型：{names.model}
         {" · "}任务数：{tasksQuery.isLoading ? "读取中" : tasksQuery.executions.length}
       </Text>
       {!effective ? (

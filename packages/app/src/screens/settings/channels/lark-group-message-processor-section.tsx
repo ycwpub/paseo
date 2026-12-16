@@ -1,7 +1,9 @@
 import { useCallback, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import type { LarkGroupMessageProcessor } from "@getpaseo/protocol/messages";
+import type { LarkChannelBotStatus, LarkGroupMessageProcessor } from "@getpaseo/protocol/messages";
+import type { LarkUserAccount } from "@getpaseo/protocol/channel/lark/user-identity";
+import { useLarkChannelStatus } from "@/data/use-lark-channel-status";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useHostFeature } from "@/runtime/host-features";
@@ -9,9 +11,13 @@ import { SettingsSection } from "@/components/settings/headings/settings-section
 import { settingsStyles } from "@/styles/settings";
 import { useLarkGroupMessageProcessors } from "./use-lark-group-message-processors";
 import { resolveLarkTaskIdentities } from "@getpaseo/protocol/channel/lark/task-identity";
+import { useLarkUserIdentity } from "./use-lark-user-identity";
+import { larkTaskIdentityName } from "./lark-task-identity-name";
 
 function ProcessorRow({
   processor,
+  bots,
+  accounts,
   disabled,
   tasksSupported,
   onOpenTasks,
@@ -20,6 +26,8 @@ function ProcessorRow({
   onDelete,
 }: {
   processor: LarkGroupMessageProcessor;
+  bots: readonly LarkChannelBotStatus[];
+  accounts: readonly LarkUserAccount[];
   disabled: boolean;
   tasksSupported: boolean;
   onOpenTasks: (processor: LarkGroupMessageProcessor) => void;
@@ -40,15 +48,9 @@ function ProcessorRow({
       <View style={settingsStyles.rowContent}>
         <Text style={settingsStyles.rowTitle}>{processor.name}</Text>
         <Text style={settingsStyles.rowHint}>
-          读取：
-          {identities.read.type === "user"
-            ? `用户 ${identities.read.accountId}`
-            : `机器人 ${identities.read.botId}`}{" "}
-          · 回答：
-          {identities.reply.type === "user"
-            ? `用户 ${identities.reply.accountId}`
-            : `机器人 ${identities.reply.botId}`}{" "}
-          · {processor.processingType === "bash" ? "Bash处理" : "AI处理"} · 实时监听
+          读取：{larkTaskIdentityName(identities.read, accounts, bots)} · 回答：
+          {larkTaskIdentityName(identities.reply, accounts, bots)} ·{" "}
+          {processor.processingType === "bash" ? "Bash处理" : "AI处理"} · 实时监听
           {processor.realtime.enabled
             ? `等待 ${processor.realtime.delaySeconds} 秒`
             : "已关闭"} ·
@@ -93,6 +95,13 @@ export function LarkGroupMessageProcessorSection({
   const supported = useHostFeature(serverId, "larkGroupMessageProcessors");
   const tasksSupported = useHostFeature(serverId, "larkGroupMessageProcessorTasks");
   const processors = useLarkGroupMessageProcessors(serverId, supported);
+  const channel = useLarkChannelStatus(serverId, supported);
+  const userSupported = useHostFeature(serverId, "larkUserIdentity");
+  const hasUserIdentity = processors.processors.some(
+    (processor) =>
+      processor.readIdentity?.type === "user" || processor.replyIdentity?.type === "user",
+  );
+  const { accounts } = useLarkUserIdentity(serverId, supported && userSupported && hasUserIdentity);
   const [error, setError] = useState<string | null>(null);
 
   const setEnabled = useCallback(
@@ -147,6 +156,8 @@ export function LarkGroupMessageProcessorSection({
               <View key={processor.id} style={index === 0 ? undefined : settingsStyles.rowBorder}>
                 <ProcessorRow
                   processor={processor}
+                  bots={channel.data?.bots ?? []}
+                  accounts={accounts}
                   disabled={processors.isMutating}
                   tasksSupported={tasksSupported}
                   onOpenTasks={onOpenTasks}

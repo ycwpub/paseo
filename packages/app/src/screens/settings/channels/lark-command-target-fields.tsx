@@ -15,20 +15,24 @@ import {
 import { modelScenarioSelectionId } from "@/model-scenarios/model-scenario-controls";
 import { useExecutionParameterFields } from "@/model-scenarios/execution-parameter-fields";
 import { buildProviderOptions, buildModelOptions } from "./lark-agent-options";
+import { useLarkCommandTargetNames } from "./use-lark-command-target-names";
+import { larkCommandDisplay as display } from "./lark-command-display";
 import {
   larkCommandTargetKey,
-  larkCommandTargetLabel,
   type LarkCommandFormModel,
   type LarkCommandFormState,
 } from "./lark-command-form";
 
 export function LarkCommandTargetPreview({
+  serverId,
   effective,
   projectName,
 }: {
+  serverId: string;
   effective: LarkCommandFormState["effective"];
   projectName?: string;
 }) {
+  const names = useLarkCommandTargetNames(serverId, effective?.target);
   if (!effective)
     return <Text style={settingsStyles.rowError}>所选机器人已删除，请重新选择机器人。</Text>;
   const target = effective.target;
@@ -36,9 +40,8 @@ export function LarkCommandTargetPreview({
     <View>
       <Text style={settingsStyles.rowHint}>
         Project：{projectName ?? target.cwd ?? target.projectId ?? "未配置"} · 目标：
-        {larkCommandTargetLabel(target)}
-        {" · "}Provider：{target.provider ?? "默认"} · 模型：
-        {target.model ?? "默认（沿用助手/团队或 Provider）"}
+        {names.target}
+        {" · "}Provider：{names.provider} · 模型：{names.model}
       </Text>
       <Text style={settingsStyles.rowHint}>
         权限：{target.modeId ?? "默认"} · 思考：{target.thinkingOptionId ?? "默认"} · 回复：
@@ -57,13 +60,6 @@ const REPLY_OPTIONS = [
   { id: "thread", value: "thread" as const, label: "话题回复" },
 ];
 const REPLY_LABELS = { direct: "直接回复", quote: "引用回复", thread: "话题回复" };
-function display(
-  options: SelectFieldOption<string>[],
-  value: string,
-  fallback?: { label: string; description?: string } | null,
-) {
-  return fallback ?? options.find((option) => option.value === value) ?? { label: value || "默认" };
-}
 export function LarkCommandTargetFields({
   serverId,
   model,

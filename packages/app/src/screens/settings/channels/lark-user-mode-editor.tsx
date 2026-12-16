@@ -23,6 +23,7 @@ import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { settingsStyles } from "@/styles/settings";
 import { LarkRuleTreeEditor } from "./lark-rule-tree-editor";
 import { WeekdayMultiSelectField } from "./weekday-multi-select-field";
+import { LarkUserModelField } from "./lark-user-model-field";
 
 function initial(mode: LarkUserMode | null, accountId: string): LarkUserModeInput {
   if (mode) {
@@ -84,7 +85,7 @@ export function LarkUserModeEditor({
   const { projects } = useProjects(),
     { assistants } = useAssistants(serverId),
     { teams } = useTeams(serverId),
-    providers = useProvidersSnapshot(serverId);
+    providers = useProvidersSnapshot(serverId, { cwd: form.target.cwd });
   const patch = <K extends keyof LarkUserModeInput>(key: K, value: LarkUserModeInput[K]) =>
     setForm((previous) => ({ ...previous, [key]: value }));
   const patchTarget = (value: Partial<LarkChannelTarget>) =>
@@ -240,12 +241,15 @@ export function LarkUserModeEditor({
       {select("模型提供方", form.target.provider ?? null, providerOptions, (v) =>
         patchTarget({ provider: v, model: null }),
       )}
-      {input(
-        "模型",
-        form.target.model ?? "",
-        (v) => patchTarget({ model: v || null }),
-        "留空使用提供方默认模型。",
-      )}
+      <LarkUserModelField
+        key={form.target.provider}
+        models={
+          providers.entries?.find((entry) => entry.provider === form.target.provider)?.models ?? []
+        }
+        model={form.target.model ?? null}
+        loading={providers.isLoading}
+        onChange={(model) => patchTarget({ model })}
+      />
       {input(
         "触发前缀",
         form.triggerPrefix,

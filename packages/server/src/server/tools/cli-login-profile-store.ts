@@ -83,10 +83,7 @@ function runCommand(command: string, args: string[]): Promise<CommandResult> {
             exitCode: typeof commandError.code === "number" ? commandError.code : null,
             stdout,
             stderr,
-            error:
-              typeof commandError.code === "number"
-                ? null
-                : commandError.message,
+            error: typeof commandError.code === "number" ? null : commandError.message,
           });
           return;
         }
@@ -103,7 +100,10 @@ function maskSecrets(value: string): string {
   });
 }
 
-async function findProfile(home: string, id: string): Promise<{
+async function findProfile(
+  home: string,
+  id: string,
+): Promise<{
   profile: CliLoginProfile | null;
   error: string | null;
 }> {

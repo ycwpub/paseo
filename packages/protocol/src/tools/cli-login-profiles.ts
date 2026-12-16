@@ -6,9 +6,7 @@ export const CliLoginProfileSchema = z.object({
     .regex(/^[a-z][a-z0-9-]*$/, "CLI ID 只能由小写字母、数字和连字符组成，且以字母开头"),
   name: z.string().trim().min(1, "名称不能为空"),
   command: z.string().trim().min(1, "可执行命令不能为空"),
-  statusArgs: z
-    .array(z.string().min(1, "参数不能为空"))
-    .min(1, "查询登录态的命令参数不能为空"),
+  statusArgs: z.array(z.string().min(1, "参数不能为空")).min(1, "查询登录态的命令参数不能为空"),
   loginArgs: z.array(z.string().min(1, "参数不能为空")).min(1, "登录命令参数不能为空"),
   refreshArgs: z.array(z.string().min(1, "参数不能为空")).default([]),
   credentialArgs: z.array(z.string().min(1, "参数不能为空")).default([]),

@@ -34,6 +34,11 @@ identity; duplicate endpoints preserve saved labels and metadata and merge Agent
 returns the actual saved connection ID. An empty provider remains visible and editable but has no
 executable command, terminal entry or selectable model until a model is added back.
 
+Compatible API provider model lists display the endpoint, API-returned model name and configured
+display name together, with explicit labels and wrapping on narrow screens. Missing API metadata
+prompts a model test; an absent display name is shown as unset. These fields retain their separate
+meanings even when their values match. Listing models does not make additional model requests.
+
 Ordinary providers store labels in `modelLabels`, model removals in `excludedModels` and provider
 removal in the `excluded` tombstone. Existing commands and configuration are retained. Add-back
 removes the requested exclusion and adds missing model metadata without replacing existing entries.

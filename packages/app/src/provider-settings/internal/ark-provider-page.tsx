@@ -10,6 +10,7 @@ import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { ArkAgentList } from "./ark-agent-list";
 import { ArkAgentSheet } from "./ark-agent-sheet";
 import { ArkModelSheet } from "./ark-model-sheet";
+import { ArkModelIdentity } from "./ark-model-identity";
 import { ArkProviderSheet } from "./ark-provider-sheet";
 import { arkPageParent, buildArkPageRoute, type ArkPage } from "./ark-page-route";
 import { ManagedModelRow } from "./managed-model-actions";
@@ -246,7 +247,7 @@ function ArkPageModelRow({
   serverId: string;
   connection: ArkConnection;
   id: string;
-  model: { name?: string; endpoint: string };
+  model: { name?: string; endpoint: string; metadata?: { model?: string } };
 }) {
   const edit = useCallback(
     () => router.push(buildArkPageRoute(serverId, connection.id, { kind: "model", modelId: id })),
@@ -261,7 +262,9 @@ function ArkPageModelRow({
       label={model.name ?? model.endpoint}
       endpoint={model.endpoint}
       onEdit={edit}
-    />
+    >
+      <ArkModelIdentity id={id} model={model} />
+    </ManagedModelRow>
   );
 }
 function ArkPageAgents({

@@ -27,6 +27,7 @@ const en = {
   credentialHint:
     "Enter an environment variable NAME, such as MODEL_API_KEY. Never paste the secret value.",
   metadataModelMissing: "Not available yet. Test the model to retrieve it.",
+  displayNameMissing: "Not set",
   terminal: "Add terminal profiles for selected agents",
   check: "Check host",
   test: "Test model",
@@ -130,6 +131,7 @@ const zhCN: typeof en = {
   },
   credentialHint: "填写环境变量名称，例如 MODEL_API_KEY。请勿粘贴密钥值。",
   metadataModelMissing: "尚未获取，请测试模型后查看。",
+  displayNameMissing: "未设置",
   terminal: "为所选智能体添加终端配置",
   check: "检查主机",
   test: "测试模型",

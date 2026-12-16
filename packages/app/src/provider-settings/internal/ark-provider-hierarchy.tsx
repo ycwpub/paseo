@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { ArkProviderSheet } from "./ark-provider-sheet";
 import { ArkModelSheet } from "./ark-model-sheet";
+import { ArkModelIdentity } from "./ark-model-identity";
 import { ArkAgentSheet } from "./ark-agent-sheet";
 import { ArkAgentList } from "./ark-agent-list";
 import { ManagedModelRow } from "./managed-model-actions";
@@ -181,6 +182,8 @@ function HierarchyModelRow({
       label={model.name ?? model.metadata?.model ?? model.endpoint}
       endpoint={model.endpoint}
       onEdit={edit}
-    />
+    >
+      <ArkModelIdentity id={id} model={model} />
+    </ManagedModelRow>
   );
 }

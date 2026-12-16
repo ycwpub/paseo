@@ -147,7 +147,7 @@ import type { AgentManager, AgentManagerEvent, ManagedAgent } from "../../agent/
 import type { AgentStorage } from "../../agent/agent-storage.js";
 import type { AgentMessageDelivery } from "../../agent/agent-messages/delivery.js";
 import { sendPromptToAgent } from "../../agent/agent-prompt.js";
-import { respondToAgentPermission } from "../../agent/permission-response.js";
+import { respondToLarkPersonalQuestion } from "./lark-personal-question-response.js";
 import type { BoundCreateAgentCommand } from "../../agent/create-agent/create.js";
 import type { AssistantStore } from "../../assistants/assistant-store.js";
 import { buildAssistantInitialPrompt } from "../../assistants/assistant-prompt.js";
@@ -1365,14 +1365,12 @@ export class LarkChannelService {
         return sent;
       },
       respond: async (agentId, requestId, response) => {
-        await respondToAgentPermission({
+        await respondToLarkPersonalQuestion({
           agentManager: this.agentManager,
           agentId,
           requestId,
           response,
           logger: this.logger,
-          // Answering a question must never replace the turn that asked it.
-          replaceRunning: false,
         });
       },
       ...(options.personalQuestionsPath

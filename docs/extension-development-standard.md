@@ -11,11 +11,11 @@
 轮次；回复「取消」按拒绝应答并保留会话。待答问题写入
 `channels/lark-personal-questions.json`，daemon 重启后仍可应答，过期自动清理。
 
-问答应答不再替换正在执行的轮次（`respondToAgentPermission` 支持
-`replaceRunning: false`），避免回答问题时取消提问的那一轮。
+问答应答通过独立 `lark-personal-question-response.ts` 继续执行，向原生运行控制器
+传入 `replaceRunning: false`，避免回答问题时取消提问的那一轮。
 
 Owned：`lark-personal-question.ts` 及定向测试；共享 `lark-channel-service.ts`
-只接话题解析、持久化路径与应答接线，`permission-response.ts` 只放开可选项，
+只接话题解析、持久化路径与应答接线，共享权限应答实现保持原样，
 `bootstrap.ts` 只补文件路径。验收使用隔离 store 与单元测试，不向真实飞书发送
 消息；真实卡片显示与话题落位仍需人工验收。冻结上限保持 492，禁止源码 overlay。
 

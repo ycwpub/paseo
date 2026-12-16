@@ -18,6 +18,8 @@ const PLUGIN_VIEW = {
   screenId: "display",
 } as const;
 const PROFILE_VIEW = { kind: "host", serverId: "host", section: "agents" } as const;
+const BUDGET_VIEW = { kind: "usage-budget", serverId: "host" } as const;
+const TEST_ROOT_STYLE: React.CSSProperties = { display: "flex", height: "100vh", width: "100%" };
 const PROFILE_VIEWS = [PROFILE_VIEW, { ...PROFILE_VIEW, section: "agent-profiles" }] as const;
 const HOST_ALIAS_CASES = [
   {
@@ -41,13 +43,29 @@ const MISSING_SCREEN_VIEW = { ...PLUGIN_VIEW, screenId: "missing" };
 
 function SettingsTestRoot({ view }: SettingsScreenProps) {
   return (
-    <WindowChromeRootRegion corners="both">
-      <SettingsScreen view={view} />
-    </WindowChromeRootRegion>
+    <div style={TEST_ROOT_STYLE}>
+      <WindowChromeRootRegion corners="both">
+        <SettingsScreen view={view} />
+      </WindowChromeRootRegion>
+    </div>
   );
 }
 
 const layout = vi.hoisted(() => ({ width: 1440 }));
+const settingsRouter = vi.hoisted(() => ({
+  back: vi.fn(),
+  canGoBack: vi.fn(() => false),
+  push: vi.fn(),
+  replace: vi.fn(),
+  dismissTo: vi.fn(),
+}));
+vi.mock("expo-router", () => ({
+  router: settingsRouter,
+  useRouter: () => settingsRouter,
+  usePathname: () => "/settings/hosts/host/usage-budget",
+  useLocalSearchParams: () => ({}),
+  useNavigation: () => settingsRouter,
+}));
 const pluginState = vi.hoisted(() => ({
   connected: true,
   supported: true,
@@ -82,11 +100,37 @@ vi.mock("@/runtime/host-runtime", () => ({
   useHosts: () => [{ serverId: "host", label: "Test host", connections: [] }],
   useHostRuntimeIsConnected: () => pluginState.connected,
   useHostRuntimeClient: () => ({}),
+  getHostRuntimeStore: () => ({ getSnapshot: () => null, subscribe: () => () => {} }),
+  useHostRuntimeSnapshot: () => null,
+  isHostRuntimeConnected: () => pluginState.connected,
+  isHostRuntimeDirectoryLoading: () => false,
+  getHostRuntimeConnectionStatusSince: () => null,
+  useHostRuntimeConnectionStatus: () => "online",
+  useHostRuntimeConnectionStatuses: () => ({}),
+  useHostRuntimeLastError: () => null,
+  useHostRuntimeHelloRejection: () => null,
+  useHostRuntimeAgentDirectoryStatus: () => "ready",
+  useHostRuntimeIsDirectoryLoading: () => false,
+  useHostRegistryStatus: () => "ready",
+  useHostRegistryLoaded: () => true,
+  useHostConfirmation: () => ({}),
+  useHostMutations: () => ({}),
+  readInitialDaemonConnectionHint: () => null,
+  hasConfiguredLocalDaemonOverride: () => false,
 }));
-vi.mock("@/runtime/host-features", () => ({ useHostFeature: () => pluginState.supported }));
+vi.mock("@/runtime/host-features", () => ({
+  hostSupportsFeature: () => pluginState.supported,
+  useHostFeature: () => pluginState.supported,
+  useHostFeatureAvailability: () => pluginState.supported,
+  useHostFeatureMap: () => ({}),
+  useHostFeatureAvailabilityMap: () => ({}),
+  selectHostFeature: () => pluginState.supported,
+}));
 vi.mock("@/hooks/use-is-local-daemon", () => ({ useLocalDaemonServerId: () => null }));
 vi.mock("@/stores/navigation-active-workspace-store", () => ({
   useLastWorkspaceSelection: () => null,
+  navigateToWorkspace: vi.fn(),
+  navigateToLastWorkspace: vi.fn(),
 }));
 vi.mock("@/hosts/add-host", () => ({ useAddHost: () => vi.fn() }));
 vi.mock("@/desktop/hooks/use-enable-built-in-daemon-option", () => ({
@@ -102,6 +146,9 @@ vi.mock("@/desktop/updates/use-desktop-app-updater", () => ({
   useDesktopAppUpdater: () => ({}),
 }));
 vi.mock("@/components/hosts/host-picker", () => ({ HostPicker: () => null }));
+vi.mock("@/usage/usage-screen", () => ({
+  UsageScreen: UsageBudgetTestContent,
+}));
 vi.mock("@/components/host-status-dot", () => ({ HostStatusDot: () => null }));
 vi.mock("@/components/pair-device-section", () => ({ PairDeviceSection: () => null }));
 vi.mock("@/screens/settings/appearance/appearance-section", () => ({
@@ -122,6 +169,12 @@ vi.mock("@/screens/settings/client-hosts-page", () => ({
   ClientHostsSection: () => null,
 }));
 vi.mock("@/provider-settings", () => ({ ProviderDetailPage: () => null }));
+vi.mock("@/provider-settings/internal/api-provider-detail-page", () => ({
+  ApiProviderDetailPage: () => null,
+}));
+vi.mock("@/provider-settings/internal/ark-settings-view", () => ({
+  useArkSettingsView: (view: unknown) => view,
+}));
 vi.mock("@/screens/settings/voice/voice-page", () => ({ HostVoicePage: () => null }));
 vi.mock("@/screens/settings/keyboard-shortcuts-section", () => ({
   KeyboardShortcutsSection: () => null,
@@ -165,6 +218,29 @@ vi.mock("@/screens/settings/shared/host-resource-sync-page", () => ({
 vi.mock("@/screens/settings/host-page", () => ({
   HostAgentsPage: ({ serverId }: { serverId: string }) => <AgentProfilesPage serverId={serverId} />,
   HostSettingsPage: () => null,
+  HostAssistantEditorPage: () => null,
+  HostAssistantMemoryEditorPage: () => null,
+  HostAssistantsPage: () => null,
+  HostChannelsPage: () => null,
+  HostInstructionTemplateEditorPage: () => null,
+  HostInstructionTemplatesPage: () => null,
+  HostMemoryPage: () => null,
+  HostMemorySettingsPage: () => null,
+  HostMcpEditorPage: () => null,
+  HostMcpPage: () => null,
+  HostPluginsPage: () => null,
+  HostSkillEditorPage: () => null,
+  HostSkillsPage: () => null,
+  HostTeamEditorPage: () => null,
+  HostConnectionsPage: () => null,
+  HostLocalRelayPage: () => null,
+  HostWorkspacesPage: () => null,
+  HostProvidersPage: () => null,
+  HostUsagePage: () => null,
+  HostModelApiPage: () => null,
+  HostExecutionProfilePage: () => null,
+  HostExternalSessionPage: () => null,
+  HostTerminalsPage: () => null,
 }));
 vi.mock("@/contexts/toast-context", () => ({ useToast: () => ({ error: vi.fn() }) }));
 vi.mock("@/hooks/use-providers-snapshot", () => ({
@@ -206,23 +282,36 @@ vi.mock("@/plugins/registry", () => ({
   },
   usePluginCatalogStatus: () => "ready",
   usePluginEvaluationError: () => undefined,
+  useInstalledPlugins: () => [],
+  usePluginInstallations: () => [],
 }));
 vi.mock("@/plugins/gallery/queries", () => ({
   useLivePluginList: () => ({ data: [], isLoading: false }),
   usePluginListing: () => ({ data: undefined, isLoading: false }),
   usePluginDirectory: () => ({ query: { data: undefined } }),
   usePluginUpdates: () => ({ data: [] }),
+  usePrefetchPluginListing: () => vi.fn(),
 }));
 vi.mock("@/plugins/gallery/operations", () => ({
   usePluginOperation: () => undefined,
   updatePlugins: vi.fn(),
+  dismissFailedOperation: vi.fn(),
+  pluginUpdatesQueryKey: () => [],
+  installPlugin: vi.fn(),
 }));
-vi.mock("@/plugins/gallery/install-sheet", () => ({ InstallPluginSheet: () => null }));
-vi.mock("@/plugins/gallery/menus", () => ({ PluginActionsMenu: () => null }));
+vi.mock("@/plugins/gallery/install-sheet", () => ({
+  InstallPluginSheet: () => null,
+  useHostLabel: () => "Test host",
+}));
+vi.mock("@/plugins/gallery/menus", () => ({
+  PluginActionsMenu: () => null,
+  PluginGalleryMenu: () => null,
+}));
 vi.mock("@/plugins/gallery/install-control", () => ({ ListingInstallControl: () => null }));
 vi.mock("@/plugins/gallery/plugin-scorecard", () => ({
   PluginScorecardTab: () => null,
   ScorecardGlanceCard: () => null,
+  SemaphoreBar: () => null,
 }));
 vi.mock("@/plugins/gallery/plugin-sidebar", () => ({
   AuthorCard: () => null,
@@ -230,10 +319,15 @@ vi.mock("@/plugins/gallery/plugin-sidebar", () => ({
 }));
 vi.mock("@/plugins/gallery/plugin-updates", () => ({ PluginUpdatesTab: () => null }));
 vi.mock("@/plugins/gallery/related-plugins", () => ({ RelatedPluginsSection: () => null }));
-vi.mock("@/components/markdown/parser-ready", () => ({ useMarkdownParserReady: () => true }));
+vi.mock("@/components/markdown/parser-ready", () => ({
+  useMarkdownParserReady: () => true,
+  preloadMarkdownParser: vi.fn(),
+}));
 vi.mock("@/components/markdown/renderer", () => ({ MarkdownRenderer: () => null }));
 vi.mock("@/plugins/installation-provider", () => ({
   PluginInstallationProvider: ({ children }: { children: React.ReactNode }) => children,
+  usePluginInstallationServerId: () => "host",
+  usePluginInstallationServerIdBridge: () => ({}),
 }));
 
 function MonitorSettings({ host, layout: pluginLayout }: PluginHostProps) {
@@ -247,6 +341,20 @@ function MonitorSettings({ host, layout: pluginLayout }: PluginHostProps) {
       <button type="button" role="switch" aria-checked={enabled} onClick={toggle}>
         Agent monitor
       </button>
+    </div>
+  );
+}
+
+function UsageBudgetTestContent({ serverId }: { serverId: string }) {
+  const [amount, setAmount] = React.useState("");
+  const changeAmount = React.useCallback(
+    (event: React.ChangeEvent<HTMLInputElement>) => setAmount(event.target.value),
+    [],
+  );
+  return (
+    <div data-testid="budget-test-content">
+      <span>{serverId}</span>
+      <input aria-label="预算草稿" value={amount} onChange={changeAmount} />
     </div>
   );
 }
@@ -362,6 +470,53 @@ it("plugin index 复用已有页面并选择首个注册设置屏幕", () => {
   expect(view.getByRole("switch", { name: "Agent monitor" }).getAttribute("aria-checked")).toBe(
     "false",
   );
+});
+
+it("budget 二级页保留左侧设置导航，并在右侧显示标准返回页头", async () => {
+  if ("__vitest_browser__" in globalThis) {
+    const { page } = await import("vitest/browser");
+    await page.viewport(1440, 900);
+  }
+  const view = render(<SettingsTestRoot view={BUDGET_VIEW} />);
+  const sidebar = view.getByTestId("settings-sidebar");
+  const detail = view.getByTestId("settings-detail-pane");
+  expect(view.getByTestId("settings-host-section-usage").getAttribute("aria-selected")).toBe(
+    "true",
+  );
+  expect(view.getByTestId("settings-detail-header-title").textContent).toBe("预算与高级详情");
+  expect(detail.contains(view.getByTestId("budget-test-content"))).toBe(true);
+  expect(sidebar.contains(view.getByTestId("budget-test-content"))).toBe(false);
+  if ("__vitest_browser__" in globalThis) {
+    const { page } = await import("vitest/browser");
+    const sidebarRect = sidebar.getBoundingClientRect();
+    const detailRect = detail.getBoundingClientRect();
+    expect(sidebarRect.width).toBeGreaterThan(100);
+    expect(sidebarRect.right).toBeLessThanOrEqual(detailRect.left);
+    await page.screenshot({
+      path: "/Users/bytedance/.cache/paseo-usage-budget-sidebar-20261216/budget-sidebar.png",
+    });
+  }
+  fireEvent.click(view.getByTestId("settings-detail-back"));
+  expect(router.dismissTo).toHaveBeenCalledWith("/settings/hosts/host/usage");
+});
+
+it("budget 二级页在桌面与窄屏切换时保留预算草稿和内容区域", () => {
+  const view = render(<SettingsTestRoot view={BUDGET_VIEW} />);
+  const pane = view.getByTestId("settings-detail-pane");
+  const input = view.getByLabelText("预算草稿");
+  fireEvent.change(input, { target: { value: "25" } });
+  layout.width = 580;
+  view.rerender(<SettingsTestRoot view={BUDGET_VIEW} />);
+  expect(view.queryByTestId("settings-sidebar")).toBeNull();
+  expect(view.getByTestId("settings-detail-pane")).toBe(pane);
+  expect(view.getByLabelText("预算草稿")).toBe(input);
+  expect((input as HTMLInputElement).value).toBe("25");
+  expect(view.getByTestId("settings-detail-header-title").textContent).toBe("预算与高级详情");
+  layout.width = 1440;
+  view.rerender(<SettingsTestRoot view={BUDGET_VIEW} />);
+  expect(view.getByTestId("settings-sidebar")).toBeTruthy();
+  expect(view.getByTestId("settings-detail-pane")).toBe(pane);
+  expect(view.getByLabelText("预算草稿")).toBe(input);
 });
 
 it("plugin 设置断线、能力缺失、屏幕不存在均显示既有消息而非空白", () => {

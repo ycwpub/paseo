@@ -20,7 +20,41 @@ const options = [
   { id: "progress", value: "progress", label: "基本有帮助评价" },
   { id: "negative", value: "negative", label: "不满意评价" },
   { id: "link", value: "link", label: "外部链接" },
+  { id: "voice-generate", value: "voice-generate", label: "生成朗读摘要" },
+  { id: "voice-query", value: "voice-query", label: "查询语音状态" },
+  { id: "voice-cancel", value: "voice-cancel", label: "取消语音任务" },
 ];
+
+function optionValueFor(action: LarkAnswerCardAction): string {
+  if (action.type === "link") return "link";
+  if (action.type === "voice") return `voice-${action.operation}`;
+  return action.rating;
+}
+
+function actionForOption(action: LarkAnswerCardAction, option: string): LarkAnswerCardAction {
+  if (option === "link") {
+    return {
+      id: action.id,
+      label: action.label,
+      type: "link",
+      url: action.type === "link" ? action.url : "",
+    };
+  }
+  if (option.startsWith("voice-")) {
+    return {
+      id: action.id,
+      label: action.label,
+      type: "voice",
+      operation: option.slice("voice-".length) as "generate" | "query" | "cancel",
+    };
+  }
+  return {
+    id: action.id,
+    label: action.label,
+    type: "rating",
+    rating: option as "positive" | "progress" | "negative",
+  };
+}
 
 export function LarkAnswerCardActionsField({
   value,
@@ -42,7 +76,7 @@ export function LarkAnswerCardActionsField({
   const errors = answerCardActionErrors(value);
   const update = (index: number, action: LarkAnswerCardAction) =>
     onChange(value.map((a, i) => (i === index ? action : a)));
-  const add = (type: "rating" | "link") =>
+  const add = (type: "rating" | "link" | "voice") =>
     onChange(
       addAnswerCardAction(
         value,
@@ -72,39 +106,21 @@ export function LarkAnswerCardActionsField({
           </Field>
           <Text style={settingsStyles.rowHint}>动作</Text>
           <View style={styles.actions}>
-            {options.map((option) => (
-              <Button
-                key={option.id}
-                size="sm"
-                disabled={locked}
-                variant={
-                  (action.type === "link" ? "link" : action.rating) === option.value
-                    ? "default"
-                    : "outline"
-                }
-                accessibilityLabel={`按钮 ${index + 1} 动作 ${option.label}`}
-                onPress={() =>
-                  update(
-                    index,
-                    option.value === "link"
-                      ? {
-                          id: action.id,
-                          label: action.label,
-                          type: "link",
-                          url: action.type === "link" ? action.url : "",
-                        }
-                      : {
-                          id: action.id,
-                          label: action.label,
-                          type: "rating",
-                          rating: option.value as "positive" | "progress" | "negative",
-                        },
-                  )
-                }
-              >
-                {option.label}
-              </Button>
-            ))}
+            {options.map((option) => {
+              const selected = optionValueFor(action);
+              return (
+                <Button
+                  key={option.id}
+                  size="sm"
+                  disabled={locked}
+                  variant={selected === option.value ? "default" : "outline"}
+                  accessibilityLabel={`按钮 ${index + 1} 动作 ${option.label}`}
+                  onPress={() => update(index, actionForOption(action, option.value))}
+                >
+                  {option.label}
+                </Button>
+              );
+            })}
           </View>
           {action.type === "link" ? (
             <Field label={`按钮 ${index + 1} 链接`}>
@@ -170,6 +186,16 @@ export function LarkAnswerCardActionsField({
           onPress={() => add("link")}
         >
           添加外部链接
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={
+            locked || value.length >= 12 || value.filter((a) => a.type === "voice").length === 3
+          }
+          onPress={() => add("voice")}
+        >
+          添加语音
         </Button>
         <Button size="sm" variant="ghost" disabled={locked} onPress={restore}>
           恢复默认

@@ -9,6 +9,35 @@ import type { StoredLarkChannelConfig } from "./lark-channel-store.js";
 import type { LarkInvocationContext } from "./lark-invocation-context.js";
 import type { LarkCardEventHandlers, LarkSendMessageInput } from "./lark-transport-types.js";
 
+function findVoiceGenerateValue(card: unknown): Record<string, unknown> {
+  let found: Record<string, unknown> | undefined;
+  const walk = (node: unknown): void => {
+    if (found || !node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      node.forEach(walk);
+      return;
+    }
+    const record = node as Record<string, unknown>;
+    const behaviors = record["behaviors"];
+    if (Array.isArray(behaviors)) {
+      for (const behavior of behaviors) {
+        if (!behavior || typeof behavior !== "object") continue;
+        const value = (behavior as Record<string, unknown>)["value"];
+        if (!value || typeof value !== "object") continue;
+        const entry = value as Record<string, unknown>;
+        if (entry["kind"] === "paseo_voice" && entry["operation"] === "generate") {
+          found = entry;
+          return;
+        }
+      }
+    }
+    for (const child of Object.values(record)) walk(child);
+  };
+  walk(card);
+  if (!found) throw new Error("voice generate button not found");
+  return found;
+}
+
 function fixture(options: {
   answers: boolean;
   dir: string;
@@ -340,11 +369,7 @@ describe("Formal automatic voice expiry", () => {
           chatId: "chat",
           userOpenId: "user",
           messageId: "answer",
-          value: card.body.elements.find(
-            (element: { behaviors?: Array<{ value: { kind?: string; operation?: string } }> }) =>
-              element.behaviors?.[0]?.value.kind === "paseo_voice" &&
-              element.behaviors[0].value.operation === "generate",
-          ).behaviors[0].value,
+          value: findVoiceGenerateValue(card),
           formValue: {},
         });
       };
@@ -420,17 +445,12 @@ describe("Formal automatic voice expiry", () => {
       });
       const click = async () => {
         const card = JSON.parse(h.sent.find((input) => input.msgType === "interactive")!.content);
-        const value = card.body.elements.find(
-          (element: { behaviors?: Array<{ value: { kind?: string; operation?: string } }> }) =>
-            element.behaviors?.[0]?.value.kind === "paseo_voice" &&
-            element.behaviors[0].value.operation === "generate",
-        ).behaviors[0].value;
         return handlers.onCardAction({
           appId: "app",
           chatId: "chat",
           userOpenId: "user",
           messageId: "answer",
-          value,
+          value: findVoiceGenerateValue(card),
           formValue: {},
         });
       };

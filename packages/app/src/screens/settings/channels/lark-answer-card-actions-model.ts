@@ -8,6 +8,7 @@ export function answerCardActionErrors(
 ): (string | null)[] {
   const ids = new Set<string>();
   const ratings = new Set<string>();
+  const operations = new Set<string>();
   return actions.map((action) => {
     let error: string | null = null;
     if (!LarkAnswerCardActionSchema.safeParse(action).success)
@@ -17,9 +18,12 @@ export function answerCardActionErrors(
           : "填写按钮名称（最多 80 字）。";
     if (ids.has(action.id)) error = "按钮 ID 不能重复。";
     if (action.type === "rating" && ratings.has(action.rating)) error = "同一种评价只能配置一次。";
+    if (action.type === "voice" && operations.has(action.operation))
+      error = "同一种语音操作只能配置一次。";
     if (actions.length > 12) error = "最多配置 12 个按钮。";
     ids.add(action.id);
     if (action.type === "rating") ratings.add(action.rating);
+    if (action.type === "voice") operations.add(action.operation);
     return error;
   });
 }
@@ -41,11 +45,19 @@ export function isAnswerCardSaveDisabled(
 
 export function addAnswerCardAction(
   actions: readonly LarkAnswerCardAction[],
-  type: "rating" | "link",
+  type: "rating" | "link" | "voice",
   id: string,
 ): LarkAnswerCardAction[] {
   if (actions.length >= 12) return [...actions];
   if (type === "link") return [...actions, { id, type, label: "外部链接", url: "" }];
+  if (type === "voice") {
+    const operation = (["generate", "query", "cancel"] as const).find(
+      (value) => !actions.some((a) => a.type === "voice" && a.operation === value),
+    );
+    if (!operation) return [...actions];
+    const labels = { generate: "生成朗读摘要", query: "查询语音状态", cancel: "取消语音任务" };
+    return [...actions, { id, type, operation, label: labels[operation] }];
+  }
   const rating = (["positive", "progress", "negative"] as const).find(
     (value) => !actions.some((a) => a.type === "rating" && a.rating === value),
   );

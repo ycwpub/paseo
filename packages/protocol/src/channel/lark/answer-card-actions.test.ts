@@ -35,6 +35,23 @@ describe("answer card configuration wire", () => {
       "answerCardActions",
     );
   });
+  it("keeps voice actions and rejects duplicate operations", () => {
+    const voice = {
+      id: "voice",
+      type: "voice" as const,
+      operation: "generate" as const,
+      label: "生成朗读摘要",
+    };
+    expect(
+      LarkChannelConfigureRequestSchema.parse({ ...request, answerCardActions: [voice] }),
+    ).toHaveProperty("answerCardActions", [voice]);
+    expect(() =>
+      parseLarkAnswerCardActions([voice, { ...voice, id: "voice2", operation: "generate" }]),
+    ).toThrow("语音");
+    expect(() =>
+      parseLarkAnswerCardActions([voice, { ...voice, id: "voice2", operation: "query" }]),
+    ).not.toThrow();
+  });
   it("rejects unsupported link protocols", () => {
     expect(
       LarkChannelConfigureRequestSchema.safeParse({

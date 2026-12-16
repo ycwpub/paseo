@@ -1202,7 +1202,7 @@ describe("LarkChannelSection", () => {
     );
   });
 
-  test.each([undefined, "thread", "direct"] as const)(
+  test.each([undefined, "thread", "direct", "quote"] as const)(
     "edits bot reply mode %s and saves the selection",
     async (replyMode) => {
       const bot = makeBot({ replyMode });
@@ -1210,19 +1210,25 @@ describe("LarkChannelSection", () => {
       channelState.current.configure.mockResolvedValue(makeStatus([bot]));
       render(<LarkChannelSection serverId="server-1" />);
       fireEvent.click(screen.getByTestId("host-page-lark-bot-edit-bot-1"));
-      const selected = replyMode === "direct" ? "直接回复" : "话题回复";
-      expect(screen.getByRole("button", { name: selected }).getAttribute("data-variant")).toBe(
-        "default",
+      const select = screen.getByRole("combobox", { name: "回复方式" });
+      expect(select).toHaveProperty("value", replyMode ?? "thread");
+      const options = Array.from((select as HTMLSelectElement).options).filter(
+        (option) => option.value,
       );
-      fireEvent.click(
-        screen.getByRole("button", { name: selected === "直接回复" ? "话题回复" : "直接回复" }),
-      );
+      expect(options.map((option) => [option.value, option.text])).toEqual([
+        ["thread", "话题回复"],
+        ["direct", "直接回复"],
+        ["quote", "引用回复"],
+      ]);
+      const nextModes = { thread: "direct", direct: "quote", quote: "thread" } as const;
+      const next = nextModes[replyMode ?? "direct"];
+      fireEvent.change(select, { target: { value: next } });
       fireEvent.click(screen.getByRole("button", { name: "保存" }));
       await waitFor(() =>
         expect(channelState.current.configure).toHaveBeenCalledWith(
           expect.objectContaining({
             botId: bot.id,
-            replyMode: replyMode === "direct" ? "thread" : "direct",
+            replyMode: next,
           }),
         ),
       );

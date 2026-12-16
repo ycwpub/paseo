@@ -296,15 +296,10 @@ export function LarkUserModeEditor({
         (v) => patch("sendMode", v),
       )}
       <LarkReplyModeField
-        value={form.replyMode === "direct" ? "direct" : "thread"}
+        value={form.replyMode}
         onChange={(v) => patch("replyMode", v)}
         disabled={busy}
       />
-      {form.replyMode === "quote" ? (
-        <Text style={settingsStyles.rowHint}>
-          当前保留旧版引用回复设置；选择按钮后切换到新的回复方式。
-        </Text>
-      ) : null}
       {input(
         "回复声明",
         form.replySignature,

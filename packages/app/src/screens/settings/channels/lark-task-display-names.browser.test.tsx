@@ -101,6 +101,7 @@ const personal = LarkUserModeSchema.parse({
 });
 const reopened = { ...personal, target: { ...personal.target, model: "m2" } };
 const unavailable = { ...personal, target: { ...personal.target, model: "unavailable-model" } };
+const quotedPersonal = { ...personal, replyMode: "quote" as const };
 function wrap(content: React.ReactNode) {
   return (
     <QueryClientProvider client={queryClient}>
@@ -176,6 +177,28 @@ test("group list resolves personal read and reply identities", () => {
   state.accounts = [account];
   render(wrap(section("group")));
   expect(screen.getByText(/读取：/).textContent).toContain("读取：用户 张同学 · 回答：用户 张同学");
+});
+
+test("personal task restores quote reply mode and saves a dropdown selection", async () => {
+  const save = vi.fn(async () => {});
+  render(
+    wrap(
+      <LarkUserModeEditor
+        serverId="isolated"
+        mode={quotedPersonal}
+        accounts={[account]}
+        chats={[]}
+        onLoadChats={noop}
+        onSave={save}
+        onCancel={noop}
+        busy={false}
+      />,
+    ),
+  );
+  await page.getByRole("button", { name: "回复方式 (引用回复)", exact: true }).click();
+  await page.getByRole("button", { name: "直接回复", exact: true }).click();
+  await page.getByRole("button", { name: "保存用户身份替身", exact: true }).click();
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ replyMode: "direct" }));
 });
 
 test("personal task model follows catalog names and saves model IDs", async () => {

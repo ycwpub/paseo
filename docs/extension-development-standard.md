@@ -77,6 +77,9 @@ API 模型列表同时展示 Endpoint、API 返回模型名称及展示名，缺
 窄屏支持换行；字段含义分别保留，列表读取不额外调用模型 API。
 共享 `ArkModelIdentity` 由 Provider 详情、层级列表与独立页面复用；回归入口为
 `ark-provider-page.browser.test.tsx`。
+托管终端名称显示 Agent 与 Provider，不追加模型名称或 Endpoint；多 Provider 通过
+各自名称区分。重新生成终端时移除历史模型后缀，保留终端 ID、图标与模型启动参数。
+实现归属 `ark-manager-config.ts`，回归入口为 `ark-terminal-labels.test.ts`。
 原生 Agent 的创建、恢复、导入、切换和重载共用所选模型准备，保存原 ID 与命令别名；
 导入适配由 `agent/ark-session-import.ts` 负责。运行时租约绑定连接、模型和 Agent，
 删除默认仅影响 Paseo，显式 Agent 清理只处理停止且哈希匹配的托管文件，不杀进程，

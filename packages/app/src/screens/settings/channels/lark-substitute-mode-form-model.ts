@@ -1,4 +1,5 @@
 import { migrateLarkTriggerRules } from "@getpaseo/protocol/channel/lark/trigger-rules";
+import type { ModelScenarioExecutionParameters } from "@getpaseo/protocol/model-scenarios";
 import type {
   LarkChannelBotStatus,
   LarkChannelTarget,
@@ -44,7 +45,9 @@ export const TARGET_WORKSPACE = "workspace";
 export const TARGET_ASSISTANT_PREFIX = "assistant:";
 export const TARGET_TEAM_PREFIX = "team:";
 
-export interface LarkSubstituteModeFormState extends LarkRuleFormTrees, LarkTaskIdentityForm {
+export interface LarkSubstituteModeFormState
+  extends LarkRuleFormTrees, LarkTaskIdentityForm, ModelScenarioExecutionParameters {
+  modelScenarioId?: string | null;
   name: string;
   enabled: boolean;
   taskListScope: LarkTaskListScope;
@@ -189,9 +192,13 @@ function createDefaultFormState(
     ...createSubstituteRuleFormLists(null),
     targetSelection: getTargetSelection(initialTarget),
     provider: initialTarget.provider ?? null,
+    modelScenarioId: initialTarget.modelScenarioId ?? null,
     model: initialTarget.model ?? null,
     modeId: initialTarget.modeId ?? null,
     thinkingOptionId: initialTarget.thinkingOptionId ?? null,
+    speed: initialTarget.speed ?? null,
+    models: initialTarget.models,
+    planMode: initialTarget.planMode ?? null,
     cwd: initialTarget.cwd ?? "",
   };
 }
@@ -307,14 +314,27 @@ function createTargetFields(
   target: LarkChannelTarget,
 ): Pick<
   LarkSubstituteModeFormState,
-  "targetSelection" | "provider" | "model" | "modeId" | "thinkingOptionId" | "cwd"
+  | "targetSelection"
+  | "provider"
+  | "model"
+  | "modeId"
+  | "thinkingOptionId"
+  | "cwd"
+  | "modelScenarioId"
+  | "speed"
+  | "models"
+  | "planMode"
 > {
   return {
     targetSelection: getTargetSelection(target),
     provider: target.provider ?? null,
+    modelScenarioId: target.modelScenarioId ?? null,
     model: target.model ?? null,
     modeId: target.modeId ?? null,
     thinkingOptionId: target.thinkingOptionId ?? null,
+    speed: target.speed ?? null,
+    models: target.models,
+    planMode: target.planMode ?? null,
     cwd: target.cwd ?? "",
   };
 }
@@ -385,10 +405,14 @@ function buildActiveTimeRanges(
 
 function buildTarget(form: LarkSubstituteModeFormState): LarkChannelTarget {
   const common = {
-    provider: form.provider,
-    model: form.model,
+    provider: form.modelScenarioId ? null : form.provider,
+    model: form.modelScenarioId ? null : form.model,
+    modelScenarioId: form.modelScenarioId,
     modeId: form.modeId,
     thinkingOptionId: form.thinkingOptionId,
+    speed: form.speed,
+    models: form.modelScenarioId ? undefined : form.models,
+    planMode: form.planMode,
     cwd: form.cwd.trim(),
     workspaceId: null,
   };
@@ -416,8 +440,8 @@ function validateRequiredFields(
   if (!form.name.trim()) throw new Error("请输入替身模式名称");
   if (form.readIdentity?.type !== "user" && (!form.botId || !selectedBot))
     throw new Error("请选择飞书机器人");
-  if (!form.provider) throw new Error("请选择模型提供方");
-  if (!form.model) throw new Error("请选择模型");
+  if (!form.modelScenarioId && !form.provider) throw new Error("请选择模型提供方");
+  if (!form.modelScenarioId && !form.model) throw new Error("请选择模型");
 }
 
 export function buildSubstituteModeInput(input: {

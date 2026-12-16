@@ -1,0 +1,169 @@
+import { useCallback } from "react";
+import { Text, View } from "react-native";
+import { type ModelCandidate } from "@getpaseo/protocol/model-scenarios";
+import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { Button } from "@/components/ui/button";
+import { Field, FormTextInput } from "@/components/ui/form-field";
+import { SelectField } from "@/components/ui/select-field";
+import {
+  buildProviderOptions,
+  buildModelOptions,
+} from "@/screens/settings/channels/lark-agent-options";
+import { settingsStyles } from "@/styles/settings";
+import { scenarioOptionDisplay } from "./model-scenario-controls";
+
+const layout = { gap: 12, padding: 12 };
+function candidateRows(models: readonly ModelCandidate[]) {
+  const occurrences = new Map<string, number>();
+  return models.map((candidate, index) => {
+    const pair = JSON.stringify([candidate.provider, candidate.model]);
+    const ordinal = occurrences.get(pair) ?? 0;
+    occurrences.set(pair, ordinal + 1);
+    return { id: `${pair}:${ordinal}`, candidate, index };
+  });
+}
+export function ModelCandidatesFields({
+  serverId,
+  models,
+  provider,
+  model,
+  disabled,
+  inherited,
+  onChange,
+}: {
+  serverId: string;
+  models?: readonly ModelCandidate[] | null;
+  provider: string | null;
+  model: string | null;
+  disabled?: boolean;
+  inherited?: boolean;
+  onChange: (models: ModelCandidate[] | null) => void;
+}) {
+  const snapshot = useProvidersSnapshot(serverId);
+  const enable = useCallback(
+    () => onChange([{ provider: provider ?? "", model: model ?? "", priority: 100 }]),
+    [provider, model, onChange],
+  );
+  const add = useCallback(
+    () => onChange([...(models ?? []), { provider: "", model: "", priority: 0 }]),
+    [models, onChange],
+  );
+  if (!models?.length)
+    return inherited ? null : (
+      <Button
+        variant="secondary"
+        onPress={enable}
+        disabled={disabled || !provider || !model}
+        testID="model-candidates-enable"
+      >
+        配置模型优先级
+      </Button>
+    );
+  return (
+    <View style={layout} testID="model-candidates">
+      <Text style={settingsStyles.rowHint}>
+        优先级数值越大越优先；相同优先级按列表顺序。模型不可用时自动降级，探测恢复后在下一次执行切回。
+      </Text>
+      {candidateRows(models).map((row) => (
+        <CandidateRow
+          key={row.id}
+          candidate={row.candidate}
+          index={row.index}
+          entries={snapshot.entries ?? []}
+          disabled={disabled || inherited}
+          models={models}
+          onChange={onChange}
+        />
+      ))}
+      {!inherited ? (
+        <Button
+          variant="secondary"
+          onPress={add}
+          disabled={disabled || models.length >= 20}
+          testID="model-candidates-add"
+        >
+          添加候选模型
+        </Button>
+      ) : null}
+      {inherited ? (
+        <Text style={settingsStyles.rowHint}>候选模型和优先级继承场景，请到模型场景中修改。</Text>
+      ) : null}
+    </View>
+  );
+}
+function CandidateRow({
+  candidate,
+  index,
+  entries,
+  disabled,
+  models,
+  onChange,
+}: {
+  candidate: ModelCandidate;
+  index: number;
+  entries: ReturnType<typeof useProvidersSnapshot>["entries"];
+  disabled?: boolean;
+  models: readonly ModelCandidate[];
+  onChange: (models: ModelCandidate[]) => void;
+}) {
+  const update = useCallback(
+    (patch: Partial<ModelCandidate>) =>
+      onChange(models.map((item, position) => (position === index ? { ...item, ...patch } : item))),
+    [models, index, onChange],
+  );
+  const provider = useCallback((value: string) => update({ provider: value, model: "" }), [update]);
+  const model = useCallback((value: string) => update({ model: value }), [update]);
+  const priority = useCallback(
+    (value: string) => update({ priority: value.trim() ? Number(value) : Number.NaN }),
+    [update],
+  );
+  const remove = useCallback(
+    () => onChange(models.filter((_, position) => position !== index)),
+    [models, index, onChange],
+  );
+  const providers = buildProviderOptions(entries ?? []);
+  const modelOptions = buildModelOptions(
+    entries?.find((entry) => entry.provider === candidate.provider)?.models ?? [],
+  );
+  return (
+    <View style={layout}>
+      <SelectField
+        label={`候选 ${index + 1} Provider`}
+        value={candidate.provider}
+        options={providers}
+        selectedDisplay={scenarioOptionDisplay(providers, candidate.provider, "选择提供方")}
+        onChange={provider}
+        disabled={disabled}
+        placeholder="选择提供方"
+        emptyText="暂无可用提供方"
+      />
+      <SelectField
+        label={`候选 ${index + 1} 模型`}
+        value={candidate.model}
+        options={modelOptions}
+        selectedDisplay={scenarioOptionDisplay(modelOptions, candidate.model, "选择模型")}
+        onChange={model}
+        disabled={disabled || !candidate.provider}
+        placeholder="选择模型"
+        emptyText="暂无可用模型"
+      />
+      <Field label={`候选 ${index + 1} 优先级`}>
+        <FormTextInput
+          initialValue={String(candidate.priority)}
+          onChangeText={priority}
+          editable={!disabled}
+          keyboardType="numeric"
+          testID={`model-candidate-priority-${index}`}
+        />
+      </Field>
+      <Button
+        variant="secondary"
+        onPress={remove}
+        disabled={disabled || models.length <= 1}
+        testID={`model-candidate-remove-${index}`}
+      >
+        删除候选 {index + 1}
+      </Button>
+    </View>
+  );
+}

@@ -3112,6 +3112,7 @@ export class VoiceAssistantWebSocketServer {
         providerRemoval: true,
         // COMPAT(modelProviderManagement): added after v0.19.2; keep optional while older hosts omit it.
         modelProviderManagement: true,
+        modelScenarios: true,
         modelGateway: true,
         modelGatewayRouting: true,
         modelAgentSettings: true,

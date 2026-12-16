@@ -2,6 +2,10 @@ import { useCallback } from "react";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { SelectField, type SelectFieldOption } from "@/components/ui/select-field";
 import { buildModeOptions, buildThinkingOptions } from "./lark-agent-options";
+import {
+  ExecutionParameterFields,
+  type ExecutionParameterFieldsProps,
+} from "@/model-scenarios/execution-parameter-fields";
 
 function withDefault(options: SelectFieldOption<string>[]): SelectFieldOption<string>[] {
   return [
@@ -36,6 +40,7 @@ export function LarkAgentSettingsFields({
   onThinkingChange,
   disabled = false,
   allowedModeIds,
+  executionParameters,
 }: {
   providerEntry: ProviderSnapshotEntry | null;
   model: string | null;
@@ -45,17 +50,22 @@ export function LarkAgentSettingsFields({
   onThinkingChange: (value: string | null) => void;
   disabled?: boolean;
   allowedModeIds?: readonly string[];
+  executionParameters?: Omit<ExecutionParameterFieldsProps, "provider" | "model" | "disabled">;
 }) {
-  const selectedModel =
-    providerEntry?.models?.find((entry) => entry.id === model) ??
-    (!model ? providerEntry?.models?.find((entry) => entry.isDefault) : null) ??
-    null;
+  const selectedModel = settingsModel(providerEntry, model);
   const modes = buildModeOptions(providerEntry?.modes ?? []).filter(
     (option) => allowedModeIds === undefined || allowedModeIds.includes(option.value),
   );
   const thinking = buildThinkingOptions(selectedModel);
   const modeOptions = withDefault(modes);
   const thinkingOptions = withDefault(thinking);
+  if (executionParameters?.scenarioId)
+    thinkingOptions[0] = {
+      id: "inherit",
+      value: "",
+      label: "继承场景智能等级",
+      description: "使用模型场景的智能等级",
+    };
   const changeMode = useCallback((value: string) => onModeChange(value || null), [onModeChange]);
   const changeThinking = useCallback(
     (value: string) => onThinkingChange(value || null),
@@ -85,6 +95,18 @@ export function LarkAgentSettingsFields({
         disabled={disabled || !thinking.length}
         hint={thinking.length ? "设置所选模型的思考强度。" : "该模型未提供可选思考强度。"}
       />
+      {executionParameters ? (
+        <ExecutionParameterFields
+          {...executionParameters}
+          provider={providerEntry?.provider ?? null}
+          model={model}
+          disabled={disabled}
+        />
+      ) : null}
     </>
   );
+}
+function settingsModel(providerEntry: ProviderSnapshotEntry | null, model: string | null) {
+  if (model) return providerEntry?.models?.find((entry) => entry.id === model) ?? null;
+  return providerEntry?.models?.find((entry) => entry.isDefault) ?? null;
 }

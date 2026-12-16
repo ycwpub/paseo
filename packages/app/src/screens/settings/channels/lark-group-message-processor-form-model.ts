@@ -1,4 +1,5 @@
 import { migrateLarkTriggerRules } from "@getpaseo/protocol/channel/lark/trigger-rules";
+import type { ModelScenarioExecutionParameters } from "@getpaseo/protocol/model-scenarios";
 import type {
   LarkChannelBotStatus,
   LarkChannelTarget,
@@ -45,7 +46,9 @@ export type ProcessorRuleFields = LarkRuleFormTrees &
     | "activeTimeRanges"
   >;
 
-export interface ProcessorForm extends ProcessorRuleFields, LarkTaskIdentityForm {
+export interface ProcessorForm
+  extends ProcessorRuleFields, LarkTaskIdentityForm, ModelScenarioExecutionParameters {
+  modelScenarioId?: string | null;
   name: string;
   enabled: boolean;
   replyMode: "thread" | "direct" | "quote";
@@ -128,9 +131,13 @@ function targetFormValues(target: LarkChannelTarget | null) {
   return {
     cwd: target?.cwd ?? "",
     provider: target?.provider ?? "",
+    modelScenarioId: target?.modelScenarioId ?? null,
     model: target?.model ?? "",
     modeId: target?.modeId ?? null,
     thinkingOptionId: target?.thinkingOptionId ?? null,
+    speed: target?.speed ?? null,
+    models: target?.models,
+    planMode: target?.planMode ?? null,
     targetSelection: targetSelectionFor(target),
   };
 }
@@ -224,6 +231,10 @@ export function formFromProcessor(
 }
 
 function buildTarget(input: {
+  speed?: string | null;
+  models?: import("@getpaseo/protocol/model-scenarios").ModelScenarioExecutionParameters["models"];
+  planMode?: boolean | null;
+  modelScenarioId?: string | null;
   targetSelection: string;
   provider: string;
   model: string;
@@ -233,10 +244,14 @@ function buildTarget(input: {
   projectId: string | null;
 }): LarkChannelTarget {
   const shared = {
-    provider: input.provider || null,
-    model: input.model || null,
+    provider: input.modelScenarioId ? null : input.provider || null,
+    model: input.modelScenarioId ? null : input.model || null,
+    modelScenarioId: input.modelScenarioId,
     modeId: input.modeId,
     thinkingOptionId: input.thinkingOptionId,
+    speed: input.speed,
+    models: input.modelScenarioId ? undefined : input.models,
+    planMode: input.planMode,
     cwd: input.cwd,
     workspaceId: null,
     projectId: input.projectId,
@@ -279,6 +294,7 @@ export function validateProcessorForm(
   }
   if (
     (form.processingType !== "bash" || larkRuleFormRequiresAgent(form)) &&
+    !form.modelScenarioId &&
     !form.provider.trim()
   ) {
     throw new Error("请选择模型提供方");
@@ -338,7 +354,11 @@ export function buildProcessorInput(input: {
   if (input.supportsVoiceMessageToggle === false && input.form.voiceMessageEnabled)
     throw new Error("请更新宿主后再启用自动语音消息");
   validateProcessingFields(input.form);
-  if (larkRuleFormRequiresAgent(input.form) && !input.form.provider.trim()) {
+  if (
+    larkRuleFormRequiresAgent(input.form) &&
+    !input.form.modelScenarioId &&
+    !input.form.provider.trim()
+  ) {
     throw new Error("请选择模型提供方");
   }
   return {
@@ -380,9 +400,13 @@ export function buildProcessorInput(input: {
     target: buildTarget({
       targetSelection: input.form.targetSelection,
       provider: input.form.provider.trim(),
+      modelScenarioId: input.form.modelScenarioId,
       model: input.form.model.trim(),
       modeId: input.form.modeId,
       thinkingOptionId: input.form.thinkingOptionId,
+      speed: input.form.speed,
+      models: input.form.models,
+      planMode: input.form.planMode,
       cwd: input.cwd,
       projectId: input.projectId,
     }),

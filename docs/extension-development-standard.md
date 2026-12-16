@@ -1,5 +1,26 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-16 lark-model-scenarios-priority
+
+模型提供方页新增模型场景列表及二级新建/编辑页，配置 provider/model、智能级别、
+速度、计划模式和候选模型数组。关联任务含已停用任务，可跳转编辑；被引用的场景
+禁止删除。飞书指令、群消息处理器、替身任务继承场景，候选 provider/model/优先级
+锁定，智能级别、速度及计划模式可覆盖；场景修改在下一次执行重新读取。
+
+候选以 provider/model 组合标识，priority 越大越优先，同值按数组顺序；旧单模型
+配置兼容。明确的模型/供应商不可用、限流、服务器及网络错误自动降级；取消、权限、
+项目及附件错误不重试，执行工具后禁止自动重放。复用同一 Agent ID，跨供应商经
+既有会话切换和上下文交接。失败模型首次 30 秒后后台探测，失败指数退避至 5 分钟，
+单次超时 20 秒；恢复后下次执行切回，不抢占当前任务。内部探测结束归档，停止时
+取消，不选择 MCP 或 Skills。全部失败向飞书订阅反馈完整候选错误。
+
+Owned：`protocol/model-scenarios.ts`、App `model-scenarios/` 及设置路由、Server
+`model-scenarios/` 与持久化测试；共享配置、协议、session、bootstrap、websocket
+和 Lark service 仅接配置、引用查询与路由，native runner 和个人任务运行入口
+复用候选解析。验收覆盖 99 项协议、服务端、表单和 Chromium 定向测试，真实
+AgentManager 配合模拟供应商验证降级及恢复；不调用外部真实模型或向飞书发送
+消息。保留个人问答话题和持久化接线；冻结上限保持 492，禁止源码 overlay。
+
 ## 2026-12-16 lark-personal-question-thread
 
 补充信息问答回到原话题：问题文本、无效回答提示、跳过提示都按指令执行记录的

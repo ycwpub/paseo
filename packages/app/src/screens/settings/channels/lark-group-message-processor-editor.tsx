@@ -58,6 +58,16 @@ import {
 } from "./lark-group-message-processor-rules-fields";
 import { buildProviderOptions, buildModelOptions } from "./lark-agent-options";
 import { LarkAgentSettingsFields } from "./lark-agent-settings-fields";
+import {
+  ModelScenarioField,
+  useModelScenarioParameters,
+  type ModelScenario,
+} from "@/model-scenarios/model-scenario-field";
+import { modelScenarioSelectionId } from "@/model-scenarios/model-scenario-controls";
+import {
+  useExecutionParameterFields,
+  type ExecutionParameterFieldsProps,
+} from "@/model-scenarios/execution-parameter-fields";
 import { LarkPromptSettingsFields } from "./lark-prompt-settings-fields";
 import type { LarkPromptSettings } from "./lark-prompt-settings-form-model";
 import { LarkGroupMessageProcessorProcessingFields } from "./lark-group-message-processor-processing-fields";
@@ -275,6 +285,34 @@ export function LarkGroupMessageProcessorEditor({
   const supportsDirectorylessProjects = useHostFeature(serverId, "projectCreateDirectoryless");
   const { projects } = useProjects();
   const [form, setForm] = useState(() => formFromProcessor(processor, bots));
+  const {
+    provider: effectiveProvider,
+    model: effectiveModel,
+    locked,
+    modelDisabled,
+  } = useModelScenarioParameters(serverId, form);
+  const changeScenario = useCallback(
+    (selectedScene: ModelScenario | null) =>
+      setForm((current) => ({
+        ...current,
+        modelScenarioId: modelScenarioSelectionId(selectedScene),
+        provider: "",
+        model: "",
+        thinkingOptionId: null,
+        speed: null,
+        planMode: null,
+      })),
+    [],
+  );
+  const changeExecution = useCallback<ExecutionParameterFieldsProps["onChange"]>(
+    (value) => setForm((current) => ({ ...current, ...value })),
+    [],
+  );
+  const executionParameters = useExecutionParameterFields({
+    serverId,
+    target: form,
+    onChange: changeExecution,
+  });
   const identities = taskFormIdentities(form);
   const taskDirectory = useLarkTaskDirectory({
     serverId,
@@ -335,8 +373,8 @@ export function LarkGroupMessageProcessorEditor({
   const providerEntries = useMemo(() => providerSnapshot.entries ?? [], [providerSnapshot.entries]);
   const providerOptions = useMemo(() => buildProviderOptions(providerEntries), [providerEntries]);
   const selectedProvider = useMemo(
-    () => providerEntries.find((entry) => entry.provider === form.provider) ?? null,
-    [form.provider, providerEntries],
+    () => providerEntries.find((entry) => entry.provider === effectiveProvider) ?? null,
+    [effectiveProvider, providerEntries],
   );
   const modelOptions = useMemo(
     () => buildModelOptions(selectedProvider?.models ?? []),
@@ -412,6 +450,8 @@ export function LarkGroupMessageProcessorEditor({
             model: "",
             modeId: null,
             thinkingOptionId: null,
+            speed: null,
+            planMode: null,
           },
     );
   }, []);
@@ -437,7 +477,9 @@ export function LarkGroupMessageProcessorEditor({
   );
   const updateModel = useCallback((model: string) => {
     setForm((current) =>
-      current.model === model ? current : { ...current, model, thinkingOptionId: null },
+      current.model === model
+        ? current
+        : { ...current, model, thinkingOptionId: null, speed: null, planMode: null },
     );
   }, []);
   const updateModeId = useCallback((modeId: string | null) => {
@@ -637,32 +679,40 @@ export function LarkGroupMessageProcessorEditor({
           />
           <SelectField
             label="模型提供方"
-            value={form.provider || null}
-            selectedDisplay={optionDisplay(providerOptions, form.provider || null)}
+            value={effectiveProvider || null}
+            selectedDisplay={optionDisplay(providerOptions, effectiveProvider || null)}
             options={providerOptions}
             onChange={updateProvider}
+            disabled={locked}
             placeholder="选择模型提供方"
             emptyText="暂无可用模型提供方"
             searchable
           />
           <SelectField
             label="模型（可选）"
-            value={form.model || null}
-            selectedDisplay={optionDisplay(modelOptions, form.model || null)}
+            value={effectiveModel || null}
+            selectedDisplay={optionDisplay(modelOptions, effectiveModel || null)}
             options={modelOptions}
             onChange={updateModel}
             placeholder="选择模型"
             emptyText="该提供方暂无模型"
-            disabled={!form.provider}
+            disabled={modelDisabled}
             searchable
           />
           <LarkAgentSettingsFields
+            executionParameters={executionParameters}
             providerEntry={selectedProvider}
-            model={form.model || null}
+            model={effectiveModel || null}
             modeId={form.modeId}
             thinkingOptionId={form.thinkingOptionId}
             onModeChange={updateModeId}
             onThinkingChange={updateThinkingOptionId}
+          />
+          <ModelScenarioField
+            serverId={serverId}
+            value={form.modelScenarioId}
+            disabled={isSaving}
+            onChange={changeScenario}
           />
           <SelectField
             label="助手或团队"

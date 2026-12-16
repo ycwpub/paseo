@@ -406,6 +406,7 @@ function LoadedCommandEditor({
         />
         {form.targetMode === "custom" ? (
           <LarkCommandTargetFields
+            serverId={serverId}
             key={identityValue}
             model={model}
             state={state}

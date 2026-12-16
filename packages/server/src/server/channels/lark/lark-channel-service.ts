@@ -1,6 +1,7 @@
 import path from "node:path";
 import { readFile } from "node:fs/promises";
 import { writeJsonFileAtomic } from "../../atomic-file.js";
+import { LarkModelRouting } from "../../model-scenarios/lark-routing.js";
 import { LarkCommandStore } from "./lark-command-store.js";
 import {
   readFirstBotGroupMessageText,
@@ -18,6 +19,14 @@ import {
 } from "./lark-usage-attribution.js";
 import { handleLarkCommandIncoming } from "./lark-command-ingress.js";
 import { commandIdentity, effectiveLarkCommandConfig } from "./lark-command-config.js";
+import {
+  collectModelScenarioReferences,
+  resolveModelScenarioTarget,
+  modelScenarioAgentMatches,
+  modelScenarioProviderOptions,
+  type ModelScenarioExecutionParameters,
+  type ModelScenario,
+} from "@getpaseo/protocol/model-scenarios";
 import { handleLarkUserCommandIncoming } from "./lark-user-command-ingress.js";
 import { LarkCommandIdentityTransport } from "./lark-command-identity-transport.js";
 import { commandArchiveProtected, commandRetention } from "./lark-command-retention.js";
@@ -510,7 +519,7 @@ interface ReusableLarkSubstituteAgent {
   previousMentionAt: string | null;
 }
 
-interface ResolvedLarkTarget {
+interface ResolvedLarkTarget extends ModelScenarioExecutionParameters {
   provider: string;
   model: string | null;
   modeId: string | null;
@@ -822,6 +831,7 @@ function resolveLarkParticipantUserId(
 export class LarkChannelService {
   static async open(options: {
     paseoHome?: string;
+    getModelScenarios?: () => readonly ModelScenario[];
     store: LarkChannelStore;
     adapter: LarkChannelClientAdapter;
     agentManager: AgentManager;
@@ -898,6 +908,8 @@ export class LarkChannelService {
   }
   readonly userIdentity: LarkUserIdentityService;
   private readonly store: LarkChannelStore;
+  private readonly getModelScenarios: () => readonly ModelScenario[];
+  private readonly modelRouting: LarkModelRouting;
   private readonly adapter: LarkChannelClientAdapter;
   private originalsStopped = false;
   private readonly agentManager: AgentManager;
@@ -980,6 +992,7 @@ export class LarkChannelService {
 
   constructor(options: {
     paseoHome?: string;
+    getModelScenarios?: () => readonly ModelScenario[];
     store: LarkChannelStore;
     adapter: LarkChannelClientAdapter;
     agentManager: AgentManager;
@@ -1019,11 +1032,24 @@ export class LarkChannelService {
   }) {
     this.paseoHome = options.paseoHome ?? path.dirname(path.dirname(options.store.getFilePath()));
     this.store = options.store;
+    this.getModelScenarios = options.getModelScenarios ?? (() => []);
     this.adapter = options.adapter;
-    this.agentManager = options.agentManager;
+    this.modelRouting = new LarkModelRouting(options.agentManager, this.getModelScenarios, {
+      refreshTarget: (labels) => {
+        if (labels["lark.commandConfigId"] || labels["lark.userModeId"]) return undefined;
+        if (labels["lark.groupProcessorId"])
+          return this.groupMessageProcessorStore.get(labels["lark.groupProcessorId"])?.target;
+        if (labels["lark.substituteModeId"])
+          return this.substituteModeStore.get(labels["lark.substituteModeId"])?.target;
+        return labels["lark.botId"]
+          ? this.store.getBot(labels["lark.botId"])?.config.target
+          : undefined;
+      },
+    });
+    this.agentManager = this.modelRouting.manager;
     this.agentStorage = options.agentStorage;
     this.agentMessages = options.agentMessages;
-    this.createAgent = async (input) => {
+    this.createAgent = this.modelRouting.wrapCreate(async (input) => {
       const bot = input.labels?.["lark.botId"]
         ? this.store.getBot(input.labels["lark.botId"])
         : null;
@@ -1045,10 +1071,11 @@ export class LarkChannelService {
       return input.kind === "session"
         ? options.createAgent({ ...input, config: { ...input.config, ...config } })
         : options.createAgent({ ...input, config });
-    };
+    });
     this.userIdentity = new LarkUserIdentityService(this.paseoHome, {
       createClient: options.userClient,
       run: personalAgentRunner({
+        getModelScenarios: this.getModelScenarios,
         createAgent: this.createAgent,
         manager: this.agentManager,
         resolve: (mode, prompt, labels) =>
@@ -2111,6 +2138,7 @@ export class LarkChannelService {
             ...(target.model ? { model: target.model } : {}),
             ...(target.modeId ? { modeId: target.modeId } : {}),
             ...(target.thinkingOptionId ? { thinkingOptionId: target.thinkingOptionId } : {}),
+            providerOptions: modelScenarioProviderOptions(target),
             systemPrompt: LARK_CHANNEL_SYSTEM_PROMPT,
           },
           cwd: target.cwd,
@@ -3225,6 +3253,7 @@ export class LarkChannelService {
   }
 
   async stop(): Promise<void> {
+    this.modelRouting.stop();
     await this.commandTasks.stop();
     this.substituteScanJobs.stop();
     this.originalsStopped = true;
@@ -3596,6 +3625,26 @@ export class LarkChannelService {
     return this.groupMessageProcessorStore.list();
   }
 
+  getModelScenarioReferences() {
+    return collectModelScenarioReferences({
+      bots: this.store.getBots().map((bot) => ({
+        id: bot.id,
+        name: bot.name,
+        enabled: bot.config.enabled,
+        target: bot.config.target,
+      })),
+      commands: this.commandTasks.store.list(),
+      modes: [
+        ...new Map(
+          [...this.userIdentity.store.snapshot().modes, ...this.substituteModeStore.list()].map(
+            (mode) => [mode.id, mode],
+          ),
+        ).values(),
+      ],
+      processors: this.groupMessageProcessorStore.list(),
+    });
+  }
+
   resolveTaskRetentionPolicy(record: StoredAgentRecord, projectId: string) {
     if (record.labels["lark.commandConfigId"]) return commandRetention(record, projectId);
     if (record.labels["lark.userModeId"])
@@ -3832,6 +3881,7 @@ export class LarkChannelService {
       ...(target.model ? { model: target.model } : {}),
       ...(target.modeId ? { modeId: target.modeId } : {}),
       ...(target.thinkingOptionId ? { thinkingOptionId: target.thinkingOptionId } : {}),
+      providerOptions: modelScenarioProviderOptions(target),
       systemPrompt,
     };
   }
@@ -7546,7 +7596,11 @@ export class LarkChannelService {
       event.threadId && botHistory
         ? this.store.findConversationByThread(processor.botId, event.chatId, event.threadId)
         : null;
-    let agentId = await this.resolveReusableGroupMessageProcessorAgent(existingConversation, bot);
+    let agentId = await this.resolveReusableGroupMessageProcessorAgent(
+      existingConversation,
+      bot,
+      processor.target,
+    );
     const reusedAgent = agentId !== null;
     let createdWorkspaceId: string | null = null;
     if (!agentId) {
@@ -8340,6 +8394,7 @@ export class LarkChannelService {
         ...(target.model ? { model: target.model } : {}),
         ...(target.modeId ? { modeId: target.modeId } : {}),
         ...(target.thinkingOptionId ? { thinkingOptionId: target.thinkingOptionId } : {}),
+        providerOptions: modelScenarioProviderOptions(target),
         systemPrompt: LARK_CHANNEL_SYSTEM_PROMPT,
       },
       cwd: target.cwd,
@@ -9124,6 +9179,11 @@ export class LarkChannelService {
     const bot = this.store.getBot(mode.botId);
     return record &&
       isLarkTaskAgentReusable(record) &&
+      modelScenarioAgentMatches(
+        mode.target,
+        this.getModelScenarios(),
+        this.agentManager.getAgent(agentId) ?? record,
+      ) &&
       bot &&
       hasLarkAgentBotBinding(record.labels ?? {}, bot)
       ? agentId
@@ -9143,6 +9203,11 @@ export class LarkChannelService {
       input.existing &&
       existingRecord &&
       isLarkTaskAgentReusable(existingRecord) &&
+      modelScenarioAgentMatches(
+        input.matchedMode?.mode.target ?? input.bot.config.target,
+        this.getModelScenarios(),
+        this.agentManager.getAgent(input.existing.agentId) ?? existingRecord,
+      ) &&
       hasLarkAgentBotBinding(existingRecord.labels ?? {}, input.bot)
     ) {
       return {
@@ -9203,6 +9268,11 @@ export class LarkChannelService {
     if (
       !record ||
       !isLarkTaskAgentReusable(record) ||
+      !modelScenarioAgentMatches(
+        input.config.target,
+        this.getModelScenarios(),
+        this.agentManager.getAgent(input.lane.agentId) ?? record,
+      ) ||
       !hasLarkAgentBotBinding(record.labels ?? {}, { id: input.botId, config: input.config })
     )
       return false;
@@ -9230,12 +9300,18 @@ export class LarkChannelService {
   private async resolveReusableGroupMessageProcessorAgent(
     existing: LarkChannelConversation | null,
     bot: Pick<StoredLarkChannelBot, "id" | "config">,
+    target: StoredLarkChannelConfig["target"],
   ): Promise<string | null> {
     if (!existing) return null;
     const record = await this.agentStorage.get(existing.agentId);
     if (
       !record ||
       !isLarkTaskAgentReusable(record) ||
+      !modelScenarioAgentMatches(
+        target,
+        this.getModelScenarios(),
+        this.agentManager.getAgent(existing.agentId) ?? record,
+      ) ||
       !hasLarkAgentBotBinding(record.labels ?? {}, bot)
     )
       return null;
@@ -9503,6 +9579,7 @@ export class LarkChannelService {
           ...(target.model ? { model: target.model } : {}),
           ...(target.modeId ? { modeId: target.modeId } : {}),
           ...(target.thinkingOptionId ? { thinkingOptionId: target.thinkingOptionId } : {}),
+          providerOptions: modelScenarioProviderOptions(target),
           systemPrompt: LARK_CHANNEL_SYSTEM_PROMPT,
         },
         cwd: target.cwd,
@@ -9599,14 +9676,25 @@ export class LarkChannelService {
     prompt: string = formatLarkUserPrompt(event),
     labels: Record<string, string> = {},
   ): ResolvedLarkTarget | null {
-    const target = config.target;
-    if (target.kind === "workspace") {
-      return this.resolveWorkspaceTarget(target, prompt, labels);
-    }
-    if (target.kind === "team") {
-      return this.resolveTeamTarget(target, prompt, labels);
-    }
-    return this.resolveAssistantTarget(target, prompt, labels);
+    const target = resolveModelScenarioTarget(config.target, this.getModelScenarios());
+    let resolved: ResolvedLarkTarget | null;
+    if (target.kind === "workspace") resolved = this.resolveWorkspaceTarget(target, prompt, labels);
+    else if (target.kind === "team") resolved = this.resolveTeamTarget(target, prompt, labels);
+    else resolved = this.resolveAssistantTarget(target, prompt, labels);
+    if (!resolved) return null;
+    return this.modelRouting.select({
+      ...resolved,
+      models: target.models,
+      labels: {
+        ...resolved.labels,
+        ...this.modelRouting.routeLabels({
+          ...config.target,
+          provider: resolved.provider,
+          model: resolved.model,
+          cwd: resolved.cwd,
+        }),
+      },
+    });
   }
 
   private resolveWorkspaceTarget(
@@ -9620,6 +9708,8 @@ export class LarkChannelService {
       model: target.model ?? null,
       modeId: target.modeId ?? null,
       thinkingOptionId: target.thinkingOptionId ?? null,
+      speed: target.speed,
+      planMode: target.planMode,
       cwd: target.cwd,
       workspaceId: target.workspaceId,
       projectId: resolveLarkTargetProjectId(target, this.paseoHome) ?? null,
@@ -9655,6 +9745,8 @@ export class LarkChannelService {
       model: target.model ?? null,
       modeId: target.modeId ?? null,
       thinkingOptionId: target.thinkingOptionId ?? null,
+      speed: target.speed,
+      planMode: target.planMode,
       cwd: target.cwd,
       workspaceId: target.workspaceId,
       projectId: resolveLarkTargetProjectId(target, this.paseoHome) ?? null,
@@ -9681,6 +9773,8 @@ export class LarkChannelService {
       model: target.model ?? null,
       modeId: target.modeId ?? null,
       thinkingOptionId: target.thinkingOptionId ?? null,
+      speed: target.speed,
+      planMode: target.planMode,
       cwd: target.cwd,
       workspaceId: target.workspaceId,
       projectId: resolveLarkTargetProjectId(target, this.paseoHome) ?? null,
@@ -11847,7 +11941,9 @@ export class LarkChannelService {
   private isTargetConfigured(config: StoredLarkChannelConfig): boolean {
     const target = config.target;
     if (target.kind === "workspace") {
-      return Boolean(target.provider && target.cwd);
+      return Boolean(
+        (target.provider || target.models?.length || target.modelScenarioId) && target.cwd,
+      );
     }
     // Assistant and team targets default provider to "claude" at resolve time.
     return Boolean(

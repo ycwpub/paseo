@@ -1815,6 +1815,7 @@ function SettingsScreenContent({
     if (
       view.kind === "script-tool" ||
       view.kind === "process-editor" ||
+      view.kind === "model-scenario" ||
       view.kind === "usage-budget"
     ) {
       returnFromSettings(view);

@@ -1,5 +1,6 @@
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { ArkConnections } from "./ark-connections";
+import { ModelScenarioList } from "@/model-scenarios/model-scenario-list";
 import { ModelGatewayPanel } from "./model-gateway-panel";
 import { ProviderList, type ProviderListProps } from "./provider-list";
 
@@ -9,6 +10,7 @@ export function ArkProviderList(props: ProviderListProps) {
   return (
     <>
       <ProviderList {...props} />
+      <ModelScenarioList serverId={props.serverId} />
       <ArkConnections serverId={props.serverId} frame={props.sheetFrame} connected={connected} />
       <ModelGatewayPanel serverId={props.serverId} />
     </>

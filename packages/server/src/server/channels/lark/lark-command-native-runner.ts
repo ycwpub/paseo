@@ -18,8 +18,14 @@ import { commandIdentity, commandIdentityKey } from "./lark-command-config.js";
 import { createLarkAgentBotLabels } from "./lark-agent-bot-binding.js";
 import { requireLarkTaskBotIdentity } from "./lark-task-bot-identity.js";
 import type { StoredLarkChannelBot } from "./lark-channel-store.js";
+import {
+  modelScenarioProviderOptions,
+  modelScenarioOptionsMatch,
+  orderedModelCandidates,
+  type ModelScenarioExecutionParameters,
+} from "@getpaseo/protocol/model-scenarios";
 
-export interface LarkCommandNativeTarget {
+export interface LarkCommandNativeTarget extends ModelScenarioExecutionParameters {
   provider: string;
   model: string | null;
   modeId: string | null;
@@ -44,7 +50,7 @@ export interface LarkCommandNativeHost {
     labels: Record<string, string>,
   ) => LarkCommandNativeTarget | null;
   createAgent: BoundCreateAgentCommand;
-  manager: Pick<AgentManager, "runAgent" | "getAgent">;
+  manager: Pick<AgentManager, "runAgent" | "getAgent"> & Partial<Pick<AgentManager, "setLabels">>;
   ensureLoaded: (agentId: string) => Promise<unknown>;
   attachments: (input: LarkCommandRunInput) => Promise<PreparedLarkSourceAttachments>;
   preparePrompt?: (input: LarkCommandRunInput, agentId: string, prompt: string) => Promise<string>;
@@ -58,6 +64,7 @@ function defaultThinkingOptionId(model?: AgentModelDefinition): string | null {
 }
 export function larkCommandNativeRunner(host: LarkCommandNativeHost) {
   async function effectiveTarget(target: LarkCommandNativeTarget) {
+    if (target.models?.length) return target;
     if (target.model && target.modeId && target.thinkingOptionId) return target;
     if (!host.getProvider) throw new Error("指令任务 Provider 默认配置不可用");
     const provider = await host.getProvider({
@@ -112,27 +119,41 @@ export function larkCommandNativeRunner(host: LarkCommandNativeHost) {
       throw new Error("指令任务 Project 目录不存在");
     if (target.workspaceId && !(await workspaceMatches(target.workspaceId, target)))
       throw new Error("指令任务工作区与 Project 不匹配或不可用");
-    const issues = await host.validateAgentConfiguration({
-      provider: target.provider,
-      cwd: target.cwd,
-      ...(target.model ? { model: target.model } : {}),
-      ...(target.modeId ? { modeId: target.modeId } : {}),
-      ...(target.thinkingOptionId ? { thinkingOptionId: target.thinkingOptionId } : {}),
-    });
-    if (issues.length) throw new Error(issues.map((issue) => issue.message).join("; "));
+    const candidates = orderedModelCandidates(target);
+    const results = await Promise.all(
+      (candidates.length ? candidates : [{ provider: target.provider, model: target.model }]).map(
+        async (candidate) =>
+          host.validateAgentConfiguration!({
+            provider: candidate.provider,
+            cwd: target.cwd,
+            ...(candidate.model ? { model: candidate.model } : {}),
+            ...(candidate.provider === target.provider && target.modeId
+              ? { modeId: target.modeId }
+              : {}),
+            ...(candidate.provider === target.provider && target.thinkingOptionId
+              ? { thinkingOptionId: target.thinkingOptionId }
+              : {}),
+            providerOptions: modelScenarioProviderOptions({
+              ...target,
+              provider: candidate.provider,
+            }),
+          }),
+      ),
+    );
+    if (results.every((issues) => issues.length))
+      throw new Error(
+        results
+          .flat()
+          .map((issue) => issue.message)
+          .join("; "),
+      );
   }
   async function canReuse(agentId: string, target: LarkCommandNativeTarget) {
     const agent = host.manager.getAgent(agentId);
     if (!agent?.workspaceId) return false;
+    if (target.models?.length) return routedWorkspaceMatches(agent, target);
     const info = agent.runtimeInfo;
-    const configured = [
-      [agent.provider, target.provider],
-      [agent.config.model, target.model],
-      [agent.config.modeId ?? agent.currentModeId ?? info?.modeId, target.modeId],
-      [agent.currentModeId ?? info?.modeId ?? agent.config.modeId, target.modeId],
-      [agent.config.thinkingOptionId ?? info?.thinkingOptionId, target.thinkingOptionId],
-      [path.resolve(agent.cwd), path.resolve(target.cwd)],
-    ];
+    const configured = configuredTargetPairs(agent, target);
     const reported = [
       [info?.provider, target.provider],
       [info?.model, target.model],
@@ -142,12 +163,44 @@ export function larkCommandNativeRunner(host: LarkCommandNativeHost) {
     return (
       // Only concrete effective targets constrain reuse; null runtime fields are unreported.
       configured.every(([actual, expected]) => expected === null || actual === expected) &&
+      modelScenarioOptionsMatch(
+        modelScenarioProviderOptions(target),
+        agent.config.providerOptions,
+        agent.effectiveOptions,
+      ) &&
       reported.every(
         ([actual, expected]) => expected === null || actual == null || actual === expected,
       ) &&
       (!target.workspaceId || agent.workspaceId === target.workspaceId) &&
       (await workspaceMatches(agent.workspaceId, target))
     );
+  }
+  function configuredTargetPairs(
+    agent: NonNullable<ReturnType<LarkCommandNativeHost["manager"]["getAgent"]>>,
+    target: LarkCommandNativeTarget,
+  ) {
+    const info = agent.runtimeInfo;
+    return [
+      [agent.provider, target.provider],
+      [agent.config.model, target.model],
+      [agent.config.modeId ?? agent.currentModeId ?? info?.modeId, target.modeId],
+      [agent.currentModeId ?? info?.modeId ?? agent.config.modeId, target.modeId],
+      [agent.config.thinkingOptionId ?? info?.thinkingOptionId, target.thinkingOptionId],
+      [path.resolve(agent.cwd), path.resolve(target.cwd)],
+    ];
+  }
+  async function routedWorkspaceMatches(
+    agent: NonNullable<ReturnType<LarkCommandNativeHost["manager"]["getAgent"]>>,
+    target: LarkCommandNativeTarget,
+  ) {
+    return (
+      path.resolve(agent.cwd) === path.resolve(target.cwd) &&
+      (!target.workspaceId || agent.workspaceId === target.workspaceId) &&
+      Boolean(agent.workspaceId && (await workspaceMatches(agent.workspaceId, target)))
+    );
+  }
+  async function labelReusableAgent(agentId: string, target: LarkCommandNativeTarget) {
+    await host.manager.setLabels?.(agentId, target.labels);
   }
   async function reusableAgentId(
     agentId: string | null,
@@ -190,7 +243,12 @@ export function larkCommandNativeRunner(host: LarkCommandNativeHost) {
           provider: target.provider,
           model: target.model,
           modeId: target.modeId,
-          thinkingOptionId: target.thinkingOptionId,
+          thinkingOptionId: config.target.modelScenarioId
+            ? (config.target.thinkingOptionId ?? null)
+            : target.thinkingOptionId,
+          speed: config.target.speed,
+          planMode: config.target.planMode,
+          models: config.target.models,
           cwd: target.cwd,
           projectId: target.projectId,
           workspaceId: target.workspaceId,
@@ -240,8 +298,10 @@ export function larkCommandNativeRunner(host: LarkCommandNativeHost) {
       const target = await admission.wait(effectiveTarget(resolvedTarget));
       await admission.wait(validateTarget(config, target));
       let agentId = await reusableAgentId(input.agentId, target, admission);
-      if (agentId) await input.onAgent(agentId);
-      else {
+      if (agentId) {
+        await admission.wait(labelReusableAgent(agentId, target));
+        await input.onAgent(agentId);
+      } else {
         // Do not race creation: onAgent fences and cancels an Agent created after a pause/delete.
         const { snapshot, initialPromptError } = await host.createAgent({
           kind: "mcp",
@@ -255,6 +315,7 @@ export function larkCommandNativeRunner(host: LarkCommandNativeHost) {
             ...(target.model ? { model: target.model } : {}),
             ...(target.modeId ? { modeId: target.modeId } : {}),
             ...(target.thinkingOptionId ? { thinkingOptionId: target.thinkingOptionId } : {}),
+            providerOptions: modelScenarioProviderOptions(target),
             systemPrompt: ["只生成指令任务的回答，不要调用消息工具发送回复。", config.prompt]
               .filter(Boolean)
               .join("\n\n"),

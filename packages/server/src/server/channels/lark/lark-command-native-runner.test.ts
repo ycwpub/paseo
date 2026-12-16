@@ -23,6 +23,7 @@ import {
   type LarkCommandNativeHost,
 } from "./lark-command-native-runner.js";
 import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
+import { resolveModelScenarioTarget } from "@getpaseo/protocol/model-scenarios";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -166,6 +167,88 @@ async function fixture(options: TestAgentClientOptions = {}, scopes = false) {
   };
 }
 
+test("scenario changes reach the real task runner without freezing inherited intelligence", async () => {
+  const h = await fixture();
+  let scenario = {
+    id: "scene",
+    name: "任务",
+    provider: "claude",
+    model: "sonnet",
+    thinkingOptionId: "medium",
+    speed: "fast",
+    planMode: true,
+  };
+  const resolve = h.host.resolve;
+  h.host.resolve = (config, prompt, labels) =>
+    resolve(
+      { ...config, target: resolveModelScenarioTarget(config.target, [scenario]) },
+      prompt,
+      labels,
+    );
+  const config = {
+    ...h.config,
+    target: {
+      ...h.config.target,
+      modelScenarioId: "scene",
+      provider: "stale",
+      model: "old",
+      thinkingOptionId: null,
+      speed: null,
+      planMode: null,
+    },
+  };
+  const saved = await h.runner.resolveConfig(config);
+  expect(saved.target).toMatchObject({
+    modelScenarioId: "scene",
+    model: "sonnet",
+    thinkingOptionId: null,
+    speed: null,
+    planMode: null,
+  });
+  await h.runtime.update(config.id, { target: saved.target });
+  await h.runtime.execute(saved, h.event);
+  expect(h.createAgent).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      provider: "claude",
+      config: expect.objectContaining({
+        model: "sonnet",
+        thinkingOptionId: "medium",
+        providerOptions: { fast_mode: true, plan_mode: true },
+      }),
+    }),
+  );
+  scenario = {
+    ...scenario,
+    model: "opus",
+    thinkingOptionId: "high",
+    speed: "default",
+    planMode: false,
+  };
+  await h.runtime.execute(saved, { ...h.event, messageId: "updated" });
+  expect(h.createAgent).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      config: expect.objectContaining({
+        model: "opus",
+        thinkingOptionId: "high",
+        providerOptions: { fast_mode: false, plan_mode: false },
+      }),
+    }),
+  );
+  expect(h.createAgent).toHaveBeenCalledTimes(2);
+  await h.runtime.update(config.id, { target: { ...saved.target, thinkingOptionId: "low" } });
+  await h.runtime.execute(saved, { ...h.event, messageId: "override" });
+  expect(h.createAgent).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      config: expect.objectContaining({ model: "opus", thinkingOptionId: "low" }),
+    }),
+  );
+  expect(h.runtime.store.listExecutions().map((entry) => entry.status)).toEqual([
+    "completed",
+    "completed",
+    "completed",
+  ]);
+});
+
 async function nativeDefaultsFixture(mode = "default", omitted = "both") {
   const h = await fixture({
     beforeCreateSession: async (config) => {
@@ -202,6 +285,48 @@ async function nativeDefaultsFixture(mode = "default", omitted = "both") {
   });
   return { ...h, config: config!, mode, thinking, model };
 }
+
+test.each(["speed", "planMode"] as const)(
+  "replaces a real task Agent when only %s changes and reuses unchanged parameters",
+  async (parameter) => {
+    const h = await fixture();
+    let config = await h.runtime.update(h.config.id, {
+      target: { ...h.config.target, speed: "fast", planMode: true },
+    });
+    await h.runtime.execute(config, h.event);
+    await h.runtime.execute(config, { ...h.event, messageId: "same" });
+    expect(h.createAgent).toHaveBeenCalledOnce();
+    config = await h.runtime.update(config.id, {
+      target: {
+        ...config.target,
+        ...(parameter === "speed" ? { speed: "default" } : { planMode: false }),
+      },
+    });
+    await h.runtime.execute(config, { ...h.event, messageId: "changed" });
+    expect(h.createAgent).toHaveBeenCalledTimes(2);
+    expect(h.createAgent).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        config: expect.objectContaining({
+          providerOptions: {
+            fast_mode: parameter !== "speed",
+            plan_mode: parameter !== "planMode",
+          },
+        }),
+      }),
+    );
+    config = await h.runtime.update(config.id, {
+      target: { ...config.target, speed: null, planMode: null },
+    });
+    await h.runtime.execute(config, { ...h.event, messageId: "defaults" });
+    expect(h.createAgent).toHaveBeenCalledTimes(3);
+    expect(h.createAgent).toHaveBeenLastCalledWith(
+      expect.objectContaining({ config: expect.objectContaining({ providerOptions: {} }) }),
+    );
+    expect(
+      h.runtime.store.listExecutions().every((execution) => execution.status === "completed"),
+    ).toBe(true);
+  },
+);
 
 test.each(
   ["auto", "default"].flatMap((mode) =>

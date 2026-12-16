@@ -289,6 +289,7 @@ function resolveRunOnCreate(
 
 export interface ScheduleUpdateOptionsInput {
   id: string;
+  resultNotification?: UpdateScheduleInput["resultNotification"];
   type?: string;
   every?: string;
   cron?: string;
@@ -336,7 +337,8 @@ export function parseScheduleUpdateInput(options: ScheduleUpdateOptionsInput): U
     newAgentConfig === undefined &&
     bashConfig === undefined &&
     maxRuns === undefined &&
-    expiresAt === undefined
+    expiresAt === undefined &&
+    options.resultNotification === undefined
   ) {
     throw {
       code: "NO_UPDATES",
@@ -346,6 +348,9 @@ export function parseScheduleUpdateInput(options: ScheduleUpdateOptionsInput): U
 
   return {
     id,
+    ...(options.resultNotification !== undefined
+      ? { resultNotification: options.resultNotification }
+      : {}),
     ...(name !== undefined ? { name } : {}),
     ...(prompt !== undefined ? { prompt } : {}),
     ...(cadence !== undefined ? { cadence } : {}),

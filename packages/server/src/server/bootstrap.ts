@@ -323,6 +323,7 @@ import {
 import { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import { LoopService } from "./loop-service.js";
 import { ScheduleService } from "./schedule/service.js";
+import { createScheduleNotificationSender } from "./schedule/result-notification-sender.js";
 import { WorkflowService } from "./workflow/service.js";
 import { resolveWorkflowProjectVariables } from "./workflow/workflow-project-variables.js";
 import { DaemonConfigStore, type MutableDaemonConfig } from "./daemon-config-store.js";
@@ -3638,6 +3639,10 @@ async function assemblePaseoDaemon({
     archiveWorkspace: archiveScheduleWorkspaceExternal,
     assistantStore,
     workflowService,
+    notificationSender: createScheduleNotificationSender(
+      larkChannelService,
+      wecomChannelManagement,
+    ),
   });
   await scheduleService.start();
   const changeRequestWatches = createChangeRequestWatches({

@@ -1,5 +1,9 @@
 import { PersonaInboundSchemas, PersonaOutboundSchemas } from "./persona-rpc.js";
 import {
+  ScheduleNotificationPreviewRequestSchema,
+  ScheduleNotificationPreviewResponseSchema,
+} from "./schedule/result-notification-messages.js";
+import {
   LarkCommandListRequestSchema,
   LarkCommandListResponseSchema,
   LarkCommandCreateRequestSchema,
@@ -422,6 +426,7 @@ import {
  * need one stable spread point when rebasing onto upstream.
  */
 export const ExtensionSessionInboundSchemas = [
+  ScheduleNotificationPreviewRequestSchema,
   ...PersonaInboundSchemas,
   ProjectArchiveRequestSchema,
   ProjectRestoreRequestSchema,
@@ -593,6 +598,7 @@ export const ExtensionSessionInboundSchemas = [
 // Reference schema types instead of expanding every response shape in the
 // declaration file, which exceeds TypeScript's serialization limit.
 export const ExtensionSessionOutboundSchemas: readonly [
+  typeof ScheduleNotificationPreviewResponseSchema,
   ...typeof PersonaOutboundSchemas,
   typeof ProjectArchiveResponseSchema,
   typeof ProjectRestoreResponseSchema,
@@ -771,6 +777,7 @@ export const ExtensionSessionOutboundSchemas: readonly [
   typeof LocalResourceExportResponseSchema,
   typeof LocalResourceApplyResponseSchema,
 ] = [
+  ScheduleNotificationPreviewResponseSchema,
   ...PersonaOutboundSchemas,
   ProjectArchiveResponseSchema,
   ProjectRestoreResponseSchema,

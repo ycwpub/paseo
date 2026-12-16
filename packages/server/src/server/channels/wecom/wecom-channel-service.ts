@@ -128,6 +128,18 @@ export class WecomChannelService {
   private now(): number {
     return (this.options.now ?? Date.now)();
   }
+  async sendScheduledText(input: {
+    chatId: string;
+    text: string;
+    requestId: string;
+  }): Promise<{ messageId: null }> {
+    const config = this.options.store.getConfig();
+    if (this.stopped || !config?.enabled) throw new Error("企业微信机器人未启用");
+    const connection = this.connection;
+    if (!connection?.isConnected) throw new Error("企业微信机器人未连接");
+    await connection.sendMessage(input.requestId, input.chatId, input.text);
+    return { messageId: null };
+  }
   private changed(): void {
     try {
       this.onChanged?.();

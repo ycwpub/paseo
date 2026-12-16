@@ -3160,6 +3160,7 @@ export class VoiceAssistantWebSocketServer {
         wecomChannel: true,
         wecomBotApplication: Boolean(this.wecomChannelService),
         wecomChannelManagement: Boolean(this.wecomChannelManagement),
+        scheduleResultNotifications: true,
         // COMPAT(miniappContacts): added 2026-12-08; gate RPCs on older hosts.
         miniappContacts: this.miniappContactStore !== null,
         larkReminders: true,

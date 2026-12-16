@@ -1,4 +1,5 @@
 import type { Command } from "commander";
+import { parseResultNotificationOption } from "./result-notification-input.js";
 import type { ListResult } from "../../output/index.js";
 import {
   createScheduleInspectRows,
@@ -14,6 +15,7 @@ import {
 } from "./shared.js";
 
 export interface ScheduleUpdateOptions extends ScheduleCommandOptions {
+  resultNotification?: string;
   type?: string;
   every?: string;
   cron?: string;
@@ -40,6 +42,7 @@ export async function runUpdateCommand(
 ): Promise<ListResult<ScheduleInspectRow>> {
   const input = parseScheduleUpdateInput({
     id,
+    resultNotification: parseResultNotificationOption(options.resultNotification),
     type: options.type,
     every: options.every,
     cron: options.cron,

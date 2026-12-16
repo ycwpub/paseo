@@ -1,0 +1,145 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createTestLogger } from "../../test-utils/test-logger.js";
+import { ScheduleStore } from "./store.js";
+import {
+  deliverScheduleResultNotification,
+  recoverScheduleResultNotifications,
+  ScheduleNotificationUnknownError,
+} from "./result-notification-delivery.js";
+
+let home: string;
+let store: ScheduleStore;
+const now = () => new Date("2026-12-17T01:00:00Z");
+const config = {
+  destination: { channel: "wecom" as const, botId: "b", chatId: "c" },
+  condition: "matches" as const,
+  pattern: "异常",
+  content: "result" as const,
+};
+beforeEach(async () => {
+  home = await mkdtemp(join(tmpdir(), "schedule-notification-"));
+  store = new ScheduleStore(home, createTestLogger());
+});
+afterEach(async () => {
+  await rm(home, { recursive: true, force: true });
+});
+async function fixture(finalOutput: string | null = "异常：磁盘", error: string | null = null) {
+  const snapshot = {
+    name: "巡检",
+    prompt: "check",
+    cadence: { type: "every" as const, everyMs: 60000 },
+    target: { type: "bash" as const, config: { cwd: home } },
+    expiresAt: null,
+    maxRuns: null,
+    resultNotification: config,
+  };
+  return store.create({
+    ...snapshot,
+    status: "active",
+    createdAt: now().toISOString(),
+    updatedAt: now().toISOString(),
+    nextRunAt: null,
+    lastRunAt: null,
+    pausedAt: null,
+    runs: [
+      {
+        id: "run",
+        scheduledFor: now().toISOString(),
+        startedAt: now().toISOString(),
+        endedAt: now().toISOString(),
+        status: error ? "failed" : "succeeded",
+        agentId: null,
+        output: "异常：工具时间线",
+        finalOutput,
+        error,
+        configSnapshot: snapshot,
+      },
+    ],
+  });
+}
+it("persists intent before sending and deduplicates concurrent completion", async () => {
+  const schedule = await fixture();
+  const sender = vi.fn(async () => {
+    expect((await store.get(schedule.id))?.runs[0].notification?.status).toBe("sending");
+    return { messageId: "message" };
+  });
+  await Promise.all(
+    [1, 2].map(() => deliverScheduleResultNotification(store, schedule.id, "run", sender, now)),
+  );
+  expect(sender).toHaveBeenCalledTimes(1);
+  await deliverScheduleResultNotification(store, schedule.id, "run", sender, now);
+  expect(sender).toHaveBeenCalledTimes(1);
+  expect((await store.get(schedule.id))?.runs[0].notification).toMatchObject({
+    status: "sent",
+    text: "异常：磁盘",
+    messageId: "message",
+  });
+});
+it("uses frozen notification configuration", async () => {
+  const schedule = await fixture();
+  await store.update(schedule.id, (current) => ({ ...current, resultNotification: null }));
+  const sender = vi.fn(async () => ({ messageId: "m" }));
+  await deliverScheduleResultNotification(store, schedule.id, "run", sender, now);
+  expect(sender).toHaveBeenCalledWith(expect.objectContaining({ text: "异常：磁盘" }));
+});
+it("does not match timeline output when final output is missing", async () => {
+  const schedule = await fixture(null);
+  const sender = vi.fn();
+  await deliverScheduleResultNotification(store, schedule.id, "run", sender, now);
+  expect(sender).not.toHaveBeenCalled();
+  expect((await store.get(schedule.id))?.runs[0].notification?.status).toBe("skipped");
+});
+it("uses the terminal error if execution failed without a final result", async () => {
+  const schedule = await fixture(null, "异常：失败");
+  const sender = vi.fn(async () => ({ messageId: "m" }));
+  await deliverScheduleResultNotification(store, schedule.id, "run", sender, now);
+  expect(sender).toHaveBeenCalledWith(expect.objectContaining({ text: "异常：失败" }));
+});
+it.each([new Error("机器人停用"), new ScheduleNotificationUnknownError("ACK 超时")])(
+  "keeps execution result when notification fails: %s",
+  async (error) => {
+    const schedule = await fixture();
+    await deliverScheduleResultNotification(
+      store,
+      schedule.id,
+      "run",
+      async () => {
+        throw error;
+      },
+      now,
+    );
+    expect((await store.get(schedule.id))?.runs[0]).toMatchObject({
+      status: "succeeded",
+      notification: {
+        status: error instanceof ScheduleNotificationUnknownError ? "unknown" : "failed",
+        reason: error.message,
+      },
+    });
+  },
+);
+it("recovers in-flight receipts as unknown without resending", async () => {
+  const schedule = await fixture();
+  await store.update(schedule.id, (current) => ({
+    ...current,
+    runs: current.runs.map((run) => ({
+      ...run,
+      notification: {
+        status: "sending",
+        destination: config.destination,
+        text: "异常",
+        reason: null,
+        messageId: null,
+        attemptedAt: now().toISOString(),
+        completedAt: null,
+      },
+    })),
+  }));
+  await recoverScheduleResultNotifications(store, now);
+  const sender = vi.fn();
+  await deliverScheduleResultNotification(store, schedule.id, "run", sender, now);
+  expect(sender).not.toHaveBeenCalled();
+  expect((await store.get(schedule.id))?.runs[0].notification?.status).toBe("unknown");
+});

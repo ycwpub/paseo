@@ -1263,6 +1263,9 @@ export type ProjectListOptions = Omit<ProjectListRequest, "type" | "requestId"> 
   requestId?: string;
 };
 export interface CreateScheduleOptions {
+  resultNotification?:
+    | import("@getpaseo/protocol/schedule/result-notifications").ScheduleResultNotification
+    | null;
   prompt: string;
   name?: string | null;
   cadence: {
@@ -1324,6 +1327,9 @@ export interface UpdateScheduleNewAgentConfig {
   cwd?: string;
 }
 export interface UpdateScheduleOptions {
+  resultNotification?:
+    | import("@getpaseo/protocol/schedule/result-notifications").ScheduleResultNotification
+    | null;
   id: string;
   name?: string | null;
   prompt?: string;
@@ -8437,6 +8443,7 @@ export class DaemonClientCore {
   }
 
   async scheduleCreate(options: CreateScheduleOptions): Promise<ScheduleCreatePayload> {
+    this.requireScheduleNotifications(options.resultNotification);
     return this.sendCorrelatedSessionRequest({
       requestId: options.requestId,
       message: {
@@ -8448,6 +8455,9 @@ export class DaemonClientCore {
         ...(typeof options.maxRuns === "number" ? { maxRuns: options.maxRuns } : {}),
         ...(options.expiresAt ? { expiresAt: options.expiresAt } : {}),
         ...(typeof options.runOnCreate === "boolean" ? { runOnCreate: options.runOnCreate } : {}),
+        ...(options.resultNotification !== undefined
+          ? { resultNotification: options.resultNotification }
+          : {}),
       },
       responseType: "schedule/create/response",
     });
@@ -8530,6 +8540,7 @@ export class DaemonClientCore {
   }
 
   async scheduleUpdate(options: UpdateScheduleOptions): Promise<ScheduleUpdatePayload> {
+    this.requireScheduleNotifications(options.resultNotification);
     return this.sendCorrelatedSessionRequest({
       requestId: options.requestId,
       message: {
@@ -8542,9 +8553,31 @@ export class DaemonClientCore {
         ...(options.bashConfig !== undefined ? { bashConfig: options.bashConfig } : {}),
         ...(options.maxRuns !== undefined ? { maxRuns: options.maxRuns } : {}),
         ...(options.expiresAt !== undefined ? { expiresAt: options.expiresAt } : {}),
+        ...(options.resultNotification !== undefined
+          ? { resultNotification: options.resultNotification }
+          : {}),
       },
       responseType: "schedule/update/response",
     });
+  }
+
+  private requireScheduleNotifications(config: CreateScheduleOptions["resultNotification"]): void {
+    if (config && this.getLastServerInfoMessage()?.features?.scheduleResultNotifications !== true)
+      throw new Error("请更新主机以使用定时任务结果通知");
+  }
+
+  async previewScheduleNotification(
+    input: import("@getpaseo/protocol/schedule/result-notification-messages").ScheduleNotificationPreviewInput,
+  ): Promise<
+    import("@getpaseo/protocol/schedule/result-notifications").ScheduleNotificationEvaluation
+  > {
+    this.requireScheduleNotifications(input.config);
+    const response = await this.sendCorrelatedSessionRequest({
+      message: { type: "schedule.notification.preview.request", ...input },
+      responseType: "schedule.notification.preview.response",
+    });
+    if (response.error || !response.evaluation) throw new Error(response.error ?? "试匹配失败");
+    return response.evaluation;
   }
 
   onTerminalStreamEvent(handler: (event: TerminalStreamEvent) => void): () => void {

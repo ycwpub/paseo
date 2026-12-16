@@ -25,6 +25,9 @@ export class BashScheduleUpdateSession {
         ...(request.bashConfig !== undefined ? { bashConfig: request.bashConfig } : {}),
         ...(request.maxRuns !== undefined ? { maxRuns: request.maxRuns } : {}),
         ...(request.expiresAt !== undefined ? { expiresAt: request.expiresAt } : {}),
+        ...(request.resultNotification !== undefined
+          ? { resultNotification: request.resultNotification }
+          : {}),
       });
       this.options.emit({
         type: "schedule/update/response",

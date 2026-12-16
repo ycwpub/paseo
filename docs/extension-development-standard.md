@@ -1,5 +1,19 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-17 schedule-result-notifications
+
+定时任务可选择飞书用户、飞书机器人或企业微信机器人结果通知，旧任务默认不通知。
+通知配置在每轮开始时冻结，按最终结果的首个正则匹配决定通知条件，支持全文、匹配文本、捕获组模板和不发送消息的试匹配。
+Agent 最终回答、Bash 终止 stdout、Workflow 终态结果各自保持边界，失败无最终结果时使用终态错误。
+回执与执行结果独立持久化，发送前落盘，重复完成和重启不重复发送；未知发送结果不自动重发。
+企业微信复用已有连接和 ACK 队列，通过官方 `aibot_send_msg` 主动发送。
+
+归属：`protocol/src/schedule/result-notification*`、`server/src/server/schedule/result-notification*`、
+`server/src/server/session/schedule/schedule-result-notification-session.ts`、
+`app/src/schedules/schedule-notification-model.ts`、`app/src/components/schedules/schedule-notification-*`。
+接线：schedule 类型与扩展 RPC、ScheduleService、ScheduleSession、client/CLI、渠道发送接口、bootstrap、能力标记。
+使用说明：[定时任务结果通知](./product-extensions/schedule-result-notifications.md)。
+
 ## 2026-12-17 lark-final-delivery-race
 
 飞书 Agent 的重复完成事件共用同一个 relay 完成任务；同一 invocation 的并发

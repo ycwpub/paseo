@@ -43,6 +43,40 @@ async function setup(
 const ack = (socket: WebSocket, req_id: string, errcode = 0) =>
   socket.send(JSON.stringify({ headers: { req_id }, errcode }));
 
+it("actively sends official markdown frames and waits for correlated ACK", async () => {
+  const frames: WecomFrame[] = [];
+  const transport = await setup((socket, frame) => {
+    frames.push(frame);
+    ack(socket, frame.headers.req_id);
+  });
+  await transport.start();
+  await transport.sendMessage("scheduled-run", "chat-id", "最终结果");
+  expect(frames[1]).toEqual({
+    cmd: "aibot_send_msg",
+    headers: { req_id: "scheduled-run" },
+    body: { chatid: "chat-id", msgtype: "markdown", markdown: { content: "最终结果" } },
+  });
+  await expect(transport.sendMessage("large", "chat-id", "中".repeat(7000))).rejects.toThrow(
+    "wecom_message_too_large",
+  );
+});
+
+it("does not resend active notifications after ACK timeout", async () => {
+  const frames: WecomFrame[] = [];
+  const transport = await setup((socket, frame) => {
+    frames.push(frame);
+    if (frame.cmd === "aibot_subscribe") ack(socket, frame.headers.req_id);
+  });
+  await transport.start();
+  await expect(transport.sendMessage("run", "chat", "result")).rejects.toThrow(
+    "wecom_delivery_uncertain",
+  );
+  await expect(transport.sendMessage("run", "chat", "result")).rejects.toThrow(
+    "wecom_delivery_uncertain",
+  );
+  expect(frames.filter((frame) => frame.cmd === "aibot_send_msg")).toHaveLength(1);
+});
+
 it("authenticates only correlated explicit success and drops preauth callbacks", async () => {
   const message = vi.fn();
   const transport = await setup(

@@ -14,6 +14,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { formatCadence, resolveScheduleTitle } from "@/utils/schedule-format";
 import type { AggregatedSchedule } from "@/hooks/use-schedules";
 import type { ScheduleRun, ScheduleRunConfigSnapshot } from "@getpaseo/protocol/schedule/types";
+import { ScheduleNotificationReceiptDetails } from "./schedule-notification-receipt";
 
 interface ScheduleRunHistorySheetProps {
   visible: boolean;
@@ -156,6 +157,7 @@ function ScheduleRunDetails({
           </ScrollableCodeSurface>
         </View>
       ) : null}
+      {run.notification ? <ScheduleNotificationReceiptDetails receipt={run.notification} /> : null}
     </View>
   );
 }

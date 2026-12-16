@@ -269,7 +269,7 @@ import {
   createAgentStructuredTextGeneration,
   createGitMetadataGenerator,
 } from "./session/checkout/git-metadata-generator.js";
-import { ScheduleSession } from "./session/schedule/schedule-session.js";
+import { ScheduleResultNotificationSession as ScheduleSession } from "./session/schedule/schedule-result-notification-session.js";
 import { BashScheduleUpdateSession } from "./session/schedule/bash-schedule-update-session.js";
 import { WorkflowSession } from "./session/workflow/workflow-session.js";
 import { LoopSession } from "./session/loop/loop-session.js";
@@ -4573,6 +4573,8 @@ export class Session {
 
   private dispatchScheduleMessage(msg: SessionInboundMessage): Promise<void> | undefined {
     switch (msg.type) {
+      case "schedule.notification.preview.request":
+        return this.scheduleSession.handleNotificationPreview(msg);
       case "schedule/create":
         return this.scheduleSession.handleScheduleCreateRequest(msg);
       case "schedule/list":

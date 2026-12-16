@@ -5303,6 +5303,7 @@ export const ServerInfoStatusPayloadSchema = z
         wecomChannel: z.boolean().optional(),
         wecomBotApplication: z.boolean().optional(),
         wecomChannelManagement: z.boolean().optional(),
+        scheduleResultNotifications: z.boolean().optional(),
         // COMPAT(miniappContacts): added 2026-12-08; old hosts cannot parse directory RPCs.
         miniappContacts: z.boolean().optional(),
         // COMPAT(larkReminders): added on 2026-08-18. Older daemons do not

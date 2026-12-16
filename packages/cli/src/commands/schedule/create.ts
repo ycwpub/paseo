@@ -1,4 +1,5 @@
 import type { Command } from "commander";
+import { parseResultNotificationOption } from "./result-notification-input.js";
 import type { SingleResult } from "../../output/index.js";
 import { scheduleSchema } from "./schema.js";
 import {
@@ -11,6 +12,7 @@ import {
 } from "./shared.js";
 
 export interface ScheduleCreateOptions extends ScheduleCommandOptions {
+  resultNotification?: string;
   type?: string;
   every?: string;
   cron?: string;
@@ -63,7 +65,12 @@ export async function runCreateCommand(
   });
   const { client } = await connectScheduleClient(options.daemonTarget);
   try {
-    const payload = await client.scheduleCreate(input);
+    const payload = await client.scheduleCreate({
+      ...input,
+      ...(options.resultNotification !== undefined
+        ? { resultNotification: parseResultNotificationOption(options.resultNotification) }
+        : {}),
+    });
     if (payload.error || !payload.schedule) {
       throw new Error(payload.error ?? "Schedule creation failed");
     }

@@ -1,0 +1,68 @@
+import { expect, it, vi } from "vitest";
+import { createScheduleNotificationSender } from "./result-notification-sender.js";
+import { ScheduleNotificationUnknownError } from "./result-notification-delivery.js";
+import { LarkScheduledNotificationUnknownError } from "../channels/lark/lark-scheduled-notification.js";
+
+it.each([
+  { type: "user" as const, accountId: "a" },
+  { type: "bot" as const, botId: "b" },
+])("routes Lark notifications with %j identity", async (identity) => {
+  const lark = { sendScheduledText: vi.fn(async () => ({ messageId: "m" })) };
+  const wecom = { sendScheduledText: vi.fn() };
+  await createScheduleNotificationSender(
+    lark,
+    wecom,
+  )({
+    destination: { channel: "lark", identity, chatId: "chat" },
+    text: "result",
+    requestId: "run",
+  });
+  expect(lark.sendScheduledText).toHaveBeenCalledWith({
+    identity,
+    chatId: "chat",
+    text: "result",
+    requestId: "run",
+  });
+  expect(wecom.sendScheduledText).not.toHaveBeenCalled();
+});
+it("routes Wecom through its existing bot service and preserves uncertainty", async () => {
+  const lark = { sendScheduledText: vi.fn() };
+  const wecom = {
+    sendScheduledText: vi.fn(async () => {
+      throw new Error("wecom_delivery_uncertain");
+    }),
+  };
+  await expect(
+    createScheduleNotificationSender(
+      lark,
+      wecom,
+    )({
+      destination: { channel: "wecom", botId: "b", chatId: "chat" },
+      text: "result",
+      requestId: "run",
+    }),
+  ).rejects.toBeInstanceOf(ScheduleNotificationUnknownError);
+  expect(wecom.sendScheduledText).toHaveBeenCalledWith("b", {
+    chatId: "chat",
+    text: "result",
+    requestId: "run",
+  });
+});
+it("maps uncertain Lark delivery to the persisted unknown state", async () => {
+  const lark = {
+    sendScheduledText: vi.fn(async () => {
+      throw new LarkScheduledNotificationUnknownError("missing ACK");
+    }),
+  };
+  const wecom = { sendScheduledText: vi.fn() };
+  await expect(
+    createScheduleNotificationSender(
+      lark,
+      wecom,
+    )({
+      destination: { channel: "lark", identity: { type: "bot", botId: "b" }, chatId: "oc_c" },
+      text: "result",
+      requestId: "run",
+    }),
+  ).rejects.toBeInstanceOf(ScheduleNotificationUnknownError);
+});

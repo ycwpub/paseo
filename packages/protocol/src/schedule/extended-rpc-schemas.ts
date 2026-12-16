@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ScheduleResultNotificationSchema } from "./result-notifications.js";
 import {
   ScheduleBashTargetConfigSchema,
   ScheduleCadenceSchema,
@@ -53,6 +54,7 @@ export const ScheduleCreateRequestSchema = z.object({
   maxRuns: z.number().int().positive().optional(),
   expiresAt: z.string().optional(),
   runOnCreate: z.boolean().optional(),
+  resultNotification: ScheduleResultNotificationSchema.nullable().optional(),
 });
 
 const ExtendedScheduleUpdateNewAgentConfigSchema = z.object({
@@ -77,6 +79,7 @@ export const ScheduleUpdateRequestSchema = z.object({
   requestId: z.string(),
   scheduleId: z.string(),
   name: z.string().nullable().optional(),
+  resultNotification: ScheduleResultNotificationSchema.nullable().optional(),
   prompt: z.string().min(1).optional(),
   cadence: ScheduleCadenceSchema.optional(),
   newAgentConfig: ExtendedScheduleUpdateNewAgentConfigSchema.optional(),

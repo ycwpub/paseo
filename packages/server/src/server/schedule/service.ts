@@ -38,6 +38,12 @@ import type { FirstAgentContext } from "@getpaseo/protocol/messages";
 import type { WorkflowRun, WorkflowTargetInputMode } from "@getpaseo/protocol/workflow/types";
 import { parseScheduledWorkflowCommand } from "./workflow-command.js";
 import { buildBashScheduleEnvironment } from "./bash-process-env.js";
+import { validateScheduleNotification } from "./result-notification-rules.js";
+import {
+  deliverScheduleResultNotification,
+  recoverScheduleResultNotifications,
+  type ScheduleNotificationSender,
+} from "./result-notification-delivery.js";
 
 const SCHEDULE_TICK_INTERVAL_MS = 1000;
 const DEFAULT_BASH_SCHEDULE_SHELL = "/bin/bash";
@@ -58,6 +64,7 @@ export class ScheduleExecutionError extends Error {
   constructor(
     message: string,
     readonly output: string | null,
+    readonly finalOutput: string | null = null,
   ) {
     super(message);
     this.name = "ScheduleExecutionError";
@@ -102,6 +109,9 @@ function buildScheduleRunConfigSnapshot(schedule: StoredSchedule): ScheduleRunCo
     target: cloneScheduleTarget(schedule.target),
     maxRuns: schedule.maxRuns,
     expiresAt: schedule.expiresAt,
+    resultNotification: schedule.resultNotification
+      ? structuredClone(schedule.resultNotification)
+      : null,
   };
 }
 
@@ -425,6 +435,7 @@ export interface ScheduleServiceOptions {
   } | null;
   now?: () => Date;
   runner?: (schedule: StoredSchedule, runId: string) => Promise<ScheduleExecutionResult>;
+  notificationSender?: ScheduleNotificationSender;
 }
 
 export class ScheduleService {
@@ -448,6 +459,7 @@ export class ScheduleService {
     schedule: StoredSchedule,
     runId: string,
   ) => Promise<ScheduleExecutionResult>;
+  private readonly notificationSender: ScheduleNotificationSender | undefined;
   private readonly runningScheduleIds = new Set<string>();
   private readonly heartbeatStops = new Map<string, () => Promise<void>>();
   private recovering = false;
@@ -471,6 +483,7 @@ export class ScheduleService {
     this.workflowService = options.workflowService ?? null;
     this.now = options.now ?? (() => new Date());
     this.runner = options.runner ?? ((schedule, runId) => this.executeSchedule(schedule, runId));
+    this.notificationSender = options.notificationSender;
   }
 
   async start(): Promise<void> {
@@ -480,6 +493,7 @@ export class ScheduleService {
     this.recovering = true;
     try {
       await this.recoverInterruptedRuns();
+      await recoverScheduleResultNotifications(this.store, this.now);
       await this.sweepOrphanedSchedules();
     } finally {
       this.recovering = false;
@@ -524,6 +538,7 @@ export class ScheduleService {
     input: CreateScheduleInput,
     fields: { name: string | null; prompt: string; target: ScheduleTarget },
   ): Omit<StoredSchedule, "id"> {
+    if (input.resultNotification) validateScheduleNotification(input.resultNotification);
     const now = this.now();
     const runOnCreate = input.runOnCreate ?? input.cadence.type === "every";
     const nextRunAt = runOnCreate ? now : computeNextRunAt(input.cadence, now);
@@ -541,6 +556,9 @@ export class ScheduleService {
       expiresAt: input.expiresAt ?? null,
       maxRuns: normalizeMaxRuns(input.maxRuns),
       runs: [],
+      resultNotification: input.resultNotification
+        ? structuredClone(input.resultNotification)
+        : null,
     };
   }
 
@@ -548,6 +566,7 @@ export class ScheduleService {
   // name and target (e.g. babysit-pr re-registering its heartbeat) refreshes the
   // existing non-completed schedule in place instead of minting a duplicate.
   async createOrReplace(input: CreateScheduleInput): Promise<StoredSchedule> {
+    if (input.resultNotification) validateScheduleNotification(input.resultNotification);
     const name = trimOptionalName(input.name);
     const prompt = normalizePrompt(input.prompt);
     validateScheduleCadence(input.cadence);
@@ -571,6 +590,9 @@ export class ScheduleService {
           prompt,
           cadence,
           target: mergeArchiveOnFinish(current.target, inputTarget),
+          ...(input.resultNotification !== undefined
+            ? { resultNotification: structuredClone(input.resultNotification) }
+            : {}),
           status: "active",
           pausedAt: null,
           nextRunAt: nextRunAt.toISOString(),
@@ -650,9 +672,12 @@ export class ScheduleService {
   }
 
   async update(input: UpdateScheduleInput): Promise<StoredSchedule> {
+    if (input.resultNotification) validateScheduleNotification(input.resultNotification);
     const next = await this.store.update(input.id, async (schedule) => {
       const now = this.now();
       let updated: StoredSchedule = schedule;
+      if (input.resultNotification !== undefined)
+        updated = { ...updated, resultNotification: structuredClone(input.resultNotification) };
 
       if (input.prompt !== undefined) {
         updated = { ...updated, prompt: normalizePrompt(input.prompt) };
@@ -1002,6 +1027,7 @@ export class ScheduleService {
           status: "succeeded",
           agentId: result.agentId,
           output: result.output,
+          finalOutput: result.finalOutput !== undefined ? result.finalOutput : result.output,
           error: null,
           targetGone: false,
           manual,
@@ -1014,10 +1040,25 @@ export class ScheduleService {
           status: "failed",
           agentId: null,
           output: executionError?.output ?? null,
+          finalOutput: executionError?.finalOutput ?? null,
           error: error instanceof Error ? error.message : String(error),
           targetGone: error instanceof ScheduleTargetGoneError,
           manual,
         });
+      }
+      try {
+        await deliverScheduleResultNotification(
+          this.store,
+          schedule.id,
+          runId,
+          this.notificationSender,
+          this.now,
+        );
+      } catch (error) {
+        this.logger.error(
+          { err: error, scheduleId: schedule.id, runId },
+          "Failed to record schedule notification",
+        );
       }
     } finally {
       this.runningScheduleIds.delete(schedule.id);
@@ -1092,6 +1133,7 @@ export class ScheduleService {
     agentId: string | null;
     output: string | null;
     error: string | null;
+    finalOutput?: string | null;
     targetGone: boolean;
     manual: boolean;
   }): Promise<void> {
@@ -1106,6 +1148,7 @@ export class ScheduleService {
               endedAt: now.toISOString(),
               agentId: params.agentId ?? run.agentId,
               output: params.output,
+              finalOutput: params.finalOutput ?? null,
               error: params.error,
             }
           : run,
@@ -1208,6 +1251,7 @@ export class ScheduleService {
       }
       return {
         agentId: agent.id,
+        finalOutput: waitResult.lastMessage ?? null,
         output: buildRunOutput({
           output: null,
           timelineText: "",
@@ -1284,6 +1328,7 @@ export class ScheduleService {
       const timelineText = curateAgentActivity(result.timeline);
       return {
         agentId: agent.id,
+        finalOutput: result.finalText || waitResult.lastMessage || null,
         output: buildRunOutput({
           output: waitResult.lastMessage ?? null,
           timelineText,
@@ -1319,17 +1364,19 @@ export class ScheduleService {
   ): Promise<ScheduleExecutionResult> {
     const workflowCommand = parseScheduledWorkflowCommand(schedule.prompt);
     if (workflowCommand && this.workflowService) {
-      const run = workflowCommand.background
-        ? await this.workflowService.runScript(workflowCommand)
-        : await this.workflowService.runScriptAndWait(workflowCommand);
+      const run =
+        workflowCommand.background && !schedule.resultNotification
+          ? await this.workflowService.runScript(workflowCommand)
+          : await this.workflowService.runScriptAndWait(workflowCommand);
       const output = JSON.stringify(run, null, 2);
       if (run.status === "failed" || run.status === "cancelled" || run.status === "timed_out") {
         throw new ScheduleExecutionError(
           run.error ?? `Workflow run ${run.id} ended with status ${run.status}`,
           output,
+          output,
         );
       }
-      return { agentId: null, output };
+      return { agentId: null, output, finalOutput: output };
     }
     await this.assertScheduleCwdDirectory(target.config.cwd, "Working directory");
     return executeBashCommand({
@@ -1467,6 +1514,7 @@ function executeBashCommand(input: {
           new ScheduleExecutionError(
             formatBashFailureMessage({ exitCode, signal, stderr, timedOut }),
             output,
+            stdout.trim() ? stdout : null,
           ),
         );
         return;
@@ -1474,6 +1522,7 @@ function executeBashCommand(input: {
       resolve({
         agentId: null,
         output,
+        finalOutput: stdout,
       });
     });
   });

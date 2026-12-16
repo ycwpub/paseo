@@ -41,3 +41,33 @@ it("new Agent chooses an unbound CLI and starts with terminal disabled", () => {
   expect(form.getState().values.addTerminal).toBe(false);
   expect(form.getState().values.proxyMode).toBe("direct");
 });
+it("generates a launcher from the current Agent draft and clears stale output when edited", async () => {
+  const form = createArkAgentForm(provider, "b", "codex");
+  form.change("proxyMode", "external");
+  form.change("proxyUrl", "https://gateway.example/v1");
+  form.change("proxyKey", "GATEWAY_KEY");
+  await form.run(
+    "profile",
+    async (action, input) => {
+      expect(action).toBe("profile");
+      expect(input.models!.b.agentSettings!.codex!.proxy!.base_url).toBe(
+        "https://gateway.example/v1",
+      );
+      expect(input.models!.a).toMatchObject(provider.models!.a);
+      return {
+        connections: {},
+        providerIds: [],
+        saved: false,
+        profilePath: "/independent/b/codex/start.command",
+      };
+    },
+    () => {
+      throw new Error("profile does not save Paseo configuration");
+    },
+    (key) => key,
+    () => "failed",
+  );
+  expect(form.getState().profilePath).toBe("/independent/b/codex/start.command");
+  form.change("proxyUrl", "https://another.example/v1");
+  expect(form.getState().profilePath).toBeNull();
+});

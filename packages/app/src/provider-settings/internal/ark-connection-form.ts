@@ -4,12 +4,18 @@ import type { ArkAgent, ArkConnection, ArkConnectionResult } from "@getpaseo/pro
 import { useHostFeature } from "@/runtime/host-features";
 import { createArkAgentForm } from "./ark-agent-form";
 import { ArkOperationContext, useModelManagement } from "./model-management-state";
-import type { ArkFormStore } from "./ark-form-store";
+import type { ArkAction, ArkFormStore } from "./ark-form-store";
 import { createArkProviderForm } from "./ark-provider-form";
 import { createArkModelForm } from "./ark-model-form";
 
 export function arkOperationErrorKey(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
+  if (
+    /^(请先安装模型代理|代理正在安装|接入模型失败|此模型尚未接入|协议不匹配|未安装 .+ CLI|默认连接同步仅支持)/.test(
+      message,
+    )
+  )
+    return message;
   if (
     error !== null &&
     typeof error === "object" &&
@@ -55,7 +61,7 @@ function useArkForm<Values extends object>(
   const state = useSyncExternalStore(form.subscribe, form.getState, form.getState);
   useEffect(() => () => form.close(), [form]);
   const run = useCallback(
-    async (action: "check" | "test" | "save") => {
+    async (action: ArkAction, makeDefault?: boolean) => {
       const endpoint = "endpoint" in state.values ? state.values.endpoint : undefined;
       operationScope?.change(1);
       try {
@@ -66,6 +72,7 @@ function useArkForm<Values extends object>(
               action: operation,
               connection: input,
               expectedConnection,
+              ...(action === "profile" ? { makeDefault } : {}),
               ...(scoped
                 ? {
                     target,

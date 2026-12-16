@@ -5,7 +5,7 @@ import type {
   ArkConnectionResult,
 } from "@getpaseo/protocol/ark-models";
 
-export type ArkAction = "check" | "test" | "save";
+export type ArkAction = "check" | "test" | "save" | "profile";
 
 export type ArkParseResult =
   | { success: true; data: ArkConnectionInput }
@@ -17,6 +17,7 @@ export interface ArkFormState<Values> {
   error: string | null;
   diagnostic: ArkConnectionDiagnostic | null;
   busy: ArkAction | null;
+  profilePath: string | null;
 }
 
 export interface ArkFormStore<Values> {
@@ -53,6 +54,7 @@ export function createArkFormStore<Values extends object>(
     error: null,
     diagnostic: null,
     busy: null,
+    profilePath: null,
   };
   let active = true;
   let revision = 0;
@@ -79,6 +81,7 @@ export function createArkFormStore<Values extends object>(
         fieldErrors: {},
         error: null,
         diagnostic: null,
+        profilePath: null,
       });
     },
     async run(action, execute, saved, translate, errorKey) {
@@ -99,7 +102,11 @@ export function createArkFormStore<Values extends object>(
       try {
         const result = await execute(action, parsed.data, expectedConnection);
         if (!active || revision !== current) return;
-        publish({ ...state, diagnostic: result.diagnostic ?? null });
+        publish({
+          ...state,
+          diagnostic: result.diagnostic ?? null,
+          profilePath: result.profilePath ?? state.profilePath,
+        });
         if (action === "save" && result.saved) saved(result);
         else if (action === "save")
           publish({ ...state, error: translate("arkConnections.errors.notSaved") });

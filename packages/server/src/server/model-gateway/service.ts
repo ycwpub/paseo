@@ -2,8 +2,8 @@ import os from "node:os";
 import path from "node:path";
 import { readFile, rm } from "node:fs/promises";
 import { createServer } from "node:net";
+import { isDeepStrictEqual } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { ArkConnection } from "@getpaseo/protocol/ark-models";
 import type { ModelGatewayAction, ModelGatewayStatus } from "@getpaseo/protocol/model-gateway";
 import { ModelGatewayActionSchema } from "@getpaseo/protocol/model-gateway";
 import { writePrivateFileAtomic } from "../private-files.js";
@@ -11,10 +11,22 @@ import { acquireLock } from "../process-management/lock.js";
 import { gatewayDirectory } from "./paths.js";
 import { installGatewayPython, installLiteLLM, writeGatewayConfiguration } from "./installer.js";
 import { GatewayAutostart } from "./autostart.js";
-import { writeGatewayProfile } from "./profile.js";
+import { readGatewayRoutes, mergeGatewayRoutes, type GatewayRoute } from "./routes.js";
 
 function supportsLocalGateway(): boolean {
   return process.platform === "darwin" || process.platform === "linux";
+}
+async function restoreGatewayFiles(directory: string, backups: Map<string, string | undefined>) {
+  let recovered = true;
+  for (const [name, contents] of backups) {
+    const file = path.join(directory, name);
+    const restore =
+      contents === undefined ? rm(file, { force: true }) : writePrivateFileAtomic(file, contents);
+    await restore.catch(() => {
+      recovered = false;
+    });
+  }
+  return recovered;
 }
 
 async function portAvailable(port: number) {
@@ -29,11 +41,10 @@ export class ModelGatewayService {
   readonly autostart: GatewayAutostart;
   private installing = false;
   constructor(
-    private readonly options: {
-      providers(): Record<string, ArkConnection>;
+    options: {
       userHome?: string;
       directory?: string;
-    },
+    } = {},
   ) {
     const home = options.userHome ?? os.homedir();
     this.directory = options.directory ?? gatewayDirectory(home);
@@ -50,16 +61,19 @@ export class ModelGatewayService {
   }
   async status(): Promise<ModelGatewayStatus> {
     const previous = await this.state();
-    const active =
-      previous?.stage === "failed"
-        ? await readFile(path.join(this.directory, "active.json"), "utf8")
-            .then((text) => JSON.parse(text) as { port: number; providerIds: string[] })
-            .catch(() => undefined)
-        : undefined;
+    const active = await readFile(path.join(this.directory, "active.json"), "utf8")
+      .then(
+        (text) => JSON.parse(text) as { port: number; providerIds?: string[]; aliases?: string[] },
+      )
+      .catch(() => undefined);
     return {
       stage: previous?.stage ?? "absent",
-      port: active?.port ?? previous?.port,
+      port:
+        previous?.stage === "failed"
+          ? (active?.port ?? previous?.port)
+          : (previous?.port ?? active?.port),
       providerIds: active?.providerIds ?? previous?.providerIds ?? [],
+      routeCount: active?.aliases?.length,
       directory: this.directory,
       supported: supportsLocalGateway(),
       running: supportsLocalGateway() && (await this.autostart.running()),
@@ -85,13 +99,16 @@ export class ModelGatewayService {
       }),
     );
   }
-  async manage(input: ModelGatewayAction): Promise<ModelGatewayStatus> {
+  async manage(
+    input: ModelGatewayAction,
+    routes: GatewayRoute[] = [],
+  ): Promise<ModelGatewayStatus> {
     const action = ModelGatewayActionSchema.parse(input);
     if (action.type === "status") return this.status();
-    if (action.type === "profile") return this.manageProfile(action);
+    if (action.type === "profile") throw new Error("请在模型的 Agent 配置中生成独立启动文件。");
     if (!supportsLocalGateway())
       throw new Error("本机自动安装当前支持 macOS 与 Linux；其他主机请使用外部模型代理。");
-    if (action.type === "install") return this.beginInstall(action);
+    if (action.type === "install") return this.beginInstall(action, routes);
     if (action.type === "logs") {
       const file = path.join(this.directory, "service.log");
       let logs = "";
@@ -122,45 +139,21 @@ export class ModelGatewayService {
     if (action.type === "test") await this.waitHealthy();
     return this.status();
   }
-  private async manageProfile(action: Extract<ModelGatewayAction, { type: "profile" }>) {
-    const provider = this.options.providers()[action.providerId];
-    if (!provider) throw new Error("提供方已删除，请刷新。");
-    const requested = action.agents ?? (action.agent ? [action.agent] : []);
-    if (requested.length === 0) throw new Error("请选择至少一个 Agent。");
-    const agents = [...new Set(requested)];
-    const home = this.options.userHome ?? os.homedir();
-    const profilePaths: string[] = [];
-    for (const agent of agents) {
-      profilePaths.push(
-        await writeGatewayProfile(
-          provider,
-          agent,
-          this.directory,
-          home,
-          action.makeDefault === true && agent === "claude",
-        ),
-      );
-    }
-    return {
-      ...(await this.status()),
-      profilePath: profilePaths[0],
-      profilePaths,
-    };
-  }
-  private async beginInstall(action: Extract<ModelGatewayAction, { type: "install" }>) {
+  private async beginInstall(
+    action: Extract<ModelGatewayAction, { type: "install" }>,
+    updates: GatewayRoute[],
+  ) {
     if (this.installing) return this.status();
-    const ids = [...new Set(action.providerIds)];
-    const providers = ids.map((id) => {
-      const provider = this.options.providers()[id];
-      if (!provider) throw new Error("所选提供方已删除，请刷新。");
-      return structuredClone(provider);
-    });
     this.installing = true;
     let release: (() => Promise<void>) | undefined;
+    let routes: GatewayRoute[];
+    let ids: string[];
     try {
       release = await acquireLock(path.join(this.directory, ".install-lock"), 1000);
       const running = await this.autostart.running();
       const previous = await this.status();
+      routes = mergeGatewayRoutes(await readGatewayRoutes(this.directory), updates);
+      ids = [...new Set([...(previous.providerIds ?? []), ...(action.providerIds ?? [])])];
       if (!running || previous.port !== action.port) await portAvailable(action.port);
       await this.stage("python", action.port, ids);
     } catch (error) {
@@ -168,21 +161,31 @@ export class ModelGatewayService {
       await release?.();
       throw error;
     }
-    void this.install(action.port, providers, release)
+    void this.install(action.port, routes, ids, release)
       .catch(() => {})
       .finally(() => {
         this.installing = false;
       });
     return this.status();
   }
-  private async install(port: number, providers: ArkConnection[], release: () => Promise<void>) {
-    const ids = providers.map((p) => p.id);
+  private async install(
+    port: number,
+    routes: GatewayRoute[],
+    ids: string[],
+    release: () => Promise<void>,
+  ) {
     const backups = new Map<string, string | undefined>();
     let replaced = false;
     let wasRunning = false;
     try {
       wasRunning = await this.autostart.running();
-      for (const name of ["config.yaml", "credentials.json", "runner.py", "active.json"]) {
+      for (const name of [
+        "routes.json",
+        "config.yaml",
+        "credentials.json",
+        "runner.py",
+        "active.json",
+      ]) {
         backups.set(
           name,
           await readFile(path.join(this.directory, name), "utf8").catch(() => undefined),
@@ -199,7 +202,7 @@ export class ModelGatewayService {
       // Credentials/configuration are snapshotted separately from Paseo.
       await this.autostart.stop();
       replaced = true;
-      await writeGatewayConfiguration(this.directory, port, providers);
+      await writeGatewayConfiguration(this.directory, port, routes, ids);
       await this.stage("autostart", port, ids);
       await this.autostart.register();
       await this.autostart.start();
@@ -261,19 +264,71 @@ export class ModelGatewayService {
     }
     throw new Error("代理健康检查失败");
   }
-  updateProviders(providers: () => Record<string, ArkConnection>) {
-    this.options.providers = providers;
+  async registerRoutes(updates: GatewayRoute[]) {
+    if (this.installing) throw new Error("代理正在安装，请等待安装完成。");
+    const release = await acquireLock(path.join(this.directory, ".install-lock"), 1000);
+    try {
+      const active = await readFile(path.join(this.directory, "active.json"), "utf8")
+        .then((text) => JSON.parse(text) as { port: number; providerIds?: string[] })
+        .catch(() => undefined);
+      if (!active?.port) throw new Error("请先安装模型代理，再接入此模型。");
+      const previousRoutes = await readGatewayRoutes(this.directory);
+      const routes = mergeGatewayRoutes(previousRoutes, updates);
+      if (isDeepStrictEqual(routes, previousRoutes)) return this.status();
+      const backups = new Map<string, string | undefined>();
+      for (const name of [
+        "routes.json",
+        "config.yaml",
+        "credentials.json",
+        "runner.py",
+        "active.json",
+      ]) {
+        backups.set(
+          name,
+          await readFile(path.join(this.directory, name), "utf8").catch(() => undefined),
+        );
+      }
+      const running = await this.autostart.running();
+      let replaced = false;
+      try {
+        if (running) await this.autostart.stop();
+        replaced = true;
+        await writeGatewayConfiguration(this.directory, active.port, routes, active.providerIds);
+        if (running) {
+          await this.autostart.start();
+          await this.waitHealthy();
+        }
+      } catch {
+        let recovered = true;
+        if (replaced) {
+          await this.autostart.stop().catch(() => {
+            recovered = false;
+          });
+          const filesRecovered = await restoreGatewayFiles(this.directory, backups);
+          recovered = filesRecovered && recovered;
+          if (running)
+            await this.autostart.start().catch(() => {
+              recovered = false;
+            });
+        }
+        throw new Error(
+          recovered
+            ? "接入模型失败，原有代理配置已保留。"
+            : "接入模型失败，恢复旧服务时发生错误，请检查代理状态。",
+        );
+      }
+      return this.status();
+    } finally {
+      await release();
+    }
   }
 }
 const services = new Map<string, ModelGatewayService>();
-export function getModelGatewayService(
-  key: string,
-  providers: () => Record<string, ArkConnection>,
-) {
+export function getModelGatewayService(key: string) {
   let service = services.get(key);
   if (!service) {
-    service = new ModelGatewayService({ providers });
+    service = new ModelGatewayService();
     services.set(key, service);
-  } else service.updateProviders(providers);
+  }
   return service;
 }

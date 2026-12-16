@@ -50,7 +50,7 @@ let service: ModelGatewayService;
 beforeEach(async () => {
   vi.resetAllMocks();
   directory = await mkdtemp(path.join(os.tmpdir(), "gateway-operation-"));
-  service = new ModelGatewayService({ directory, providers: () => ({ [provider.id]: provider }) });
+  service = new ModelGatewayService({ directory });
   fixture.lock.mockResolvedValue(fixture.release);
   fixture.release.mockResolvedValue(undefined);
   fixture.start.mockResolvedValue(undefined);
@@ -59,10 +59,10 @@ beforeEach(async () => {
   fixture.running.mockResolvedValue(false);
   fixture.python.mockResolvedValue({ python: "/independent/python" });
   fixture.dependencies.mockResolvedValue(undefined);
-  fixture.configuration.mockImplementation(async (_dir, port, providers) => {
+  fixture.configuration.mockImplementation(async (_dir, port, _routes, providerIds) => {
     await writePrivateFileAtomic(
       path.join(directory, "active.json"),
-      JSON.stringify({ port, providerIds: providers.map((p: typeof provider) => p.id) }),
+      JSON.stringify({ port, providerIds }),
     );
     await writePrivateFileAtomic(
       path.join(directory, "credentials.json"),
@@ -80,6 +80,24 @@ async function settled(stage: string) {
   await vi.waitFor(() => expect(fixture.release).toHaveBeenCalled());
 }
 describe("independent gateway operations", () => {
+  it("installs with no provider selection and preserves registered routes on upgrade", async () => {
+    await service.manage({ type: "install", port: 4300 });
+    await settled("ready");
+    expect(fixture.configuration).toHaveBeenLastCalledWith(directory, 4300, [], []);
+    const route = {
+      id: "other-adapter",
+      alias: "other/model",
+      model: "model",
+      wireApi: "responses",
+      baseUrl: "https://other.example/v1",
+      apiKey: "key",
+    };
+    await writePrivateFileAtomic(path.join(directory, "routes.json"), JSON.stringify([route]));
+    fixture.release.mockClear();
+    await service.manage({ type: "install", port: 4300 });
+    await settled("ready");
+    expect(fixture.configuration).toHaveBeenLastCalledWith(directory, 4300, [route], []);
+  });
   it("retries dependencies after a partial Python installation", async () => {
     fixture.dependencies.mockRejectedValueOnce(new Error("secret-download-output"));
     await service.manage({ type: "install", port: 4300, providerIds: [provider.id] });
@@ -107,7 +125,10 @@ describe("independent gateway operations", () => {
   it("restores the old active port, provider snapshot and running service on update failure", async () => {
     const old = JSON.stringify({ port: 4301, providerIds: ["previous-provider"] });
     await writePrivateFileAtomic(path.join(directory, "active.json"), old);
-    await writePrivateFileAtomic(path.join(directory, "config.yaml"), "previous-config");
+    await writePrivateFileAtomic(
+      path.join(directory, "config.yaml"),
+      '{"model_list":[],"previous":true}',
+    );
     fixture.running.mockResolvedValue(true);
     fixture.configuration.mockImplementationOnce(async () => {
       throw new Error("sensitive-upstream-output");
@@ -115,7 +136,9 @@ describe("independent gateway operations", () => {
     await service.manage({ type: "install", port: 4302, providerIds: [provider.id] });
     await settled("failed");
     expect(await readFile(path.join(directory, "active.json"), "utf8")).toBe(old);
-    expect(await readFile(path.join(directory, "config.yaml"), "utf8")).toBe("previous-config");
+    expect(await readFile(path.join(directory, "config.yaml"), "utf8")).toBe(
+      '{"model_list":[],"previous":true}',
+    );
     expect(await service.status()).toMatchObject({
       port: 4301,
       providerIds: ["previous-provider"],

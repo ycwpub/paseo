@@ -159,6 +159,7 @@ export const ArkConnectionOperationSchema = z
       "remove-agent",
       "rename-provider",
       "rename-model",
+      "profile",
     ]),
     // COMPAT(modelAgentSettings): scoped verification does not probe sibling bindings.
     target: z.enum(["provider", "model", "agent"]).optional(),
@@ -169,9 +170,11 @@ export const ArkConnectionOperationSchema = z
     name: z.string().min(1).optional(),
     scope: z.enum(["paseo", "agent"]).optional(),
     agent: ArkAgentSchema.optional(),
+    // COMPAT(modelGatewayRouting): per-model launcher generation is capability gated.
+    makeDefault: z.boolean().optional(),
   })
   .superRefine((operation, ctx) => {
-    if (operation.action === "remove-agent" || operation.target === "agent") {
+    if (["remove-agent", "profile"].includes(operation.action) || operation.target === "agent") {
       if (!operation.agent || !operation.modelId)
         ctx.addIssue({
           code: "custom",
@@ -259,6 +262,8 @@ export const ArkConnectionResultSchema = z.object({
   reused: z.boolean().optional(),
   connectionId: ArkConnectionIdSchema.optional(),
   cleanup: ArkConnectionCleanupSchema.optional(),
+  // COMP(modelGatewayRouting): older clients ignore standalone launcher results.
+  profilePath: z.string().optional(),
 });
 
 export const ArkConnectionRequestSchema = z.object({

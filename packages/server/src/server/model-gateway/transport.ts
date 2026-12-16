@@ -32,9 +32,15 @@ export async function resolveModelTransport(
     const manifest = JSON.parse(await readFile(path.join(directory, "active.json"), "utf8")) as {
       port: number;
       providerIds: string[];
+      aliases?: string[];
     };
-    if (!manifest.providerIds.includes(connection.id))
-      throw new Error("此提供方尚未接入本机模型代理，请更新安装配置。");
+    const alias = gatewayAlias(connection.id, connection.endpoint);
+    if (
+      !(manifest.aliases
+        ? manifest.aliases.includes(alias)
+        : manifest.providerIds.includes(connection.id))
+    )
+      throw new Error("此模型尚未接入本机模型代理，请在模型的 Agent 配置中测试或保存。");
     const secrets = JSON.parse(
       await readFile(path.join(directory, "credentials.json"), "utf8"),
     ) as {
@@ -43,7 +49,7 @@ export async function resolveModelTransport(
     return {
       baseUrl: `http://127.0.0.1:${manifest.port}/v1`,
       token: secrets.gatewayToken,
-      endpoint: gatewayAlias(connection.id, connection.endpoint),
+      endpoint: alias,
     };
   }
   const name = mode === "external" ? connection.proxy!.api_key! : connection.api_key;

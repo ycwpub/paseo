@@ -171,6 +171,17 @@ export function buildScriptToolSettingsRoute(serverId: string, toolId?: string) 
     : (`${base}/edit/${encodeSegment(toolId)}` as const);
 }
 
+export function buildCliLoginProfileSettingsRoute(serverId: string, profileId?: string) {
+  const normalizedServerId = trimNonEmpty(serverId);
+  if (!normalizedServerId) {
+    throw new Error("buildCliLoginProfileSettingsRoute requires a non-empty serverId");
+  }
+  const base = `/settings/hosts/${encodeSegment(normalizedServerId)}/tools/cli-login` as const;
+  return profileId === undefined
+    ? (`${base}/new` as const)
+    : (`${base}/edit/${encodeSegment(profileId)}` as const);
+}
+
 function assertProjectRouteIds(serverId: string, projectId: string, functionName: string): void {
   if (!serverId.trim() || !projectId.trim()) {
     throw new Error(`${functionName} requires a serverId and projectId`);

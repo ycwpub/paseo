@@ -54,6 +54,7 @@ import type {
 } from "@getpaseo/protocol/messages";
 import { DaemonResourceRpcClient } from "./daemon-resource-rpc-client.js";
 import type { ScriptCliToolDefinition } from "@getpaseo/protocol/tools/custom-script-tools";
+import type { CliLoginProfile } from "@getpaseo/protocol/tools/cli-login-profiles";
 import type {
   ProjectCreateDirectorylessResponse,
   AssistantCreateInput,
@@ -10040,6 +10041,26 @@ export class DaemonClientCore {
 
   async verifyBytedcliLarkAuthorization(options: BytedcliLarkAuthRequestOptions = {}) {
     return this.resourceRpc.verifyBytedcliLarkAuthorization(options);
+  }
+
+  async listCliLoginProfiles(options: { requestId?: string } = {}) {
+    return this.resourceRpc.listCliLoginProfiles(options);
+  }
+
+  async saveCliLoginProfile(profile: CliLoginProfile, options?: { requestId?: string }) {
+    return this.resourceRpc.saveCliLoginProfile(profile, options);
+  }
+
+  async deleteCliLoginProfile(id: string, options?: { requestId?: string }) {
+    return this.resourceRpc.deleteCliLoginProfile(id, options);
+  }
+
+  async runCliLoginProfile(
+    id: string,
+    operation: "status" | "login" | "refresh" | "credential",
+    options?: { requestId?: string },
+  ) {
+    return this.resourceRpc.runCliLoginProfile(id, operation, options);
   }
 
   async translateReasoning(options: {

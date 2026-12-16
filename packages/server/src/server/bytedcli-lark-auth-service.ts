@@ -266,15 +266,21 @@ export class BytedcliLarkAuthService {
     const available = user["available"] === true;
     const status = typeof user["status"] === "string" ? user["status"] : "";
     const userName = typeof user["userName"] === "string" ? user["userName"].trim() || null : null;
+    if (available && status === "needs_refresh") {
+      return {
+        installed: true,
+        loggedIn: false,
+        state: "needs_refresh",
+        message: "bytedcli 飞书凭证已过期，请刷新",
+        userName,
+      };
+    }
     if (available) {
       return {
         installed: true,
         loggedIn: true,
         state: "ready",
-        message:
-          status === "needs_refresh"
-            ? "User identity: needs refresh (will auto-refresh on next user API call)"
-            : "bytedcli 飞书用户身份已登录",
+        message: "bytedcli 飞书用户身份已登录",
         userName,
       };
     }

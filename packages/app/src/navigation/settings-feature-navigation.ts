@@ -45,6 +45,7 @@ export type SettingsView =
   | { kind: "mcp-server"; serverId: string; mcpServerId?: string }
   | { kind: "skill"; serverId: string; skillId?: string }
   | { kind: "script-tool"; serverId: string; toolId?: string }
+  | { kind: "cli-login-profile"; serverId: string; profileId?: string }
   | { kind: "process-editor"; serverId: string; processId?: string }
   | { kind: "usage-budget"; serverId: string }
   | { kind: "model-scenario"; serverId: string; scenarioId?: string }
@@ -123,6 +124,7 @@ function returnFromFeatureSettings(view: Exclude<SettingsView, CoreSettingsView>
   return returnFromOtherFeatureSettings(view);
 }
 
+// oxlint-disable-next-line complexity -- Feature detail views resolve their parent route by kind in one switch.
 function returnFromOtherFeatureSettings(view: Exclude<SettingsView, CoreSettingsView>) {
   let parent: Href;
   if (view.kind === "host") {
@@ -147,7 +149,7 @@ function returnFromOtherFeatureSettings(view: Exclude<SettingsView, CoreSettings
     parent = buildSettingsHostSectionRoute(view.serverId, "mcp");
   } else if (view.kind === "skill") {
     parent = buildSettingsHostSectionRoute(view.serverId, "skills");
-  } else if (view.kind === "script-tool") {
+  } else if (view.kind === "script-tool" || view.kind === "cli-login-profile") {
     parent = buildSettingsHostSectionRoute(view.serverId, "tools");
   } else if (view.kind === "process-editor") {
     parent = buildSettingsHostSectionRoute(view.serverId, "processes");

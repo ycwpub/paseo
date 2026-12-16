@@ -52,6 +52,7 @@ import { HelperInstallSession } from "./project-call-permissions/helper-install/
 import type { HelperInstallService } from "./project-call-permissions/helper-install/service.js";
 import type { HelperInstallFrame } from "@getpaseo/protocol/security/helper-install-frames";
 import { dispatchCliToolCatalogMessage } from "./tools/cli-tool-catalog-store.js";
+import { dispatchCliLoginProfileMessage } from "./tools/cli-login-profile-store.js";
 import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
 import { SessionDelivery, type OwnedSubscription } from "./session/owned-subscriptions/index.js";
 import {
@@ -3518,6 +3519,7 @@ export class Session {
       this.externalSessionSession.dispatch(msg, source) ??
       this.helperInstallSession?.dispatch(msg, source) ??
       dispatchCliToolCatalogMessage(msg, this.paseoHome, (message) => this.emit(message)) ??
+      dispatchCliLoginProfileMessage(msg, this.paseoHome, (message) => this.emit(message)) ??
       this.dispatchDomainSessionMessage(msg) ??
       this.dispatchSubscriptionMessage(msg, source) ??
       this.dispatchVoiceAndControlMessage(msg) ??

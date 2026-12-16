@@ -8,7 +8,7 @@ import { bytedcliLarkAuthNoticeLabels } from "./bytedcli-lark-auth-notice-model"
 const DAILY_PERMISSION_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1_000;
 
 interface BytedcliAuthorizationState {
-  state: "error" | "needs_authorization";
+  state: "error" | "needs_authorization" | "needs_refresh";
   authorizationUrl: string | null;
   message: string;
 }
@@ -62,6 +62,10 @@ export function BytedcliLarkAuthMonitor({ serverId }: { serverId: string }) {
       }
       if (status.state === "error") {
         setAuthorization({ state: "error", authorizationUrl: null, message: status.message });
+        return;
+      }
+      if (status.state === "needs_refresh") {
+        setAuthorization({ state: "needs_refresh", authorizationUrl: null, message: status.message });
         return;
       }
       const pending = pendingAuthorization.current;

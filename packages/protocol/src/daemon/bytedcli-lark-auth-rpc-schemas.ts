@@ -3,7 +3,7 @@ import { z } from "zod";
 export const BytedcliLarkAuthStatusSchema = z.object({
   installed: z.boolean(),
   loggedIn: z.boolean(),
-  state: z.enum(["not_installed", "ready", "needs_authorization", "error"]),
+  state: z.enum(["not_installed", "ready", "needs_authorization", "needs_refresh", "error"]),
   message: z.string(),
   userName: z.string().nullable(),
 });

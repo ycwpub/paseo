@@ -5308,6 +5308,7 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(larkReminders): added on 2026-08-18. Older daemons do not
         // understand the reminder RPCs, so clients must gate the management UI.
         larkReminders: z.boolean().optional(),
+        larkReminderIdentities: z.boolean().optional(),
         // COMPAT(larkAnswerEvaluations): 回答评价 RPC 查询；旧 daemon 无法解析。
         larkAnswerEvaluations: z.boolean().optional(),
         // COMPAT(larkHandoffs): 转人工账本 RPC 查询；旧 daemon 无法解析。

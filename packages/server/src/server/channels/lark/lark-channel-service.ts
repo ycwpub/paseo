@@ -3236,8 +3236,9 @@ export class LarkChannelService {
     this.voiceStopped = false;
     this.groupProcessorBashExecutions.start();
     await this.initialize();
-    this.reminderService?.start();
+    this.reminderService?.setUserRuntime(this.userIdentity.runtime);
     await this.userIdentity.start();
+    this.reminderService?.start();
     this.syncPersonalSubstitutePolling();
     this.reconnectEventCutoff ??= Date.now() - RECONNECT_EVENT_GRACE_MS;
     const bots = this.store.getBots();
@@ -4027,6 +4028,7 @@ export class LarkChannelService {
 
   // oxlint-disable-next-line complexity -- Personal dispatch chains question replies, commands, and substitutes.
   private async observePersonalTaskMessage(input: PersonalMessageObservation): Promise<boolean> {
+    await this.reminderService?.handlePersonalMessage(input);
     if (await this.consumePersonalQuestionReply(input)) return true;
     if (
       this.commandIdentityTransport.isEcho(
@@ -11403,6 +11405,7 @@ export class LarkChannelService {
       }
     }
     for (const reminder of this.reminderService?.list() ?? []) {
+      if (reminder.sender.type === "user") continue;
       const bot = botsById.get(reminder.botId);
       const appId = bot?.config.appId?.trim();
       const chatId = reminder.chatId.trim();
@@ -11490,6 +11493,7 @@ export class LarkChannelService {
   }
 
   private async refreshReminderDirectory(reminder: LarkReminder): Promise<void> {
+    if (reminder.sender.type === "user") return;
     const bot = this.store.getBot(reminder.botId);
     const appId = bot?.config.appId?.trim();
     if (!appId) return;

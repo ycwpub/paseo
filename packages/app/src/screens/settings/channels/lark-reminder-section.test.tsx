@@ -43,8 +43,13 @@ const reminderState = vi.hoisted(() => ({
 }));
 
 const directoryState = vi.hoisted(() => ({
-  resolveUsers: vi.fn(),
-  resolveChats: vi.fn(),
+  resolveUsers: vi.fn(
+    async (_id: string, _queries: string[]): Promise<LarkDirectory["users"]> => [],
+  ),
+  resolveChats: vi.fn(async (_id: string, _query: string): Promise<LarkDirectory["chats"]> => []),
+  identitySupported: true,
+  accounts: [] as Array<{ id: string; name: string; userId: string; state: string }>,
+  personal: { users: [], chats: [] } as LarkDirectory,
 }));
 
 const EMPTY_DIRECTORY = { users: [], chats: [] };
@@ -56,7 +61,24 @@ vi.mock("react-native-unistyles", () => ({
 }));
 
 vi.mock("@/runtime/host-features", () => ({
-  useHostFeature: () => true,
+  useHostFeature: (_server: string, feature: string) =>
+    feature === "larkReminderIdentities" ? directoryState.identitySupported : true,
+}));
+
+vi.mock("./use-lark-task-directory", () => ({
+  useLarkTaskDirectory: ({
+    identity,
+    directory,
+  }: {
+    identity: { type: string };
+    directory: LarkDirectory;
+  }) => ({
+    accounts: directoryState.accounts,
+    directory: identity.type === "user" ? directoryState.personal : directory,
+    resolveUsers: directoryState.resolveUsers,
+    resolveChats: directoryState.resolveChats,
+    error: null,
+  }),
 }));
 
 vi.mock("@/styles/settings", () => ({
@@ -281,17 +303,19 @@ function renderReminderSection(
 
 function renderReminderEditor({
   directory = EMPTY_DIRECTORY,
+  bots = [makeBot()],
   reminder,
   onSaved = vi.fn(),
 }: {
   directory?: LarkDirectory;
+  bots?: LarkChannelBotStatus[];
   reminder?: LarkReminder;
   onSaved?: () => void;
 } = {}) {
   return render(
     <LarkReminderEditor
       serverId="server-1"
-      bots={[makeBot()]}
+      bots={bots}
       directory={directory}
       directorySupported
       resolveDirectoryUsers={directoryState.resolveUsers}
@@ -313,8 +337,11 @@ describe("LarkReminderSection", () => {
     reminderState.current.update.mockReset();
     reminderState.current.setEnabled.mockReset();
     reminderState.current.deleteReminder.mockReset();
-    directoryState.resolveUsers.mockReset();
-    directoryState.resolveChats.mockReset();
+    directoryState.resolveUsers.mockReset().mockResolvedValue([]);
+    directoryState.resolveChats.mockReset().mockResolvedValue([]);
+    directoryState.accounts = [];
+    directoryState.identitySupported = true;
+    directoryState.personal = EMPTY_DIRECTORY;
   });
 
   test("opens the create page from the task list", () => {
@@ -403,6 +430,13 @@ describe("LarkReminderSection", () => {
         message: "请确认并回复",
         frequencySeconds: 900,
         sender: { type: "bot" },
+        identityBindings: [
+          {
+            identity: { type: "bot", botId: "bot-1" },
+            chatId: "oc_group",
+            targetOpenIds: ["ou_alice", "ou_bob"],
+          },
+        ],
         enabled: true,
       }),
     );
@@ -484,7 +518,7 @@ describe("LarkReminderSection", () => {
     fireEvent.change(screen.getByPlaceholderText("请确认并回复本消息"), {
       target: { value: "请回复" },
     });
-    expect(screen.getByDisplayValue("机器人身份")).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "发送身份" })).toBeTruthy();
     expect(screen.queryByText("user_access_token 环境变量")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "创建并开启" }));
 
@@ -609,8 +643,149 @@ describe("LarkReminderSection", () => {
         message: "新的提醒文案",
         frequencySeconds: 600,
         sender: { type: "bot" },
+        identityBindings: [
+          {
+            identity: { type: "bot", botId: "bot-1" },
+            chatId: "oc_group",
+            targetOpenIds: ["ou_alice"],
+          },
+        ],
       }),
     );
     expect(onSaved).toHaveBeenCalledTimes(1);
+  });
+
+  const personalReminder = () =>
+    makeReminder({
+      botId: "",
+      sender: { type: "user", accountId: "account-1" },
+      chatId: "100",
+      targetOpenIds: ["200"],
+    });
+
+  const personalDirectory = () => {
+    directoryState.accounts = [
+      { id: "account-1", name: "个人账号", userId: "999", state: "connected" },
+    ];
+    directoryState.personal = {
+      users: [
+        { appId: "account-1", openId: "200", displayName: "用户甲", email: null, updatedAt: "" },
+      ],
+      chats: [
+        { appId: "account-1", groupId: "100", chatId: "100", name: "个人账号群", updatedAt: "" },
+      ],
+    };
+  };
+
+  test("没有机器人也能选择个人账号创建提醒", async () => {
+    personalDirectory();
+    directoryState.resolveChats.mockResolvedValue(directoryState.personal.chats);
+    renderReminderEditor({ bots: [] });
+    expect(screen.getByRole("option", { name: "用户 · 个人账号" })).toBeTruthy();
+    fireEvent.change(screen.getByPlaceholderText("输入群名称或群聊 ID"), {
+      target: { value: "个人账号群" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "查询群聊" }));
+    await waitFor(() =>
+      expect(directoryState.resolveChats).toHaveBeenCalledWith("account-1", "个人账号群"),
+    );
+    fireEvent.change(screen.getByRole("combobox", { name: "从通讯录添加" }), {
+      target: { value: "200" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("请确认并回复本消息"), {
+      target: { value: "确认" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "创建并开启" }));
+    await waitFor(() =>
+      expect(reminderState.current.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          botId: "",
+          chatId: "100",
+          targetOpenIds: ["200"],
+          sender: { type: "user", accountId: "account-1" },
+        }),
+      ),
+    );
+  });
+
+  test("身份切换清空陌生目录并恢复原账号选择，编辑重开保留身份", async () => {
+    personalDirectory();
+    renderReminderEditor({ reminder: personalReminder() });
+    const selector = screen.getByRole("combobox", { name: "发送身份" });
+    expect((selector as HTMLSelectElement).value).toBe("user:account-1");
+    fireEvent.change(selector, { target: { value: "bot:bot-1" } });
+    expect(screen.queryByText("用户甲（200）")).toBeNull();
+    fireEvent.change(selector, { target: { value: "user:account-1" } });
+    expect(screen.getByText("用户甲（200）")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() =>
+      expect(reminderState.current.update).toHaveBeenCalledWith(
+        "reminder-1",
+        expect.objectContaining({
+          chatId: "100",
+          targetOpenIds: ["200"],
+          sender: { type: "user", accountId: "account-1" },
+        }),
+      ),
+    );
+  });
+
+  test("旧宿主阻止用户身份保存并明确提示升级，错误在编辑页可见", async () => {
+    personalDirectory();
+    directoryState.identitySupported = false;
+    renderReminderEditor({ reminder: { ...personalReminder(), lastError: "账号断开" } });
+    expect(screen.getByText("账号断开")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    expect(
+      await screen.findByText("当前主机不支持用户身份定时提醒，请升级 Paseo daemon"),
+    ).toBeTruthy();
+    expect(reminderState.current.update).not.toHaveBeenCalled();
+  });
+
+  test("切换身份后忽略旧机器人群聊查询回填", async () => {
+    personalDirectory();
+    let resolve!: (chats: LarkDirectory["chats"]) => void;
+    directoryState.resolveChats.mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    );
+    renderReminderEditor();
+    fireEvent.change(screen.getByPlaceholderText("输入群名称或群聊 ID"), {
+      target: { value: "旧群" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "查询群聊" }));
+    await waitFor(() => expect(directoryState.resolveChats).toHaveBeenCalled());
+    fireEvent.change(screen.getByRole("combobox", { name: "发送身份" }), {
+      target: { value: "user:account-1" },
+    });
+    resolve([
+      { appId: "cli_reminder", groupId: "oc_old", chatId: "oc_old", name: "旧群", updatedAt: "" },
+    ]);
+    await waitFor(() =>
+      expect((screen.getByPlaceholderText("输入群名称或群聊 ID") as HTMLInputElement).value).toBe(
+        "",
+      ),
+    );
+    expect(screen.queryByText(/当前群聊：旧群/)).toBeNull();
+  });
+
+  test("提醒间隔超过三十天时阻止保存", async () => {
+    personalDirectory();
+    renderReminderEditor({ reminder: personalReminder() });
+    fireEvent.change(screen.getByPlaceholderText("30"), { target: { value: "43201" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    expect(await screen.findByText("提醒频率必须是 1 到 43200 的整数分钟")).toBeTruthy();
+    expect(reminderState.current.update).not.toHaveBeenCalled();
+  });
+
+  test("列表使用实际账号、群聊和联系人名称", () => {
+    personalDirectory();
+    reminderState.current.reminders = [personalReminder()];
+    renderReminderSection();
+    expect(
+      screen.getByText(/群 个人账号群（100） · 被提醒人 用户甲（200）.*用户 个人账号/),
+    ).toBeTruthy();
   });
 });

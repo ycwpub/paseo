@@ -3163,6 +3163,7 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(miniappContacts): added 2026-12-08; gate RPCs on older hosts.
         miniappContacts: this.miniappContactStore !== null,
         larkReminders: true,
+        larkReminderIdentities: true,
         larkAnswerEvaluations: true,
         larkVoiceSummaries: this.larkChannelService?.supportsVoiceSummaries() === true,
         larkHandoffs: true,

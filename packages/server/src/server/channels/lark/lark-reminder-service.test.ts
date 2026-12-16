@@ -11,8 +11,12 @@ import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
 function createAdapter() {
   return {
     sendText: vi.fn(async () => undefined),
+    sendTextWithResult: vi.fn(async () => ({ messageId: "sent-1", threadId: null })),
     listChatMessages: vi.fn(async () => []),
-  } satisfies Pick<LarkChannelClientAdapter, "sendText" | "listChatMessages">;
+  } satisfies Pick<
+    LarkChannelClientAdapter,
+    "sendText" | "sendTextWithResult" | "listChatMessages"
+  >;
 }
 
 function replyEvent(openId: string, createTime: number): NormalizedLarkMessageEvent {
@@ -85,7 +89,7 @@ describe("LarkReminderService", () => {
 
     await vi.runOnlyPendingTimersAsync();
     await vi.waitFor(() => expect(service.list()[0]?.sendCount).toBe(1));
-    expect(adapter.sendText).toHaveBeenCalledWith(
+    expect(adapter.sendTextWithResult).toHaveBeenCalledWith(
       expect.any(Object),
       "oc_team",
       '<at user_id="ou_alice"></at> <at user_id="ou_bob"></at> 请回复确认',
@@ -100,7 +104,7 @@ describe("LarkReminderService", () => {
     });
 
     await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
-    expect(adapter.sendText).toHaveBeenCalledTimes(1);
+    expect(adapter.sendTextWithResult).toHaveBeenCalledTimes(1);
     expect(emitChanged).toHaveBeenCalled();
     await service.stop();
   });
@@ -130,7 +134,7 @@ describe("LarkReminderService", () => {
     await service.stop();
   });
 
-  it("rejects reminders that request the unsupported user sending identity", async () => {
+  it("rejects user identity without its required account binding", async () => {
     const service = await LarkReminderService.open({
       paseoHome: tempRoot,
       channelStore,
@@ -147,7 +151,7 @@ describe("LarkReminderService", () => {
         message: "请回复确认",
         frequencySeconds: 60,
         // Validate backward/invalid callers at the service boundary.
-        // @ts-expect-error User identity sending is intentionally unsupported.
+        // @ts-expect-error User identity requires an account ID.
         sender: { type: "user" },
         enabled: true,
       }),
@@ -198,7 +202,7 @@ describe("LarkReminderService", () => {
 
     expect(service.list()[0]?.sender).toEqual({ type: "bot" });
     expect(JSON.parse(readFileSync(reminderFile, "utf8"))).toMatchObject({
-      version: 2,
+      version: 3,
       reminders: [{ sender: { type: "bot" } }],
     });
   });
@@ -250,7 +254,7 @@ describe("LarkReminderService", () => {
 
     await vi.runOnlyPendingTimersAsync();
     await vi.waitFor(() => expect(service.list()[0]?.sendCount).toBe(2));
-    expect(adapter.sendText).toHaveBeenLastCalledWith(
+    expect(adapter.sendTextWithResult).toHaveBeenLastCalledWith(
       expect.any(Object),
       "oc_updated",
       '<at user_id="ou_bob"></at> 新提醒',
@@ -280,6 +284,37 @@ describe("LarkReminderService", () => {
       }),
     ).rejects.toThrow("Lark reminder not found");
   });
+
+  it.each(["disabled", "credentials"] as const)(
+    "stops bot reminder when %s changes",
+    async (change) => {
+      const adapter = createAdapter();
+      const service = await LarkReminderService.open({
+        paseoHome: tempRoot,
+        channelStore,
+        adapter,
+        logger: createTestLogger(),
+        emitChanged: vi.fn(),
+      });
+      const reminder = await service.create({
+        botId: "",
+        sender: { type: "bot", botId },
+        chatId: "oc_team",
+        targetOpenIds: ["ou_alice"],
+        message: "请确认",
+        frequencySeconds: 60,
+        enabled: true,
+      });
+      expect(reminder.botId).toBe(botId);
+      if (change === "disabled") await channelStore.setEnabled(botId, false);
+      else await channelStore.configure({ id: botId, appId: "cli_test", appSecret: "new-secret" });
+      service.start();
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expect(service.list()[0]?.status).toBe("error"));
+      expect(adapter.sendTextWithResult).not.toHaveBeenCalled();
+      await service.stop();
+    },
+  );
 
   it("restores active tasks after a daemon restart without duplicating the schedule", async () => {
     const firstAdapter = createAdapter();
@@ -316,7 +351,7 @@ describe("LarkReminderService", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     await vi.waitFor(() => expect(second.list()[0]?.sendCount).toBe(2));
 
-    expect(secondAdapter.sendText).toHaveBeenCalledTimes(1);
+    expect(secondAdapter.sendTextWithResult).toHaveBeenCalledTimes(1);
     expect(second.list()[0]?.sendCount).toBe(2);
     await second.stop();
   });
@@ -354,7 +389,7 @@ describe("LarkReminderService", () => {
     resolveMessages?.([]);
     await timerRun;
 
-    expect(adapter.sendText).not.toHaveBeenCalled();
+    expect(adapter.sendTextWithResult).not.toHaveBeenCalled();
     expect(service.list()[0]?.status).toBe("paused");
     await service.stop();
   });

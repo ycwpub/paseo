@@ -21,7 +21,21 @@ describe("Lark reminder RPC schemas", () => {
     expect(request.targetOpenIds).toEqual(["ou_alice", "ou_bob"]);
   });
 
-  it("rejects user-authored reminders", () => {
+  it("accepts user-authored reminders without a bot", () => {
+    const request = LarkReminderCreateRequestSchema.parse({
+      type: "channel.lark.reminder.create.request",
+      requestId: "personal",
+      chatId: "100",
+      targetOpenIds: ["200"],
+      message: "请确认",
+      frequencySeconds: 60,
+      sender: { type: "user", accountId: "account-1" },
+    });
+    expect(request.sender).toEqual({ type: "user", accountId: "account-1" });
+    expect(request.botId).toBe("");
+  });
+
+  it("rejects user identity without an account", () => {
     expect(() =>
       LarkReminderCreateRequestSchema.parse({
         type: "channel.lark.reminder.create.request",

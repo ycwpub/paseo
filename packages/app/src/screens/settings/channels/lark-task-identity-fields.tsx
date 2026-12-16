@@ -74,6 +74,47 @@ function IdentitySelector({
   );
 }
 
+export function LarkTaskIdentitySelector({
+  identity,
+  bots,
+  accounts,
+  disabled,
+  onSelect,
+  label,
+}: {
+  identity: LarkTaskIdentity;
+  bots: readonly LarkChannelBotStatus[];
+  accounts: readonly LarkUserAccount[];
+  disabled?: boolean;
+  onSelect: (identity: LarkTaskIdentity) => void;
+  label?: string;
+}) {
+  const options = [
+    ...bots.map((bot) => ({
+      id: "bot:" + bot.id,
+      value: "bot:" + bot.id,
+      label: "机器人 · " + (bot.bot?.name || bot.name || bot.id),
+      identity: { type: "bot", botId: bot.id } as LarkTaskIdentity,
+    })),
+    ...accounts.map((account) => ({
+      id: "user:" + account.id,
+      value: "user:" + account.id,
+      label: "用户 · " + (account.name || account.userId || account.id),
+      description: account.state === "connected" ? "已连接" : "需要连接个人账号",
+      identity: { type: "user", accountId: account.id } as LarkTaskIdentity,
+    })),
+  ];
+  return (
+    <IdentitySelector
+      identity={identity}
+      options={options}
+      disabled={disabled}
+      onSelect={onSelect}
+      label={label}
+    />
+  );
+}
+
 export function LarkTaskIdentityFields<T extends IdentityForm>({
   form,
   bots,

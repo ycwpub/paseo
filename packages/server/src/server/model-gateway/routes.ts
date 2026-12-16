@@ -1,5 +1,33 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { z } from "zod";
+import { ModelGatewayModelSchema } from "@getpaseo/protocol/model-gateway";
+
+const legacyConfigSchema = z.object({
+  model_list: z.array(
+    z.object({
+      model_name: z.string().min(1),
+      litellm_params: z.object({
+        model: z.string().min(1),
+        api_base: z.string().min(1),
+        api_key: z.string().optional(),
+      }),
+      model_info: z.object({ mode: z.string().optional() }).optional(),
+    }),
+  ),
+});
+function legacyModel(entry: z.infer<typeof legacyConfigSchema>["model_list"][number]) {
+  const params = entry.litellm_params;
+  let wireApi: GatewayRoute["wireApi"] = "chat_completions";
+  if (params.model.startsWith("anthropic/")) wireApi = "messages";
+  else if (entry.model_info?.mode === "responses") wireApi = "responses";
+  return ModelGatewayModelSchema.parse({
+    alias: entry.model_name,
+    model: params.model.replace(/^(anthropic|openai)\//, ""),
+    baseUrl: params.api_base,
+    wireApi,
+  });
+}
 
 /** Provider adapters resolve credentials before passing a private, independent snapshot. */
 export interface GatewayRoute {
@@ -18,41 +46,30 @@ async function readOptional(directory: string, name: string) {
     throw error;
   }
 }
+/** Read only public fields; status must not require or return credential snapshots. */
+export async function readGatewayModels(directory: string) {
+  const routes = await readOptional(directory, "routes.json");
+  if (routes !== undefined) return z.array(ModelGatewayModelSchema).parse(routes);
+  // COMPAT(modelGatewayModels): legacy installations only have a JSON config.yaml snapshot.
+  const config = await readOptional(directory, "config.yaml");
+  if (config === undefined) return undefined;
+  return legacyConfigSchema.parse(config).model_list.map(legacyModel);
+}
 export async function readGatewayRoutes(directory: string): Promise<GatewayRoute[]> {
   const routes = await readOptional(directory, "routes.json");
   if (routes !== undefined) return routes;
   // COMPAT(modelGatewayRouting): import existing standalone snapshots without Paseo config.
   const config = await readOptional(directory, "config.yaml");
-  if (!config?.model_list?.length) return [];
+  if (config === undefined) return [];
+  const entries = legacyConfigSchema.parse(config).model_list;
+  if (!entries.length) return [];
   const secrets = await readOptional(directory, "credentials.json");
-  return config.model_list.map(
-    (entry: {
-      model_name: string;
-      litellm_params: {
-        model: string;
-        api_base: string;
-        api_key: string;
-        use_chat_completions_api?: boolean;
-      };
-      model_info?: { mode?: string };
-    }) => {
-      const params = entry.litellm_params;
-      const messages = params.model.startsWith("anthropic/");
-      const apiKey = secrets?.env?.[params.api_key.replace(/^os\.environ\//, "")];
-      if (!apiKey) throw new Error("原有模型代理凭据快照不完整，请检查独立目录。");
-      let wireApi: GatewayRoute["wireApi"] = "chat_completions";
-      if (messages) wireApi = "messages";
-      else if (entry.model_info?.mode === "responses") wireApi = "responses";
-      return {
-        id: "legacy:" + entry.model_name,
-        alias: entry.model_name,
-        model: params.model.replace(/^(anthropic|openai)\//, ""),
-        baseUrl: params.api_base,
-        wireApi,
-        apiKey,
-      };
-    },
-  );
+  return entries.map((entry) => {
+    const keyName = entry.litellm_params.api_key?.replace(/^os\.environ\//, "");
+    const apiKey = keyName && secrets?.env?.[keyName];
+    if (!apiKey) throw new Error("原有模型代理凭据快照不完整，请检查独立目录。");
+    return Object.assign(legacyModel(entry), { id: "legacy:" + entry.model_name, apiKey });
+  });
 }
 export function mergeGatewayRoutes(previous: GatewayRoute[], updates: GatewayRoute[]) {
   const routes = new Map(previous.map((route) => [route.id, route]));

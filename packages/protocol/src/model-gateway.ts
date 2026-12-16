@@ -19,12 +19,21 @@ export const ModelGatewayActionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.enum(["start", "stop", "restart", "logs", "test"]) }),
   profileActionSchema,
 ]);
+export const ModelGatewayModelSchema = z.object({
+  alias: z.string().min(1),
+  model: z.string().min(1),
+  baseUrl: z.string().min(1),
+  wireApi: z.enum(["responses", "messages", "chat_completions"]),
+});
 export const ModelGatewayStatusSchema = z.object({
   stage: z.enum(["absent", "python", "litellm", "configuration", "autostart", "ready", "failed"]),
   port: z.number().int().optional(),
   providerIds: z.array(z.string()),
   // COMPAT(modelGatewayRouting): old statuses omit generic route counts.
   routeCount: z.number().int().nonnegative().optional(),
+  // COMPAT(modelGatewayModels): old hosts omit public model details and read errors.
+  models: z.array(ModelGatewayModelSchema).optional(),
+  modelsError: z.string().optional(),
   running: z.boolean(),
   supported: z.boolean(),
   error: z.string().optional(),
@@ -47,4 +56,5 @@ export const ModelGatewayResponseSchema = z.object({
   }),
 });
 export type ModelGatewayAction = z.infer<typeof ModelGatewayActionSchema>;
+export type ModelGatewayModel = z.infer<typeof ModelGatewayModelSchema>;
 export type ModelGatewayStatus = z.infer<typeof ModelGatewayStatusSchema>;

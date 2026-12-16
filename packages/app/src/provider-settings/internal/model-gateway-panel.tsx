@@ -8,6 +8,7 @@ import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-
 import type { ModelGatewayAction, ModelGatewayStatus } from "@getpaseo/protocol/model-gateway";
 
 const bodyStyle = { padding: 16, gap: 12 };
+const modelStyle = { gap: 4 };
 const actionsStyle = { flexDirection: "row", flexWrap: "wrap", gap: 8 } as const;
 const stages = {
   absent: "未安装",
@@ -20,6 +21,11 @@ const stages = {
 };
 const actionLabels = { start: "启动", stop: "停止", restart: "重启", test: "测试", logs: "日志" };
 const actionTypes = ["start", "stop", "restart", "test", "logs"] as const;
+const protocolLabels = {
+  responses: "Responses",
+  messages: "Anthropic Messages",
+  chat_completions: "Chat Completions",
+};
 type Run = (action: ModelGatewayAction) => Promise<void>;
 
 function useGatewayController(serverId: string) {
@@ -154,9 +160,44 @@ function GatewayStatus({
         {stage} · {state?.running ? "运行中" : "已停止"}
       </Text>
       <Text>独立目录：{state?.directory ?? "—"}</Text>
-      <Text>已接入模型：{state?.routeCount ?? "—"}</Text>
+      <GatewayModels state={state} />
       {state?.logs ? <Text selectable>{state.logs}</Text> : null}
       {message ? <Text accessibilityRole="alert">{message}</Text> : null}
+    </>
+  );
+}
+function GatewayModels({ state }: { state: ModelGatewayStatus | null }) {
+  if (!state) return <Text>已接入模型：读取中…</Text>;
+  if (state.modelsError)
+    return (
+      <>
+        <Text>已接入模型：读取失败</Text>
+        <Text accessibilityRole="alert">{state.modelsError}</Text>
+      </>
+    );
+  if (!state.models) {
+    const count = state.routeCount ?? (state.stage === "absent" ? "尚未安装" : "未知");
+    return (
+      <>
+        <Text>已接入模型：{count}</Text>
+        {state.stage !== "absent" ? <Text>当前主机未提供模型详情，升级主机后可查看。</Text> : null}
+      </>
+    );
+  }
+  return (
+    <>
+      <Text>已接入模型：{state.models.length}</Text>
+      {state.models.map((model) => (
+        <View key={model.alias} style={modelStyle}>
+          <Text selectable>代理模型名：{model.alias}</Text>
+          <Text selectable>上游模型 ID：{model.model}</Text>
+          <Text selectable>上游地址：{model.baseUrl}</Text>
+          <Text>上游协议：{protocolLabels[model.wireApi]}</Text>
+        </View>
+      ))}
+      {state.models.length === 0 ? (
+        <Text>尚未接入模型，请在模型的 Agent 配置中选择本机代理并接入。</Text>
+      ) : null}
     </>
   );
 }

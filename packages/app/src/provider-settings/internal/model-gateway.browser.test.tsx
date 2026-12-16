@@ -329,3 +329,80 @@ it("ignores a late status response after switching to a different host", async (
   expect(screen.queryByText("独立目录：/stale-host")).toBeNull();
   expect(screen.getByText("独立目录：/new-host")).toBeTruthy();
 });
+
+it("shows registered model details and refreshes them from the host snapshot", async () => {
+  const models = [
+    {
+      alias: "provider/first",
+      model: "first-model",
+      baseUrl: "https://api.example/v1",
+      wireApi: "responses",
+    },
+    {
+      alias: "provider/second",
+      model: "second-model",
+      baseUrl: "https://messages.example",
+      wireApi: "messages",
+    },
+  ];
+  fixture.request.mockResolvedValue({
+    result: { ...absent, stage: "ready", port: 4600, routeCount: 2, models },
+    error: null,
+  });
+  mount(<ModelGatewayPanel serverId="test" />);
+  await act(async () => {
+    await page.getByRole("button", { name: "管理代理" }).click();
+  });
+  await waitFor(() => expect(screen.getByText("已接入模型：2")).toBeTruthy());
+  expect(screen.getByText("代理模型名：provider/first")).toBeTruthy();
+  expect(screen.getByText("上游模型 ID：first-model")).toBeTruthy();
+  expect(screen.getByText("上游地址：https://api.example/v1")).toBeTruthy();
+  expect(screen.getByText("上游协议：Responses")).toBeTruthy();
+  expect(screen.getByText("上游协议：Anthropic Messages")).toBeTruthy();
+  await page.screenshot({
+    path: "/Users/bytedance/.cache/paseo-gateway-model-info-20261216/model-details.png",
+    fullPage: true,
+  });
+  fixture.request.mockResolvedValue({
+    result: { ...absent, stage: "ready", port: 4600, routeCount: 1, models: models.slice(1) },
+    error: null,
+  });
+  await waitFor(
+    () => {
+      expect(screen.getByText("已接入模型：1")).toBeTruthy();
+      expect(screen.queryByText("代理模型名：provider/first")).toBeNull();
+    },
+    { timeout: 5000 },
+  );
+});
+it.each([
+  { name: "absent", result: absent, text: "已接入模型：尚未安装" },
+  {
+    name: "empty",
+    result: { ...absent, stage: "ready", models: [], routeCount: 0 },
+    text: "尚未接入模型，请在模型的 Agent 配置中选择本机代理并接入。",
+  },
+  {
+    name: "legacy",
+    result: { ...absent, stage: "ready", routeCount: 1 },
+    text: "当前主机未提供模型详情，升级主机后可查看。",
+  },
+  {
+    name: "broken",
+    result: {
+      ...absent,
+      stage: "ready",
+      modelsError: "读取已接入模型失败，请检查独立目录中的模型配置。",
+    },
+    text: "已接入模型：读取失败",
+  },
+])("explains the $name model information state", async ({ result, text }) => {
+  fixture.request.mockResolvedValue({ result, error: null });
+  mount(<ModelGatewayPanel serverId="test" />);
+  await act(async () => {
+    await page.getByRole("button", { name: "管理代理" }).click();
+  });
+  await waitFor(() => expect(screen.getByText(text)).toBeTruthy());
+  if ("modelsError" in result)
+    expect(screen.getByRole("alert").textContent).toContain(result.modelsError);
+});

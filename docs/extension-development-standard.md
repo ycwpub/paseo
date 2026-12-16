@@ -983,6 +983,10 @@ Paseo.app 和 `.paseo`。进程管理委托同一登录服务的启停和日志�
 通过 `modelGateway` 能力门控发送管理 RPC，旧主机不收到未知操作。
 Claude 默认设置同步作为 Claude 的下级选项，先备份再合并，原有临时令牌会话需重新启动。
 生成的多个独立启动文件路径在状态刷新后仍可见，代理管理失败显示具体原因。
+已接入模型展示数量、代理模型名、上游模型 ID、地址和协议并自动刷新，数量与详情来自
+同一次独立快照读取；兼容旧 `config.yaml`，不依赖凭据或重新安装。可选 `models` 与
+`modelsError` 保持旧主机协议兼容；未安装、空列表、读取失败及未提供详情分别提示。
+查询不写配置、不重启服务，仅返回公开模型字段。
 模型编辑页可配置每模型的推理级别列表，Codex 模型目录使用该列表；Codex 与 TRAE CLI
 启动时均透传列表中的首个级别作为默认 `model_reasoning_effort`。
 共享 session、websocket、client 与 process service 仅作薄接线，预算保持 492、无 overlay。

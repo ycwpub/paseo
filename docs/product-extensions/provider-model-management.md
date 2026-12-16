@@ -34,6 +34,11 @@ identity; duplicate endpoints preserve saved labels and metadata and merge Agent
 returns the actual saved connection ID. An empty provider remains visible and editable but has no
 executable command, terminal entry or selectable model until a model is added back.
 
+Managed API terminal profiles carry their Agent icon, including model-specific profiles and
+retained connection aliases. Previously saved profiles without an icon resolve it from their
+managed connection identity and Agent prefix; renamed labels and Node launcher commands do not
+affect recognition. Explicit user-selected icons retain priority.
+
 Ordinary providers store labels in `modelLabels`, model removals in `excludedModels` and provider
 removal in the `excluded` tombstone. Existing commands and configuration are retained. Add-back
 removes the requested exclusion and adds missing model metadata without replacing existing entries.

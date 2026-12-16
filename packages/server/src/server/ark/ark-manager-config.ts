@@ -343,7 +343,11 @@ function aliasTerminals(
         providers[terminal.id.replace(/-terminal$/, "")]?.enabled &&
         !Object.values(connection.models).some((model) => model.agentSettings?.[agent])
       )
-        terminals.push({ ...terminal, name: arkProviderLabel(connection, agent) });
+        terminals.push({
+          ...terminal,
+          name: arkProviderLabel(connection, agent),
+          icon: terminal.icon ?? agent,
+        });
     }
   }
   return terminals;
@@ -371,6 +375,7 @@ function appendAgentTerminals(
       terminalProfiles.push({
         id: terminalId,
         name: `${provider.label} · ${model.name ?? model.endpoint}`,
+        icon: agent,
         command: command[0]!,
         args: [...command.slice(1), "--model", modelId],
         arkConnectionId: connection.id,
@@ -383,6 +388,7 @@ function appendAgentTerminals(
     terminalProfiles.push({
       id: terminalId,
       name: provider.label,
+      icon: agent,
       command: command[0]!,
       args: command.slice(1),
       arkConnectionId: connection.id,

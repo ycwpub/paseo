@@ -27,10 +27,8 @@ import {
   type PanelIconProps,
   type PanelPresentation,
 } from "@/panels/panel-registry";
-import {
-  getTerminalProfileIcon,
-  resolveTerminalProfiles,
-} from "@getpaseo/protocol/terminal-profiles";
+import { resolveTerminalProfiles } from "@getpaseo/protocol/terminal-profiles";
+import { getTerminalProfileIcon } from "@/components/ark-terminal-profile-icon";
 import { getBuiltInLaunchOrder, type BuiltInLaunchItemId } from "./internal/task-summary-catalog";
 
 export type WorkspaceTabLaunchPurpose = "primary" | "supporting";

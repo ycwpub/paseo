@@ -17,6 +17,7 @@ import type { LarkProjectBindingMode } from "./lark-project-binding-fields";
 import { larkCommandErrorMessage } from "./lark-command-error";
 import type { LarkTaskIdentity } from "@getpaseo/protocol/channel/lark/task-identity";
 import { larkTaskIdentityKey } from "@getpaseo/protocol/channel/lark/task-identity";
+import { validateLarkPromptVariables } from "./lark-prompt-settings-form-model";
 import type { LarkChannelBotStatus } from "@getpaseo/protocol/messages";
 import type { LarkUserAccount } from "@getpaseo/protocol/channel/lark/user-identity";
 
@@ -123,8 +124,14 @@ export interface LarkCommandForm extends CommandSettings, ModelScenarioExecution
   cwd: string;
   target: LarkCommandConfigCreateInput["target"];
   prompt: string;
+  processingType: "ai" | "bash";
+  bashScript: string;
+  promptVariables: NonNullable<LarkCommandConfigCreateInput["promptVariables"]>;
+  includeCurrentMessage: boolean;
+  includeInvocationContext: boolean;
   projectMode: LarkProjectBindingMode;
   newProjectName: string;
+  autoArchiveDaysText?: string;
 }
 
 export function createLarkCommandForm(
@@ -149,6 +156,11 @@ export function createLarkCommandForm(
       cwd: "",
       target: { kind: "workspace", cwd: null, workspaceId: null },
       prompt: "",
+      processingType: "ai",
+      bashScript: "",
+      promptVariables: [],
+      includeCurrentMessage: true,
+      includeInvocationContext: true,
       projectMode: "existing",
       newProjectName: "",
     };
@@ -172,6 +184,11 @@ export function createLarkCommandForm(
     cwd: config.target.cwd ?? "",
     target: config.target,
     prompt: config.prompt,
+    processingType: config.processingType ?? "ai",
+    bashScript: config.bashScript ?? "",
+    promptVariables: config.promptVariables ?? [],
+    includeCurrentMessage: config.includeCurrentMessage !== false,
+    includeInvocationContext: config.includeInvocationContext !== false,
     projectMode: "existing",
     newProjectName: "",
   };
@@ -216,6 +233,7 @@ export function changeLarkCommandTargetMode(
     ...effective,
     target: { ...effective.target },
     targetMode,
+    autoArchiveDaysText: undefined,
     cwd: effective.target.cwd ?? "",
     provider: effective.target.provider ?? "",
     modelScenarioId: effective.target.modelScenarioId ?? null,
@@ -424,11 +442,16 @@ export function buildLarkCommandInput(
   if (!/^[a-z][a-z0-9_-]{0,31}$/u.test(command))
     throw new Error("指令名格式无效：请使用字母开头的 1 至 32 个字母、数字、下划线或短横线");
   if (command === "help") throw new Error("/help 是保留指令，请使用其他指令名");
+  if (form.processingType === "bash" && !form.bashScript.trim())
+    throw new Error("请输入 Bash 脚本");
   if (form.targetMode === "custom") {
     validateCustomTarget(form, projectId);
   }
   // Workspace targets require a concrete Provider; assistant/team targets resolve their own defaults.
-  const provider = form.provider || (form.target.kind === "workspace" ? "claude" : null);
+  const provider =
+    form.processingType === "bash"
+      ? null
+      : form.provider || (form.target.kind === "workspace" ? "claude" : null);
   const parsed = LarkCommandConfigCreateInputSchema.safeParse({
     name: form.name.trim(),
     description: form.description.trim(),
@@ -448,6 +471,11 @@ export function buildLarkCommandInput(
     enabled: form.enabled,
     target: buildModelScenarioCommandTarget({ form, projectId, provider }),
     prompt: form.prompt,
+    processingType: form.processingType,
+    bashScript: form.bashScript,
+    promptVariables: validateLarkPromptVariables(form.promptVariables),
+    includeCurrentMessage: form.includeCurrentMessage,
+    includeInvocationContext: form.includeInvocationContext,
   });
   if (!parsed.success) throw new Error(larkCommandErrorMessage(parsed.error));
   return parsed.data;

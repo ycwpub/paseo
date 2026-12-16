@@ -20,9 +20,7 @@ import {
   type SelectFieldOption,
 } from "@/components/ui/select-field";
 import { Switch } from "@/components/ui/switch";
-import { LarkTaskAnswerEvaluationField } from "./lark-task-answer-evaluation-field";
-import { LarkVoiceMessageField } from "./lark-voice-message-field";
-import { LarkReplyMentionField } from "./lark-reply-mention-field";
+import { LarkTaskResponseFields } from "./lark-task-response-fields";
 import { useAssistants } from "@/hooks/use-assistants";
 import { registerProjectDescriptor } from "@/hooks/open-project";
 import { useProjects } from "@/hooks/use-projects";
@@ -980,23 +978,17 @@ export function LarkSubstituteModeEditor({
             supportsReplyMode={supportsReplyMode}
             isSaving={isSaving}
           />
-          <LarkTaskAnswerEvaluationField
-            checked={form.answerEvaluationEnabled}
-            onToggle={controller.toggleAnswerEvaluation}
-            supported={supportsTaskAnswerEvaluations}
-            isSaving={isSaving}
-          />
-          <LarkReplyMentionField
-            checked={form.replyMentionSender}
-            onToggle={controller.toggleReplyMentionSender}
-            supported={supportsReplyMentionSender}
-            isSaving={isSaving}
-          />
-          <LarkVoiceMessageField
-            checked={form.voiceMessageEnabled}
-            onToggle={controller.toggleVoiceMessage}
-            supported={supportsVoiceMessageToggle}
-            isSaving={isSaving}
+          <LarkTaskResponseFields
+            disabled={isSaving}
+            evaluationEnabled={form.answerEvaluationEnabled}
+            onEvaluationToggle={controller.toggleAnswerEvaluation}
+            evaluationSupported={supportsTaskAnswerEvaluations}
+            mentionEnabled={form.replyMentionSender}
+            onMentionToggle={controller.toggleReplyMentionSender}
+            mentionSupported={supportsReplyMentionSender}
+            voiceEnabled={form.voiceMessageEnabled}
+            onVoiceToggle={controller.toggleVoiceMessage}
+            voiceSupported={supportsVoiceMessageToggle}
           />
           <SubstituteModeScanFields controller={controller} />
           <View style={styles.switchRow}>

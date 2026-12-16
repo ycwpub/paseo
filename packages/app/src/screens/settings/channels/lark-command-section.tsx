@@ -77,7 +77,14 @@ function CommandRow({
         {" · "}
         {config.targetMode === "inherit" ? "继承机器人当前配置" : "独立配置"} · Project：
         {projectName}
-        {" · "}目标：{names.target} · Provider：{names.provider} · 模型：{names.model}
+        {config.processingType === "bash" ? (
+          " · Bash处理"
+        ) : (
+          <>
+            {" "}
+            · AI处理 · 目标：{names.target} · Provider：{names.provider} · 模型：{names.model}
+          </>
+        )}
         {" · "}任务数：{tasksQuery.isLoading ? "读取中" : tasksQuery.executions.length}
       </Text>
       {!effective ? (

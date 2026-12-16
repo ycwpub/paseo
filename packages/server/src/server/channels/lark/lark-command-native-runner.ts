@@ -1,4 +1,5 @@
 import path from "node:path";
+import { prepareLarkCommandPrompt } from "./lark-task-prompt.js";
 import { commandUsageAttribution } from "./lark-usage-attribution.js";
 import { stat } from "node:fs/promises";
 import type { BoundCreateAgentCommand } from "../../agent/create-agent/create.js";
@@ -13,7 +14,6 @@ import type { LarkCommandConfigCreateInput } from "@getpaseo/protocol/channel/la
 import type { LarkCommandRunInput } from "./lark-command-runtime.js";
 import type { PreparedLarkSourceAttachments } from "./lark-source-attachments.js";
 import { withLarkImagePrompt } from "./lark-source-attachments.js";
-import { formatLarkAttachmentsHint } from "./lark-message-format.js";
 import { resolveManagedProjectStorageRoot } from "../../project/project-storage-paths.js";
 import { commandIdentity, commandIdentityKey } from "./lark-command-config.js";
 import { createLarkAgentBotLabels } from "./lark-agent-bot-binding.js";
@@ -276,9 +276,9 @@ export function larkCommandNativeRunner(host: LarkCommandNativeHost) {
         throw new Error(
           `指令任务附件读取失败：${failures.map((status) => status.error || `${status.type}: ${status.key}`).join("; ")}`,
         );
-      const prompt = [event.text, formatLarkAttachmentsHint(source.attachments)]
-        .filter(Boolean)
-        .join("\n\n");
+      const prompt = await admission.wait(
+        prepareLarkCommandPrompt(config, source, event, host.paseoHome),
+      );
       const identity = commandIdentity(config);
       const botLabels =
         identity.type === "bot"
@@ -290,7 +290,7 @@ export function larkCommandNativeRunner(host: LarkCommandNativeHost) {
               }),
             )
           : {};
-      const resolvedTarget = host.resolve(config, prompt, {
+      const resolvedTarget = host.resolve(config, prompt.text, {
         channel: "lark",
         "lark.commandConfigId": config.id,
         "lark.commandExecutionId": execution.id,
@@ -327,9 +327,7 @@ export function larkCommandNativeRunner(host: LarkCommandNativeHost) {
             ...(target.modeId ? { modeId: target.modeId } : {}),
             ...(target.thinkingOptionId ? { thinkingOptionId: target.thinkingOptionId } : {}),
             providerOptions: modelScenarioProviderOptions(target),
-            systemPrompt: ["只生成指令任务的回答，不要调用消息工具发送回复。", config.prompt]
-              .filter(Boolean)
-              .join("\n\n"),
+            systemPrompt: prompt.systemPrompt,
           },
           background: false,
           notifyOnFinish: false,
@@ -345,9 +343,9 @@ export function larkCommandNativeRunner(host: LarkCommandNativeHost) {
         : target.initialPrompt;
       admission.assertActive();
       const result = await admission.wait(
-        host.manager.runAgent(agentId, withLarkImagePrompt(initialPrompt, source.images), {
+        host.manager.runAgent(agentId, withLarkImagePrompt(initialPrompt, prompt.images), {
           startupSignal: admission.signal,
-          uploadedImages: source.uploadedImages,
+          uploadedImages: prompt.uploadedImages,
           clientMessageId: `lark-command-${execution.id}`,
           invocationAttribution: commandUsageAttribution(execution),
         }),

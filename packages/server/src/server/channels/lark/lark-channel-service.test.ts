@@ -1972,6 +1972,58 @@ describe("LarkChannelService", () => {
     return { ...h, config, validateCommandAgent, getCommandProvider, emitCommandConfigsChanged };
   }
 
+  test("command service executes Bash with Project variables and no Agent or automatic reply", async () => {
+    const h = await commandHarness();
+    enableTransport(h);
+    const config = await h.service.commandTasks.update(h.config.id, {
+      processingType: "bash",
+      bashScript: "printf '%s' {{message_text}}",
+    });
+    h.agentManager.runAgent = vi.fn() as never;
+    await h.service.handleIncomingEvent(h.botId, {
+      ...transportIncoming(),
+      text: "@Paseo /C1 hello",
+    });
+    expect(config?.processingType).toBe("bash");
+    expect(h.service.commandTasks.store.listExecutions()[0]).toMatchObject({
+      status: "completed",
+      agentId: null,
+      replyMessageId: null,
+      bashResult: { stdout: "hello", stderr: "", exitCode: 0 },
+    });
+    expect(h.agentManager.runAgent).not.toHaveBeenCalled();
+    expect(h.createAgent).not.toHaveBeenCalled();
+    expect(h.adapter.sendMessage).not.toHaveBeenCalled();
+    await h.service.stop();
+  });
+
+  test.each([true, false])(
+    "bot prompt variables retain internal context with prompt inputs %s",
+    async (include) => {
+      const h = await createHarness();
+      enableTransport(h);
+      await h.service.configure({
+        botId: h.botId,
+        customPrompt: "提取={{extracted}}",
+        includeCurrentMessage: include,
+        includeInvocationContext: include,
+        promptVariables: [{ name: "extracted", type: "regex", pattern: "Paseo (.*)" }],
+      });
+      await h.service.start();
+      const source = transportIncoming();
+      await h.service.handleIncomingEvent(h.botId, source);
+      await vi.waitFor(() => expect(h.agentManager.streamAgent).toHaveBeenCalledTimes(1));
+      const prompt = vi.mocked(h.agentManager.streamAgent).mock.calls[0]![1];
+      expect(prompt).toContain("提取=help");
+      expect(prompt.includes("@Paseo help")).toBe(include);
+      expect(prompt.includes("<lark_invocation_context>")).toBe(include);
+      expect(h.service.getCurrentLarkInvocationContext("agent-created")).toMatchObject({
+        messageId: source.messageId,
+      });
+      await h.service.stop();
+    },
+  );
+
   test("command tasks open native sessions with the protected original bot binding", async () => {
     const h = await commandHarness();
     const openSession = vi.fn(async (input: SessionOpenWireRequest) => ({

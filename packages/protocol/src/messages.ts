@@ -5347,6 +5347,9 @@ export const ServerInfoStatusPayloadSchema = z
         larkGroupMessageProcessorTasks: z.boolean().optional(),
         // COMPAT(larkGroupMessageProcessorBash): added in v0.19.2, remove gate after 2027-12-09.
         larkGroupMessageProcessorBash: z.boolean().optional(),
+        // COMPAT(larkCommandBash): added in v0.19.2; old hosts support AI commands only.
+        larkCommandBash: z.boolean().optional(),
+        larkActiveTaskPromptSettings: z.boolean().optional(),
         // COMPAT(projectAutoArchive): optional for app/daemon pairs predating timed Project archive.
         projectAutoArchive: z.boolean().optional(),
         projectAutoDelete: z.boolean().optional(),

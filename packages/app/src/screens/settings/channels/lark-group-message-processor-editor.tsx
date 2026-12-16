@@ -14,9 +14,7 @@ import { Field, FormTextInput } from "@/components/ui/form-field";
 import { HostTextAssistScope } from "@/plugins/text-assist";
 import { SelectField, type SelectFieldOption } from "@/components/ui/select-field";
 import { Switch } from "@/components/ui/switch";
-import { LarkTaskAnswerEvaluationField } from "./lark-task-answer-evaluation-field";
-import { LarkVoiceMessageField } from "./lark-voice-message-field";
-import { LarkReplyMentionField } from "./lark-reply-mention-field";
+import { LarkTaskResponseFields } from "./lark-task-response-fields";
 import { useAssistants } from "@/hooks/use-assistants";
 import { registerProjectDescriptor } from "@/hooks/open-project";
 import { useProjects } from "@/hooks/use-projects";
@@ -662,23 +660,17 @@ export function LarkGroupMessageProcessorEditor({
               disabled={isSaving}
             />
           ) : null}
-          <LarkTaskAnswerEvaluationField
-            checked={form.answerEvaluationEnabled}
-            onToggle={toggleAnswerEvaluation}
-            supported={supportsTaskAnswerEvaluations}
-            isSaving={isSaving}
-          />
-          <LarkReplyMentionField
-            checked={form.replyMentionSender}
-            onToggle={toggleReplyMentionSender}
-            supported={supportsReplyMentionSender}
-            isSaving={isSaving}
-          />
-          <LarkVoiceMessageField
-            checked={form.voiceMessageEnabled}
-            onToggle={toggleVoiceMessage}
-            supported={supportsVoiceMessageToggle}
-            isSaving={isSaving}
+          <LarkTaskResponseFields
+            disabled={isSaving}
+            evaluationEnabled={form.answerEvaluationEnabled}
+            onEvaluationToggle={toggleAnswerEvaluation}
+            evaluationSupported={supportsTaskAnswerEvaluations}
+            mentionEnabled={form.replyMentionSender}
+            onMentionToggle={toggleReplyMentionSender}
+            mentionSupported={supportsReplyMentionSender}
+            voiceEnabled={form.voiceMessageEnabled}
+            onVoiceToggle={toggleVoiceMessage}
+            voiceSupported={supportsVoiceMessageToggle}
           />
           {!hasCustomModelCandidates(form.modelScenarioId, form.models) ? (
             <>

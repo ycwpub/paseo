@@ -14,6 +14,7 @@ import { LarkTaskWorkspaceAction } from "./lark-task-workspace-action";
 import { LARK_COMMAND_UPGRADE_HINT, useLarkCommandExecutions } from "./use-lark-commands";
 import { larkCommandErrorMessage } from "./lark-command-error";
 import { larkCommandIdentity } from "./lark-command-form";
+import { LarkGroupMessageProcessorBashResult } from "./lark-group-message-processor-bash-result";
 
 const DELIVERY_STATUS = {
   review: "待审核",
@@ -49,7 +50,8 @@ function ExecutionRow({
   return (
     <View style={styles.row} testID={`lark-command-execution-${execution.id}`}>
       <Text style={settingsStyles.rowTitle}>
-        {STATUS[execution.status]} · {execution.configurationSnapshot.name}
+        {STATUS[execution.status]} · {execution.configurationSnapshot.name} ·{" "}
+        {execution.configurationSnapshot.processingType === "bash" ? "Bash处理" : "AI处理"}
       </Text>
       <Text style={settingsStyles.rowHint} selectable>
         来源：{execution.chatName ?? execution.chatId} ·{" "}
@@ -73,14 +75,22 @@ function ExecutionRow({
         </Text>
       ))}
       <Text style={settingsStyles.rowHint} selectable>
-        Agent：{execution.agentId ?? "尚未创建"} · 记录：{execution.id}
+        记录：{execution.id}
       </Text>
+      {execution.configurationSnapshot.processingType !== "bash" ? (
+        <Text style={settingsStyles.rowHint} selectable>
+          Agent：{execution.agentId ?? "尚未创建"}
+        </Text>
+      ) : null}
       <Text style={settingsStyles.rowHint} selectable>
         创建：{execution.createdAt} · 更新：{execution.updatedAt}
       </Text>
       <Text style={settingsStyles.rowHint} selectable>
         结果：{execution.result ?? "暂无结果"}
       </Text>
+      {execution.bashResult ? (
+        <LarkGroupMessageProcessorBashResult result={execution.bashResult} />
+      ) : null}
       {execution.identityDelivery ? (
         <View testID={`lark-command-delivery-${execution.id}`}>
           <Text style={settingsStyles.rowHint} selectable>
@@ -108,10 +118,20 @@ function ExecutionRow({
           错误：{larkCommandErrorMessage(execution.error)}
         </Text>
       ) : null}
-      <Text style={settingsStyles.rowHint}>打开 Agent 会进入该任务的 workspace。</Text>
+      {execution.configurationSnapshot.processingType !== "bash" ? (
+        <Text style={settingsStyles.rowHint}>打开 Agent 会进入该任务的 workspace。</Text>
+      ) : null}
       <View style={styles.actions}>
-        <TokenStatisticsAction serverId={serverId} taskId={execution.id} taskType="lark-command" />
-        <LarkTaskWorkspaceAction serverId={serverId} agentId={execution.agentId} />
+        {execution.configurationSnapshot.processingType !== "bash" ? (
+          <>
+            <TokenStatisticsAction
+              serverId={serverId}
+              taskId={execution.id}
+              taskType="lark-command"
+            />
+            <LarkTaskWorkspaceAction serverId={serverId} agentId={execution.agentId} />
+          </>
+        ) : null}
         <Button
           size="sm"
           variant="outline"

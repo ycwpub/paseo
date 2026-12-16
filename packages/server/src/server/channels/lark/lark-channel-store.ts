@@ -5,6 +5,10 @@ import { randomUUID } from "node:crypto";
 import type pino from "pino";
 import { z } from "zod";
 import {
+  LarkPromptSettingsShape,
+  type LarkPromptVariable,
+} from "@getpaseo/protocol/channel/lark/prompt-variables";
+import {
   LarkAnswerCardActionsSchema,
   parseLarkAnswerCardActions,
   type LarkAnswerCardAction,
@@ -44,6 +48,8 @@ const PROCESSED_EVENT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_PROCESSED_EVENTS_PER_BOT = 5_000;
 
 const LegacyStoredLarkChannelConfigBaseSchema = z.object({
+  ...LarkPromptSettingsShape,
+  customPrompt: z.string().max(64000).optional(),
   enabled: z.boolean(),
   appId: z.string().nullable(),
   appSecret: z.string().nullable(),
@@ -176,6 +182,10 @@ export interface LarkChannelStoreStatusInput {
 }
 
 export interface ConfigureLarkChannelStoreInput {
+  customPrompt?: string;
+  includeCurrentMessage?: boolean;
+  includeInvocationContext?: boolean;
+  promptVariables?: LarkPromptVariable[];
   botId?: string;
   name?: string;
   createNew?: boolean;
@@ -249,6 +259,13 @@ function applyBotReplySettings(
     config.voiceMessageEnabled = input.voiceMessageEnabled;
   if (input.progressMessagesEnabled !== undefined)
     config.progressMessagesEnabled = input.progressMessagesEnabled;
+  if (input.customPrompt !== undefined) config.customPrompt = input.customPrompt;
+  if (input.includeCurrentMessage !== undefined)
+    config.includeCurrentMessage = input.includeCurrentMessage;
+  if (input.includeInvocationContext !== undefined)
+    config.includeInvocationContext = input.includeInvocationContext;
+  if (input.promptVariables !== undefined)
+    config.promptVariables = LarkPromptSettingsShape.promptVariables.parse(input.promptVariables);
   if (input.agentDock !== undefined)
     config.agentDock = LarkAgentDockSettingsSchema.parse(input.agentDock);
 }
@@ -468,6 +485,10 @@ function buildBotStatus(
   return {
     id: bot.id,
     name: bot.name,
+    customPrompt: bot.config.customPrompt,
+    includeCurrentMessage: bot.config.includeCurrentMessage,
+    includeInvocationContext: bot.config.includeInvocationContext,
+    promptVariables: bot.config.promptVariables,
     enabled: bot.config.enabled,
     connectionStatus: runtime.connectionStatus,
     error: runtime.error,

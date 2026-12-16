@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { LarkChannelTargetSchema } from "./types.js";
 import { LarkReplyModeSchema } from "./reply-mode.js";
+import { LarkPromptSettingsShape } from "./prompt-variables.js";
 import {
   LarkTaskIdentitySchema,
   LarkTaskIdentitySnapshotSchema,
@@ -27,6 +28,9 @@ export const LarkCommandConfigCreateInputSchema = z.object({
   autoDeleteAgent: z.boolean().optional(),
   autoArchiveDays: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
   prompt: z.string().max(64000),
+  processingType: z.enum(["ai", "bash"]).optional(),
+  bashScript: z.string().max(64000).optional(),
+  ...LarkPromptSettingsShape,
 });
 export type LarkCommandConfigCreateInput = z.infer<typeof LarkCommandConfigCreateInputSchema>;
 
@@ -85,6 +89,9 @@ export const LarkCommandExecutionUpdateInputSchema = z.object({
   completedAt: z.string().nullable().optional(),
   replyMessageId: z.string().nullable().optional(),
   identityDelivery: LarkTaskIdentityDeliverySchema.optional(),
+  bashResult: z
+    .object({ stdout: z.string(), stderr: z.string(), exitCode: z.number().int().nullable() })
+    .optional(),
 });
 export type LarkCommandExecutionUpdateInput = z.infer<typeof LarkCommandExecutionUpdateInputSchema>;
 
@@ -100,5 +107,6 @@ export const LarkCommandExecutionSchema = LarkCommandExecutionCreateInputSchema.
   replyMessageId: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  bashResult: LarkCommandExecutionUpdateInputSchema.shape.bashResult,
 });
 export type LarkCommandExecution = z.infer<typeof LarkCommandExecutionSchema>;

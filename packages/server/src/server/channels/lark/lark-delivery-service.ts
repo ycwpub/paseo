@@ -19,6 +19,9 @@ const ReceiptSchema = z.object({
   status: z.enum(["pending", "sent", "revoke_requested", "revoked"]),
   messageId: z.string().nullable(),
   threadId: z.string().nullable(),
+  /** 发送失败或进程中断留下的原因；与 failedAt 一起把 pending 从“在途”变成“可重试”。 */
+  error: z.string().optional(),
+  failedAt: z.number().finite().nonnegative().optional(),
   cardId: z.string().nullable().optional(),
   cardPreparation: z.enum(["started", "complete"]).optional(),
   sourceMessageId: z.string().optional(),
@@ -41,6 +44,8 @@ export type LarkDeliveryReceipt = z.infer<typeof ReceiptSchema> & { updatedAt: n
 type RecalledSource = z.infer<typeof RecalledSourceSchema> & { updatedAt: number };
 type Sender = (uuid: string) => Promise<LarkThreadReplyResult>;
 type Remover = (messageId: string) => Promise<void>;
+/** 在途投递超过这个时间还没落定，就认定为上一次进程遗留，标记失败而不是永久占位。 */
+const STALE_PENDING_MS = 10 * 60_000;
 
 /** Durable preparation failure is not a CardKit capability fallback. */
 export class LarkCardPreparationError extends Error {}
@@ -181,14 +186,26 @@ export class LarkDeliveryService {
     return JSON.stringify([source.botId, source.appId, source.chatId, source.messageId]);
   }
 
+  /** 上一次进程在发送中途消失时留痕并让出投递位，避免消息永久丢失且无人知晓。 */
+  private settleStalePending(id: string, receipt: LarkDeliveryReceipt): boolean {
+    if (receipt.status !== "pending" || receipt.failedAt) return false;
+    if (this.sending.has(id) || this.preparing.has(id) || this.deleting.has(id)) return false;
+    if (receipt.updatedAt > this.now() - STALE_PENDING_MS) return false;
+    receipt.error = "投递超时未完成，结果未知；不会自动重发";
+    receipt.failedAt = this.now();
+    receipt.updatedAt = this.now();
+    return true;
+  }
+
   /** Bounded by the store caps; never forget unresolved or active remote operations. */
   private async prune(): Promise<void> {
     const cutoff = this.now() - this.retentionMs;
     const protectedSources = new Set<string>();
     let changed = false;
     for (const [id, receipt] of this.receipts) {
+      if (this.settleStalePending(id, receipt)) changed = true;
       const active =
-        receipt.status === "pending" ||
+        (receipt.status === "pending" && !receipt.failedAt) ||
         receipt.status === "revoke_requested" ||
         this.sending.has(id) ||
         this.preparing.has(id) ||
@@ -401,6 +418,8 @@ export class LarkDeliveryService {
       };
       receipt.digest = digest(payload);
       receipt.sourceMessageId = target.sourceMessageId;
+      delete receipt.error;
+      delete receipt.failedAt;
       this.receipts.set(key(target), receipt);
       await this.persist();
       return { task: this.performSend(target, receipt, send, signal) };
@@ -415,12 +434,25 @@ export class LarkDeliveryService {
     signal?: AbortSignal,
   ): Promise<LarkDeliveryReceipt> {
     const confirmed = this.operations.detached(async () => {
-      const result = await send(receipt.uuid);
+      const result = await send(receipt.uuid).catch(async (error: unknown) => {
+        await this.operations.run(async () => {
+          this.ensureLoaded();
+          const current = this.receipts.get(key(target));
+          if (!current) return;
+          current.error = error instanceof Error ? error.message : String(error);
+          current.failedAt = this.now();
+          current.updatedAt = this.now();
+          await this.persist();
+        });
+        throw error;
+      });
       if (!result.messageId) throw new Error("Lark delivery is missing message_id");
       return await this.operations.run(async () => {
         this.ensureLoaded();
         const current = this.receipts.get(key(target))!;
         Object.assign(current, result);
+        delete current.error;
+        delete current.failedAt;
         if (current.status !== "revoke_requested" && current.status !== "revoked")
           current.status = "sent";
         current.updatedAt = this.now();

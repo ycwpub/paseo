@@ -106,6 +106,7 @@ function harness(
   let token: string | undefined = "token" in options ? options.token : "tok";
   let authorized = options.authorized ?? true;
   const sent: Array<{ card: Record<string, unknown> }> = [];
+  let sendError = options.sendError;
   const publishVoice = vi.fn(async () => options.voiceJob ?? null);
   const getVoiceJob = vi.fn(() => options.voiceJob ?? null);
   const cancelVoice = vi.fn(() => options.voiceJob ?? null);
@@ -115,7 +116,7 @@ function harness(
     isAuthorized: () => authorized,
     send: async (_binding, card) => {
       sent.push({ card: card as Record<string, unknown> });
-      if (options.sendError) throw options.sendError;
+      if (sendError) throw sendError;
       return { messageId: "card-msg" };
     },
     publishVoice,
@@ -135,11 +136,47 @@ function harness(
     setToken: (value: string | undefined) => {
       token = value;
     },
+    setSendError: (value: unknown) => {
+      sendError = value;
+    },
     setAuthorized: (value: boolean) => {
       authorized = value;
     },
   };
 }
+
+describe("Recoverable answer card delivery", () => {
+  it("records a local cancellation as failed so the card can be retried", async () => {
+    const h = harness({ sendError: new Error("Lark automatic publication cancelled") });
+    await expect(h.cards.publish(binding(), target())).rejects.toThrow();
+    const card = h.evaluationService.get(target().carrierId)?.policySnapshot.larkEvaluationCard as
+      | { status?: string }
+      | undefined;
+    expect(card?.status).toBe("failed");
+    // 第二次仍会真正发起投递，而不是被“结果未知”挡住。
+    await expect(h.cards.publish(binding(), target())).rejects.toThrow("cancelled");
+    expect(h.sent).toHaveLength(2);
+  });
+
+  it("retries an abandoned unknown delivery once the retry window passes", async () => {
+    let now = 1000;
+    const h = harness({ now: () => now, sendError: new Error("socket hang up") });
+    await expect(h.cards.publish(binding(), target())).rejects.toThrow();
+    const blocked = h.evaluationService.get(target().carrierId)?.policySnapshot
+      .larkEvaluationCard as { status?: string } | undefined;
+    expect(blocked?.status).toBe("unknown");
+    now += 11 * 60_000;
+    const sender = vi.fn(async () => ({ messageId: "card-msg", cardId: null, threadId: null }));
+    // 窗口过后不再抛“结果未知”，而是真的重新投递并记为已发送。
+    await expect(h.cards.publish(binding(), target(), undefined, sender)).resolves.toMatchObject({
+      messageId: "card-msg",
+    });
+    expect(sender).toHaveBeenCalledTimes(1);
+    const recovered = h.evaluationService.get(target().carrierId)?.policySnapshot
+      .larkEvaluationCard as { status?: string } | undefined;
+    expect(recovered?.status).toBe("sent");
+  });
+});
 
 describe("Retained voice first expiry", () => {
   it("freezes custom labels and links, rejects hidden ratings and retains links after evaluation and voice", async () => {

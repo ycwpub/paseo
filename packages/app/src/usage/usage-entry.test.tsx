@@ -13,6 +13,9 @@ import {
 vi.mock("@/screens/settings/host-feature-section-route", () => ({
   HostFeatureSectionRoute: ({ section }: { section: string }) => <div>{section}</div>,
 }));
+vi.mock("./usage-budget-route", () => ({
+  UsageBudgetRoute: () => <div>预算与高级详情</div>,
+}));
 afterEach(cleanup);
 test("usage has a direct Expo entry and a unique Settings host route without changing old sections", async () => {
   const { default: Route } = await import("@/app/settings/hosts/[serverId]/usage");
@@ -25,12 +28,19 @@ test("usage has a direct Expo entry and a unique Settings host route without cha
     expect.arrayContaining(["providers", "host", "workspaces", "channels"]),
   );
 });
+test("budget secondary page has its own registered Expo entry", async () => {
+  const { default: Route } = await import("@/app/settings/hosts/[serverId]/usage-budget");
+  render(<Route />);
+  expect(screen.getByText("预算与高级详情")).toBeTruthy();
+  const layout = readFileSync("src/app/_layout.tsx", "utf8");
+  expect(layout).toContain('<Stack.Screen name="settings/hosts/[serverId]/usage-budget" />');
+});
 test("thin existing Host usage page keeps the provider quota section alongside analytics", () => {
   const source = readFileSync("src/screens/settings/host-page.tsx", "utf8");
   const body = source.slice(
     source.indexOf("export function HostUsagePage"),
     source.indexOf("export function HostSettingsPage"),
   );
-  expect(body).toContain("<UsageScreen serverId={serverId}");
-  expect(body).toContain("<ProviderUsageSettingsSection");
+  expect(body).toContain("<UsageDashboard serverId={serverId}");
+  expect(body).toContain("<HostUsageSection serverId={serverId}");
 });

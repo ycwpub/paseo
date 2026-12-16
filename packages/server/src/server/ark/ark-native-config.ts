@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { ArkAgent, ArkConnection } from "@getpaseo/protocol/ark-models";
 import { resolveArkModel } from "./ark-model-resolver.js";
+import { arkReasoningEfforts } from "./ark-thinking-options.js";
 
 export const ARK_LOCAL_TOKEN_ENV = "PASEO_ARK_LOCAL_TOKEN";
 export const ARK_AGENT_LABELS: Record<ArkAgent, string> = {
@@ -17,7 +18,7 @@ export function arkContextWindow(connection: ArkConnection): number {
 }
 export function buildArkCodexCatalog(connection: ArkConnection) {
   const window = arkContextWindow(connection);
-  const efforts = connection.metadata?.reasoningEfforts ?? [];
+  const efforts = arkReasoningEfforts(connection);
   return {
     models: [
       {
@@ -113,20 +114,29 @@ export function buildArkNativeLaunch(
       model: connection.endpoint,
       "model_providers.paseo_ark": provider,
     };
+    const catalogPath = path.join(runtime.home, "models.json");
+    const catalog = buildArkCodexCatalog(connection);
+    if (agent === "traecli") {
+      // TRAE requires parallel-tool metadata and only publishes ACP thought-level
+      // selection when the custom model's native catalog advertises its efforts.
+      Object.assign(catalog.models[0]!, {
+        supports_parallel_tool_calls: true,
+        supports_reasoning_summaries: true,
+      });
+    }
+    files[catalogPath] = JSON.stringify(catalog);
+    overrides.model_catalog_json = catalogPath;
     if (agent === "codex") {
-      const catalog = path.join(runtime.home, "models.json");
-      files[catalog] = JSON.stringify(buildArkCodexCatalog(connection));
-      overrides.model_catalog_json = catalog;
       overrides.model_context_window = arkContextWindow(connection);
       overrides.model_auto_compact_token_limit = Math.floor(arkContextWindow(connection) * 0.9);
       overrides.notify = [];
     } else {
       env.TRAE_HOME = runtime.home;
       files[path.join(runtime.home, "traecli.toml")] =
-        `model_provider = "paseo_ark"\nmodel = ${JSON.stringify(connection.endpoint)}\n[model_providers.paseo_ark]\nname = "Paseo Ark"\nbase_url = ${JSON.stringify(runtime.baseUrl)}\nenv_key = "${ARK_LOCAL_TOKEN_ENV}"\nwire_api = "responses"\nrequires_openai_auth = false\n`;
+        `model_catalog_json = ${JSON.stringify(catalogPath)}\nmodel_provider = "paseo_ark"\nmodel = ${JSON.stringify(connection.endpoint)}\n[model_providers.paseo_ark]\nname = "Paseo Ark"\nbase_url = ${JSON.stringify(runtime.baseUrl)}\nenv_key = "${ARK_LOCAL_TOKEN_ENV}"\nwire_api = "responses"\nrequires_openai_auth = false\n`;
     }
     // Codex and TRAE CLI both accept `model_reasoning_effort`; the first listed level is the default.
-    const effort = connection.metadata?.reasoningEfforts?.[0];
+    const effort = arkReasoningEfforts(connection)[0];
     if (effort) overrides.model_reasoning_effort = effort;
     for (const [key, value] of Object.entries(overrides)) {
       const toml =

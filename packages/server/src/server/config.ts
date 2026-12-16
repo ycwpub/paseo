@@ -27,6 +27,7 @@ import { mergeHostnames, parseHostnamesEnv, type HostnamesConfig } from "./hostn
 import { resolveGitProcessPolicy } from "../utils/git-process-scheduler.js";
 import { resolveLegacyRelaySummary, resolveRelayConfig } from "./config/relay-config.js";
 import { ModelApiConfigSchema, type ModelApiConfig, type ModelGrant } from "./model-api/config.js";
+import { withArkThinkingOptions } from "./ark/ark-provider-thinking.js";
 
 export {
   loadPersistedConfig,
@@ -609,8 +610,9 @@ export function resolveConfigFromPersisted(
   });
 
   const voiceLlm = resolveVoiceLlmConfig(env, persisted);
-  const providerOverrides = extractProviderOverrides(
-    persisted.agents?.providers as Record<string, unknown> | undefined,
+  const providerOverrides = withArkThinkingOptions(
+    extractProviderOverrides(persisted.agents?.providers as Record<string, unknown> | undefined),
+    arkConnections,
   );
 
   const overrideControlledPaths = resolveOverrideControlledPaths(env, cli, speech.providers);

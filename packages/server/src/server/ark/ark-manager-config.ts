@@ -21,6 +21,7 @@ import type { PersistedConfig } from "../persisted-config.js";
 import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
 import { ARK_AGENT_LABELS, arkProviderId } from "./ark-native-config.js";
 import { ARK_AGENT_MARKER, ARK_CONNECTION_MARKER, arkLaunchCommand } from "./ark-launch-command.js";
+import { arkThinkingModelFields } from "./ark-thinking-options.js";
 
 export function ownsArkProvider(
   config: MutableDaemonConfig,
@@ -261,6 +262,7 @@ function canonicalProvider(
       id: modelId(id),
       label: model.name ?? model.metadata?.model ?? model.endpoint,
       isDefault: id === selected,
+      ...arkThinkingModelFields(agent, model),
     })),
     shownModels: entries.map(([id]) => modelId(id)),
   };
@@ -292,6 +294,7 @@ function aliasProviders(
         ? [
             Object.assign({}, model, {
               label: target.name ?? target.metadata?.model ?? target.endpoint,
+              ...arkThinkingModelFields(agent, target),
             }),
           ]
         : [];

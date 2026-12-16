@@ -458,6 +458,14 @@ export class LarkChannelTransport {
     if (turnId && (reply.turnId ? turnId !== reply.turnId : turnId === reply.previousTurnId))
       return;
     if (event.event.type === "turn_canceled") {
+      this.options.logger.warn(
+        {
+          agentId: event.agentId,
+          turnId,
+          reason: (event.event as { reason?: unknown }).reason ?? null,
+        },
+        "Lark reply canceled by turn_canceled event",
+      );
       reply.canceled = true;
       try {
         await this.notifyCancelled(event.agentId);
@@ -888,6 +896,10 @@ export class LarkChannelTransport {
   async discard(agentId: string, preserveBinding = false, sourceMessageId?: string): Promise<void> {
     const reply = this.invocations.get(agentId);
     if (!reply || (sourceMessageId && reply.context.messageId !== sourceMessageId)) return;
+    this.options.logger.warn(
+      { agentId, preserveBinding, sourceMessageId: sourceMessageId ?? null },
+      "Lark reply discarded; revoking delivered answers",
+    );
     // Suppress in-flight final sends before revocation yields; keep replacement receipts separate.
     reply.canceled = true;
     const config = this.options.config(reply.context.receivingBotId);
@@ -912,6 +924,10 @@ export class LarkChannelTransport {
         )
       )
         continue;
+      this.options.logger.warn(
+        { agentId, chatId: event.chatId, messageId: event.messageId },
+        "Lark reply canceled because the source message was deleted",
+      );
       reply.finishing = true;
       reply.canceled = true;
       try {

@@ -6,6 +6,15 @@ import {
 import type { SelectFieldDisplay, SelectFieldOption } from "@/components/ui/select-field";
 
 type CandidateParameters = { value: { models?: readonly ModelCandidate[] | null } } | undefined;
+export function modelScenarioModels(parameters: CandidateParameters) {
+  return parameters?.value.models;
+}
+export function hasCustomModelCandidates(
+  id: string | null | undefined,
+  models?: readonly ModelCandidate[] | null,
+) {
+  return !id && Boolean(models?.length);
+}
 export function modelScenarioProviderDisabled(
   id: string | null | undefined,
   parameters?: CandidateParameters,

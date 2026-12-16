@@ -1,6 +1,6 @@
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import { Text, View } from "react-native";
-import { type ModelCandidate } from "@getpaseo/protocol/model-scenarios";
+import { modelCandidateTarget, type ModelCandidate } from "@getpaseo/protocol/model-scenarios";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
@@ -11,12 +11,18 @@ import {
 } from "@/screens/settings/channels/lark-agent-options";
 import { settingsStyles } from "@/styles/settings";
 import { scenarioOptionDisplay } from "./model-scenario-controls";
+import {
+  ModelScenarioField,
+  useModelScenarioParameters,
+  type ModelScenario,
+} from "./model-scenario-field";
+import { ModelCandidateParameters } from "./model-candidate-parameters";
 
 const layout = { gap: 12, padding: 12 };
 function candidateRows(models: readonly ModelCandidate[]) {
   const occurrences = new Map<string, number>();
   return models.map((candidate, index) => {
-    const pair = JSON.stringify([candidate.provider, candidate.model]);
+    const pair = JSON.stringify([candidate.modelScenarioId, candidate.provider, candidate.model]);
     const ordinal = occurrences.get(pair) ?? 0;
     occurrences.set(pair, ordinal + 1);
     return { id: `${pair}:${ordinal}`, candidate, index };
@@ -30,6 +36,9 @@ export function ModelCandidatesFields({
   disabled,
   inherited,
   onChange,
+  parameters,
+  cwd,
+  excludeScenarioId,
 }: {
   serverId: string;
   models?: readonly ModelCandidate[] | null;
@@ -38,11 +47,16 @@ export function ModelCandidatesFields({
   disabled?: boolean;
   inherited?: boolean;
   onChange: (models: ModelCandidate[] | null) => void;
+  parameters?: Pick<ModelCandidate, "thinkingOptionId" | "speed" | "planMode">;
+  cwd?: string | null;
+  excludeScenarioId?: string;
 }) {
   const snapshot = useProvidersSnapshot(serverId);
+  const candidateParameters = useMemo(() => ({ provider, ...parameters }), [provider, parameters]);
   const enable = useCallback(
-    () => onChange([{ provider: provider ?? "", model: model ?? "", priority: 100 }]),
-    [provider, model, onChange],
+    () =>
+      onChange([{ provider: provider ?? "", model: model ?? "", priority: 100, ...parameters }]),
+    [provider, model, parameters, onChange],
   );
   const add = useCallback(
     () => onChange([...(models ?? []), { provider: "", model: "", priority: 0 }]),
@@ -73,6 +87,11 @@ export function ModelCandidatesFields({
           disabled={disabled || inherited}
           models={models}
           onChange={onChange}
+          serverId={serverId}
+          inherited={inherited}
+          parameters={candidateParameters}
+          cwd={cwd}
+          excludeScenarioId={excludeScenarioId}
         />
       ))}
       {!inherited ? (
@@ -98,6 +117,11 @@ function CandidateRow({
   disabled,
   models,
   onChange,
+  serverId,
+  inherited,
+  parameters,
+  cwd,
+  excludeScenarioId,
 }: {
   candidate: ModelCandidate;
   index: number;
@@ -105,14 +129,42 @@ function CandidateRow({
   disabled?: boolean;
   models: readonly ModelCandidate[];
   onChange: (models: ModelCandidate[]) => void;
+  serverId: string;
+  inherited?: boolean;
+  parameters: Pick<ModelCandidate, "thinkingOptionId" | "speed" | "planMode"> & {
+    provider: string | null;
+  };
+  cwd?: string | null;
+  excludeScenarioId?: string;
 }) {
   const update = useCallback(
     (patch: Partial<ModelCandidate>) =>
       onChange(models.map((item, position) => (position === index ? { ...item, ...patch } : item))),
     [models, index, onChange],
   );
-  const provider = useCallback((value: string) => update({ provider: value, model: "" }), [update]);
-  const model = useCallback((value: string) => update({ model: value }), [update]);
+  const effective = useModelScenarioParameters(serverId, candidate);
+  const changeScenario = useCallback(
+    (scene: ModelScenario | null) =>
+      update({
+        modelScenarioId: scene?.id ?? null,
+        provider: effective.provider,
+        model: effective.model,
+        thinkingOptionId: null,
+        speed: null,
+        planMode: null,
+      }),
+    [update, effective.provider, effective.model],
+  );
+  const provider = useCallback(
+    (value: string) =>
+      update({ provider: value, model: "", thinkingOptionId: null, speed: null, planMode: null }),
+    [update],
+  );
+  const model = useCallback(
+    (value: string) =>
+      update({ model: value, thinkingOptionId: null, speed: null, planMode: null }),
+    [update],
+  );
   const priority = useCallback(
     (value: string) => update({ priority: value.trim() ? Number(value) : Number.NaN }),
     [update],
@@ -126,27 +178,57 @@ function CandidateRow({
     entries?.find((entry) => entry.provider === candidate.provider)?.models ?? [],
   );
   return (
-    <View style={layout}>
-      <SelectField
-        label={`候选 ${index + 1} Provider`}
-        value={candidate.provider}
-        options={providers}
-        selectedDisplay={scenarioOptionDisplay(providers, candidate.provider, "选择提供方")}
-        onChange={provider}
-        disabled={disabled}
-        placeholder="选择提供方"
-        emptyText="暂无可用提供方"
-      />
-      <SelectField
-        label={`候选 ${index + 1} 模型`}
-        value={candidate.model}
-        options={modelOptions}
-        selectedDisplay={scenarioOptionDisplay(modelOptions, candidate.model, "选择模型")}
-        onChange={model}
-        disabled={disabled || !candidate.provider}
-        placeholder="选择模型"
-        emptyText="暂无可用模型"
-      />
+    <View style={layout} testID={`model-candidate-${index}`}>
+      {!inherited ? (
+        <ModelScenarioField
+          serverId={serverId}
+          value={candidate.modelScenarioId}
+          onChange={changeScenario}
+          disabled={disabled}
+          label={`候选 ${index + 1} 模型场景`}
+          testID={`model-candidate-scene-${index}`}
+          excludeScenarioId={excludeScenarioId}
+        />
+      ) : null}
+      {!candidate.modelScenarioId || inherited ? (
+        <>
+          <SelectField
+            label={`候选 ${index + 1} Provider`}
+            value={candidate.provider}
+            options={providers}
+            selectedDisplay={scenarioOptionDisplay(providers, candidate.provider, "选择提供方")}
+            onChange={provider}
+            disabled={disabled}
+            placeholder="选择提供方"
+            emptyText="暂无可用提供方"
+          />
+          <SelectField
+            label={`候选 ${index + 1} 模型`}
+            value={candidate.model}
+            options={modelOptions}
+            selectedDisplay={scenarioOptionDisplay(modelOptions, candidate.model, "选择模型")}
+            onChange={model}
+            disabled={disabled || !candidate.provider}
+            placeholder="选择模型"
+            emptyText="暂无可用模型"
+          />
+          {!inherited ? (
+            <ModelCandidateParameters
+              serverId={serverId}
+              candidate={modelCandidateTarget(parameters, candidate)}
+              model={
+                entries
+                  ?.find((entry) => entry.provider === candidate.provider)
+                  ?.models?.find((item) => item.id === candidate.model) ?? null
+              }
+              index={index}
+              cwd={cwd}
+              disabled={disabled}
+              onChange={update}
+            />
+          ) : null}
+        </>
+      ) : null}
       <Field label={`候选 ${index + 1} 优先级`}>
         <FormTextInput
           initialValue={String(candidate.priority)}

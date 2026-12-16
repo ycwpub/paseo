@@ -5,6 +5,7 @@ import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useHostFeature } from "@/runtime/host-features";
 import {
   orderedModelCandidates,
+  resolveModelScenarioTarget,
   type ModelScenario,
   type ModelCandidate,
 } from "@getpaseo/protocol/model-scenarios";
@@ -25,18 +26,35 @@ export function useModelScenarioParameters(
     models?: readonly ModelCandidate[] | null;
   },
 ) {
-  return modelScenarioParameters(useModelScenario(serverId, target.modelScenarioId), target);
+  const { config } = useDaemonConfig(serverId);
+  try {
+    const resolved = resolveModelScenarioTarget(target, config?.modelScenarios ?? []);
+    return {
+      ...modelScenarioParameters(null, resolved),
+      locked: Boolean(target.modelScenarioId || target.models?.length),
+    };
+  } catch {
+    return modelScenarioParameters(
+      findModelScenario(config?.modelScenarios, target.modelScenarioId),
+      target,
+    );
+  }
+}
+function findModelScenario(scenarios: readonly ModelScenario[] | undefined, id?: string | null) {
+  return scenarios?.find((item) => item.id === id) ?? null;
 }
 export function OptionalModelScenarioField({
   serverId,
   value,
   disabled,
   onChange,
+  models,
 }: {
   serverId?: string;
   value?: string | null;
   disabled?: boolean;
   onChange?: (id: string | null) => void;
+  models?: readonly ModelCandidate[] | null;
 }) {
   const change = useCallback(
     (scene: ModelScenario | null) => onChange?.(scene?.id ?? null),
@@ -44,7 +62,13 @@ export function OptionalModelScenarioField({
   );
   if (!serverId || !onChange) return null;
   return (
-    <ModelScenarioField serverId={serverId} value={value} disabled={disabled} onChange={change} />
+    <ModelScenarioField
+      serverId={serverId}
+      value={value}
+      disabled={disabled}
+      onChange={change}
+      models={models}
+    />
   );
 }
 
@@ -53,31 +77,41 @@ export function ModelScenarioField({
   value,
   onChange,
   disabled,
+  models,
+  label = "模型场景",
+  testID = "model-scenario-selector",
+  excludeScenarioId,
 }: {
   serverId: string;
   value?: string | null;
   onChange: (scenario: ModelScenario | null) => void;
   disabled?: boolean;
+  models?: readonly ModelCandidate[] | null;
+  label?: string;
+  testID?: string;
+  excludeScenarioId?: string;
 }) {
   const { config, isLoading } = useDaemonConfig(serverId);
   const supported = useHostFeature(serverId, "modelScenarios");
   const scenarios = useMemo(() => config?.modelScenarios ?? [], [config?.modelScenarios]);
   const selected = scenarios.find((item) => item.id === value);
-  let planLabel = "默认";
-  if (selected?.planMode != null) planLabel = selected.planMode ? "开启" : "关闭";
   const options = useMemo(
     () => [
       { id: "custom", value: "", label: "自定义参数" },
-      ...scenarios.map((item) => ({
-        id: item.id,
-        value: item.id,
-        label: item.name,
-        description: orderedModelCandidates(item)
-          .map((candidate) => `${candidate.provider} · ${candidate.model}（${candidate.priority}）`)
-          .join(" → "),
-      })),
+      ...scenarios
+        .filter((item) => item.id !== excludeScenarioId)
+        .map((item) => ({
+          id: item.id,
+          value: item.id,
+          label: item.name,
+          description: orderedModelCandidates(item)
+            .map(
+              (candidate) => `${candidate.provider} · ${candidate.model}（${candidate.priority}）`,
+            )
+            .join(" → "),
+        })),
     ],
-    [scenarios],
+    [scenarios, excludeScenarioId],
   );
   const display = scenarioOptionDisplay(options, value ?? "", value ?? "自定义参数");
   const change = useCallback(
@@ -85,10 +119,11 @@ export function ModelScenarioField({
     [scenarios, onChange],
   );
   if (!supported && !value) return null;
+  if (!value && models?.length) return null;
   return (
     <>
       <SelectField
-        label="模型场景"
+        label={label}
         value={value ?? ""}
         options={options}
         selectedDisplay={display}
@@ -96,23 +131,29 @@ export function ModelScenarioField({
         disabled={disabled || isLoading || !supported}
         placeholder="选择模型场景"
         emptyText="暂无模型场景"
-        hint="选择场景后提供方和模型随场景更新；智能等级、速度和计划模式可单独覆盖。"
-        testID="model-scenario-selector"
+        hint={
+          testID === "model-scenario-selector"
+            ? "选择场景后提供方和模型随场景更新；智能等级、速度和计划模式可单独覆盖。"
+            : "选择场景后使用场景中的模型和参数；切换为自定义参数后可单独编辑。"
+        }
+        testID={testID}
       />
-      {value ? (
-        <Text style={selected ? settingsStyles.rowHint : settingsStyles.rowError}>
-          {selected
-            ? `场景参数：${orderedModelCandidates(selected)
-                .map(
-                  (candidate) =>
-                    `${candidate.provider} · ${candidate.model}（优先级 ${candidate.priority}）`,
-                )
-                .join(
-                  " → ",
-                )} · 智能等级 ${selected.thinkingOptionId ?? "默认"} · 速度 ${selected.speed ?? "默认"} · 计划模式 ${planLabel}。参数可选择继承场景。`
-            : "模型场景不存在，请重新选择。"}
-        </Text>
-      ) : null}
+      {value ? <ScenarioSummary scenario={selected} /> : null}
     </>
+  );
+}
+function ScenarioSummary({ scenario }: { scenario?: ModelScenario }) {
+  if (!scenario) return <Text style={settingsStyles.rowError}>模型场景不存在，请重新选择。</Text>;
+  let planLabel = "默认";
+  if (scenario.planMode != null) planLabel = scenario.planMode ? "开启" : "关闭";
+  const models = orderedModelCandidates(scenario)
+    .map(
+      (candidate) => `${candidate.provider} · ${candidate.model}（优先级 ${candidate.priority}）`,
+    )
+    .join(" → ");
+  return (
+    <Text style={settingsStyles.rowHint}>
+      {`场景参数：${models} · 智能等级 ${scenario.thinkingOptionId ?? "默认"} · 速度 ${scenario.speed ?? "默认"} · 计划模式 ${planLabel}。`}
+    </Text>
   );
 }

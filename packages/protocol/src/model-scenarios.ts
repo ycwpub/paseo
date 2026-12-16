@@ -1,10 +1,22 @@
 import { z } from "zod";
 
-export const ModelCandidateSchema = z.object({
-  provider: z.string().trim().min(1),
-  model: z.string().trim().min(1),
-  priority: z.number().int().min(0).max(1000000).default(100),
-});
+const modelParameterShape = {
+  thinkingOptionId: z.string().min(1).nullable().optional(),
+  speed: z.string().trim().min(1).max(200).nullable().optional(),
+  planMode: z.boolean().nullable().optional(),
+};
+export const ModelCandidateSchema = z
+  .object({
+    provider: z.string().trim().default(""),
+    model: z.string().trim().default(""),
+    priority: z.number().int().min(0).max(1000000).default(100),
+    modelScenarioId: z.string().trim().min(1).max(200).nullable().optional(),
+    ...modelParameterShape,
+  })
+  .superRefine((value, ctx) => {
+    if (!value.modelScenarioId && (!value.provider || !value.model))
+      ctx.addIssue({ code: "custom", message: "请选择模型场景或提供方和模型" });
+  });
 export type ModelCandidate = z.infer<typeof ModelCandidateSchema>;
 export const ModelCandidatesSchema = z
   .array(ModelCandidateSchema)
@@ -13,7 +25,9 @@ export const ModelCandidatesSchema = z
   .superRefine((items, ctx) => {
     const seen = new Set<string>();
     items.forEach((item, index) => {
-      const key = JSON.stringify([item.provider, item.model]);
+      const key = item.modelScenarioId
+        ? JSON.stringify(["scenario", item.modelScenarioId])
+        : JSON.stringify([item.provider, item.model]);
       if (seen.has(key))
         ctx.addIssue({ code: "custom", path: [index], message: "Provider 和模型组合重复" });
       seen.add(key);
@@ -32,8 +46,8 @@ export function orderedModelCandidates(target: {
 
 export const ModelScenarioExecutionParametersSchema = z.object({
   models: ModelCandidatesSchema.nullable().optional(),
-  speed: z.string().trim().min(1).max(200).nullable().optional(),
-  planMode: z.boolean().nullable().optional(),
+  speed: modelParameterShape.speed,
+  planMode: modelParameterShape.planMode,
 });
 export type ModelScenarioExecutionParameters = z.infer<
   typeof ModelScenarioExecutionParametersSchema
@@ -59,10 +73,16 @@ export const ModelScenariosSchema = z.array(ModelScenarioSchema).superRefine((it
     if (ids.has(item.id))
       ctx.addIssue({ code: "custom", path: [index, "id"], message: "模型场景 ID 重复" });
     ids.add(item.id);
+    try {
+      resolveModelScenarioTarget({ modelScenarioId: item.id }, items);
+    } catch (error) {
+      ctx.addIssue({ code: "custom", path: [index, "models"], message: String(error) });
+    }
   });
 });
 
-interface ScenarioTarget extends ModelScenarioExecutionParameters {
+interface ScenarioTarget extends Omit<ModelScenarioExecutionParameters, "models"> {
+  models?: readonly ModelCandidate[] | null;
   modelScenarioId?: string | null;
   provider?: string | null;
   model?: string | null;
@@ -73,26 +93,85 @@ export function resolveModelScenarioTarget<T extends ScenarioTarget>(
   target: T,
   scenarios: readonly ModelScenario[],
 ): T {
+  return resolveScenarioTarget(target, scenarios, []);
+}
+function resolveScenarioTarget<T extends ScenarioTarget>(
+  target: T,
+  scenarios: readonly ModelScenario[],
+  path: readonly string[],
+): T {
   if (!target.modelScenarioId) {
-    const primary = target.models?.length ? orderedModelCandidates(target)[0] : null;
-    return primary ? { ...target, provider: primary.provider, model: primary.model } : target;
+    if (!target.models?.length) return target;
+    const models = resolveCandidates(target.models, scenarios, path);
+    const primary = orderedModelCandidates({ models })[0]!;
+    return { ...target, models, provider: primary.provider, model: primary.model };
   }
+  if (path.includes(target.modelScenarioId))
+    throw new Error(`模型场景循环引用：${[...path, target.modelScenarioId].join(" → ")}`);
   const scenario = scenarios.find((item) => item.id === target.modelScenarioId);
   if (!scenario) throw new Error(`模型场景不存在：${target.modelScenarioId}`);
-  const primary = orderedModelCandidates(scenario)[0]!;
+  const models = scenario.models?.length
+    ? resolveCandidates(scenario.models, scenarios, [...path, scenario.id])
+    : undefined;
+  const primary = orderedModelCandidates({ ...scenario, models })[0]!;
   return {
     ...target,
     provider: primary.provider,
     model: primary.model,
-    models: scenario.models ?? undefined,
+    models,
     thinkingOptionId: target.thinkingOptionId ?? scenario.thinkingOptionId,
     speed: target.speed ?? scenario.speed ?? null,
     planMode: target.planMode ?? scenario.planMode ?? null,
   };
 }
 
+function resolveCandidates(
+  models: readonly ModelCandidate[],
+  scenarios: readonly ModelScenario[],
+  path: readonly string[],
+): ModelCandidate[] {
+  if (!models.some((candidate) => candidate.modelScenarioId)) return [...models];
+  return orderedModelCandidates({ models }).flatMap((candidate) => {
+    if (!candidate.modelScenarioId) return [candidate];
+    const scene = resolveScenarioTarget(
+      { modelScenarioId: candidate.modelScenarioId },
+      scenarios,
+      path,
+    ) as ScenarioTarget;
+    return orderedModelCandidates(scene).map((inner) => {
+      const parameters = modelCandidateTarget(scene, inner);
+      return {
+        provider: inner.provider,
+        model: inner.model,
+        priority: candidate.priority,
+        thinkingOptionId: candidate.thinkingOptionId ?? parameters.thinkingOptionId ?? null,
+        speed: candidate.speed ?? parameters.speed ?? null,
+        planMode: candidate.planMode ?? parameters.planMode ?? null,
+      };
+    });
+  });
+}
+
+export function modelCandidateTarget<T extends ScenarioTarget>(
+  target: T,
+  candidate: ModelCandidate,
+): T & ModelCandidate {
+  const inheritedThinking =
+    candidate.provider === target.provider ? (target.thinkingOptionId ?? null) : null;
+  return {
+    ...target,
+    ...candidate,
+    thinkingOptionId:
+      candidate.thinkingOptionId !== undefined ? candidate.thinkingOptionId : inheritedThinking,
+    speed: candidate.speed !== undefined ? candidate.speed : target.speed,
+    planMode: candidate.planMode !== undefined ? candidate.planMode : target.planMode,
+  };
+}
+
 export function modelScenarioProviderOptions(
-  target: ModelScenarioExecutionParameters & { provider?: string | null },
+  target: Pick<ModelScenarioExecutionParameters, "speed" | "planMode"> & {
+    provider?: string | null;
+  },
 ): Record<string, unknown> {
   const options: Record<string, unknown> = {};
   if (target.speed != null) {
@@ -148,28 +227,24 @@ export function modelScenarioAgentMatches(
       agent.effectiveOptions,
     );
   const effective = resolveModelScenarioTarget(target, scenarios);
-  const candidate = effective.models?.find(
+  const candidates = effective.models?.filter(
     (item) => item.provider === agent.provider && item.model === agent.config?.model,
   );
-  if (effective.models?.length && !candidate) return false;
-  const selected = candidate
-    ? {
-        ...effective,
-        ...candidate,
-        thinkingOptionId:
-          candidate.provider === effective.provider ? effective.thinkingOptionId : null,
-      }
-    : effective;
-  return (
-    agent.provider === selected.provider &&
-    agent.config?.model === selected.model &&
-    (agent.config?.thinkingOptionId ?? null) === (selected.thinkingOptionId ?? null) &&
-    modelScenarioOptionsMatch(
-      modelScenarioProviderOptions(selected),
-      agent.config?.providerOptions,
-      agent.effectiveOptions,
-    ) &&
-    scenarioRuntimeMatches(selected, agent.runtimeInfo)
+  if (effective.models?.length && !candidates?.length) return false;
+  const selections = candidates?.length
+    ? candidates.map((candidate) => modelCandidateTarget(effective, candidate))
+    : [effective];
+  return selections.some(
+    (selected) =>
+      agent.provider === selected.provider &&
+      agent.config?.model === selected.model &&
+      (agent.config?.thinkingOptionId ?? null) === (selected.thinkingOptionId ?? null) &&
+      modelScenarioOptionsMatch(
+        modelScenarioProviderOptions(selected),
+        agent.config?.providerOptions,
+        agent.effectiveOptions,
+      ) &&
+      scenarioRuntimeMatches(selected, agent.runtimeInfo),
   );
 }
 
@@ -188,7 +263,7 @@ export interface ModelScenarioReference {
   scenarioId: string;
   id: string;
   name: string;
-  kind: "bot" | "command" | "processor" | "mode";
+  kind: "bot" | "command" | "processor" | "mode" | "scenario";
   enabled: boolean;
 }
 export interface ModelScenarioReferenceSources {
@@ -196,6 +271,7 @@ export interface ModelScenarioReferenceSources {
   commands: readonly ScenarioCommand[];
   processors: readonly ScenarioConfiguration[];
   modes: readonly ScenarioConfiguration[];
+  scenarios?: readonly ModelScenario[];
 }
 export function collectModelScenarioReferences(
   sources: ModelScenarioReferenceSources,
@@ -206,9 +282,14 @@ export function collectModelScenarioReferences(
     kind: ModelScenarioReference["kind"],
     target = item.target,
   ) {
-    if (target.modelScenarioId)
+    const ids = target.modelScenarioId
+      ? [target.modelScenarioId]
+      : (target.models
+          ?.map((candidate) => candidate.modelScenarioId)
+          .filter((id): id is string => Boolean(id)) ?? []);
+    for (const scenarioId of new Set(ids))
       references.push({
-        scenarioId: target.modelScenarioId,
+        scenarioId,
         id: item.id,
         name: item.name || item.id,
         kind,
@@ -227,6 +308,9 @@ export function collectModelScenarioReferences(
   });
   sources.processors.forEach((processor) => add(processor, "processor"));
   sources.modes.forEach((mode) => add(mode, "mode"));
+  sources.scenarios?.forEach((scene) =>
+    add({ id: scene.id, name: scene.name, enabled: true, target: scene }, "scenario"),
+  );
   return references;
 }
 export function assertModelScenarioRemoval(
@@ -239,7 +323,15 @@ export function assertModelScenarioRemoval(
       .filter((item) => !next.some((candidate) => candidate.id === item.id))
       .map((item) => item.id),
   );
-  const associated = references.filter((reference) => removed.has(reference.scenarioId));
+  const sceneReferences = next.flatMap(
+    (scene) =>
+      scene.models
+        ?.filter((candidate) => candidate.modelScenarioId && removed.has(candidate.modelScenarioId))
+        .map((candidate) => ({ scenarioId: candidate.modelScenarioId!, name: scene.name })) ?? [],
+  );
+  const associated = [...references, ...sceneReferences].filter((reference) =>
+    removed.has(reference.scenarioId),
+  );
   if (associated.length)
     throw new Error(
       `模型场景仍被 ${associated.length} 个配置引用：${associated.map((item) => item.name).join("、")}`,

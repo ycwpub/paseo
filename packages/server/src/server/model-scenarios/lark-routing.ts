@@ -4,6 +4,7 @@ import {
   resolveModelScenarioTarget,
   modelScenarioProviderOptions,
   modelScenarioOptionsMatch,
+  modelCandidateTarget,
   type ModelCandidate,
   type ModelScenario,
   type ModelScenarioExecutionParameters,
@@ -145,25 +146,36 @@ export class LarkModelRouting {
     return resolveModelScenarioTarget(route, this.scenarios());
   }
   select<T extends Route>(target: T): T {
-    const models = orderedModelCandidates(target);
-    const candidate = this.health.select(models, target.cwd) ?? models[0];
-    return candidate ? { ...target, ...candidate } : target;
+    const resolved = resolveModelScenarioTarget(target, this.scenarios());
+    const models = orderedModelCandidates(resolved);
+    const candidate = this.health.select(models, resolved.cwd) ?? models[0];
+    return candidate ? modelCandidateTarget(resolved, candidate) : resolved;
   }
   wrapCreate(create: BoundCreateAgentCommand): BoundCreateAgentCommand {
     return async (input) => {
       const route = this.read(input.labels);
       if (!route) return create(input);
       return this.health.execute(orderedModelCandidates(route), route.cwd, async (candidate) => {
+        const selected = modelCandidateTarget(
+          {
+            ...route,
+            thinkingOptionId: route.thinkingOptionId ?? input.config?.thinkingOptionId,
+          },
+          candidate,
+        );
         const config = {
           ...input.config,
           model: candidate.model,
+          thinkingOptionId: selected.thinkingOptionId ?? undefined,
           providerOptions: {
-            ...input.config?.providerOptions,
-            ...modelScenarioProviderOptions({ ...route, provider: candidate.provider }),
+            ...Object.fromEntries(
+              Object.entries(input.config?.providerOptions ?? {}).filter(
+                ([key]) => !["service_tier", "fast_mode", "plan_mode"].includes(key),
+              ),
+            ),
+            ...modelScenarioProviderOptions(selected),
           },
-          ...(candidate.provider !== route.provider
-            ? { modeId: undefined, thinkingOptionId: undefined }
-            : {}),
+          ...(candidate.provider !== route.provider ? { modeId: undefined } : {}),
         };
         const result = await create(
           input.kind === "mcp"
@@ -183,11 +195,9 @@ export class LarkModelRouting {
   ): Promise<AgentPromptInput> {
     const agent = this.raw.getAgent(id);
     if (!agent) throw new Error(`Agent not found: ${id}`);
-    const options = modelScenarioProviderOptions({ ...route, provider: candidate.provider });
-    // Intelligence and mode IDs are provider-specific. Let a fallback provider select
-    // its own defaults rather than forwarding IDs belonging to another provider.
-    const thinking =
-      candidate.provider === route.provider ? (route.thinkingOptionId ?? null) : null;
+    const selected = modelCandidateTarget(route, candidate);
+    const options = modelScenarioProviderOptions(selected);
+    const thinking = selected.thinkingOptionId ?? null;
     if (agent.provider !== candidate.provider) {
       const switched = await this.raw.switchAgentProvider(id, {
         toProvider: candidate.provider,
@@ -377,6 +387,8 @@ export class LarkModelRouting {
         {
           provider: candidate.provider,
           model: candidate.model,
+          thinkingOptionId: candidate.thinkingOptionId ?? undefined,
+          providerOptions: modelScenarioProviderOptions(candidate),
           cwd,
           internal: true,
           systemPrompt:

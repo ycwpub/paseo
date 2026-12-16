@@ -10,6 +10,8 @@ import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useHostFeature } from "@/runtime/host-features";
 import {
   ModelScenarioSchema,
+  ModelScenariosSchema,
+  resolveModelScenarioTarget,
   orderedModelCandidates,
   type ModelScenario,
 } from "@getpaseo/protocol/model-scenarios";
@@ -20,7 +22,11 @@ import {
 } from "@/screens/settings/channels/lark-agent-options";
 import { settingsStyles } from "@/styles/settings";
 import { ModelScenarioReferences } from "./model-scenario-references";
-import { scenarioOptionDisplay, modelScenarioParameters } from "./model-scenario-controls";
+import {
+  hasCustomModelCandidates,
+  scenarioOptionDisplay,
+  modelScenarioParameters,
+} from "./model-scenario-controls";
 import {
   ExecutionParameterFields,
   useExecutionParameterFields,
@@ -133,7 +139,9 @@ function ScenarioEditorForm({
     setBusy(true);
     setError(null);
     try {
-      const primary = orderedModelCandidates(form)[0];
+      const primary = orderedModelCandidates(
+        resolveModelScenarioTarget(form, config.modelScenarios ?? []),
+      )[0];
       const value = ModelScenarioSchema.parse({
         ...form,
         ...(primary ? { provider: primary.provider, model: primary.model } : {}),
@@ -141,6 +149,7 @@ function ScenarioEditorForm({
       if (!form.models?.length && (!provider || !model))
         throw new Error("请选择有效的提供方和模型");
       if (
+        !value.models?.length &&
         value.thinkingOptionId &&
         !thinkingOptions.some((item) => item.value === value.thinkingOptionId)
       )
@@ -149,9 +158,11 @@ function ScenarioEditorForm({
       if (scenarioId && !scenarios.some((item) => item.id === scenarioId))
         throw new Error("模型场景已删除");
       await patchConfig({
-        modelScenarios: scenarioId
-          ? scenarios.map((item) => (item.id === scenarioId ? value : item))
-          : [...scenarios, value],
+        modelScenarios: ModelScenariosSchema.parse(
+          scenarioId
+            ? scenarios.map((item) => (item.id === scenarioId ? value : item))
+            : [...scenarios, value],
+        ),
       });
       onDone();
     } catch (e) {
@@ -177,44 +188,49 @@ function ScenarioEditorForm({
                 testID="model-scenario-name"
               />
             </Field>
-            <SelectField
-              label="Provider"
-              value={effectiveProvider}
-              options={providerOptions}
-              selectedDisplay={providerDisplay}
-              onChange={changeProvider}
-              disabled={busy || Boolean(form.models?.length)}
-              placeholder="选择提供方"
-              emptyText="暂无可用提供方"
-              testID="model-scenario-provider"
-            />
-            <SelectField
-              label="模型"
-              value={effectiveModel}
-              options={modelOptions}
-              selectedDisplay={modelDisplay}
-              onChange={changeModel}
-              disabled={busy || !form.provider || Boolean(form.models?.length)}
-              placeholder="选择模型"
-              emptyText="暂无可用模型"
-              testID="model-scenario-model"
-            />
-            <SelectField
-              label="智能等级"
-              value={form.thinkingOptionId ?? ""}
-              options={thinkingOptions}
-              selectedDisplay={thinkingDisplay}
-              onChange={changeThinking}
-              disabled={busy || !model}
-              placeholder="选择智能等级"
-              emptyText="暂无可选智能等级"
-              testID="model-scenario-thinking"
-            />
+            {!hasCustomModelCandidates(null, form.models) ? (
+              <>
+                <SelectField
+                  label="Provider"
+                  value={effectiveProvider}
+                  options={providerOptions}
+                  selectedDisplay={providerDisplay}
+                  onChange={changeProvider}
+                  disabled={busy || Boolean(form.models?.length)}
+                  placeholder="选择提供方"
+                  emptyText="暂无可用提供方"
+                  testID="model-scenario-provider"
+                />
+                <SelectField
+                  label="模型"
+                  value={effectiveModel}
+                  options={modelOptions}
+                  selectedDisplay={modelDisplay}
+                  onChange={changeModel}
+                  disabled={busy || !form.provider || Boolean(form.models?.length)}
+                  placeholder="选择模型"
+                  emptyText="暂无可用模型"
+                  testID="model-scenario-model"
+                />
+                <SelectField
+                  label="智能等级"
+                  value={form.thinkingOptionId ?? ""}
+                  options={thinkingOptions}
+                  selectedDisplay={thinkingDisplay}
+                  onChange={changeThinking}
+                  disabled={busy || !model}
+                  placeholder="选择智能等级"
+                  emptyText="暂无可选智能等级"
+                  testID="model-scenario-thinking"
+                />
+              </>
+            ) : null}
             <ExecutionParameterFields
               {...executionParameters}
               provider={effectiveProvider}
               model={effectiveModel}
               disabled={busy}
+              excludeScenarioId={form.id}
             />
             {error || providers.error ? (
               <Text style={settingsStyles.rowError}>{error ?? providers.error}</Text>

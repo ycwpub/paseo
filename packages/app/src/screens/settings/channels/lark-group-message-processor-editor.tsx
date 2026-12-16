@@ -63,7 +63,10 @@ import {
   useModelScenarioParameters,
   type ModelScenario,
 } from "@/model-scenarios/model-scenario-field";
-import { modelScenarioSelectionId } from "@/model-scenarios/model-scenario-controls";
+import {
+  hasCustomModelCandidates,
+  modelScenarioSelectionId,
+} from "@/model-scenarios/model-scenario-controls";
 import {
   useExecutionParameterFields,
   type ExecutionParameterFieldsProps,
@@ -677,28 +680,32 @@ export function LarkGroupMessageProcessorEditor({
             supported={supportsVoiceMessageToggle}
             isSaving={isSaving}
           />
-          <SelectField
-            label="模型提供方"
-            value={effectiveProvider || null}
-            selectedDisplay={optionDisplay(providerOptions, effectiveProvider || null)}
-            options={providerOptions}
-            onChange={updateProvider}
-            disabled={locked}
-            placeholder="选择模型提供方"
-            emptyText="暂无可用模型提供方"
-            searchable
-          />
-          <SelectField
-            label="模型（可选）"
-            value={effectiveModel || null}
-            selectedDisplay={optionDisplay(modelOptions, effectiveModel || null)}
-            options={modelOptions}
-            onChange={updateModel}
-            placeholder="选择模型"
-            emptyText="该提供方暂无模型"
-            disabled={modelDisabled}
-            searchable
-          />
+          {!hasCustomModelCandidates(form.modelScenarioId, form.models) ? (
+            <>
+              <SelectField
+                label="模型提供方"
+                value={effectiveProvider || null}
+                selectedDisplay={optionDisplay(providerOptions, effectiveProvider || null)}
+                options={providerOptions}
+                onChange={updateProvider}
+                disabled={locked}
+                placeholder="选择模型提供方"
+                emptyText="暂无可用模型提供方"
+                searchable
+              />
+              <SelectField
+                label="模型（可选）"
+                value={effectiveModel || null}
+                selectedDisplay={optionDisplay(modelOptions, effectiveModel || null)}
+                options={modelOptions}
+                onChange={updateModel}
+                placeholder="选择模型"
+                emptyText="该提供方暂无模型"
+                disabled={modelDisabled}
+                searchable
+              />
+            </>
+          ) : null}
           <LarkAgentSettingsFields
             executionParameters={executionParameters}
             providerEntry={selectedProvider}
@@ -713,6 +720,7 @@ export function LarkGroupMessageProcessorEditor({
             value={form.modelScenarioId}
             disabled={isSaving}
             onChange={changeScenario}
+            models={form.models}
           />
           <SelectField
             label="助手或团队"

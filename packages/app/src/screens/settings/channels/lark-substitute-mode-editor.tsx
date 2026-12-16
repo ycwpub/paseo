@@ -71,6 +71,7 @@ import {
   type ModelScenario,
 } from "@/model-scenarios/model-scenario-field";
 import { modelScenarioSelectionId } from "@/model-scenarios/model-scenario-controls";
+import { SingleModelFields } from "@/model-scenarios/single-model-fields";
 import {
   useExecutionParameterFields,
   type ExecutionParameterFieldsProps,
@@ -1149,28 +1150,30 @@ export function LarkSubstituteModeEditor({
             inputSupported={supportsMessageRuleInput}
             onChange={controller.setMessageDenyTree}
           />
-          <SelectField
-            label="模型提供方"
-            value={effectiveProvider}
-            selectedDisplay={optionDisplay(providerOptionList, effectiveProvider)}
-            options={providerOptionList}
-            onChange={controller.setProvider}
-            disabled={locked}
-            placeholder="选择模型提供方"
-            emptyText="暂无可用模型提供方"
-            searchable
-          />
-          <SelectField
-            label="模型"
-            value={effectiveModel}
-            selectedDisplay={optionDisplay(modelOptionList, effectiveModel)}
-            options={modelOptionList}
-            onChange={controller.setModel}
-            placeholder="选择模型"
-            emptyText="该提供方暂无模型"
-            searchable
-            disabled={modelDisabled}
-          />
+          <SingleModelFields scenarioId={form.modelScenarioId} models={form.models}>
+            <SelectField
+              label="模型提供方"
+              value={effectiveProvider}
+              selectedDisplay={optionDisplay(providerOptionList, effectiveProvider)}
+              options={providerOptionList}
+              onChange={controller.setProvider}
+              disabled={locked}
+              placeholder="选择模型提供方"
+              emptyText="暂无可用模型提供方"
+              searchable
+            />
+            <SelectField
+              label="模型"
+              value={effectiveModel}
+              selectedDisplay={optionDisplay(modelOptionList, effectiveModel)}
+              options={modelOptionList}
+              onChange={controller.setModel}
+              placeholder="选择模型"
+              emptyText="该提供方暂无模型"
+              searchable
+              disabled={modelDisabled}
+            />
+          </SingleModelFields>
           <LarkAgentSettingsFields
             executionParameters={executionParameters}
             providerEntry={providerEntry}
@@ -1185,6 +1188,7 @@ export function LarkSubstituteModeEditor({
             value={form.modelScenarioId}
             disabled={isSaving}
             onChange={changeScenario}
+            models={form.models}
           />
           <SelectField
             label="助手或团队"

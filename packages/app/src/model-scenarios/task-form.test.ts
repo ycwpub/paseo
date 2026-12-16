@@ -16,8 +16,15 @@ import {
 
 test("three task forms round-trip provider/model priority arrays", () => {
   const models = [
-    { provider: "claude", model: "m1", priority: 100 },
-    { provider: "codex", model: "m2", priority: 10 },
+    {
+      provider: "claude",
+      model: "m1",
+      priority: 100,
+      thinkingOptionId: "medium",
+      speed: "default",
+      planMode: false,
+    },
+    { provider: "codex", model: "m2", priority: 10, modelScenarioId: "saved" },
   ];
   const common = {
     name: "任务",

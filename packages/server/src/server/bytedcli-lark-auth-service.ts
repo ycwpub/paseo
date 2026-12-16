@@ -117,6 +117,25 @@ function commandErrorParts(error: unknown): string[] {
 }
 
 function safeCommandError(error: unknown, fallback: string): Error {
+  // execFile's message includes argv (and the device code). Inspect CLI output
+  // for known OAuth errors, but return only our own user-facing messages.
+  const output = commandErrorParts(error).join("\n");
+  if (/\baccess_denied\b/iu.test(output)) {
+    return new Error(
+      "飞书拒绝了本次授权。若页面提示企业禁止授权，请联系管理员；处理后生成新的授权链接。",
+    );
+  }
+  if (/\bexpired_token\b/iu.test(output)) {
+    return new Error("飞书授权链接已过期，请生成新的授权链接后重新授权。");
+  }
+  if (/\bauthorization_pending\b/iu.test(output)) {
+    return new Error(
+      "飞书授权尚未完成，请在飞书页面确认授权成功后重试；若提示企业禁止授权，请联系管理员。",
+    );
+  }
+  if (/\bslow_down\b/iu.test(output)) {
+    return new Error("飞书要求降低校验频率，请稍后重试。");
+  }
   const candidate = error as Error | undefined;
   const message = candidate?.message?.trim();
   return new Error(message && !/token|device[_ -]?code/iu.test(message) ? message : fallback);
@@ -183,7 +202,8 @@ export class BytedcliLarkAuthService {
     try {
       const result = await this.execute(
         executable,
-        ["lark", "auth", "login", "--recommend", "--no-wait", "--json"],
+        // Omitting scope selection also requests every domain in lark-cli.
+        ["lark", "auth", "login", "--scope", "offline_access", "--no-wait", "--json"],
         { timeoutMs: LOGIN_TIMEOUT_MS },
       );
       const values = [...parseJsonValues(result.stdout), ...parseJsonValues(result.stderr)];
@@ -229,7 +249,10 @@ export class BytedcliLarkAuthService {
         );
         this.pendingCompletionToken = null;
       } catch (error) {
-        throw safeCommandError(error, "bytedcli 飞书授权尚未完成，请完成授权后重试");
+        throw safeCommandError(
+          error,
+          "无法完成 bytedcli 飞书授权校验。请确认飞书页面授权成功；若提示企业禁止授权，请联系管理员，处理后生成新的授权链接。",
+        );
       }
     }
     return this.getStatus();
@@ -266,21 +289,15 @@ export class BytedcliLarkAuthService {
     const available = user["available"] === true;
     const status = typeof user["status"] === "string" ? user["status"] : "";
     const userName = typeof user["userName"] === "string" ? user["userName"].trim() || null : null;
-    if (available && status === "needs_refresh") {
-      return {
-        installed: true,
-        loggedIn: false,
-        state: "needs_refresh",
-        message: "bytedcli 飞书凭证已过期，请刷新",
-        userName,
-      };
-    }
     if (available) {
       return {
         installed: true,
         loggedIn: true,
         state: "ready",
-        message: "bytedcli 飞书用户身份已登录",
+        message:
+          status === "needs_refresh"
+            ? "bytedcli 飞书用户身份已登录（下次调用时自动刷新凭证）"
+            : "bytedcli 飞书用户身份已登录",
         userName,
       };
     }

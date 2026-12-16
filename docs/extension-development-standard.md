@@ -1306,8 +1306,15 @@ dialog must therefore show the selectable URL, explain the required console path
 reopening the OAuth URL can fix Lark error `20029` (invalid redirect URL).
 When `bytedcli` is installed, each connected Host also checks its default Lark user identity on
 connection and once per day. Missing `bytedcli` is silent. A missing login starts
-`bytedcli lark auth login --recommend --no-wait --json` on the Host and raises the same global authorization
-dialog with a selectable, clickable URL, link regeneration, and “已授权，校验”. The daemon keeps the
+`bytedcli lark auth login --scope offline_access --no-wait --json` on the Host and raises the same
+global authorization dialog with a selectable, clickable URL, link regeneration, and “已授权，校验”.
+The login requests only basic identity permission; business operations request their own scopes.
+Neither `--recommend` nor an omitted scope selection is suitable here because both request every
+business domain and can trigger enterprise restrictions. Verification distinguishes denied,
+pending, expired, and rate-limited authorization without exposing the completion token; unknown
+failures tell the user to check browser consent and enterprise restrictions. Available credentials
+that need automatic refresh remain logged in, and an already logged-in start result closes the
+dialog without requiring a URL. Authorization actions wrap on narrow screens. The daemon keeps the
 device completion token in memory and never returns, persists, or logs it. Status, start, and verify
 commands remove inherited external Lark app, bot and user credentials and disable bytedcli auto-upgrade. This
 default-user login monitor is separate from the isolated bytedcli Profiles used by configured

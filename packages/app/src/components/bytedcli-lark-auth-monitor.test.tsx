@@ -121,6 +121,20 @@ test("shows a genuine CLI error and lets the user retry", async () => {
   await waitFor(() => expect(screen.queryByText("bytedcli 登录检查失败")).toBeNull());
 });
 
+test("accepts an already logged-in start result without an authorization URL", async () => {
+  runtime.getBytedcliLarkAuthStatus.mockResolvedValueOnce({
+    status: { loggedIn: false, state: "needs_authorization" },
+  });
+  runtime.startBytedcliLarkAuthorization.mockResolvedValue({
+    error: null,
+    status: { loggedIn: true, state: "ready" },
+    authorizationUrl: null,
+  });
+  render(<BytedcliLarkAuthMonitor serverId="server-1" />);
+  await waitFor(() => expect(runtime.startBytedcliLarkAuthorization).toHaveBeenCalledTimes(1));
+  expect(screen.queryByTestId("authorization-notice-dialog")).toBeNull();
+});
+
 test("ignores a rejected manual recheck after a connection upgrade", async () => {
   const old = deferred<unknown>();
   runtime.getBytedcliLarkAuthStatus

@@ -13,7 +13,8 @@ export const ModelGatewayActionSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("install"),
     port: z.number().int().min(1024).max(65535),
-    providerIds: z.array(z.string().min(1)).min(1).max(100),
+    // COMPAT(modelGatewayRouting): old clients may still request adapter registrations here.
+    providerIds: z.array(z.string().min(1)).max(100).optional(),
   }),
   z.object({ type: z.enum(["start", "stop", "restart", "logs", "test"]) }),
   profileActionSchema,
@@ -22,6 +23,8 @@ export const ModelGatewayStatusSchema = z.object({
   stage: z.enum(["absent", "python", "litellm", "configuration", "autostart", "ready", "failed"]),
   port: z.number().int().optional(),
   providerIds: z.array(z.string()),
+  // COMPAT(modelGatewayRouting): old statuses omit generic route counts.
+  routeCount: z.number().int().nonnegative().optional(),
   running: z.boolean(),
   supported: z.boolean(),
   error: z.string().optional(),

@@ -3,7 +3,6 @@ import type {
   ProcessSnapshot,
   ProcessConfig,
 } from "@getpaseo/protocol/process-management";
-import { loadPersistedConfigAsync } from "../persisted-config.js";
 import { getModelGatewayService } from "./service.js";
 import path from "node:path";
 
@@ -14,8 +13,7 @@ export async function gatewayProcessAction(home: string, action: ProcessManageme
       throw new Error("模型代理由独立登录服务管理，请在模型提供方页面修改代理配置。");
     return undefined;
   }
-  const config = await loadPersistedConfigAsync(home);
-  const service = getModelGatewayService(home, () => config.daemon?.arkConnections ?? {});
+  const service = getModelGatewayService(home);
   if (action.type === "logs") {
     const result = await service.manage({ type: "logs" });
     return { logs: result.logs ?? "", cursor: null, events: [], eventCursor: null };
@@ -27,8 +25,7 @@ export async function gatewayProcessAction(home: string, action: ProcessManageme
   throw new Error("独立模型代理支持启动、停止、重启；配置请在模型提供方页面管理。");
 }
 export async function gatewayProcessSnapshot(home: string): Promise<ProcessSnapshot[]> {
-  const config = await loadPersistedConfigAsync(home);
-  const service = getModelGatewayService(home, () => config.daemon?.arkConnections ?? {});
+  const service = getModelGatewayService(home);
   const state = await service.status();
   if (!state.port || state.stage === "absent") return [];
   const processConfig: ProcessConfig = {

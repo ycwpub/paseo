@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import os from "node:os";
 import { projectArkAgentSettings } from "@getpaseo/protocol/ark-agent-settings";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -32,6 +33,8 @@ import {
   resolveArkOperation,
 } from "./ark-manager-config.js";
 import { ArkRuntimeLedger, type ArkRuntimeCleanup } from "./ark-runtime-ledger.js";
+import { prepareArkGateway, generateArkGatewayProfile } from "./ark-model-gateway.js";
+import { getModelGatewayService } from "../model-gateway/service.js";
 
 interface ArkManagerDependencies {
   credential: (name: string) => Promise<ArkCredential>;
@@ -250,6 +253,24 @@ export class ArkConnectionManager {
       !connection.models[operation.modelId!]?.agents.includes(operation.agent!)
     )
       throw new Error("Agent is not bound to this Ark model");
+    if (before) checkExpectedConnection(operation, before);
+    if (operation.action === "profile") {
+      const profilePath = await generateArkGatewayProfile(
+        connection,
+        operation.modelId!,
+        operation.agent!,
+        operation.makeDefault === true,
+        getModelGatewayService(this.home),
+        os.homedir(),
+      );
+      return {
+        connections: this.store.get().arkConnections,
+        providerIds: [],
+        saved: false,
+        connectionId: connection.id,
+        profilePath,
+      };
+    }
     const credential = await this.dependencies.credential(connection.api_key);
     const agents = await Promise.all(
       operationAgents(operation, connection).map(async (agent) => ({
@@ -273,6 +294,14 @@ export class ArkConnectionManager {
     if (connection.contextWindow === undefined && connection.metadata?.contextWindow === undefined)
       diagnostic.warnings.push(
         "Using a conservative 128,000 token local budget; upstream context capacity is unverified.",
+      );
+    if (operation.target === "agent" && agents.every((entry) => entry.status === "available"))
+      await prepareArkGateway(
+        connection,
+        operation.modelId!,
+        operation.agent!,
+        getModelGatewayService(this.home),
+        this.dependencies.credential,
       );
     if (operation.action !== "check")
       await verifyConnection(this.dependencies, connection, credential, diagnostic, operation);

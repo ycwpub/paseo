@@ -3,11 +3,8 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { access, chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { ArkConnection } from "@getpaseo/protocol/ark-models";
-import { normalizeArkConnection } from "@getpaseo/protocol/ark-model-normalization";
-import { resolveArkCredential } from "../ark/ark-credentials.js";
 import { writePrivateFileAtomic } from "../private-files.js";
-import { gatewayAlias } from "./paths.js";
+import type { GatewayRoute } from "./routes.js";
 
 export const LITELLM_MIN_VERSION = "1.113.5";
 const MANAGED_PYTHON = "3.12.12";
@@ -177,8 +174,8 @@ export async function installLiteLLM(runtime: GatewayRuntime) {
 export async function writeGatewayConfiguration(
   directory: string,
   port: number,
-  providers: ArkConnection[],
-  credential = resolveArkCredential,
+  routes: GatewayRoute[],
+  providerIds?: string[],
 ) {
   const secrets: Record<string, string> = {};
   let gatewayToken: string;
@@ -192,30 +189,25 @@ export async function writeGatewayConfiguration(
     gatewayToken = "sk-" + randomBytes(32).toString("hex");
   }
   const modelList = [];
-  for (const [index, provider] of providers.entries()) {
-    const key = await credential(provider.api_key);
-    if (!key.value) throw new Error(`找不到提供方 API Key 环境变量：${provider.api_key}`);
+  for (const [index, route] of routes.entries()) {
     const envKey = `MODEL_GATEWAY_KEY_${index}`;
-    secrets[envKey] = key.value;
-    const prefix = provider.wire_api === "messages" ? "anthropic/" : "openai/";
-    for (const model of Object.values(normalizeArkConnection(provider).models)) {
-      modelList.push({
-        model_name: gatewayAlias(provider.id, model.endpoint),
-        litellm_params: {
-          model: prefix + model.endpoint,
-          // LiteLLM's Anthropic adapter appends /v1/messages itself.
-          api_base:
-            provider.wire_api === "messages"
-              ? provider.base_url.replace(/\/v1\/?$/, "")
-              : provider.base_url,
-          api_key: "os.environ/" + envKey,
-          ...(provider.wire_api === "chat_completions" ? { use_chat_completions_api: true } : {}),
-        },
-        model_info: { mode: provider.wire_api === "responses" ? "responses" : "chat" },
-      });
-    }
+    secrets[envKey] = route.apiKey;
+    const prefix = route.wireApi === "messages" ? "anthropic/" : "openai/";
+    modelList.push({
+      model_name: route.alias,
+      litellm_params: {
+        model: prefix + route.model,
+        // LiteLLM's Anthropic adapter appends /v1/messages itself.
+        api_base:
+          route.wireApi === "messages" ? route.baseUrl.replace(/\/v1\/?$/, "") : route.baseUrl,
+        api_key: "os.environ/" + envKey,
+        ...(route.wireApi === "chat_completions" ? { use_chat_completions_api: true } : {}),
+      },
+      model_info: { mode: route.wireApi === "responses" ? "responses" : "chat" },
+    });
   }
-  if (!modelList.length) throw new Error("所选提供方没有模型，请先添加模型。");
+  // Empty model_list is intentional: service lifecycle is independent of model registration.
+  await writePrivateFileAtomic(path.join(directory, "routes.json"), JSON.stringify(routes));
   await writePrivateFileAtomic(
     path.join(directory, "credentials.json"),
     JSON.stringify({ gatewayToken, env: secrets }),
@@ -240,7 +232,11 @@ export async function writeGatewayConfiguration(
   await writePrivateFileAtomic(path.join(directory, "runner.py"), gatewayRunner);
   await writePrivateFileAtomic(
     path.join(directory, "active.json"),
-    JSON.stringify({ port, providerIds: providers.map((p) => p.id) }),
+    JSON.stringify({
+      port,
+      providerIds: providerIds ?? [],
+      aliases: routes.map((route) => route.alias),
+    }),
   );
 }
 export const gatewayRunner =

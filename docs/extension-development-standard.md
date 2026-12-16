@@ -909,7 +909,11 @@ node scripts/check-upstream-file-budget.mjs \
 与 OS 网络隔离，拒绝本机共享网关；外部网关自行管理上游权限。
 
 `server/model-gateway/` 独立拥有 Python/LiteLLM 安装、配置快照、永久令牌、macOS
-（LaunchAgent）与 Linux（systemd 用户服务）登录自启、恢复与 CLI 启动文件。安装先
+（LaunchAgent）与 Linux（systemd 用户服务）登录自启与恢复。通用代理页管理安装、升级、
+端口、启停、日志和健康；没有提供方也可安装，升级保留已有路由。模型 → Agent 页负责
+连接方式、测试、独立启动文件和 Claude 默认连接同步。Ark 适配层注册当前模型，
+通用服务不读取 arkConnections；单模型及并发更新保留其他路由，失败恢复原配置和运行状态。
+可选 modelGatewayRouting 能力门控新接入操作，旧客户端请求在会话边界继续兼容。安装先
 检测本机 Python ≥ 3.10 与 LiteLLM ≥ 1.113.5，不满足才下载对应版本并惰性创建 venv；
 独立 Agent 启动文件支持多选。安装目录位于 `ModelGateways/local`，脱离
 Paseo.app 和 `.paseo`。进程管理委托同一登录服务的启停和日志，模型提供方界面

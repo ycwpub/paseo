@@ -10,6 +10,7 @@ import {
 } from "../src/server/model-gateway/installer.js";
 import { GatewayAutostart } from "../src/server/model-gateway/autostart.js";
 import { ArkConnectionSchema, type WireApi } from "@getpaseo/protocol/ark-models";
+import { arkGatewayRoutes } from "../src/server/ark/ark-model-gateway.js";
 
 const directory =
   process.env.MODEL_GATEWAY_TEST_DIRECTORY ??
@@ -228,7 +229,7 @@ async function verify(wire: WireApi) {
   await writeGatewayConfiguration(
     directory,
     gatewayPort,
-    [
+    await arkGatewayRoutes(
       ArkConnectionSchema.parse({
         id: "ark-independent",
         api_key: "TEST_GATEWAY_KEY",
@@ -237,8 +238,9 @@ async function verify(wire: WireApi) {
         endpoint: "test-model",
         agents: ["claude", "codex"],
       }),
-    ],
-    async () => ({ status: "found", value: "mock-upstream-secret" }),
+      undefined,
+      async () => ({ status: "found", value: "mock-upstream-secret" }),
+    ),
   );
   const logfile = await open(path.join(directory, "test-service.log"), "w");
   const testHome = await mkdtemp(path.join(os.tmpdir(), "gateway-login-test-"));

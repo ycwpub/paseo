@@ -54,6 +54,59 @@ const input = {
   agents: ["codex", "claude"] as ("codex" | "claude")[],
   addTerminal: true,
 };
+test("Agent test and save register only the selected local model before verification", async () => {
+  const { manager, store, home } = await setup();
+  const created = await manager.manage({
+    action: "save",
+    target: "provider",
+    connection: {
+      ...input,
+      models: {
+        first: { endpoint: "first", agents: ["codex"] },
+        second: { endpoint: "second", agents: ["codex"] },
+      },
+    },
+  });
+  const before = store.get().arkConnections[created.connectionId!]!;
+  const connection = structuredClone(before);
+  connection.models!.second.agentSettings = { codex: { proxy: { mode: "local" } } };
+  const gatewayModule = await import("../model-gateway/service.js");
+  const service = new gatewayModule.ModelGatewayService({ directory: path.join(home, "gateway") });
+  const registered = vi.spyOn(service, "registerRoutes").mockResolvedValue({} as never);
+  const getter = vi.spyOn(gatewayModule, "getModelGatewayService").mockReturnValue(service);
+  try {
+    await manager.manage({
+      action: "test",
+      target: "agent",
+      modelId: "second",
+      agent: "codex",
+      connection,
+      expectedConnection: before,
+    });
+    expect(registered).toHaveBeenCalledWith([
+      expect.objectContaining({
+        alias: before.id + "/second",
+        model: "second",
+        apiKey: "must-never-persist",
+      }),
+    ]);
+    expect(store.get().arkConnections[before.id]).toEqual(before);
+    await manager.manage({
+      action: "save",
+      target: "agent",
+      modelId: "second",
+      agent: "codex",
+      connection,
+      expectedConnection: before,
+    });
+    expect(registered).toHaveBeenCalledTimes(2);
+    expect(
+      store.get().arkConnections[before.id]!.models!.second.agentSettings!.codex!.proxy!.mode,
+    ).toBe("local");
+  } finally {
+    getter.mockRestore();
+  }
+});
 async function seedHistoricalConnection(
   store: DaemonConfigStore,
   home: string,

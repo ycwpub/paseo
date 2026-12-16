@@ -5,6 +5,7 @@ import path from "node:path";
 import { writeGatewayConfiguration, gatewayRunner } from "./installer.js";
 import { connectionRoute, resolveModelTransport } from "./transport.js";
 import { ArkConnectionSchema } from "@getpaseo/protocol/ark-models";
+import { arkGatewayRoutes } from "../ark/ark-model-gateway.js";
 
 const provider = ArkConnectionSchema.parse({
   id: "ark-test",
@@ -49,10 +50,14 @@ describe("model gateway", () => {
   });
   it("writes independent private configuration for arbitrary providers", async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "model-gateway-"));
-    await writeGatewayConfiguration(directory, 4500, [provider], async () => ({
-      status: "found",
-      value: "secret-upstream-key",
-    }));
+    await writeGatewayConfiguration(
+      directory,
+      4500,
+      await arkGatewayRoutes(provider, undefined, async () => ({
+        status: "found",
+        value: "secret-upstream-key",
+      })),
+    );
     const config = JSON.parse(await readFile(path.join(directory, "config.yaml"), "utf8"));
     expect(config.model_list[0].litellm_params.model).toBe("openai/custom-model");
     expect(JSON.stringify(config)).not.toContain("secret-upstream-key");
@@ -76,8 +81,11 @@ describe("model gateway", () => {
     await writeGatewayConfiguration(
       directory,
       4500,
-      [{ ...provider, wire_api: "messages", base_url: "https://example.com/anthropic/v1/" }],
-      async () => ({ status: "found", value: "test-key" }),
+      await arkGatewayRoutes(
+        { ...provider, wire_api: "messages", base_url: "https://example.com/anthropic/v1/" },
+        undefined,
+        async () => ({ status: "found", value: "test-key" }),
+      ),
     );
     const messagesConfig = JSON.parse(await readFile(path.join(directory, "config.yaml"), "utf8"));
     expect(messagesConfig.model_list[0].litellm_params.api_base).toBe(

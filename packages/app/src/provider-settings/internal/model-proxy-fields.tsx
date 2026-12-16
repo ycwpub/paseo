@@ -22,6 +22,7 @@ interface Props {
 }
 export function ModelProxyFields({ values, change, disabled, serverId }: Props) {
   const supported = useHostFeature(serverId, "modelGateway");
+  const routing = useHostFeature(serverId, "modelGatewayRouting");
   const mode = values.proxyMode ?? "direct";
   const onMode = useCallback((value: typeof mode) => change("proxyMode", value), [change]);
   const onUrl = useCallback((value: string) => change("proxyUrl", value), [change]);
@@ -82,7 +83,11 @@ export function ModelProxyFields({ values, change, disabled, serverId }: Props) 
         </>
       ) : null}
       {mode === "local" ? (
-        <Text>请先在“模型代理”中安装或更新此提供方；服务独立于 Paseo 运行。</Text>
+        <Text>
+          {routing
+            ? "首次使用请先在“模型代理”中安装通用服务；在此测试或保存会接入当前模型，并保留其他模型路由。"
+            : "升级主机后可从当前 Agent 接入本机模型代理。"}
+        </Text>
       ) : null}
     </View>
   );

@@ -2,6 +2,7 @@ import { chmod, readFile, copyFile } from "node:fs/promises";
 import path from "node:path";
 import type { ArkAgent, ArkConnection } from "@getpaseo/protocol/ark-models";
 import { normalizeArkConnection } from "@getpaseo/protocol/ark-model-normalization";
+import { projectArkAgentSettings } from "@getpaseo/protocol/ark-agent-settings";
 import { findExecutable } from "../../executable-resolution/executable-resolution.js";
 import { buildArkNativeLaunch } from "../ark/ark-native-config.js";
 import { writePrivateFileAtomic } from "../private-files.js";
@@ -14,15 +15,27 @@ export async function writeGatewayProfile(
   directory: string,
   userHome: string,
   makeDefault: boolean,
+  modelId?: string,
 ) {
   const normalized = normalizeArkConnection(provider);
-  const model = normalized.models[normalized.defaultModelId ?? Object.keys(normalized.models)[0]!];
+  const selectedId = modelId ?? normalized.defaultModelId ?? Object.keys(normalized.models)[0]!;
+  const model = normalized.models[selectedId];
   if (!model) throw new Error("请先添加模型。");
-  const connection = { ...normalized, endpoint: model.endpoint };
+  const connection = projectArkAgentSettings(
+    {
+      ...normalized,
+      endpoint: model.endpoint,
+      name: model.name,
+      contextWindow: model.contextWindow,
+      metadata: model.metadata,
+    },
+    model,
+    agent,
+  );
   const transport = await resolveModelTransport(connection, agent, { directory });
   const binary = await findExecutable(agent);
   if (!binary) throw new Error(`未安装 ${agent} CLI。`);
-  const home = path.join(directory, "profiles", provider.id, agent);
+  const home = path.join(directory, "profiles", provider.id, ...(modelId ? [modelId] : []), agent);
   const launch = buildArkNativeLaunch(connection, agent, { ...transport, home, binary });
   for (const [file, contents] of Object.entries(launch.files))
     await writePrivateFileAtomic(file, contents);

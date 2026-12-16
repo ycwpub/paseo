@@ -6,6 +6,7 @@ import { ArkConnectionSchema } from "@getpaseo/protocol/ark-models";
 import { writeGatewayConfiguration } from "./installer.js";
 import { writeGatewayProfile } from "./profile.js";
 import { writePrivateFileAtomic } from "../private-files.js";
+import { arkGatewayRoutes } from "../ark/ark-model-gateway.js";
 vi.mock("../../executable-resolution/executable-resolution.js", () => ({
   findExecutable: async () => "/bin/echo",
 }));
@@ -22,10 +23,14 @@ const provider = ArkConnectionSchema.parse({
 beforeEach(async () => {
   home = await mkdtemp(path.join(os.tmpdir(), "gateway-profile-"));
   directory = path.join(home, "ModelGateways/local");
-  await writeGatewayConfiguration(directory, 4600, [provider], async () => ({
-    status: "found",
-    value: "upstream-secret",
-  }));
+  await writeGatewayConfiguration(
+    directory,
+    4600,
+    await arkGatewayRoutes(provider, undefined, async () => ({
+      status: "found",
+      value: "upstream-secret",
+    })),
+  );
 });
 afterEach(async () => {
   await rm(home, { recursive: true, force: true });
@@ -59,4 +64,32 @@ it("refuses to overwrite an invalid Claude settings file", async () => {
   await writePrivateFileAtomic(settings, "{invalid");
   await expect(writeGatewayProfile(provider, "claude", directory, home, true)).rejects.toThrow();
   expect(await readFile(settings, "utf8")).toBe("{invalid");
+});
+it("writes distinct launchers for a non-default model using its Agent connection settings", async () => {
+  const selected = ArkConnectionSchema.parse({
+    ...provider,
+    proxy: { mode: "direct" },
+    defaultModelId: "first",
+    models: {
+      first: { endpoint: "first-model", agents: ["codex"] },
+      second: {
+        endpoint: "second-model",
+        agents: ["claude"],
+        agentSettings: { claude: { proxy: { mode: "local" } } },
+      },
+    },
+  });
+  await writeGatewayConfiguration(
+    directory,
+    4600,
+    await arkGatewayRoutes(selected, undefined, async () => ({
+      status: "found",
+      value: "upstream-secret",
+    })),
+  );
+  const file = await writeGatewayProfile(selected, "claude", directory, home, false, "second");
+  expect(file).toContain("/second/claude/start.command");
+  const launcher = await readFile(file, "utf8");
+  expect(launcher).toContain("ark-independent/second-model");
+  expect(launcher).not.toContain("first-model");
 });

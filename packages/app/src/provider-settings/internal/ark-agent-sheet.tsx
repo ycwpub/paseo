@@ -18,6 +18,7 @@ import { ModelProxyFields } from "./model-proxy-fields";
 import { managementStyles } from "./management-styles";
 import { ModelManagementUpgrade } from "./model-management-capability";
 import type { ProviderSheetFrame } from "./sheet-frame";
+import { ArkAgentLauncher } from "./ark-agent-launcher";
 
 export function ArkAgentSheet(props: {
   serverId: string;
@@ -52,6 +53,7 @@ function ArkAgentEditor({
 }: Parameters<typeof ArkAgentSheet>[0]) {
   const { t } = useTranslation();
   const form = useArkAgentForm(serverId, connection, modelId, agent, onSaved);
+  const routing = useHostFeature(serverId, "modelGatewayRouting");
   const { values, change, busy, fieldErrors, diagnostic, error, run, close } = form;
   const back = useCallback(() => {
     close();
@@ -79,8 +81,8 @@ function ArkAgentEditor({
     [change, values.addTerminal],
   );
   const check = useCallback(() => {
-    void run("check");
-  }, [run]);
+    void run(routing ? "test" : "check");
+  }, [run, routing]);
   const save = useCallback(() => {
     void run("save");
   }, [run]);
@@ -137,7 +139,7 @@ function ArkAgentEditor({
         </CheckboxRow>
         <View style={managementStyles.actions}>
           <Button variant="outline" onPress={check} disabled={busy !== null} testID="ark-check">
-            {t("arkConnections.check")}
+            {routing ? "测试连接" : t("arkConnections.check")}
           </Button>
           <Button
             onPress={save}
@@ -154,6 +156,13 @@ function ArkAgentEditor({
           </Text>
         ) : null}
         {diagnostic ? <ArkDiagnostic diagnostic={diagnostic} /> : null}
+        <ArkAgentLauncher
+          serverId={serverId}
+          agent={values.agent}
+          busy={busy}
+          run={run}
+          profilePath={form.profilePath}
+        />
       </View>
     </ArkEditorFrame>
   );

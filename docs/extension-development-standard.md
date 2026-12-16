@@ -1804,6 +1804,11 @@ arguments are unchanged; editing those commands saves a generic profile. `cliLog
 unchanged adapter save/run on older Hosts. Generic profiles keep their existing argv behavior. Optional `loginState`
 updates badges after status, login and refresh operations using authentication truth
 rather than the CLI's exit code. Native credentials display only account and expiry summaries.
+The row displays one latest summary after successful login or refresh, retaining authorization
+links and failed-operation output when action is needed. Native summaries show one login validity,
+preferring the refresh-credential expiry over short-lived access-token expiry, in the Host's local
+timezone. Existing wrapper-script profiles are corrected explicitly to native bytedcli argv;
+creation remains a blank manual form and never automatically fills commands.
 The list exposes only login and refresh-credential actions. Initial connection, command changes,
 reconnection, list refresh and completed actions automatically inspect status and configured credentials.
 The feature-owned run model stores status, operation output and credential output separately;

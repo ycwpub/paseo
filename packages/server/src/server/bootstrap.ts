@@ -3211,6 +3211,7 @@ async function assemblePaseoDaemon({
     voiceSummariesPath: path.join(config.paseoHome, "channels", "lark-voice-summaries.json"),
     lanesPath: path.join(config.paseoHome, "channels", "lark-lanes.json"),
     answersPath: path.join(config.paseoHome, "channels", "lark-answer-evaluations.json"),
+    personalQuestionsPath: path.join(config.paseoHome, "channels", "lark-personal-questions.json"),
     resolveTts: () => speechService.resolveTts(),
     resolveVoicePreparation: (agentId) => {
       const agent = agentManager.getAgent(agentId);

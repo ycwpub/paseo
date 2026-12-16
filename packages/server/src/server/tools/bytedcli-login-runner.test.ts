@@ -52,10 +52,45 @@ describe("native bytedcli authorization", () => {
     const result = await runBytedcliLogin(home, profile, "credential", { execute });
     expect(result.loginState).toBe("authenticated");
     expect(result.stdout).toContain("tester@example.com");
-    expect(result.stdout).toContain("2026-12-17");
+    expect(result.stdout).toMatch(/2026.*12.*17/);
     expect(JSON.stringify(result)).not.toContain(secret);
     await runBytedcliLogin(home, profile, "login", { execute });
     expect(execute.mock.calls.every((call) => call[1].at(-1) === "status")).toBe(true);
+  });
+  it("shows one login validity using the refresh credential expiry", async () => {
+    const execute = vi.fn().mockResolvedValue(
+      response({
+        authenticated: true,
+        token_expires_at: "2026-12-16T19:14:35Z",
+        bytecloud_auth: {
+          identity: { email: "tester@example.com" },
+          expiresAt: "2026-12-16T19:14:35Z",
+          refreshTokenExpiresAt: "2027-01-16T01:14:35.303623+08:00",
+          refresh_token: secret,
+        },
+      }),
+    );
+    const result = await runBytedcliLogin(home, profile, "credential", { execute });
+    expect(result.stdout).toContain("登录有效期：2027");
+    expect(result.stdout).not.toContain("2026-12-16");
+    expect(result.stdout.match(/有效期/g)).toHaveLength(1);
+    expect(JSON.stringify(result)).not.toContain(secret);
+  });
+  it("does not present an invalid expiry or substitute an invalid refresh expiry for a valid one", async () => {
+    const execute = vi.fn().mockResolvedValue(
+      response({
+        authenticated: true,
+        bytecloud_auth: {
+          identity: { username: "tester" },
+          refreshTokenExpiresAt: "unknown",
+          expiresAt: "2026-12-17T00:00:00Z",
+        },
+      }),
+    );
+    const result = await runBytedcliLogin(home, profile, "credential", { execute });
+    expect(result.stdout).toContain("登录有效期：");
+    expect(result.stdout).toContain("2026");
+    expect(result.stdout).not.toContain("unknown");
   });
   it("persists begin privately and completes on refresh with the official command", async () => {
     const execute = vi

@@ -108,10 +108,10 @@ it("opens a blank form without presets and saves manually entered bytedcli comma
     id: "bytedcli",
     name: "bytedcli",
     command: "/local/bin/bytedcli",
-    statusArgs: "auth status --json",
-    loginArgs: "auth login",
-    refreshArgs: "auth refresh",
-    credentialArgs: "auth token --json",
+    statusArgs: "--no-auto-upgrade --json auth status",
+    loginArgs: "--no-auto-upgrade --json auth login --begin",
+    refreshArgs: "--no-auto-upgrade --json auth status --force-refresh",
+    credentialArgs: "--no-auto-upgrade --json auth status",
   };
   for (const [field, value] of Object.entries(fields)) {
     expect((screen.getByTestId(`cli-login-${field}`) as HTMLInputElement).value).toBe("");
@@ -131,10 +131,10 @@ it("opens a blank form without presets and saves manually entered bytedcli comma
       id: "bytedcli",
       name: "bytedcli",
       command: "/local/bin/bytedcli",
-      statusArgs: ["auth", "status", "--json"],
-      loginArgs: ["auth", "login"],
-      refreshArgs: ["auth", "refresh"],
-      credentialArgs: ["auth", "token", "--json"],
+      statusArgs: ["--no-auto-upgrade", "--json", "auth", "status"],
+      loginArgs: ["--no-auto-upgrade", "--json", "auth", "login", "--begin"],
+      refreshArgs: ["--no-auto-upgrade", "--json", "auth", "status", "--force-refresh"],
+      credentialArgs: ["--no-auto-upgrade", "--json", "auth", "status"],
     }),
   );
   expect(closed).toHaveBeenCalledOnce();
@@ -202,6 +202,49 @@ it("shows only login and refresh and automatically displays checked status and c
   expect(screen.getByRole("button", { name: "刷新凭证" })).toBeTruthy();
   await waitFor(() => expect(screen.getByText("账号：test-user，有效期：明天")).toBeTruthy());
   expect(fixture.run.mock.calls.map((call) => call[1])).toEqual(["status", "credential"]);
+});
+it("shows one latest credential summary after successful login and refresh", async () => {
+  const summary = "账号：test-user\n登录有效期：2027年1月16日 01:14";
+  fixture.run.mockImplementation(async (id, operation) => ({
+    id,
+    operation,
+    error: null,
+    result: { exitCode: 0, stdout: summary, stderr: "", error: null, loginState: "authenticated" },
+  }));
+  mount(<CliLoginProfilesSection serverId="s" />);
+  await waitFor(() => expect(screen.getByTestId("cli-login-credential-output")).toBeTruthy());
+  for (const label of ["登录", "刷新凭证"]) {
+    await act(async () => {
+      await page.getByRole("button", { name: label, exact: true }).click();
+    });
+    await waitFor(() => expect(screen.getAllByText(/账号：test-user/)).toHaveLength(1));
+    expect(screen.queryByTestId("cli-login-login-output")).toBeNull();
+    expect(screen.queryByTestId("cli-login-refresh-output")).toBeNull();
+  }
+  await page.screenshot({
+    path: "/Users/bytedance/.cache/paseo-cli-login-presentation-20261217/single-summary.png",
+    fullPage: true,
+  });
+});
+it("retains the authorization link when subsequent inspections have no output", async () => {
+  fixture.run.mockImplementation(async (id, operation) => ({
+    id,
+    operation,
+    error: null,
+    result: {
+      exitCode: 0,
+      stdout: operation === "login" ? "https://login.example.com/authorize" : "",
+      stderr: "",
+      error: null,
+      loginState: operation === "login" ? "pending" : "unauthenticated",
+    },
+  }));
+  mount(<CliLoginProfilesSection serverId="s" />);
+  await waitFor(() => expect(screen.getByText("未登录")).toBeTruthy());
+  await act(async () => {
+    await page.getByRole("button", { name: "登录", exact: true }).click();
+  });
+  await waitFor(() => expect(screen.getByText("https://login.example.com/authorize")).toBeTruthy());
 });
 it("rechecks a manual CLI after login and refresh without reverting its badge on credential output", async () => {
   fixture.list.mockResolvedValue({

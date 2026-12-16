@@ -68,7 +68,16 @@ function CliLoginProfileRow({
     refreshKey,
   });
   const { busy, operationResult, credentialResult, statusResult } = state;
-  const result = operationResult ?? (credentialResult ? null : statusResult);
+  const actionableOperation =
+    operationResult &&
+    (operationResult.error ||
+      operationResult.exitCode !== 0 ||
+      (operationResult.loginState === "pending" && state.statusKey !== "statusOk"));
+  const result = actionableOperation
+    ? operationResult
+    : ([credentialResult, statusResult, operationResult].find(
+        (entry) => entry && (entry.stdout.trim() || entry.stderr.trim()),
+      ) ?? null);
   const deletion = useCliLoginProfileDeletion({
     serverId,
     id: profile.id,
@@ -172,18 +181,10 @@ function CliLoginProfileRow({
         ) : null}
         {result ? (
           <View style={styles.runResult}>
-            <RunOutput operation={result.operation} output={result.stdout} />
-            {result.stderr.trim() ? (
-              <RunOutput operation={result.operation} output={result.stderr} />
-            ) : null}
-          </View>
-        ) : null}
-        {credentialResult ? (
-          <View style={styles.runResult}>
-            <RunOutput operation="credential" output={credentialResult.stdout} />
-            {credentialResult.stderr.trim() ? (
-              <RunOutput operation="credential" output={credentialResult.stderr} />
-            ) : null}
+            <RunOutput
+              operation={result.operation}
+              output={[result.stdout, result.stderr].filter((output) => output.trim()).join("\n")}
+            />
           </View>
         ) : null}
       </View>

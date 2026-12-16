@@ -122,8 +122,21 @@ function accountSummary(data: JsonObject): string {
       .replace(/\p{Cc}/gu, " ")
       .replace(/[A-Za-z0-9_\-./=]{24,}/g, "••••");
   const account = safe(identity.email ?? identity.username);
-  const expiry = safe(auth.expiresAt ?? data.token_expires_at);
-  return ["已登录", account && `账号：${account}`, expiry && `有效期：${expiry}`]
+  // The refresh credential bounds how long login can be renewed; access tokens are short-lived.
+  const expiry = [auth.refreshTokenExpiresAt, auth.expiresAt, data.token_expires_at]
+    .map(textValue)
+    .find((value) => value !== null && Number.isFinite(Date.parse(value)));
+  const localExpiry = expiry
+    ? new Date(expiry).toLocaleString("zh-CN", {
+        year: "numeric",
+        month: "numeric",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        timeZoneName: "short",
+      })
+    : "";
+  return ["已登录", account && `账号：${account}`, localExpiry && `登录有效期：${localExpiry}`]
     .filter(Boolean)
     .join("\n");
 }

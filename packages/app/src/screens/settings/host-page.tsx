@@ -21,10 +21,8 @@ import { useRouter } from "expo-router";
 import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
 import type { DaemonConnectionTransport } from "@getpaseo/client/internal/daemon-client";
 import type { TerminalProfile } from "@getpaseo/protocol/messages";
-import {
-  getTerminalProfileIcon,
-  DEFAULT_TERMINAL_PROFILES,
-} from "@getpaseo/protocol/terminal-profiles";
+import { DEFAULT_TERMINAL_PROFILES } from "@getpaseo/protocol/terminal-profiles";
+import { getTerminalProfileIcon } from "@/components/ark-terminal-profile-icon";
 import { AgentProfilesPage } from "@/agent-profiles";
 import { ProfileDefaultSettings } from "@/agent-profiles/defaults/profile-default-settings";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";

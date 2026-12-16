@@ -131,6 +131,7 @@ test("Agent edit isolates route and terminals; removal preserves model and sibli
   expect(
     terminals.find((entry) => entry.id === `${id}-claude-a-terminal`)?.args?.slice(-2),
   ).toEqual(["--model", "a"]);
+  expect(terminals.find((entry) => entry.id === `${id}-claude-a-terminal`)?.icon).toBe("claude");
   await manager.manage({
     action: "remove-agent",
     connectionId: id,
@@ -1267,6 +1268,12 @@ test("save atomically creates managed providers and preserves default terminals"
   expect(store.get().providers.custom?.label).toBe("Custom");
   expect(store.get().terminalProfiles?.some((entry) => entry.id === "claude")).toBe(true);
   expect(store.get().terminalProfiles?.filter((entry) => entry.arkConnectionId)).toHaveLength(2);
+  expect(
+    store
+      .get()
+      .terminalProfiles!.filter((entry) => entry.arkConnectionId)
+      .map((entry) => entry.icon),
+  ).toEqual(["codex", "claude"]);
   const disk = await readFile(path.join(home, "config.json"), "utf8");
   expect(disk).not.toContain("must-never-persist");
   expect(disk).toContain("EXAMPLE_ARK_KEY");

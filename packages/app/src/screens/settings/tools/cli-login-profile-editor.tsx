@@ -40,22 +40,16 @@ function CliLoginProfileTextField({
           : undefined
       }
     >
-      {state.preset === "bytedcli" && name.endsWith("Args") ? (
-        <Text selectable style={settingsStyles.rowHint} testID={`cli-login-${name}`}>
-          {state.fields[name]}
-        </Text>
-      ) : (
-        <FormTextInput
-          initialValue={state.fields[name]}
-          onChangeText={onChange}
-          autoCapitalize="none"
-          autoCorrect={false}
-          monospace={monospace}
-          accessibilityLabel={label}
-          testID={`cli-login-${name}`}
-          invalid={Boolean(state.errors[name])}
-        />
-      )}
+      <FormTextInput
+        initialValue={state.fields[name]}
+        onChangeText={onChange}
+        autoCapitalize="none"
+        autoCorrect={false}
+        monospace={monospace}
+        accessibilityLabel={label}
+        testID={`cli-login-${name}`}
+        invalid={Boolean(state.errors[name])}
+      />
     </Field>
   );
 }
@@ -72,8 +66,6 @@ export function CliLoginProfileEditor(props: {
   const copy = useCallback((key: string) => t(`settings.host.tools.cliLogin.${key}`), [t]);
   const handleSave = useCallback(() => void save(), [save]);
   const setId = useCallback((value: string) => model.setField("id", value), [model]);
-  const selectBytedcli = useCallback(() => model.setPreset("bytedcli"), [model]);
-  const selectCustom = useCallback(() => model.setPreset("custom"), [model]);
   const { onClose } = props;
   const footer = useMemo(
     () => (
@@ -94,30 +86,12 @@ export function CliLoginProfileEditor(props: {
 
   return (
     <SettingsSection title={copy(editing ? "editTitle" : "createTitle")}>
-      <View key={state.preset} style={styles.content} testID="cli-login-profile-editor">
+      <View style={styles.content} testID="cli-login-profile-editor">
         {!state.connected ? <Alert variant="warning" description={copy("offline")} /> : null}
         {state.unsupported ? (
-          <Alert variant="warning" description={copy("bytedcliUnsupported")} />
+          <Alert variant="warning" description={copy("loginMethodUnsupported")} />
         ) : null}
         {state.error ? <Alert variant="error" description={state.error} /> : null}
-        <Field label={copy("preset")}>
-          <View style={styles.presets}>
-            <Button
-              variant={state.preset === "bytedcli" ? "default" : "outline"}
-              disabled={Boolean(state.busy)}
-              onPress={selectBytedcli}
-            >
-              {copy("bytedcliPreset")}
-            </Button>
-            <Button
-              variant={state.preset === "custom" ? "default" : "outline"}
-              disabled={Boolean(state.busy)}
-              onPress={selectCustom}
-            >
-              {copy("customPreset")}
-            </Button>
-          </View>
-        </Field>
         <Field
           label={copy("id")}
           error={state.errors.id ? copy(`validation.${state.errors.id}`) : undefined}
@@ -136,20 +110,11 @@ export function CliLoginProfileEditor(props: {
         </Field>
         <CliLoginProfileTextField name="name" monospace={false} model={model} state={state} />
         <CliLoginProfileTextField name="command" monospace model={model} state={state} />
-        <Text style={settingsStyles.rowHint}>
-          {copy(state.preset === "bytedcli" ? "bytedcliHint" : "argsHint")}
-        </Text>
+        <Text style={settingsStyles.rowHint}>{copy("argsHint")}</Text>
         <CliLoginProfileTextField name="statusArgs" monospace model={model} state={state} />
         <CliLoginProfileTextField name="loginArgs" monospace model={model} state={state} />
         <CliLoginProfileTextField name="refreshArgs" monospace model={model} state={state} />
         <CliLoginProfileTextField name="credentialArgs" monospace model={model} state={state} />
-        {state.preset === "bytedcli" ? (
-          <Field label={copy("completeCommand")}>
-            <Text selectable style={settingsStyles.rowHint}>
-              --no-auto-upgrade --json auth login --complete &lt;{copy("completionCode")}&gt;
-            </Text>
-          </Field>
-        ) : null}
         {state.saved ? <Text style={settingsStyles.rowTitle}>{copy("saved")}</Text> : null}
       </View>
       {footer}
@@ -159,7 +124,6 @@ export function CliLoginProfileEditor(props: {
 
 const styles = StyleSheet.create((theme) => ({
   content: { gap: theme.spacing[4] },
-  presets: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing[3] },
   actions: {
     marginTop: theme.spacing[4],
     flexDirection: "row",

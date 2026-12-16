@@ -78,6 +78,17 @@ beforeEach(async () => {
   vi.clearAllMocks();
   fixture.supported = true;
   fixture.connected = true;
+  fixture.run.mockImplementation(async (id, operation) => ({
+    id,
+    operation,
+    error: null,
+    result: {
+      exitCode: 0,
+      stdout: operation === "credential" ? "账号：test-user，有效期：明天" : "",
+      stderr: "",
+      error: null,
+    },
+  }));
   fixture.save.mockImplementation(async (savedProfile) => ({ profile: savedProfile, error: null }));
   fixture.list.mockResolvedValue({
     profiles: [profile],
@@ -87,16 +98,57 @@ beforeEach(async () => {
   });
 });
 afterEach(cleanup);
-it("selects the built-in preset, shows official read-only args and saves a CLI path", async () => {
+it("opens a blank form without presets and saves manually entered bytedcli commands", async () => {
   const closed = vi.fn();
   mount(<CliLoginProfileEditor serverId="s" onSaved={onSaved} onClose={closed} />);
-  await act(async () => {
-    await page.getByRole("button", { name: "bytedcli（内置）" }).click();
+  expect(screen.queryByText("CLI 预设")).toBeNull();
+  expect(screen.queryByRole("button", { name: "bytedcli（内置）" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "自定义 CLI" })).toBeNull();
+  const fields = {
+    id: "bytedcli",
+    name: "bytedcli",
+    command: "/local/bin/bytedcli",
+    statusArgs: "auth status --json",
+    loginArgs: "auth login",
+    refreshArgs: "auth refresh",
+    credentialArgs: "auth token --json",
+  };
+  for (const [field, value] of Object.entries(fields)) {
+    expect((screen.getByTestId(`cli-login-${field}`) as HTMLInputElement).value).toBe("");
+    await act(async () => {
+      await page.getByTestId(`cli-login-${field}`).fill(value);
+    });
+  }
+  await page.screenshot({
+    path: "/Users/bytedance/.cache/paseo-cli-login-manual-20261217/manual-editor.png",
+    fullPage: true,
   });
-  expect(screen.getByTestId("cli-login-loginArgs").textContent).toBe(
-    "--no-auto-upgrade --json auth login --begin",
+  await act(async () => {
+    await page.getByRole("button", { name: "保存", exact: true }).click();
+  });
+  await waitFor(() =>
+    expect(fixture.save).toHaveBeenCalledWith({
+      id: "bytedcli",
+      name: "bytedcli",
+      command: "/local/bin/bytedcli",
+      statusArgs: ["auth", "status", "--json"],
+      loginArgs: ["auth", "login"],
+      refreshArgs: ["auth", "refresh"],
+      credentialArgs: ["auth", "token", "--json"],
+    }),
   );
-  expect(screen.getByTestId("cli-login-loginArgs").tagName).not.toBe("INPUT");
+  expect(closed).toHaveBeenCalledOnce();
+});
+it("allows editing all arguments of an existing profile and saves those manual commands", async () => {
+  mount(
+    <CliLoginProfileEditor serverId="s" profile={profile} onSaved={onSaved} onClose={onClose} />,
+  );
+  for (const field of ["statusArgs", "loginArgs", "refreshArgs", "credentialArgs"]) {
+    expect(screen.getByTestId(`cli-login-${field}`).tagName).toBe("INPUT");
+    await act(async () => {
+      await page.getByTestId(`cli-login-${field}`).fill("custom operation");
+    });
+  }
   await act(async () => {
     await page.getByTestId("cli-login-command").fill("/local/bin/bytedcli");
   });
@@ -104,38 +156,109 @@ it("selects the built-in preset, shows official read-only args and saves a CLI p
     await page.getByRole("button", { name: "保存", exact: true }).click();
   });
   await waitFor(() =>
-    expect(fixture.save).toHaveBeenCalledWith(createBytedcliLoginProfile("/local/bin/bytedcli")),
+    expect(fixture.save).toHaveBeenCalledWith({
+      id: profile.id,
+      name: profile.name,
+      command: "/local/bin/bytedcli",
+      statusArgs: ["custom", "operation"],
+      loginArgs: ["custom", "operation"],
+      refreshArgs: ["custom", "operation"],
+      credentialArgs: ["custom", "operation"],
+    }),
   );
-  expect(closed).toHaveBeenCalledOnce();
 });
-it("blocks native save and run on an older host with a visible upgrade message", async () => {
+it("blocks unchanged legacy execution on an older host but permits saving manual arguments", async () => {
   fixture.supported = false;
   mount(
     <CliLoginProfileEditor serverId="s" profile={profile} onSaved={onSaved} onClose={onClose} />,
   );
-  expect(screen.getByText("请升级当前 Host 后使用 bytedcli 内置登录。")).toBeTruthy();
+  expect(
+    screen.getByText("当前 Host 不支持此 CLI 的登录方式，请升级 Host 或修改为手动命令。"),
+  ).toBeTruthy();
   expect(screen.getByRole("button", { name: "保存" }).getAttribute("aria-disabled")).toBe("true");
+  await act(async () => {
+    await page.getByTestId("cli-login-loginArgs").fill("auth login");
+  });
+  expect(screen.getByRole("button", { name: "保存" }).getAttribute("aria-disabled")).not.toBe(
+    "true",
+  );
+  await act(async () => {
+    await page.getByRole("button", { name: "保存", exact: true }).click();
+  });
+  await waitFor(() => expect(fixture.save).toHaveBeenCalledOnce());
+  expect(fixture.save.mock.calls[0][0]).not.toHaveProperty("adapter");
   cleanup();
   mount(<CliLoginProfilesSection serverId="s" />);
   await waitFor(() => expect(screen.getByTestId("cli-login-profile-bytedcli")).toBeTruthy());
   expect(screen.getByRole("button", { name: "登录" }).getAttribute("aria-disabled")).toBe("true");
   expect(fixture.run).not.toHaveBeenCalled();
 });
-it("updates the badge on login and refresh without another status click", async () => {
-  fixture.run.mockImplementation(async (id, operation) => ({
-    id,
-    operation,
-    error: null,
-    result: {
-      exitCode: 0,
-      stdout: operation === "login" ? "在浏览器中授权" : "授权完成",
-      stderr: "",
-      error: null,
-      loginState: operation === "login" ? "pending" : "authenticated",
-    },
-  }));
+it("shows only login and refresh and automatically displays checked status and credentials", async () => {
   mount(<CliLoginProfilesSection serverId="s" />);
-  await waitFor(() => expect(screen.getByTestId("cli-login-profile-bytedcli")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("已登录")).toBeTruthy());
+  expect(screen.queryByRole("button", { name: "登录态" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "凭证" })).toBeNull();
+  expect(screen.getByRole("button", { name: "登录" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "刷新凭证" })).toBeTruthy();
+  await waitFor(() => expect(screen.getByText("账号：test-user，有效期：明天")).toBeTruthy());
+  expect(fixture.run.mock.calls.map((call) => call[1])).toEqual(["status", "credential"]);
+});
+it("rechecks a manual CLI after login and refresh without reverting its badge on credential output", async () => {
+  fixture.list.mockResolvedValue({
+    profiles: [{ ...profile, adapter: undefined }],
+    configPath: "",
+    configError: null,
+    error: null,
+  });
+  mount(<CliLoginProfilesSection serverId="s" />);
+  await waitFor(() => expect(screen.getByText("已登录")).toBeTruthy());
+  for (const label of ["登录", "刷新凭证"]) {
+    await act(async () => {
+      await page.getByRole("button", { name: label, exact: true }).click();
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: label }).getAttribute("aria-disabled")).not.toBe(
+        "true",
+      ),
+    );
+    expect(screen.getByText("已登录")).toBeTruthy();
+    expect(screen.queryByText("未检测")).toBeNull();
+  }
+  expect(fixture.run.mock.calls.map((call) => call[1])).toEqual([
+    "status",
+    "credential",
+    "login",
+    "status",
+    "credential",
+    "refresh",
+    "status",
+    "credential",
+  ]);
+  await page.screenshot({
+    path: "/Users/bytedance/.cache/paseo-cli-login-actions-20261217/cli-login-actions.png",
+    fullPage: true,
+  });
+});
+it("preserves native pending authorization and detects completion after refresh", async () => {
+  let loginState = "unauthenticated";
+  fixture.run.mockImplementation(async (id, operation) => {
+    if (operation === "login") loginState = "pending";
+    if (operation === "refresh") loginState = "authenticated";
+    return {
+      id,
+      operation,
+      error: null,
+      result: {
+        exitCode: 0,
+        stdout: operation === "login" ? "在浏览器中授权" : "",
+        stderr: "",
+        error: null,
+        loginState,
+      },
+    };
+  });
+  mount(<CliLoginProfilesSection serverId="s" />);
+  await waitFor(() => expect(screen.getByText("未登录")).toBeTruthy());
   await act(async () => {
     await page.getByRole("button", { name: "登录", exact: true }).click();
   });
@@ -144,9 +267,41 @@ it("updates the badge on login and refresh without another status click", async 
     await page.getByRole("button", { name: "刷新凭证", exact: true }).click();
   });
   await waitFor(() => expect(screen.getByText("已登录")).toBeTruthy());
-  expect(fixture.run.mock.calls.map((call) => call[1])).toEqual(["login", "refresh"]);
-  await page.screenshot({
-    path: "/Users/bytedance/.cache/paseo-bytedcli-native-20261216/cli-login-native.png",
-    fullPage: true,
+  expect(fixture.run.mock.calls.map((call) => call[1])).toEqual([
+    "status",
+    "credential",
+    "login",
+    "status",
+    "credential",
+    "refresh",
+    "status",
+    "credential",
+  ]);
+});
+it("detects status correctly when React replays mount effects", async () => {
+  mount(
+    <React.StrictMode>
+      <CliLoginProfilesSection serverId="s" />
+    </React.StrictMode>,
+  );
+  await waitFor(() => expect(screen.getByText("已登录")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("账号：test-user，有效期：明天")).toBeTruthy());
+  expect(
+    fixture.run.mock.calls.every((call) => call[1] === "status" || call[1] === "credential"),
+  ).toBe(true);
+});
+it("checks status and credentials again when refreshing the list", async () => {
+  mount(<CliLoginProfilesSection serverId="s" />);
+  await waitFor(() => expect(screen.getByText("账号：test-user，有效期：明天")).toBeTruthy());
+  await act(async () => {
+    await page.getByRole("button", { name: "刷新", exact: true }).click();
   });
+  await waitFor(() => expect(fixture.run).toHaveBeenCalledTimes(4));
+  expect(screen.getByText("已登录")).toBeTruthy();
+  expect(fixture.run.mock.calls.map((call) => call[1])).toEqual([
+    "status",
+    "credential",
+    "status",
+    "credential",
+  ]);
 });

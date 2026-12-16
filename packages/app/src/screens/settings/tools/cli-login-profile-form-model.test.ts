@@ -20,47 +20,78 @@ function open(supported = true, profile?: ReturnType<typeof createBytedcliLoginP
     gateway,
   };
 }
-describe("bytedcli preset form", () => {
-  it("fills official commands and saves the explicit adapter with an editable CLI path", async () => {
+describe("manual CLI login form", () => {
+  it("starts with blank fields and saves manually entered bytedcli commands without an adapter", async () => {
     const { model, save } = open();
-    model.setPreset("bytedcli");
-    expect(model.getState().canSave).toBe(true);
+    expect(Object.values(model.getState().fields)).toEqual(Array(7).fill(""));
+    expect(model.getState().canSave).toBe(false);
+    model.setField("id", "bytedcli");
+    model.setField("name", "bytedcli");
     model.setField("command", "/local/bin/bytedcli");
-    model.setField("loginArgs", "wrong");
+    model.setField("statusArgs", "auth status --json");
+    model.setField("loginArgs", "auth login");
+    model.setField("refreshArgs", "auth refresh");
+    model.setField("credentialArgs", "auth token --json");
+    expect(model.getState().canSave).toBe(true);
     expect(await model.save()).toBe(true);
-    expect(save).toHaveBeenCalledWith(createBytedcliLoginProfile("/local/bin/bytedcli"));
+    expect(save).toHaveBeenCalledWith({
+      id: "bytedcli",
+      name: "bytedcli",
+      command: "/local/bin/bytedcli",
+      statusArgs: ["auth", "status", "--json"],
+      loginArgs: ["auth", "login"],
+      refreshArgs: ["auth", "refresh"],
+      credentialArgs: ["auth", "token", "--json"],
+    });
   });
-  it("blocks native save on old hosts but permits generic profiles", async () => {
-    const { model, save } = open(false);
-    model.setPreset("bytedcli");
+  it("blocks unchanged legacy adapters on old hosts but permits editing into manual commands", async () => {
+    const { model, save } = open(false, createBytedcliLoginProfile());
     expect(model.getState()).toMatchObject({ canSave: false, unsupported: true });
     expect(await model.save()).toBe(false);
     expect(save).not.toHaveBeenCalled();
-    model.setPreset("custom");
-    expect(model.getState().canSave).toBe(true);
+    model.setField("loginArgs", "auth login");
+    expect(model.getState()).toMatchObject({ canSave: true, unsupported: false });
     await model.save();
+    expect(save.mock.calls[0][0]).toMatchObject({ loginArgs: ["auth", "login"] });
     expect(save.mock.calls[0][0]).not.toHaveProperty("adapter");
   });
-  it("preserves a profile's identity on conversion and reacts to host capability changes", () => {
+  it("preserves a legacy adapter when only its name changes and reacts to host capability changes", async () => {
+    const profile = { ...createBytedcliLoginProfile(), id: "internal", name: "Internal CLI" };
+    const { model, save, gateway } = open(true, profile);
+    model.setField("id", "changed");
+    model.setField("name", "Renamed CLI");
+    expect(await model.save()).toBe(true);
+    expect(save).toHaveBeenCalledWith({ ...profile, name: "Renamed CLI" });
+    model.applyRuntime({ connected: true, gateway, bytedcliSupported: false });
+    expect(model.getState()).toMatchObject({ canSave: false, unsupported: true });
+  });
+  it.each(["command", "statusArgs", "loginArgs", "refreshArgs", "credentialArgs"] as const)(
+    "saves changes to a legacy profile's %s as manual commands",
+    async (field) => {
+      const { model, save } = open(true, createBytedcliLoginProfile());
+      model.setField(field, field === "command" ? "/local/bin/bytedcli" : "custom operation");
+      expect(model.getState().fields[field]).toBe(
+        field === "command" ? "/local/bin/bytedcli" : "custom operation",
+      );
+      expect(await model.save()).toBe(true);
+      expect(save.mock.calls[0][0]).not.toHaveProperty("adapter");
+      expect(save.mock.calls[0][0][field]).toEqual(
+        field === "command" ? "/local/bin/bytedcli" : ["custom", "operation"],
+      );
+    },
+  );
+  it("restores legacy execution when edited arguments are changed back before saving", async () => {
     const { model, gateway } = open(true, {
       ...createBytedcliLoginProfile(),
       id: "internal",
       name: "Internal CLI",
     });
-    expect(model.getState().preset).toBe("bytedcli");
-    model.setPreset("custom");
-    model.setPreset("bytedcli");
+    const originalArgs = model.getState().fields.loginArgs;
+    model.setField("loginArgs", "auth login");
+    model.setField("loginArgs", originalArgs);
     expect(model.getState().fields).toMatchObject({ id: "internal", name: "Internal CLI" });
     model.applyRuntime({ connected: true, gateway, bytedcliSupported: false });
-    expect(model.getState().canSave).toBe(false);
-  });
-  it("replaces script commands when selecting the built-in preset", () => {
-    const { model } = open();
-    model.setField("command", "/local/node");
-    model.setField("statusArgs", "custom-script.mjs status");
-    model.setPreset("bytedcli");
-    expect(model.getState().fields.command).toBe("bytedcli");
-    expect(model.getState().fields.statusArgs).toBe("--no-auto-upgrade --json auth status");
+    expect(model.getState()).toMatchObject({ canSave: false, unsupported: true });
   });
 });
 it("updates explicit login state after every operation, retaining generic exit-code semantics", () => {

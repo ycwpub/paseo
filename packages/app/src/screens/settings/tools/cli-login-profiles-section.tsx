@@ -14,13 +14,12 @@ import { useHostFeature } from "@/runtime/host-features";
 import { buildCliLoginProfileSettingsRoute } from "@/utils/host-feature-routes";
 import {
   maskSecrets,
-  cliLoginStatusBadgeKey,
-  type CliLoginCommandResult,
   type CliLoginProfileGateway,
   type CliLoginProfileOperation,
 } from "./cli-login-profiles-model";
 import { useCliLoginProfiles } from "./use-cli-login-profiles";
 import { useCliLoginProfileDeletion } from "./use-cli-login-profile-deletion";
+import { useCliLoginProfileRunModel } from "./use-cli-login-profile-run-model";
 import type { CliLoginProfile } from "@getpaseo/protocol/tools/cli-login-profiles";
 
 function RunOutput({ operation, output }: { operation: CliLoginProfileOperation; output: string }) {
@@ -50,21 +49,26 @@ function CliLoginProfileRow({
   gateway,
   connected,
   onEdit,
+  refreshKey,
 }: {
   profile: CliLoginProfile;
   serverId: string;
   gateway: CliLoginProfileGateway | null;
   connected: boolean;
   onEdit: (id: string) => void;
+  refreshKey: number;
 }) {
   const { t } = useTranslation();
-  const [busy, setBusy] = useState<CliLoginProfileOperation | null>(null);
-  const [result, setResult] = useState<
-    (CliLoginCommandResult & { operation: CliLoginProfileOperation }) | null
-  >(null);
   const bytedcliSupported = useHostFeature(serverId, "cliLoginBytedcli");
   const canRun = connected && (profile.adapter !== "bytedcli" || bytedcliSupported);
-  const [runError, setRunError] = useState<string | null>(null);
+  const { model, state } = useCliLoginProfileRunModel({
+    profile,
+    gateway,
+    enabled: canRun,
+    refreshKey,
+  });
+  const { busy, operationResult, credentialResult, statusResult } = state;
+  const result = operationResult ?? (credentialResult ? null : statusResult);
   const deletion = useCliLoginProfileDeletion({
     serverId,
     id: profile.id,
@@ -72,26 +76,8 @@ function CliLoginProfileRow({
     enabled: connected,
   });
 
-  const run = useCallback(
-    async (operation: CliLoginProfileOperation) => {
-      if (!gateway || !canRun || busy) return;
-      setBusy(operation);
-      setRunError(null);
-      try {
-        const payload = await gateway.runCliLoginProfile(profile.id, operation);
-        if (payload.error) throw new Error(payload.error);
-        if (payload.result) setResult({ operation, ...payload.result });
-      } catch (error) {
-        setRunError(error instanceof Error ? error.message : String(error));
-      } finally {
-        setBusy(null);
-      }
-    },
-    [busy, canRun, gateway, profile.id],
-  );
-
   const statusBadge = useMemo(() => {
-    const key = cliLoginStatusBadgeKey(result);
+    const key = state.statusKey;
     const variants = {
       statusOk: "success",
       statusPending: "warning",
@@ -100,16 +86,15 @@ function CliLoginProfileRow({
       statusUnknown: "muted",
     } as const;
     const variant = variants[key];
-    return { label: t(`settings.host.tools.cliLogin.${key}`), variant };
-  }, [result, t]);
+    const label = key === "statusUnknown" && busy === "status" ? "statusChecking" : key;
+    return { label: t(`settings.host.tools.cliLogin.${label}`), variant };
+  }, [state.statusKey, busy, t]);
 
   const { deleteProfile } = deletion;
   const handleEdit = useCallback(() => onEdit(profile.id), [onEdit, profile.id]);
   const handleDelete = useCallback(() => void deleteProfile(), [deleteProfile]);
-  const runStatus = useCallback(() => void run("status"), [run]);
-  const runLogin = useCallback(() => void run("login"), [run]);
-  const runRefresh = useCallback(() => void run("refresh"), [run]);
-  const runCredential = useCallback(() => void run("credential"), [run]);
+  const runLogin = useCallback(() => void model.run("login"), [model]);
+  const runRefresh = useCallback(() => void model.run("refresh"), [model]);
 
   return (
     <View style={settingsStyles.card} testID={`cli-login-profile-${profile.id}`}>
@@ -147,17 +132,8 @@ function CliLoginProfileRow({
         <View style={styles.row}>
           <Button
             size="sm"
-            variant="ghost"
-            disabled={!canRun || busy !== null}
-            loading={busy === "status"}
-            onPress={runStatus}
-          >
-            {t("settings.host.tools.cliLogin.checkStatus")}
-          </Button>
-          <Button
-            size="sm"
             variant="default"
-            disabled={!canRun || busy !== null}
+            disabled={!state.canLogin}
             loading={busy === "login"}
             onPress={runLogin}
           >
@@ -166,26 +142,22 @@ function CliLoginProfileRow({
           <Button
             size="sm"
             variant="ghost"
-            disabled={!canRun || busy !== null}
+            disabled={!state.canRefresh}
             loading={busy === "refresh"}
             onPress={runRefresh}
           >
             {t("settings.host.tools.cliLogin.refresh")}
           </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={!canRun || busy !== null}
-            loading={busy === "credential"}
-            onPress={runCredential}
-          >
-            {t("settings.host.tools.cliLogin.credential")}
-          </Button>
         </View>
+        {profile.refreshArgs.length === 0 ? (
+          <Text style={settingsStyles.rowHint}>
+            {t("settings.host.tools.cliLogin.refreshNotConfigured")}
+          </Text>
+        ) : null}
         {profile.adapter === "bytedcli" && !bytedcliSupported ? (
           <Alert
             variant="warning"
-            description={t("settings.host.tools.cliLogin.bytedcliUnsupported")}
+            description={t("settings.host.tools.cliLogin.loginMethodUnsupported")}
           />
         ) : null}
         {deletion.error ? (
@@ -193,9 +165,9 @@ function CliLoginProfileRow({
             {deletion.error}
           </Text>
         ) : null}
-        {runError ? (
+        {state.error ? (
           <Text accessibilityRole="alert" style={settingsStyles.rowError}>
-            {runError}
+            {state.error}
           </Text>
         ) : null}
         {result ? (
@@ -204,10 +176,13 @@ function CliLoginProfileRow({
             {result.stderr.trim() ? (
               <RunOutput operation={result.operation} output={result.stderr} />
             ) : null}
-            {result.error ? (
-              <Text accessibilityRole="alert" style={settingsStyles.rowError}>
-                {result.error}
-              </Text>
+          </View>
+        ) : null}
+        {credentialResult ? (
+          <View style={styles.runResult}>
+            <RunOutput operation="credential" output={credentialResult.stdout} />
+            {credentialResult.stderr.trim() ? (
+              <RunOutput operation="credential" output={credentialResult.stderr} />
             ) : null}
           </View>
         ) : null}
@@ -221,6 +196,7 @@ export function CliLoginProfilesSection({ serverId }: { serverId: string }) {
   const client = useHostRuntimeClient(serverId);
   const connected = useHostRuntimeIsConnected(serverId) && Boolean(client);
   const catalog = useCliLoginProfiles(serverId);
+  const [refreshKey, setRefreshKey] = useState(0);
   const createProfile = useCallback(
     () => router.push(buildCliLoginProfileSettingsRoute(serverId)),
     [serverId],
@@ -230,6 +206,10 @@ export function CliLoginProfilesSection({ serverId }: { serverId: string }) {
     [serverId],
   );
   const { isRefreshing, refresh } = catalog;
+  const refreshAll = useCallback(async () => {
+    await refresh();
+    setRefreshKey((key) => key + 1);
+  }, [refresh]);
   const canRefresh = connected && !catalog.isLoading;
   const profilesContent = useMemo(() => {
     if (!connected || catalog.isLoading || catalog.error) return null;
@@ -244,6 +224,7 @@ export function CliLoginProfilesSection({ serverId }: { serverId: string }) {
         gateway={client}
         connected={connected}
         onEdit={editProfile}
+        refreshKey={refreshKey}
       />
     ));
   }, [
@@ -255,6 +236,7 @@ export function CliLoginProfilesSection({ serverId }: { serverId: string }) {
     serverId,
     client,
     editProfile,
+    refreshKey,
   ]);
 
   const trailing = useMemo(
@@ -269,13 +251,13 @@ export function CliLoginProfilesSection({ serverId }: { serverId: string }) {
           leftIcon={RefreshCw}
           disabled={!canRefresh}
           loading={isRefreshing}
-          onPress={refresh}
+          onPress={refreshAll}
         >
           {t("settings.host.tools.cliLogin.refreshList")}
         </Button>
       </View>
     ),
-    [connected, canRefresh, isRefreshing, refresh, createProfile, t],
+    [connected, canRefresh, isRefreshing, refreshAll, createProfile, t],
   );
 
   return (

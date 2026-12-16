@@ -1,7 +1,4 @@
-import {
-  createBytedcliLoginProfile,
-  type CliLoginProfile,
-} from "@getpaseo/protocol/tools/cli-login-profiles";
+import type { CliLoginProfile } from "@getpaseo/protocol/tools/cli-login-profiles";
 import {
   formatArgsField,
   parseArgsField,
@@ -37,7 +34,6 @@ export interface CliLoginProfileFormState {
   error: string | null;
   saved: boolean;
   canSave: boolean;
-  preset: "custom" | "bytedcli";
   unsupported: boolean;
 }
 
@@ -55,7 +51,7 @@ function fieldsFromProfile(profile: CliLoginProfile): CliLoginProfileFields {
   };
 }
 
-function validate(fields: CliLoginProfileFields, preset: CliLoginProfileFormState["preset"]) {
+function validate(fields: CliLoginProfileFields, original?: CliLoginProfile) {
   const errors: CliLoginProfileFormState["errors"] = {};
   if (!ID_PATTERN.test(fields.id)) errors.id = "invalidId";
   if (!fields.name.trim()) errors.name = "required";
@@ -73,15 +69,16 @@ function validate(fields: CliLoginProfileFields, preset: CliLoginProfileFormStat
         refreshArgs: parseArgsField(fields.refreshArgs),
         credentialArgs: parseArgsField(fields.credentialArgs),
       };
-  if (profile && preset === "bytedcli") {
-    return {
-      errors,
-      profile: {
-        ...createBytedcliLoginProfile(profile.command),
-        id: profile.id,
-        name: profile.name,
-      },
-    };
+  if (
+    profile &&
+    original?.adapter === "bytedcli" &&
+    profile.command === original.command &&
+    (["statusArgs", "loginArgs", "refreshArgs", "credentialArgs"] as const).every(
+      (key) => JSON.stringify(profile[key]) === JSON.stringify(original[key]),
+    )
+  ) {
+    // Keep existing login behavior only while its commands are unchanged.
+    profile.adapter = original.adapter;
   }
   return { errors, profile };
 }
@@ -113,14 +110,13 @@ export function openCliLoginProfileForm(snapshot: CliLoginProfileFormSnapshot) {
     error: null,
     saved: false,
     canSave: false,
-    preset: snapshot.profile?.adapter === "bytedcli" ? "bytedcli" : "custom",
     unsupported: false,
   };
 
   function derive() {
-    const { errors } = validate(state.fields, state.preset);
+    const { errors, profile } = validate(state.fields, runtime.profile);
     const available = !closed && runtime.connected && Boolean(runtime.gateway) && !state.busy;
-    const unsupported = state.preset === "bytedcli" && runtime.bytedcliSupported !== true;
+    const unsupported = profile?.adapter === "bytedcli" && runtime.bytedcliSupported !== true;
     state = {
       ...state,
       errors,
@@ -160,33 +156,21 @@ export function openCliLoginProfileForm(snapshot: CliLoginProfileFormSnapshot) {
     },
     setField: <K extends keyof CliLoginProfileFields>(key: K, value: CliLoginProfileFields[K]) => {
       if ((key === "id" && state.idLocked) || state.busy) return;
-      if (state.preset === "bytedcli" && key.endsWith("Args")) return;
       publish({ fields: { ...state.fields, [key]: value }, saved: false });
-    },
-    setPreset: (preset: CliLoginProfileFormState["preset"]) => {
-      if (state.busy || preset === state.preset) return;
-      const fields =
-        preset === "bytedcli"
-          ? {
-              ...fieldsFromProfile(createBytedcliLoginProfile()),
-              id: state.fields.id || "bytedcli",
-              name: state.fields.name || "bytedcli",
-            }
-          : state.fields;
-      publish({ preset, fields, saved: false });
     },
     reportError: (error: unknown) => {
       publish({ error: errorMessage(error) });
     },
     save: async () => {
       if (!state.canSave || !runtime.gateway) return false;
-      const { profile } = validate(state.fields, state.preset);
+      const { profile } = validate(state.fields, runtime.profile);
       if (!profile) return false;
       publish({ busy: "save", error: null, saved: false });
       try {
         const payload = await runtime.gateway.saveCliLoginProfile(profile);
         if (payload.error) throw new Error(payload.error);
         if (!payload.profile) throw new Error("Host did not return the saved profile");
+        runtime = { ...runtime, profile: payload.profile };
         if (closed) return true;
         publish({ idLocked: true, saved: true });
         return true;

@@ -39,6 +39,44 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
+test("create forwards notification JSON and update forwards explicit disable", async () => {
+  const config = {
+    destination: { channel: "wecom", botId: "b", chatId: "c" },
+    condition: "matches",
+    pattern: "error",
+    content: "result",
+  };
+  await createScheduleCommand()
+    .exitOverride()
+    .parseAsync(
+      [
+        "create",
+        "task",
+        "--every",
+        "5m",
+        "--cwd",
+        "/repo",
+        "--provider",
+        "claude",
+        "--result-notification",
+        JSON.stringify(config),
+        "--home",
+        "/fixture/home",
+      ],
+      { from: "user" },
+    );
+  expect(scheduleCreate).toHaveBeenCalledWith(
+    expect.objectContaining({ resultNotification: config }),
+  );
+  await createScheduleCommand()
+    .exitOverride()
+    .parseAsync(
+      ["update", "schedule-1", "--result-notification", "none", "--home", "/fixture/home"],
+      { from: "user" },
+    );
+  expect(scheduleUpdate).toHaveBeenCalledWith({ id: "schedule-1", resultNotification: null });
+});
+
 test.each([
   ["--archive-on-finish", true],
   ["--no-archive-on-finish", false],

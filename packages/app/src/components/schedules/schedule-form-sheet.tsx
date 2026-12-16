@@ -59,6 +59,8 @@ import type {
 import { validateCron } from "@/utils/schedule-format";
 import { toErrorMessage } from "@/utils/error-messages";
 import { getDeviceTimeZone } from "@/utils/device-timezone";
+import { ScheduleNotificationFields } from "./schedule-notification-fields";
+import { buildScheduleNotification } from "@/schedules/schedule-notification-model";
 
 export interface ScheduleFormSheetProps {
   serverId?: string;
@@ -364,9 +366,10 @@ function OpenScheduleFormSheet({
     await updateSchedule({
       id: schedule.id,
       cadence: state.submitCadence,
+      resultNotification: buildScheduleNotification(state.notificationDraft),
     });
     return true;
-  }, [schedule, state.submitCadence, updateSchedule]);
+  }, [schedule, state.submitCadence, state.notificationDraft, updateSchedule]);
 
   const submitNewAgent = useCallback(async (): Promise<boolean> => {
     const provider = state.selectedProvider;
@@ -385,6 +388,7 @@ function OpenScheduleFormSheet({
         ...(state.submitCadence ? { cadence: state.submitCadence } : {}),
         newAgentConfig: buildUpdateNewAgentConfig({ state, provider, cwd }),
         maxRuns,
+        resultNotification: buildScheduleNotification(state.notificationDraft),
       });
       return true;
     }
@@ -397,6 +401,7 @@ function OpenScheduleFormSheet({
         type: "new-agent",
         config: buildCreateNewAgentConfig({ state, provider, cwd }),
       },
+      resultNotification: buildScheduleNotification(state.notificationDraft),
       ...(maxRuns != null ? { maxRuns } : {}),
     });
     return true;
@@ -417,6 +422,7 @@ function OpenScheduleFormSheet({
         ...(state.submitCadence ? { cadence: state.submitCadence } : {}),
         bashConfig: { cwd },
         maxRuns,
+        resultNotification: buildScheduleNotification(state.notificationDraft),
       });
       return true;
     }
@@ -431,6 +437,7 @@ function OpenScheduleFormSheet({
           cwd,
         },
       },
+      resultNotification: buildScheduleNotification(state.notificationDraft),
       ...(maxRuns != null ? { maxRuns } : {}),
     });
     return true;
@@ -512,6 +519,15 @@ function OpenScheduleFormSheet({
         controlSize={controlSize}
         cadenceError={cadenceError}
         mutationServerId={mutationServerId}
+      />
+      <ScheduleNotificationFields
+        key={mutationServerId}
+        serverId={mutationServerId}
+        draft={state.notificationDraft}
+        onChange={model.setNotification}
+        error={state.notificationError}
+        taskName={state.name}
+        size={controlSize}
       />
     </AdaptiveModalSheet>
   );

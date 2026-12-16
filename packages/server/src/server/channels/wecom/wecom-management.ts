@@ -97,6 +97,14 @@ export class WecomChannelManagement {
     await this.load();
     await Promise.all([...this.bots.values()].map((bot) => bot.service.initialize()));
   }
+  async sendScheduledText(
+    botId: string,
+    input: { chatId: string; text: string; requestId: string },
+  ): Promise<{ messageId: null }> {
+    await this.load();
+    if (this.stopped) throw new Error("企业微信渠道已停止");
+    return this.bot(botId).service.sendScheduledText(input);
+  }
   private check(actor: string, authority: () => boolean): void {
     if (this.stopped || !actor || !authority()) throw new Error("wecom_management_required");
   }

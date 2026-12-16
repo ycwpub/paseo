@@ -31,6 +31,9 @@ export interface ScheduleRunRecord {
 }
 
 export interface ScheduleRecord {
+  resultNotification?:
+    | import("@getpaseo/protocol/schedule/result-notifications").ScheduleResultNotification
+    | null;
   id: string;
   name: string | null;
   prompt: string;

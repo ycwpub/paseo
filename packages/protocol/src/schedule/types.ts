@@ -1,5 +1,10 @@
 import { z } from "zod";
 import { AgentProviderSchema } from "../provider-manifest.js";
+import {
+  ScheduleResultNotificationSchema,
+  ScheduleNotificationReceiptSchema,
+  type ScheduleResultNotification,
+} from "./result-notifications.js";
 
 export const ScheduleStatusSchema = z.enum(["active", "paused", "completed"]);
 export type ScheduleStatus = z.infer<typeof ScheduleStatusSchema>;
@@ -66,6 +71,7 @@ export const ScheduleRunConfigSnapshotSchema = z.object({
   target: ScheduleTargetSchema,
   maxRuns: z.number().int().positive().nullable(),
   expiresAt: z.string().nullable(),
+  resultNotification: ScheduleResultNotificationSchema.nullable().optional(),
 });
 export type ScheduleRunConfigSnapshot = z.infer<typeof ScheduleRunConfigSnapshotSchema>;
 
@@ -80,6 +86,8 @@ export const ScheduleRunSchema = z.object({
   output: z.string().nullable(),
   error: z.string().nullable(),
   configSnapshot: ScheduleRunConfigSnapshotSchema.optional(),
+  finalOutput: z.string().nullable().optional(),
+  notification: ScheduleNotificationReceiptSchema.optional(),
 });
 export type ScheduleRun = z.infer<typeof ScheduleRunSchema>;
 
@@ -98,6 +106,7 @@ export const StoredScheduleSchema = z.object({
   expiresAt: z.string().nullable(),
   maxRuns: z.number().int().positive().nullable(),
   runs: z.array(ScheduleRunSchema),
+  resultNotification: ScheduleResultNotificationSchema.nullable().optional(),
 });
 export type StoredSchedule = z.infer<typeof StoredScheduleSchema>;
 
@@ -114,6 +123,7 @@ export interface CreateScheduleInput {
   maxRuns?: number | null;
   expiresAt?: string | null;
   runOnCreate?: boolean | null;
+  resultNotification?: ScheduleResultNotification | null;
 }
 
 export interface UpdateScheduleNewAgentConfig {
@@ -135,6 +145,7 @@ export interface UpdateScheduleBashConfig {
 
 export interface UpdateScheduleInput {
   id: string;
+  resultNotification?: ScheduleResultNotification | null;
   name?: string | null;
   prompt?: string;
   cadence?: ScheduleCadence;
@@ -147,4 +158,5 @@ export interface UpdateScheduleInput {
 export interface ScheduleExecutionResult {
   agentId: string | null;
   output: string | null;
+  finalOutput?: string | null;
 }

@@ -1,5 +1,7 @@
 # Paseo CLI 工具
 
+定时任务可根据最终结果的正则匹配发送飞书或企业微信通知，见[定时任务结果通知](./schedule-result-notifications.md)。
+
 `paseo tool` 查看和运行内置及自定义的确定性 CLI 工具，可直接用于 Bash 定时任务。本地调用在执行 CLI 的主机上读取配置、运行进程，无需连接 daemon。自定义脚本支持用工具名前的 `--host` 在所选 Host 执行；MCP 工具仍使用原有目录。
 
 ## 查看工具

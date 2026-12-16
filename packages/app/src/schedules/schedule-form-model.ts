@@ -28,6 +28,12 @@ import { buildProviderDefinitions } from "@/utils/provider-definitions";
 import { shortenPath } from "@/utils/shorten-path";
 import { normalizeScheduleFormCadence } from "./schedule-cadence-options";
 import { PROJECT_OPTION_PREFIX, type ScheduleProjectTarget } from "./schedule-project-targets";
+import {
+  scheduleNotificationDraft,
+  scheduleNotificationError,
+  resetScheduleNotificationIdentity,
+  type ScheduleNotificationDraft,
+} from "./schedule-notification-model";
 
 export interface ScheduleFormDisplay {
   label: string;
@@ -82,6 +88,8 @@ type CronCadence = Extract<ScheduleCadence, { type: "cron" }>;
 type ProviderResolutionStatus = "idle" | "pending" | "complete";
 
 export interface ScheduleFormState {
+  notificationDraft: ScheduleNotificationDraft;
+  notificationError: string | null;
   mode: "create" | "edit";
   targetKind: ScheduleFormTargetKind;
   name: string;
@@ -120,6 +128,7 @@ export interface ScheduleFormState {
 }
 
 export interface ScheduleFormModel {
+  setNotification: (value: ScheduleNotificationDraft) => void;
   getState: () => ScheduleFormState;
   subscribe: (listener: () => void) => () => void;
   close: () => void;
@@ -583,6 +592,7 @@ function resolveDisclosure(state: ScheduleFormState): ScheduleDisclosureState {
 }
 
 function resolveCanSubmit(state: ScheduleFormState): boolean {
+  if (state.notificationError) return false;
   if (state.targetKind === "agent") {
     return state.submitCadence !== undefined;
   }
@@ -641,6 +651,7 @@ function updateDerivedState(input: {
   });
   const nextState: ScheduleFormState = {
     ...input.state,
+    notificationError: scheduleNotificationError(input.state.notificationDraft),
     hosts: [...input.hosts],
     projectOptions: buildProjectOptions(input.targets, input.state.selectedServerId),
     projectDisplay: resolveProjectDisplay({
@@ -721,6 +732,8 @@ function buildInitialState(snapshot: ScheduleFormSnapshot): ScheduleFormState {
   const initialThinking = config?.thinkingOptionId ?? "";
   const initialAssistantId = resolveInitialAssistantId(config);
   const state: ScheduleFormState = {
+    notificationDraft: scheduleNotificationDraft(snapshot.schedule?.resultNotification),
+    notificationError: null,
     mode: snapshot.mode,
     targetKind,
     name: snapshot.schedule?.name ?? "",
@@ -1104,6 +1117,7 @@ export function openScheduleForm(snapshot: ScheduleFormSnapshot): ScheduleFormMo
           selectedProjectOptionId: "",
           selectedAssistantId: null,
           providerResolutionByServerId: {},
+          notificationDraft: resetScheduleNotificationIdentity(state.notificationDraft),
         }),
       );
     },
@@ -1128,6 +1142,10 @@ export function openScheduleForm(snapshot: ScheduleFormSnapshot): ScheduleFormMo
         selectedProjectOptionId: target.optionId,
         selectedAssistantId:
           state.selectedServerId === target.serverId ? state.selectedAssistantId : null,
+        notificationDraft:
+          state.selectedServerId === target.serverId
+            ? state.notificationDraft
+            : resetScheduleNotificationIdentity(state.notificationDraft),
       };
       publish(providerScopeChanged ? clearProviderSelection(nextState) : nextState);
       if (!providerScopeChanged) {
@@ -1200,6 +1218,9 @@ export function openScheduleForm(snapshot: ScheduleFormSnapshot): ScheduleFormMo
     },
     setName(value) {
       publish({ ...state, name: value });
+    },
+    setNotification(value) {
+      publish({ ...state, notificationDraft: value });
     },
     setPrompt(value) {
       publish({ ...state, prompt: value });

@@ -18,6 +18,7 @@ export function createScheduleCommand(runList: typeof runLsCommand = runLsComman
   addJsonAndDaemonHostOptions(
     schedule
       .command("create")
+      .option("--result-notification <json>", "结果通知配置 JSON；none 表示不通知")
       .description("Create a schedule")
       .argument("<prompt>", "Prompt or bash command to run on the schedule")
       .option("--type <type>", "Schedule type: new-agent or bash")
@@ -89,6 +90,7 @@ export function createScheduleCommand(runList: typeof runLsCommand = runLsComman
   addJsonAndDaemonHostOptions(
     schedule
       .command("update")
+      .option("--result-notification <json>", "结果通知配置 JSON；none 关闭通知")
       .description("Update an existing schedule in place")
       .argument("<id>", "Schedule ID")
       .option("--type <type>", "Schedule type for type-specific fields: new-agent or bash")

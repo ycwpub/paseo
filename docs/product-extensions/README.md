@@ -17,6 +17,7 @@
 - [项目归档与删除](./project-lifecycle.md)
 - [字节版桌面测试](./desktop-testing.md)
 - [内置工具与 Bash 定时任务](./builtin-tools.md)
+- [定时任务结果通知](./schedule-result-notifications.md)
 - [会话上下文与交互增强](./conversation-upgrades.md)
 - [飞书历史上下文边界](./lark-history-context.md)
 - [飞书交互与投递契约](./lark-conversation-transport.md)

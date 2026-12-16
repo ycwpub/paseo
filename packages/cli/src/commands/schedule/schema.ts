@@ -115,6 +115,9 @@ export function createScheduleInspectRows(schedule: ScheduleRecord): ScheduleIns
     { key: "Id", value: schedule.id },
     { key: "Name", value: schedule.name ?? "null" },
     { key: "Prompt", value: schedule.prompt },
+    ...(schedule.resultNotification
+      ? [{ key: "ResultNotification", value: JSON.stringify(schedule.resultNotification) }]
+      : []),
     {
       key: "Cadence",
       value:

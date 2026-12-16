@@ -1,5 +1,6 @@
 import path from "node:path";
 import { readFile } from "node:fs/promises";
+import { confirmLarkScheduledNotification } from "./lark-scheduled-notification.js";
 import { writeJsonFileAtomic } from "../../atomic-file.js";
 import { LarkModelRouting } from "../../model-scenarios/lark-routing.js";
 import { LarkCommandStore } from "./lark-command-store.js";
@@ -4831,6 +4832,37 @@ export class LarkChannelService {
       text: `@${name} ${text}`,
       mentions: [{ userId: senderId, content: name, offset: 0 }],
     };
+  }
+
+  async sendScheduledText(input: {
+    identity: { type: "user"; accountId: string } | { type: "bot"; botId: string };
+    chatId: string;
+    text: string;
+    requestId: string;
+  }): Promise<{ messageId: string }> {
+    const { identity, chatId, text, requestId } = input;
+    if (identity.type === "user") {
+      if (!/^\d+$/u.test(chatId)) throw new Error("请选择飞书用户身份目录中的会话 ID");
+      const { client } = this.userIdentity.runtime.requireConnection(identity.accountId);
+      return confirmLarkScheduledNotification(
+        () => client.sendText({ chatId, text, requestId }),
+        (id) => /^\d+$/u.test(id),
+      );
+    }
+    const bot = this.requireStoredBot(identity.botId);
+    if (!bot.config.enabled) throw new Error("飞书机器人未启用");
+    if (!chatId.startsWith("oc_")) throw new Error("请填写飞书机器人可访问的 chat_id（oc_ 开头）");
+    if (!this.adapter.sendMessage) throw new Error("机器人发送接口不可用");
+    return confirmLarkScheduledNotification(
+      () =>
+        this.adapter.sendMessage!(bot.config, {
+          chatId,
+          uuid: requestId,
+          msgType: "text",
+          content: JSON.stringify({ text }),
+        }),
+      Boolean,
+    );
   }
 
   private async sendIdentityTaskText(

@@ -282,6 +282,17 @@ export class WecomTransport {
       template_card: card,
     });
   }
+  /** Official @wecom/aibot-node-sdk sendMessage: chatid + markdown, correlated ACK. */
+  sendMessage(requestId: string, chatId: string, text: string): Promise<void> {
+    if (!chatId.trim() || !text.trim()) return Promise.reject(new Error("wecom_message_required"));
+    if (Buffer.byteLength(text, "utf8") > 20480)
+      return Promise.reject(new Error("wecom_message_too_large"));
+    return this.send(requestId, "aibot_send_msg", {
+      chatid: chatId,
+      msgtype: "markdown",
+      markdown: { content: text },
+    });
+  }
   updateCard(event: WecomCardEvent, card: Record<string, unknown>): Promise<void> {
     if (
       (this.options.now ?? Date.now)() - event.receivedAt >= 5000 ||

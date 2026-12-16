@@ -4935,6 +4935,8 @@ export const ServerInfoStatusPayloadSchema = z
         modelGateway: z.boolean().optional(),
         // COMPAT(modelGatewayRouting): generic service installation and per-model Agent routes.
         modelGatewayRouting: z.boolean().optional(),
+        // COMPAT(modelGatewayInstallPaths): inspected and confirmed dependency installation.
+        modelGatewayInstallPaths: z.boolean().optional(),
         // COMPAT(modelAgentSettings): old hosts omit per-model Agent management.
         modelAgentSettings: z.boolean().optional(),
         // COMPAT(modelScenarios): older hosts omit reusable task model settings.

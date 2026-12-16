@@ -14,6 +14,7 @@ const fixture = vi.hoisted(() => ({
   manageArk: vi.fn(),
   supported: true,
   routing: true,
+  installPaths: true,
   connected: true,
   config: { arkConnections: {} as Record<string, unknown> },
 }));
@@ -22,13 +23,18 @@ const noop = () => {};
 vi.mock("./model-management-state", async () => {
   const { createContext } = await import("react");
   return {
-    useModelManagement: () => ({ manageArk: fixture.manageArk, supported: true }),
+    useModelManagement: () => ({
+      manageArk: fixture.manageArk,
+      supported: true,
+    }),
     ArkOperationContext: createContext(null),
   };
 });
 vi.mock("@/runtime/host-features", () => ({
   useHostFeature: (_server: string, feature: string) =>
-    fixture.supported && (feature !== "modelGatewayRouting" || fixture.routing),
+    fixture.supported &&
+    (feature !== "modelGatewayRouting" || fixture.routing) &&
+    (feature !== "modelGatewayInstallPaths" || fixture.installPaths),
   useHostFeatureAvailability: () => fixture.supported,
   useHostFeatureMap: () => new Map(),
   useHostFeatureAvailabilityMap: () => new Map(),
@@ -73,6 +79,38 @@ const absent = {
   supported: true,
   directory: "/independent",
 };
+const installPaths = {
+  python: "/home/user/.pyenv/versions/3.12.12",
+  venv: "/independent/venv",
+  litellm: "/independent/venv/lib/python3.12/site-packages",
+};
+const installation = {
+  paths: installPaths,
+  pythonVersion: "3.12.12",
+  canInstall: true,
+  confirmationId: "checked-plan",
+  items: [
+    {
+      component: "python",
+      operation: "reuse",
+      path: installPaths.python,
+      version: "3.12.12",
+    },
+    { component: "venv", operation: "create", path: installPaths.venv },
+    {
+      component: "litellm",
+      operation: "upgrade",
+      path: installPaths.litellm,
+      version: "1.80.0",
+    },
+    {
+      component: "installer",
+      operation: "download",
+      path: "/tools/python-build",
+      version: "2.6.0",
+    },
+  ],
+};
 function mount(element: React.ReactNode) {
   return render(
     <QueryClientProvider client={new QueryClient()}>
@@ -86,6 +124,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   fixture.supported = true;
   fixture.routing = true;
+  fixture.installPaths = true;
   fixture.connected = true;
   fixture.config = { arkConnections: { [provider.id]: provider } };
   fixture.request.mockResolvedValue({ result: absent, error: null });
@@ -97,26 +136,38 @@ beforeEach(async () => {
   });
 });
 afterEach(cleanup);
-it("installs a generic service without providers and surfaces background progress", async () => {
+it("checks host defaults without installing, shows all actions, and explicitly confirms installation", async () => {
   fixture.config = { arkConnections: {} };
   mount(<ModelGatewayPanel serverId="test" />);
   await page.getByRole("button", { name: "管理代理" }).click();
   await waitFor(() => expect(fixture.request).toHaveBeenCalledWith({ type: "status" }));
-  await page.getByTestId("model-gateway-port").fill("4600");
+  expect((screen.getByTestId("model-gateway-python") as HTMLInputElement).value).toBe("");
   expect(screen.queryByText("接入代理的模型提供方")).toBeNull();
   expect(screen.queryByText("生成独立启动文件")).toBeNull();
   fixture.request.mockImplementation(async (action) => ({
     result:
-      action.type === "install"
-        ? { ...absent, stage: "python", port: 4600, providerIds: [], routeCount: 0 }
-        : absent,
+      action.type === "inspect"
+        ? { ...absent, installation }
+        : { ...absent, stage: "python", port: 4000, installation },
     error: null,
   }));
-  await page.getByTestId("model-gateway-install").click();
+  await page.getByTestId("model-gateway-check").click();
+  expect(fixture.request.mock.calls.filter(([action]) => action.type === "install")).toEqual([]);
+  expect(fixture.request).toHaveBeenCalledWith({ type: "inspect", port: 4000 });
+  expect(screen.getByTestId("model-gateway-plan").textContent).toContain("Python · 复用 · 3.12.12");
+  expect(screen.getByTestId("model-gateway-plan").textContent).toContain("venv · 创建");
+  expect(screen.getByTestId("model-gateway-plan").textContent).toContain("LiteLLM · 升级 · 1.80.0");
+  expect(screen.getByTestId("model-gateway-plan").textContent).toContain(
+    "安装工具 / 依赖 · 下载 · 2.6.0",
+  );
+  expect(screen.getByTestId("model-gateway-plan").textContent).toContain("/tools/python-build");
+  await page.getByRole("button", { name: "确认安装 / 更新", exact: true }).click();
   await waitFor(() =>
     expect(fixture.request).toHaveBeenCalledWith({
       type: "install",
-      port: 4600,
+      port: 4000,
+      paths: installPaths,
+      confirmationId: "checked-plan",
     }),
   );
   expect(screen.getByText(/准备 Python 环境/)).toBeTruthy();
@@ -124,13 +175,18 @@ it("installs a generic service without providers and surfaces background progres
     (screen.getByTestId("model-gateway-install") as HTMLElement).getAttribute("aria-disabled"),
   ).toBe("true");
   await page.screenshot({
-    path: "/Users/bytedance/paseo/model-gateway-generic-install-20261216.png",
+    path: "/Users/bytedance/.cache/paseo-model-gateway-install-paths-20261217/ui-confirm-install.png",
     fullPage: true,
   });
 });
 it("restores saved installation inputs and sends start/stop through the host", async () => {
   fixture.request.mockResolvedValue({
-    result: { ...absent, stage: "ready", port: 4500, providerIds: [provider.id] },
+    result: {
+      ...absent,
+      stage: "ready",
+      port: 4500,
+      providerIds: [provider.id],
+    },
     error: null,
   });
   mount(<ModelGatewayPanel serverId="test" />);
@@ -165,6 +221,143 @@ it("preserves legacy service controls while gating generic installation on older
   await waitFor(() => expect(fixture.request).toHaveBeenCalledWith({ type: "start" }));
   expect(fixture.request.mock.calls.some(([action]) => action.type === "install")).toBe(false);
 });
+it("hides path installation on hosts without its capability while keeping existing controls", async () => {
+  fixture.installPaths = false;
+  fixture.request.mockResolvedValue({
+    result: { ...absent, stage: "ready", port: 4500 },
+    error: null,
+  });
+  mount(<ModelGatewayPanel serverId="test" />);
+  await page.getByRole("button", { name: "管理代理" }).click();
+  await waitFor(() => expect(screen.getByText(/升级主机后可安装或更新/)).not.toBeNull());
+  expect(screen.queryByTestId("model-gateway-python")).toBeNull();
+  expect(screen.queryByTestId("model-gateway-check")).toBeNull();
+  await page.getByRole("button", { name: "启动", exact: true }).click();
+  expect(fixture.request).toHaveBeenCalledWith({ type: "start" });
+  expect(
+    fixture.request.mock.calls.some(([action]) => ["inspect", "install"].includes(action.type)),
+  ).toBe(false);
+});
+it("edits all paths, invalidates on port changes, cancels, and ignores polling plans", async () => {
+  fixture.request.mockImplementation(async () => ({
+    result: { ...absent, installation },
+    error: null,
+  }));
+  mount(<ModelGatewayPanel serverId="test" />);
+  await page.getByRole("button", { name: "管理代理" }).click();
+  await page.getByTestId("model-gateway-python").fill("~/my python");
+  await page.getByTestId("model-gateway-venv").fill("~/my venv");
+  await page.getByTestId("model-gateway-litellm").fill("~/my packages");
+  await page.getByTestId("model-gateway-check").click();
+  expect(fixture.request).toHaveBeenCalledWith({
+    type: "inspect",
+    port: 4000,
+    paths: {
+      python: "~/my python",
+      venv: "~/my venv",
+      litellm: "~/my packages",
+    },
+  });
+  expect(screen.getByTestId("model-gateway-plan").textContent).toContain(installPaths.python);
+  await page.getByTestId("model-gateway-port").fill("4600");
+  expect(screen.queryByTestId("model-gateway-plan")).toBeNull();
+  await page.getByTestId("model-gateway-check").click();
+  await page.getByRole("button", { name: "取消", exact: true }).click();
+  expect(screen.queryByTestId("model-gateway-plan")).toBeNull();
+  const polls = fixture.request.mock.calls.filter(([action]) => action.type === "status").length;
+  await waitFor(
+    () =>
+      expect(
+        fixture.request.mock.calls.filter(([action]) => action.type === "status").length,
+      ).toBeGreaterThan(polls),
+    { timeout: 5000 },
+  );
+  expect((screen.getByTestId("model-gateway-python") as HTMLInputElement).value).toBe(
+    "~/my python",
+  );
+  expect((screen.getByTestId("model-gateway-port") as HTMLInputElement).value).toBe("4600");
+  expect(screen.queryByTestId("model-gateway-plan")).toBeNull();
+  expect(fixture.request.mock.calls.some(([action]) => action.type === "install")).toBe(false);
+});
+it("shows invalid paths and transport failures without offering an install", async () => {
+  fixture.request.mockImplementation(async (action) => ({
+    result:
+      action.type === "inspect"
+        ? {
+            ...absent,
+            installation: {
+              ...installation,
+              canInstall: false,
+              items: [
+                {
+                  component: "python",
+                  operation: "reuse",
+                  path: "/bad",
+                  error: "Python 版本不兼容",
+                },
+              ],
+            },
+          }
+        : absent,
+    error: null,
+  }));
+  mount(<ModelGatewayPanel serverId="test" />);
+  await page.getByRole("button", { name: "管理代理" }).click();
+  await page.getByTestId("model-gateway-check").click();
+  expect(screen.getByRole("alert").textContent).toBe("Python 版本不兼容");
+  expect(screen.getByTestId("model-gateway-install").getAttribute("aria-disabled")).toBe("true");
+  fixture.request.mockRejectedValueOnce(new Error("检查失败，请重试"));
+  await page.getByTestId("model-gateway-check").click();
+  expect(screen.getByRole("alert").textContent).toBe("检查失败，请重试");
+  expect(screen.queryByTestId("model-gateway-plan")).toBeNull();
+  expect(fixture.request.mock.calls.some(([action]) => action.type === "install")).toBe(false);
+});
+it("shows an install failure and requires checking again before retrying", async () => {
+  fixture.request.mockImplementation(async (action) => {
+    if (action.type === "install") throw new Error("安装计划已过期，请重新检查");
+    return {
+      result: action.type === "inspect" ? { ...absent, installation } : absent,
+      error: null,
+    };
+  });
+  mount(<ModelGatewayPanel serverId="test" />);
+  await act(async () => {
+    await page.getByRole("button", { name: "管理代理" }).click();
+  });
+  await act(async () => {
+    await page.getByTestId("model-gateway-check").click();
+  });
+  await act(async () => {
+    await page.getByTestId("model-gateway-install").click();
+  });
+  expect(screen.getByRole("alert").textContent).toBe("安装计划已过期，请重新检查");
+  expect(screen.getByTestId("model-gateway-install").getAttribute("aria-disabled")).toBe("true");
+  expect(screen.getByTestId("model-gateway-check").getAttribute("aria-disabled")).not.toBe("true");
+  expect(fixture.request.mock.calls.filter(([action]) => action.type === "install")).toHaveLength(
+    1,
+  );
+  await act(async () => {
+    await page.getByTestId("model-gateway-check").click();
+  });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByTestId("model-gateway-install").getAttribute("aria-disabled")).not.toBe(
+    "true",
+  );
+});
+it("shows port validation and disables checking without sending an inspect", async () => {
+  mount(<ModelGatewayPanel serverId="test" />);
+  await act(async () => {
+    await page.getByRole("button", { name: "管理代理" }).click();
+  });
+  await act(async () => {
+    await page.getByTestId("model-gateway-port").fill("1023");
+  });
+  expect(screen.getByText("端口必须是 1024–65535 的整数")).not.toBeNull();
+  expect(screen.getByTestId("model-gateway-check").getAttribute("aria-disabled")).toBe("true");
+  expect(
+    fixture.request.mock.calls.some(([action]) => ["inspect", "install"].includes(action.type)),
+  ).toBe(false);
+});
 function ExternalFields() {
   const [values, setValues] = useState({
     ...initialArkProviderValues(provider),
@@ -187,7 +380,7 @@ it("accepts an external IP/domain address and a separate gateway key", async () 
     "EXTERNAL_GATEWAY_KEY",
   );
   await page.screenshot({
-    path: "/Users/bytedance/paseo/model-gateway-agent-external-20261216.png",
+    path: "/Users/bytedance/.cache/paseo-model-gateway-install-paths-20261217/ui-agent-external.png",
     fullPage: true,
   });
 });
@@ -236,7 +429,7 @@ it("generates a launcher for the selected model and Claude settings in the Agent
     "second/claude/start.command",
   );
   await page.screenshot({
-    path: "/Users/bytedance/paseo/model-gateway-agent-launcher-20261216.png",
+    path: "/Users/bytedance/.cache/paseo-model-gateway-install-paths-20261217/ui-agent-launcher.png",
     fullPage: true,
   });
 });
@@ -302,6 +495,33 @@ function HostSwitcher() {
     </>
   );
 }
+it.each(["edit", "host switch"])("does not restore a late inspection after %s", async (intent) => {
+  let finish!: (value: unknown) => void;
+  fixture.request.mockImplementation((action) => {
+    if (action.type === "inspect")
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    return Promise.resolve({ result: absent, error: null });
+  });
+  mount(<HostSwitcher />);
+  await page.getByRole("button", { name: "管理代理" }).click();
+  await page.getByTestId("model-gateway-check").click();
+  await waitFor(() => expect(finish).toBeTypeOf("function"));
+  if (intent === "edit")
+    await page.getByTestId("model-gateway-python").fill("~/edited while checking");
+  else {
+    await page.getByRole("button", { name: "切换主机" }).click();
+    await page.getByRole("button", { name: "管理代理" }).click();
+  }
+  await act(async () => {
+    finish({ result: { ...absent, installation }, error: null });
+  });
+  expect(screen.queryByTestId("model-gateway-plan")).toBeNull();
+  const python = screen.getByTestId("model-gateway-python") as HTMLInputElement;
+  expect(python.value).toBe(intent === "edit" ? "~/edited while checking" : "");
+  expect(fixture.request.mock.calls.some(([action]) => action.type === "install")).toBe(false);
+});
 it("ignores a late status response after switching to a different host", async () => {
   let finish!: (value: unknown) => void;
   fixture.request.mockImplementationOnce(
@@ -310,7 +530,10 @@ it("ignores a late status response after switching to a different host", async (
         finish = resolve;
       }),
   );
-  fixture.request.mockResolvedValue({ result: { ...absent, directory: "/new-host" }, error: null });
+  fixture.request.mockResolvedValue({
+    result: { ...absent, directory: "/new-host" },
+    error: null,
+  });
   mount(<HostSwitcher />);
   await act(async () => {
     await page.getByRole("button", { name: "管理代理" }).click();
@@ -360,11 +583,17 @@ it("shows registered model details and refreshes them from the host snapshot", a
   expect(screen.getByText("上游协议：Responses")).toBeTruthy();
   expect(screen.getByText("上游协议：Anthropic Messages")).toBeTruthy();
   await page.screenshot({
-    path: "/Users/bytedance/.cache/paseo-gateway-model-info-20261216/model-details.png",
+    path: "/Users/bytedance/.cache/paseo-model-gateway-install-paths-20261217/ui-model-details.png",
     fullPage: true,
   });
   fixture.request.mockResolvedValue({
-    result: { ...absent, stage: "ready", port: 4600, routeCount: 1, models: models.slice(1) },
+    result: {
+      ...absent,
+      stage: "ready",
+      port: 4600,
+      routeCount: 1,
+      models: models.slice(1),
+    },
     error: null,
   });
   await waitFor(

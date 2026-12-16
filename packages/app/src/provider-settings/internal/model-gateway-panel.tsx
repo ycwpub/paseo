@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Text, View } from "react-native";
 import { SettingsSection, SettingsCard, SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
@@ -6,10 +6,15 @@ import { Field, FormTextInput } from "@/components/ui/form-field";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import type { ModelGatewayAction, ModelGatewayStatus } from "@getpaseo/protocol/model-gateway";
+import { openModelGatewayForm, type ModelGatewayFormState } from "./model-gateway-form";
 
 const bodyStyle = { padding: 16, gap: 12 };
 const modelStyle = { gap: 4 };
-const actionsStyle = { flexDirection: "row", flexWrap: "wrap", gap: 8 } as const;
+const actionsStyle = {
+  flexDirection: "row",
+  flexWrap: "wrap",
+  gap: 8,
+} as const;
 const stages = {
   absent: "未安装",
   python: "准备 Python 环境",
@@ -19,99 +24,70 @@ const stages = {
   ready: "安装完成",
   failed: "安装失败",
 };
-const actionLabels = { start: "启动", stop: "停止", restart: "重启", test: "测试", logs: "日志" };
+const actionLabels = {
+  start: "启动",
+  stop: "停止",
+  restart: "重启",
+  test: "测试",
+  logs: "日志",
+};
 const actionTypes = ["start", "stop", "restart", "test", "logs"] as const;
 const protocolLabels = {
   responses: "Responses",
   messages: "Anthropic Messages",
   chat_completions: "Chat Completions",
 };
-type Run = (action: ModelGatewayAction) => Promise<void>;
+type GatewayForm = ReturnType<typeof openModelGatewayForm>;
+type Run = GatewayForm["run"];
 
 function useGatewayController(serverId: string) {
   const supported = useHostFeature(serverId, "modelGateway");
   const routing = useHostFeature(serverId, "modelGatewayRouting");
+  const installPaths = useHostFeature(serverId, "modelGatewayInstallPaths");
   const client = useHostRuntimeClient(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
-  const [open, setOpen] = useState(false);
-  const [state, setState] = useState<ModelGatewayStatus | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const owner = useMemo(
-    () => ({ client, connected, active: true, revision: 0, busy: false }),
-    [client, connected],
-  );
-  useEffect(() => {
-    owner.active = true;
-    return () => {
-      owner.active = false;
-    };
-  }, [owner]);
   const request = useCallback(
     async (action: ModelGatewayAction) => {
       if (!client || !connected || !supported) throw new Error("主机未连接或需升级");
-      if (action.type === "install" && !routing)
-        throw new Error("升级主机后可安装或更新通用模型代理。");
       const result = await client.requestModelGateway(action);
       if (!result.result || result.error) throw new Error(result.error ?? "代理操作失败");
       return result.result;
     },
-    [client, connected, supported, routing],
+    [client, connected, supported],
   );
+  const canManage = supported && connected;
+  const canInstall = routing && installPaths && canManage;
+  const [form] = useState(() => openModelGatewayForm({ request, canManage, canInstall }));
+  const state = useSyncExternalStore(form.subscribe, form.getState, form.getState);
   useEffect(() => {
-    if (!open || !connected || !supported) return;
+    form.applyConnection({ request, canManage, canInstall });
+  }, [form, request, canManage, canInstall]);
+  useEffect(() => () => form.close(), [form]);
+  useEffect(() => {
+    if (!canManage) return;
     let active = true;
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const tick = async () => {
-      const revision = owner.revision;
-      try {
-        const result = await request({ type: "status" });
-        if (active && owner.active && !owner.busy && owner.revision === revision)
-          setState((previous) => ({
-            ...result,
-            logs: previous?.logs,
-            profilePath: previous?.profilePath,
-            profilePaths: previous?.profilePaths,
-          }));
-      } catch (e) {
-        if (active && owner.active) setError(e instanceof Error ? e.message : "读取失败");
-      }
-      if (active && owner.active) timer = setTimeout(tick, 2000);
+      await form.poll();
+      if (active) timer = setTimeout(tick, 2000);
     };
     void tick();
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [open, connected, supported, request, owner]);
-  const run = useCallback(
-    async (action: ModelGatewayAction) => {
-      if (owner.busy) return;
-      owner.busy = true;
-      setBusy(true);
-      setError(null);
-      owner.revision++;
-      try {
-        const result = await request(action);
-        if (owner.active) setState(result);
-      } catch (e) {
-        if (owner.active) setError(e instanceof Error ? e.message : "操作失败");
-      } finally {
-        owner.busy = false;
-        if (owner.active) setBusy(false);
-      }
-    },
-    [request, owner],
-  );
-  const toggle = useCallback(() => setOpen((previous) => !previous), []);
-  return { supported, routing, connected, open, toggle, state, error, busy, run };
+  }, [canManage, form, request]);
+  return { form, state, canInstall };
 }
 export function ModelGatewayPanel({ serverId }: { serverId: string }) {
   return <GatewayPanel key={serverId} serverId={serverId} />;
 }
 function GatewayPanel({ serverId }: { serverId: string }) {
-  const control = useGatewayController(serverId);
-  if (!control.connected) return null;
+  const supported = useHostFeature(serverId, "modelGateway");
+  const connected = useHostRuntimeIsConnected(serverId);
+  const [open, setOpen] = useState(false);
+  const toggle = useCallback(() => setOpen((previous) => !previous), []);
+  if (!connected) return null;
   return (
     <SettingsSection title="模型代理" testID="model-gateway-panel">
       <SettingsCard>
@@ -119,30 +95,27 @@ function GatewayPanel({ serverId }: { serverId: string }) {
           label="独立 LiteLLM 模型代理"
           hint="支持兼容 API 的提供方；关闭或卸载 Paseo 后仍可运行。"
         >
-          <Button variant="outline" onPress={control.toggle}>
-            {control.open ? "收起" : "管理代理"}
+          <Button variant="outline" onPress={toggle}>
+            {open ? "收起" : "管理代理"}
           </Button>
         </SettingsRow>
-        {control.open && !control.supported ? (
-          <Text>当前主机需要升级才能管理模型代理。</Text>
-        ) : null}
-        {control.open && control.supported ? (
-          <View style={bodyStyle}>
-            <GatewayStatus state={control.state} error={control.error} />
-            <Text>
-              本机安装支持 macOS 与 Linux，优先复用本机 Python 与
-              LiteLLM，不满足最低版本时才下载对应版本；登录后自动启动。
-            </Text>
-            <GatewayInstall
-              routing={control.routing}
-              state={control.state}
-              busy={control.busy}
-              run={control.run}
-            />
-          </View>
-        ) : null}
+        {open && !supported ? <Text>当前主机需要升级才能管理模型代理。</Text> : null}
+        {open && supported ? <GatewayManagement serverId={serverId} /> : null}
       </SettingsCard>
     </SettingsSection>
+  );
+}
+function GatewayManagement({ serverId }: { serverId: string }) {
+  const { form, state, canInstall } = useGatewayController(serverId);
+  return (
+    <View style={bodyStyle}>
+      <GatewayStatus state={state.status} error={state.error} />
+      <Text>
+        本机安装支持 macOS 与 Linux，优先复用本机 Python 与
+        LiteLLM，不满足最低版本时才下载对应版本；登录后自动启动。
+      </Text>
+      <GatewayInstall form={form} state={state} canInstall={canInstall} />
+    </View>
   );
 }
 function GatewayStatus({
@@ -218,52 +191,149 @@ function GatewayAction({
   );
 }
 function GatewayInstall({
-  routing,
+  form,
   state,
-  busy,
-  run,
+  canInstall,
 }: {
-  routing: boolean;
-  state: ModelGatewayStatus | null;
-  busy: boolean;
-  run: Run;
+  form: GatewayForm;
+  state: ModelGatewayFormState;
+  canInstall: boolean;
 }) {
-  const [port, setPort] = useState("4000");
-  const seeded = useRef(false);
-  useEffect(() => {
-    if (!state || seeded.current) return;
-    seeded.current = true;
-    if (state.port) setPort(String(state.port));
-  }, [state]);
-  const install = useCallback(() => void run({ type: "install", port: Number(port) }), [run, port]);
-  const installing =
-    state && ["python", "litellm", "configuration", "autostart"].includes(state.stage);
-  const disabled = busy || !!installing;
-  const validPort = /^\d+$/.test(port) && Number(port) >= 1024 && Number(port) <= 65535;
+  const editDisabled = state.disabled && state.busy !== "inspect";
   return (
     <>
-      <Field label="本地端口">
+      <Field label="本地端口" error={state.portError ?? undefined}>
         <FormTextInput
-          value={port}
-          onChangeText={setPort}
+          value={state.port}
+          onChangeText={form.setPort}
+          editable={!editDisabled}
           keyboardType="numeric"
           testID="model-gateway-port"
         />
       </Field>
+      {canInstall ? (
+        <>
+          {pathFields.map(({ component, label }) => (
+            <GatewayPath
+              key={component}
+              form={form}
+              state={state}
+              component={component}
+              label={label}
+              disabled={editDisabled}
+            />
+          ))}
+          <Text>留空使用目标主机默认路径；支持 ~/，检查环境不会下载或安装。</Text>
+          {state.installation ? <GatewayPlan installation={state.installation} /> : null}
+        </>
+      ) : null}
       <Text>安装通用代理服务后，请在提供方 → 模型 → Agent 中选择本机代理并接入模型。</Text>
-      {!routing ? <Text>升级主机后可安装或更新通用模型代理；现有服务仍可管理。</Text> : null}
+      {!canInstall ? <Text>升级主机后可安装或更新通用模型代理；现有服务仍可管理。</Text> : null}
       <View style={actionsStyle}>
-        <Button
-          disabled={disabled || !routing || !state?.supported || !validPort}
-          onPress={install}
-          testID="model-gateway-install"
-        >
-          安装 / 更新代理
-        </Button>
+        {canInstall ? (
+          <Button disabled={!state.canCheck} onPress={form.check} testID="model-gateway-check">
+            {state.busy === "inspect" ? "检查中…" : "检查环境"}
+          </Button>
+        ) : null}
+        {state.installation || !canInstall ? (
+          <Button
+            disabled={!state.canConfirm}
+            onPress={form.confirm}
+            testID="model-gateway-install"
+          >
+            {state.busy === "install" ? "安装中…" : "确认安装 / 更新"}
+          </Button>
+        ) : null}
+        {state.installation || state.busy === "inspect" ? (
+          <Button variant="outline" disabled={editDisabled} onPress={form.cancel}>
+            取消
+          </Button>
+        ) : null}
         {actionTypes.map((type) => (
-          <GatewayAction key={type} type={type} disabled={disabled || !state?.port} run={run} />
+          <GatewayAction
+            key={type}
+            type={type}
+            disabled={state.disabled || !state.status?.port}
+            run={form.run}
+          />
         ))}
       </View>
     </>
+  );
+}
+const pathFields = [
+  { component: "python", label: "Python 路径" },
+  { component: "venv", label: "venv 路径" },
+  { component: "litellm", label: "LiteLLM 路径" },
+] as const;
+function GatewayPath({
+  form,
+  state,
+  component,
+  label,
+  disabled,
+}: {
+  form: GatewayForm;
+  state: ModelGatewayFormState;
+  component: (typeof pathFields)[number]["component"];
+  label: string;
+  disabled: boolean;
+}) {
+  const change = useCallback((value: string) => form.setPath(component, value), [form, component]);
+  return (
+    <Field label={label}>
+      <FormTextInput
+        value={state.paths[component]}
+        onChangeText={change}
+        editable={!disabled}
+        monospace
+        autoCapitalize="none"
+        autoCorrect={false}
+        testID={`model-gateway-${component}`}
+      />
+    </Field>
+  );
+}
+const componentLabels = {
+  python: "Python",
+  venv: "venv",
+  litellm: "LiteLLM",
+  installer: "安装工具 / 依赖",
+};
+const operationLabels = {
+  reuse: "复用",
+  download: "下载",
+  create: "创建",
+  install: "安装",
+  upgrade: "升级",
+};
+function GatewayPlan({
+  installation,
+}: {
+  installation: NonNullable<ModelGatewayStatus["installation"]>;
+}) {
+  return (
+    <View style={modelStyle} testID="model-gateway-plan">
+      <Text>安装计划</Text>
+      {pathFields.map(({ component, label }) => (
+        <Text selectable key={component}>
+          最终{label}：{installation.paths[component]}
+        </Text>
+      ))}
+      {installation.pythonVersion ? <Text>Python 版本：{installation.pythonVersion}</Text> : null}
+      {installation.items.map((item) => (
+        <View
+          key={`${item.component}:${item.operation}:${item.path}:${item.version}`}
+          style={modelStyle}
+        >
+          <Text>
+            {componentLabels[item.component]} · {operationLabels[item.operation]}
+            {item.version ? ` · ${item.version}` : ""}
+          </Text>
+          <Text selectable>{item.path}</Text>
+          {item.error ? <Text accessibilityRole="alert">{item.error}</Text> : null}
+        </View>
+      ))}
+    </View>
   );
 }

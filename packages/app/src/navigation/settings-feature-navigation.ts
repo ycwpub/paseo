@@ -46,6 +46,7 @@ export type SettingsView =
   | { kind: "skill"; serverId: string; skillId?: string }
   | { kind: "script-tool"; serverId: string; toolId?: string }
   | { kind: "process-editor"; serverId: string; processId?: string }
+  | { kind: "usage-budget"; serverId: string }
   | { kind: "memory-page"; serverId: string; page: HostMemorySettingsPage }
   | { kind: "resource-sync"; serverId: string; page: HostResourceSyncPage }
   | {
@@ -141,6 +142,8 @@ function returnFromFeatureSettings(view: Exclude<SettingsView, CoreSettingsView>
     parent = buildSettingsHostSectionRoute(view.serverId, "tools");
   } else if (view.kind === "process-editor") {
     parent = buildSettingsHostSectionRoute(view.serverId, "processes");
+  } else if (view.kind === "usage-budget") {
+    parent = buildSettingsHostSectionRoute(view.serverId, "usage");
   } else if (view.kind === "memory-page" || view.kind === "memory") {
     parent = buildSettingsHostSectionRoute(view.serverId, "memory");
   } else {

@@ -4,6 +4,7 @@ import {
   Blocks,
   Bot,
   Brain,
+  Gauge,
   MessageCircle,
   RefreshCw,
   Sparkles,
@@ -30,6 +31,7 @@ import { HOST_RESOURCE_SYNC_PAGE_TITLES } from "@/screens/settings/shared/host-r
 import { PluginPage, type PluginPageSubject } from "@/plugins/gallery/plugin-page";
 import { ScriptToolSettingsPage } from "@/screens/settings/tools/script-tool-settings-page";
 import { ProcessEditorScreen } from "@/process-management/process-editor-screen";
+import { UsageScreen } from "@/usage/usage-screen";
 
 export interface SettingsDetailHeader {
   title: string;
@@ -57,6 +59,8 @@ export function renderNestedSettingsContent(
   onDone: () => void,
 ): ReactNode | undefined {
   switch (view.kind) {
+    case "usage-budget":
+      return <UsageScreen key={view.serverId} serverId={view.serverId} />;
     case "plugin":
       return <InstalledPluginSettingsPage view={view} onBack={onDone} />;
     case "project":
@@ -154,6 +158,8 @@ export function getResourceDetailHeader(
   onBack: () => void,
 ): SettingsDetailHeader | null {
   switch (view.kind) {
+    case "usage-budget":
+      return { title: "预算与高级详情", Icon: Gauge, onBack };
     case "plugin":
       return { title: view.pluginId, Icon: Blocks, onBack };
     case "assistant":

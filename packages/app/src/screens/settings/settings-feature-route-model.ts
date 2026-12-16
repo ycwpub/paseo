@@ -28,11 +28,17 @@ export function getSettingsViewServerId(view: SettingsView): string | null {
     case "skill":
     case "script-tool":
     case "process-editor":
+    case "usage-budget":
       return view.serverId;
     default:
       return null;
   }
 }
+
+const DETAIL_HOST_SECTIONS: Partial<Record<SettingsView["kind"], HostSectionSlug>> = {
+  "process-editor": "system-processes",
+  "usage-budget": "usage",
+};
 
 export function getHostSectionAfterHostSwitch(view: SettingsView): HostSectionSlug | null {
   if (view.kind === "host") {
@@ -70,6 +76,5 @@ export function getHostSectionAfterHostSwitch(view: SettingsView): HostSectionSl
   if (view.kind === "script-tool") {
     return "tools";
   }
-  if (view.kind === "process-editor") return "system-processes";
-  return null;
+  return DETAIL_HOST_SECTIONS[view.kind] ?? null;
 }

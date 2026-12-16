@@ -4,6 +4,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { page } from "vitest/browser";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { UsageDashboard } from "./usage-dashboard";
+import { UsageScreen } from "./usage-screen";
+import { SettingsDetailNavigationHeader } from "@/screens/settings/settings-detail-navigation-header";
+import { returnFromSettings } from "@/navigation/settings-feature-navigation";
+import { Gauge } from "lucide-react-native";
 import { budgetView, usageReport } from "./usage-fixtures";
 
 const navigation = vi.hoisted(() => ({
@@ -11,10 +15,12 @@ const navigation = vi.hoisted(() => ({
   push: vi.fn(),
   replace: vi.fn(),
   back: vi.fn(),
+  dismissTo: vi.fn(),
   canGoBack: true,
 }));
 const runtime = vi.hoisted(() => ({ snapshot: null as unknown }));
 vi.mock("expo-router", () => ({
+  router: { dismissTo: navigation.dismissTo },
   useLocalSearchParams: () => navigation.params,
   useRouter: () => ({
     push: navigation.push,
@@ -22,6 +28,33 @@ vi.mock("expo-router", () => ({
     back: navigation.back,
     canGoBack: () => navigation.canGoBack,
   }),
+}));
+vi.mock("@/navigation/settings-navigation", () => ({
+  openHostOverview: vi.fn(),
+  openProjectSettings: vi.fn(),
+  returnFromSettings: vi.fn(),
+}));
+// Exercise the actual budget controls and standard detail header; the complete
+// SettingsScreen sidebar and resizing are covered by settings-screen.resize.
+vi.mock("@/screens/settings-screen", () => ({
+  default: function BudgetSettingsBoundary({
+    view,
+  }: {
+    view: { kind: "usage-budget"; serverId: string };
+  }) {
+    const back = React.useCallback(() => returnFromSettings(view), [view]);
+    return (
+      <div>
+        <SettingsDetailNavigationHeader
+          title="预算与高级详情"
+          Icon={Gauge}
+          iconColor="black"
+          onBack={back}
+        />
+        <UsageScreen key={view.serverId} serverId={view.serverId} />
+      </div>
+    );
+  },
 }));
 vi.mock("@/components/host-route-bootstrap-boundary", () => ({
   HostRouteBootstrapBoundary: ({ children }: { children: React.ReactNode }) => children,
@@ -35,7 +68,8 @@ vi.mock("@/runtime/host-runtime", () => ({
 }));
 vi.mock("@/runtime/host-features", () => ({ useHostFeature: () => true }));
 vi.mock("@/plugins/text-assist", () => ({ HostTextAssistControl: () => null }));
-vi.mock("@/keyboard", () => ({
+vi.mock("@/keyboard", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/keyboard")>()),
   useOverlayRegistration: () => () => {},
   getTopOverlayLayer: () => 0,
 }));
@@ -43,7 +77,22 @@ vi.mock("@/keyboard/shift", () => ({ useSettledKeyboardHeight: () => 0 }));
 vi.mock("@/utils/os-notifications", () => ({ sendOsNotification: vi.fn(async () => true) }));
 vi.mock("@/components/adaptive-modal-sheet", async () => {
   const { TextInput } = await import("react-native");
-  return { AdaptiveTextInput: TextInput };
+  return {
+    AdaptiveTextInput: TextInput,
+    FULL_SHEET_SNAP_POINTS: ["92%"],
+    SHEET_HORIZONTAL_PADDING_SCALE: 6,
+    AdaptiveModalSheet: () => null,
+    SheetBackground: () => null,
+    SheetHandle: () => null,
+    SheetDragArea: () => null,
+    SheetBottomInset: () => null,
+    SheetHeaderIconButton: () => null,
+    SheetHeaderMenuButton: () => null,
+    SheetHeaderSubtitle: () => null,
+    SheetHeaderView: () => null,
+    InlineHeaderView: () => null,
+    SheetFooter: () => null,
+  };
 });
 
 beforeEach(() => {
@@ -115,19 +164,15 @@ test.each([390, 1200])("secondary page retains budget controls at %i pixels", as
     path: `/Users/bytedance/.cache/paseo-usage-budget-page-20261216/budget-controls-${width}.png`,
     fullPage: false,
   });
-  await page.getByRole("button", { name: "返回使用情况", exact: true }).click();
-  expect(navigation.back).toHaveBeenCalledOnce();
-  expect(navigation.replace).not.toHaveBeenCalled();
+  await page.getByRole("button", { name: "返回", exact: true }).click();
+  expect(navigation.dismissTo).toHaveBeenCalledWith("/settings/hosts/host%2Fa/usage");
 });
 
 test("direct secondary link returns to usage for the same host", async () => {
   navigation.canGoBack = false;
   const { default: Route } = await import("@/app/settings/hosts/[serverId]/usage-budget");
   mount(<Route />);
-  await page.getByRole("button", { name: "返回使用情况", exact: true }).click();
-  expect(navigation.replace).toHaveBeenCalledWith({
-    pathname: "/settings/hosts/[serverId]/usage",
-    params: { serverId: "host/a" },
-  });
+  await page.getByRole("button", { name: "返回", exact: true }).click();
+  expect(navigation.dismissTo).toHaveBeenCalledWith("/settings/hosts/host%2Fa/usage");
   expect(navigation.back).not.toHaveBeenCalled();
 });

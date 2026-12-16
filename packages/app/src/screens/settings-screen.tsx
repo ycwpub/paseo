@@ -1812,7 +1812,11 @@ function SettingsScreenContent({
       returnFromSettings(view);
       return;
     }
-    if (view.kind === "script-tool" || view.kind === "process-editor") {
+    if (
+      view.kind === "script-tool" ||
+      view.kind === "process-editor" ||
+      view.kind === "usage-budget"
+    ) {
       returnFromSettings(view);
       return;
     }

@@ -5,6 +5,7 @@ import { LarkReplyModeSchema } from "./reply-mode.js";
 import { LarkDirectorySchema } from "./directory-types.js";
 import { LarkQueuedMessageSchema } from "./queued-message-types.js";
 import { LarkAgentDockSettingsSchema } from "./agent-dock-types.js";
+import { LarkPromptSettingsShape } from "./prompt-variables.js";
 
 export const LarkChannelDomainSchema = z.enum(["feishu", "lark"]);
 export type LarkChannelDomain = z.infer<typeof LarkChannelDomainSchema>;
@@ -105,6 +106,8 @@ export const LarkChannelAuthorizedUserSchema = z.object({
 export type LarkChannelAuthorizedUser = z.infer<typeof LarkChannelAuthorizedUserSchema>;
 
 export const LarkChannelBotStatusSchema = z.object({
+  ...LarkPromptSettingsShape,
+  customPrompt: z.string().max(64000).optional(),
   id: z.string(),
   name: z.string().nullable(),
   enabled: z.boolean(),

@@ -11,6 +11,8 @@ import { LarkCommandDeliveryBindings } from "./lark-command-delivery-bindings.js
 import { LarkCommandRuntime } from "./lark-command-runtime.js";
 import { LarkCommandRecoveredDelivery } from "./lark-command-recovered-delivery.js";
 import { larkCommandNativeRunner } from "./lark-command-native-runner.js";
+import { larkCommandBashRunner } from "./lark-command-bash.js";
+import { renderLarkTaskPrompt } from "./lark-task-prompt.js";
 import { prepareLarkCommandHistory } from "./lark-command-history.js";
 import {
   larkUsageAttribution,
@@ -1241,16 +1243,22 @@ export class LarkChannelService {
         );
       },
     });
+    const bashCommandRunner = larkCommandBashRunner({
+      paseoHome: this.paseoHome,
+      logger: this.logger,
+      getProject: this.host.getCommandProject,
+      getWorkspace: this.host.getCommandWorkspace,
+    });
     this.commandTasks = new LarkCommandRuntime({
       store: commandStore,
       resolveConfig: (command) => {
         const identity = commandIdentity(command);
-        return commandRunner.resolveConfig(
-          effectiveLarkCommandConfig(
-            command,
-            identity.type === "bot" ? this.store.getBot(identity.botId)?.config : null,
-          ),
+        const effective = effectiveLarkCommandConfig(
+          command,
+          identity.type === "bot" ? this.store.getBot(identity.botId)?.config : null,
         );
+        if (effective.processingType === "bash") return Promise.resolve(effective);
+        return commandRunner.resolveConfig(effective);
       },
       captureIdentity: (command) => this.commandIdentityTransport.capture(command),
       verifyIdentity: (execution) => this.commandIdentityTransport.verify(execution),
@@ -1262,9 +1270,12 @@ export class LarkChannelService {
             throw new Error("请选择个人账号");
           if (command.enabled) this.userIdentity.runtime.requireConnection(identity.accountId);
         }
-        await commandRunner.validate(effectiveLarkCommandConfig(command, bot));
+        const effective = effectiveLarkCommandConfig(command, bot);
+        if (effective.processingType === "bash") await bashCommandRunner.validate(effective);
+        else await commandRunner.validate(effective);
       },
       changed: (configs) => this.host.emitCommandConfigsChanged?.(configs),
+      runBash: (input) => bashCommandRunner.run(input),
       run: (input) =>
         commandRunner.run({
           ...input,
@@ -10061,12 +10072,16 @@ export class LarkChannelService {
     return token;
   }
 
-  private resolveEventPromptSettings(trigger: LarkSubstituteTrigger | null) {
+  private resolveEventPromptSettings(
+    trigger: LarkSubstituteTrigger | null,
+    config: StoredLarkChannelConfig,
+  ) {
     const mode = trigger?.modeId ? this.substituteModeStore.get(trigger.modeId) : null;
+    const settings = trigger ? mode : config;
     return {
       mode,
-      includeCurrentMessage: !trigger || mode?.includeCurrentMessage !== false,
-      includeInvocationContext: !trigger || mode?.includeInvocationContext !== false,
+      includeCurrentMessage: settings?.includeCurrentMessage !== false,
+      includeInvocationContext: settings?.includeInvocationContext !== false,
     };
   }
 
@@ -10173,6 +10188,7 @@ export class LarkChannelService {
   }> {
     const { includeCurrentMessage, includeInvocationContext } = this.resolveEventPromptSettings(
       input.participants.substituteTrigger,
+      input.config,
     );
     const sourceAttachments = await this.prepareEventSourceAttachments(
       input,
@@ -10324,14 +10340,32 @@ export class LarkChannelService {
       };
       return mode ? this.appendGroupCategoryContext(input, historyPrompt) : historyPrompt;
     }
-    return appendLarkSubstituteMessageContext({
-      prompt: historyPrompt,
-      latestEvent: input.event,
-      supplementalEvents: filterLarkSupplementalHistory(
-        supplementalEvents,
-        historyEvent,
-        invocationContext.historyScope,
-      ),
+    const botPrompt = await this.renderBotTaskPrompt(input);
+    return [
+      botPrompt,
+      appendLarkSubstituteMessageContext({
+        prompt: historyPrompt,
+        latestEvent: input.event,
+        supplementalEvents: filterLarkSupplementalHistory(
+          supplementalEvents,
+          historyEvent,
+          invocationContext.historyScope,
+        ),
+      }),
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  }
+
+  private renderBotTaskPrompt(input: LarkEventPromptInput) {
+    return renderLarkTaskPrompt({
+      template: input.config.customPrompt ?? "",
+      promptVariables: input.config.promptVariables,
+      name: this.store.getBot(input.botId)?.name ?? "",
+      event: input.event,
+      target: input.config.target,
+      paseoHome: this.paseoHome,
+      logger: this.logger,
     });
   }
 

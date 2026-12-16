@@ -39,8 +39,7 @@ import { useLarkUserIdentity } from "./use-lark-user-identity";
 import { LarkCommandTargetFields, LarkCommandTargetPreview } from "./lark-command-target-fields";
 import { larkCommandDisplay } from "./lark-command-display";
 import { larkCommandErrorMessage } from "./lark-command-error";
-import { LarkReplyMentionField } from "./lark-reply-mention-field";
-import { LarkCommandReplySignatureField } from "./lark-command-reply-signature-field";
+import { LarkCommandSettingsFields, larkCommandSaveDisabled } from "./lark-command-settings-fields";
 
 interface EditorProps {
   serverId: string;
@@ -89,6 +88,8 @@ function LoadedCommandEditor({
 }) {
   const client = useHostRuntimeClient(serverId);
   const supportsDirectorylessProjects = useHostFeature(serverId, "projectCreateDirectoryless");
+  const supportsBash = useHostFeature(serverId, "larkCommandBash");
+  const supportsPromptSettings = useHostFeature(serverId, "larkActiveTaskPromptSettings");
   const { projects } = useProjects();
   const { assistants } = useAssistants(serverId);
   const { teams } = useTeams(serverId);
@@ -194,8 +195,17 @@ function LoadedCommandEditor({
       prompt: (value: string) => model.setField("prompt", value),
       replySignature: (value: string) => model.setField("replySignature", value),
       enabled: (value: boolean) => model.setField("enabled", value),
+      processingType: (value: "ai" | "bash") => {
+        if (value !== "bash" || supportsBash) model.setField("processingType", value);
+      },
+      bashScript: (value: string) => model.setField("bashScript", value),
+      promptSettings: (value: import("./lark-prompt-settings-form-model").LarkPromptSettings) => {
+        model.setField("promptVariables", value.promptVariables);
+        model.setField("includeCurrentMessage", value.includeCurrentMessage);
+        model.setField("includeInvocationContext", value.includeInvocationContext);
+      },
     }),
-    [model],
+    [model, supportsBash],
   );
   const identityValue = larkTaskIdentityKey(form.identity);
   const toggleReplyMention = useCallback(
@@ -309,6 +319,7 @@ function LoadedCommandEditor({
     account,
   ]);
   const disabled = saving || commands.isMutating || !commands.connected;
+  const saveDisabled = larkCommandSaveDisabled(disabled, form, supportsBash);
   const modeOptions =
     form.identity.type === "bot" && commands.inheritanceSupported
       ? TARGET_MODES
@@ -363,8 +374,9 @@ function LoadedCommandEditor({
           serverId={serverId}
           effective={effective}
           projectName={projectName}
+          processingType={form.processingType}
         />
-        {form.identity.type === "bot" && effective ? (
+        {form.processingType === "ai" && form.identity.type === "bot" && effective ? (
           <Text style={settingsStyles.rowHint}>
             回答评价：{effective.answerEvaluationEnabled ? "开启" : "关闭"}
           </Text>
@@ -402,16 +414,15 @@ function LoadedCommandEditor({
             disabled={disabled}
           />
         </Field>
-        <LarkReplyMentionField
-          checked={form.replyMentionSender !== false}
-          onToggle={toggleReplyMention}
-          supported={commands.supported}
-          isSaving={disabled}
-        />
-        <LarkCommandReplySignatureField
-          value={form.replySignature}
-          onChange={fields.replySignature}
+        <LarkCommandSettingsFields
+          serverId={serverId}
+          form={form}
+          supportsBash={supportsBash}
+          supportsPromptSettings={supportsPromptSettings}
           disabled={disabled}
+          supported={commands.supported}
+          fields={fields}
+          toggleReplyMention={toggleReplyMention}
         />
         {form.targetMode === "custom" ? (
           <LarkCommandTargetFields
@@ -426,15 +437,6 @@ function LoadedCommandEditor({
             disabled={disabled}
           />
         ) : null}
-        <Field label="自定义提示词" hint="与本次指令需求一起传给 Agent。">
-          <FormTextInput
-            initialValue={form.prompt}
-            onChangeText={fields.prompt}
-            multiline
-            placeholder="输入执行要求"
-            editable={!disabled}
-          />
-        </Field>
         <EditorFeedback
           connected={commands.connected}
           error={error}
@@ -443,7 +445,12 @@ function LoadedCommandEditor({
           userError={users.error}
         />
         <View style={styles.actions}>
-          <Button onPress={save} disabled={disabled} loading={saving} testID="lark-command-save">
+          <Button
+            onPress={save}
+            disabled={saveDisabled}
+            loading={saving}
+            testID="lark-command-save"
+          >
             保存指令任务
           </Button>
           <Button variant="outline" onPress={onCancel} disabled={saving}>

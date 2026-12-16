@@ -20,6 +20,66 @@ function valid() {
     cwd: "/project",
   };
 }
+
+it("saves Bash without requiring a Provider and preserves both processing drafts", () => {
+  const form = {
+    ...valid(),
+    processingType: "bash" as const,
+    provider: "",
+    prompt: "AI draft",
+    bashScript: "  printf '%s' {{message_text}}\n",
+  };
+  const input = buildLarkCommandInput(form, "project");
+  expect(input).toMatchObject({
+    processingType: "bash",
+    bashScript: form.bashScript,
+    prompt: "AI draft",
+  });
+  expect(input.target.provider).toBeNull();
+  const reopened = createLarkCommandForm(
+    { ...input, id: "config", createdAt: "now", updatedAt: "now" },
+    "bot",
+  );
+  expect(reopened).toMatchObject({
+    processingType: "bash",
+    bashScript: form.bashScript,
+    prompt: "AI draft",
+  });
+});
+
+it.each(["", " \t\n"])("rejects empty Bash script %j before saving", (bashScript) => {
+  expect(() =>
+    buildLarkCommandInput({ ...valid(), processingType: "bash", bashScript }, "project"),
+  ).toThrow("请输入 Bash 脚本");
+});
+
+it("roundtrips disabled prompt inputs and defaults legacy settings to enabled", () => {
+  const input = buildLarkCommandInput(
+    { ...valid(), includeCurrentMessage: false, includeInvocationContext: false },
+    "project",
+  );
+  expect(input).toMatchObject({ includeCurrentMessage: false, includeInvocationContext: false });
+  expect(
+    createLarkCommandForm({ ...input, id: "config", createdAt: "now", updatedAt: "now" }, "bot"),
+  ).toMatchObject({ includeCurrentMessage: false, includeInvocationContext: false });
+  expect(createLarkCommandForm(null, "bot")).toMatchObject({
+    includeCurrentMessage: true,
+    includeInvocationContext: true,
+  });
+});
+
+it("persists validated prompt variables for either processing type", () => {
+  const promptVariables = [{ name: "order_id", type: "regex" as const, pattern: "order=(\\w+)" }];
+  expect(buildLarkCommandInput({ ...valid(), promptVariables }, "project").promptVariables).toEqual(
+    promptVariables,
+  );
+  expect(() =>
+    buildLarkCommandInput(
+      { ...valid(), promptVariables: [{ ...promptVariables[0], name: "message_text" }] },
+      "project",
+    ),
+  ).toThrow();
+});
 describe("Lark command form", () => {
   it.each(["bot", "user"] as const)("%s owns and roundtrips its answer label", (type) => {
     const identity = type === "bot" ? { type, botId: "bot" } : { type, accountId: "account" };

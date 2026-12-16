@@ -7,6 +7,7 @@ import type {
 import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
 import { LarkCommandStore, type MutateLarkCommandExecutionsInput } from "./lark-command-store.js";
 import { PromptAdmission } from "../../agent/prompt-admission.js";
+import type { LarkBashResult } from "./lark-group-processor-bash.js";
 import { LarkSubstituteBotLoopGuard } from "./lark-substitute-bot-loop-guard.js";
 import {
   COMMAND_RESTART_CANCELLED,
@@ -46,6 +47,7 @@ export interface LarkCommandRuntimeOptions {
   validate: (config: LarkCommandConfigCreateInput) => Promise<void>;
   changed: (configs: LarkCommandConfig[]) => void;
   run: (input: LarkCommandRunInput) => Promise<{ agentId: string; text: string }>;
+  runBash?: (input: LarkCommandRunInput) => Promise<LarkBashResult>;
   cancel: (agentId: string) => Promise<void>;
   release?: (agentId: string, sourceMessageId: string) => Promise<void>;
   reply: (
@@ -458,6 +460,10 @@ export class LarkCommandRuntime {
         this.now(),
       );
       admission.assertActive();
+      if (execution.configurationSnapshot.processingType === "bash") {
+        await this.processBash(job);
+        return;
+      }
       const claim = this.loopGuard.claimBotReply(event, Date.now(), {
         botId: JSON.stringify([
           commandIdentityKey(execution.configurationSnapshot),
@@ -532,22 +538,49 @@ export class LarkCommandRuntime {
         { status: "failed", error: message, completedAt: this.now() },
         this.now(),
       );
-      try {
-        const delivery = this.store.getExecution(execution.id)?.identityDelivery;
-        if (delivery && ["sending", "unknown", "sent"].includes(delivery.status)) return;
-        await this.assertReplyAuthority(job);
-        const replyMessageId = await this.options.reply(
-          execution,
-          event,
-          `指令执行失败：${message}`,
-          admission,
-        );
-        await this.assertReplyAuthority(job);
-        await this.store.updateExecution(execution.id, { replyMessageId }, this.now());
-      } catch (cause) {
-        if (!admission.signal.aborted) this.options.onError?.(cause);
-      }
+      await this.replyFailure(job, message);
     }
+  }
+  private async replyFailure(job: CommandJob, message: string) {
+    const { execution, event, admission } = job;
+    if (execution.configurationSnapshot.processingType === "bash") return;
+    try {
+      const delivery = this.store.getExecution(execution.id)?.identityDelivery;
+      if (delivery && ["sending", "unknown", "sent"].includes(delivery.status)) return;
+      await this.assertReplyAuthority(job);
+      const replyMessageId = await this.options.reply(
+        execution,
+        event,
+        `指令执行失败：${message}`,
+        admission,
+      );
+      await this.assertReplyAuthority(job);
+      await this.store.updateExecution(execution.id, { replyMessageId }, this.now());
+    } catch (cause) {
+      if (!admission.signal.aborted) this.options.onError?.(cause);
+    }
+  }
+  private async processBash({ execution, event, admission }: CommandJob) {
+    if (!this.options.runBash) throw new Error("当前主机不支持 Bash 指令任务，请升级宿主");
+    // Await cleanup too: pausing/stopping must reap the owned process tree before returning.
+    const result = await this.options.runBash({
+      execution,
+      event,
+      agentId: null,
+      admission,
+      onAgent: async () => {},
+    });
+    admission.assertActive();
+    await this.store.updateExecution(
+      execution.id,
+      {
+        status: result.error || result.exitCode !== 0 ? "failed" : "completed",
+        bashResult: { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode },
+        error: result.error,
+        completedAt: this.now(),
+      },
+      this.now(),
+    );
   }
   private async cancelJobs(ids: string[]) {
     const jobs = ids.flatMap((id) => (this.jobs.get(id) ? [this.jobs.get(id)!] : []));

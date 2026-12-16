@@ -1,5 +1,30 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-17 lark-task-capabilities
+
+飞书指令任务增加 AI/Bash 处理类型，复用群消息处理的类型编辑、变量提取和 Bash
+执行器。Bash 在所选真实 Project 目录执行，无需 Provider/模型，不创建 Agent，
+不自动回复飞书；stdout/stderr、退出码和执行状态保存在任务日志。暂停、删除和
+停止会结束进程树，daemon 重启取消遗留脚本并保留来源去重，不自动重放。
+
+机器人、替身、群消息处理和指令任务共用回复提及、语音与评价控件；指令复用公共
+回复方式和自动归档/删除字段。Bash 隐藏 AI 专属设置并保留 Project 和变量草稿。
+机器人与指令增加当前消息、调用上下文开关和自定义变量；默认仍携带消息/历史和
+调用上下文。变量在每次触发时重新渲染，保留旧指令普通提示词的系统提示词语义，
+身份校验、历史权限、调用绑定及回复目标不受提示词开关影响。
+
+机器人保持私聊/@触发，指令保持 /指令触发；扫描仅保留在替身及群消息处理。
+`larkCommandBash` 和 `larkActiveTaskPromptSettings` 单独协商能力，旧宿主显示升级
+提示。Owned：`lark-command-bash.ts`、`lark-task-prompt.ts`、App
+`lark-command-processing-fields.tsx`、`lark-command-settings-fields.tsx`、
+`lark-bot-prompt-settings.tsx`、`lark-task-response-fields.tsx` 及定向测试。
+共享 service、协议、store、websocket 和 channel section 仅接线；冻结上限保持
+492，本次不新增上游冲突路径，不改分类器、不使用源码 overlay。
+
+验收：278 项协议、运行、存储、表单和 Chromium 定向回归通过；workspace
+typecheck、最终 App/Server typecheck、lint、格式检查通过。测试使用真实 Bash
+进程和 AgentManager 配合模拟供应商，不调用真实模型、不向真实飞书发送消息。
+
 ## 2026-12-16 lark-model-scenarios-priority
 
 模型提供方页新增模型场景列表及二级新建/编辑页，配置 provider/model、智能级别、

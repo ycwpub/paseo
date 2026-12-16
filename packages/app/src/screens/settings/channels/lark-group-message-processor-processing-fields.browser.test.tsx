@@ -2,7 +2,7 @@ import { useCallback, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { page } from "vitest/browser";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { I18nextProvider } from "react-i18next";
 import { i18n } from "@/i18n/i18next";
 import { useSessionStore } from "@/stores/session-store";
@@ -15,6 +15,7 @@ import {
 import { LarkGroupMessageProcessorPromptHelp } from "./lark-group-message-processor-rules-fields";
 import { LarkPromptSettingsFields } from "./lark-prompt-settings-fields";
 import type { LarkPromptSettings } from "./lark-prompt-settings-form-model";
+vi.mock("@/plugins/text-assist", () => ({ HostTextAssistControl: () => null }));
 
 function noChange() {}
 

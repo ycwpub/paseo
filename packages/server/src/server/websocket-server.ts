@@ -3198,6 +3198,8 @@ export class VoiceAssistantWebSocketServer {
         larkGroupMessageProcessorTasks: true,
         // COMPAT(larkGroupMessageProcessorBash): added in v0.19.2, remove gate after 2027-12-09.
         larkGroupMessageProcessorBash: true,
+        larkCommandBash: true,
+        larkActiveTaskPromptSettings: true,
         projectAutoArchive: true,
         projectAutoDelete: true,
         larkGroupMessageProcessorBashAgent: true,

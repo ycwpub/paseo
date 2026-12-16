@@ -1,9 +1,10 @@
 import { useCallback, useMemo } from "react";
 import { Text, View } from "react-native";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
-import { Field, FormTextInput } from "@/components/ui/form-field";
 import { SelectField, type SelectFieldOption } from "@/components/ui/select-field";
-import { Switch } from "@/components/ui/switch";
+import { AutoArchiveFields } from "@/projects/config/auto-archive-fields";
+import { LarkReplyModeField } from "./lark-reply-mode-field";
+import { LarkTaskResponseFields } from "./lark-task-response-fields";
 import { settingsStyles } from "@/styles/settings";
 import { LarkProjectBindingFields } from "./lark-project-binding-fields";
 import { LarkAgentSettingsFields } from "./lark-agent-settings-fields";
@@ -30,15 +31,24 @@ export function LarkCommandTargetPreview({
   serverId,
   effective,
   projectName,
+  processingType = "ai",
 }: {
   serverId: string;
   effective: LarkCommandFormState["effective"];
   projectName?: string;
+  processingType?: "ai" | "bash";
 }) {
   const names = useLarkCommandTargetNames(serverId, effective?.target);
   if (!effective)
     return <Text style={settingsStyles.rowError}>所选机器人已删除，请重新选择机器人。</Text>;
   const target = effective.target;
+  if (processingType === "bash")
+    return (
+      <Text style={settingsStyles.rowHint}>
+        Project：{projectName ?? target.cwd ?? target.projectId ?? "未配置"} · Bash 处理不创建
+        Agent，输出保存为任务日志。
+      </Text>
+    );
   return (
     <View>
       <Text style={settingsStyles.rowHint}>
@@ -57,11 +67,6 @@ export function LarkCommandTargetPreview({
     </View>
   );
 }
-const REPLY_OPTIONS = [
-  { id: "direct", value: "direct" as const, label: "直接回复" },
-  { id: "quote", value: "quote" as const, label: "引用回复" },
-  { id: "thread", value: "thread" as const, label: "话题回复" },
-];
 const REPLY_LABELS = { direct: "直接回复", quote: "引用回复", thread: "话题回复" };
 export function LarkCommandTargetFields({
   serverId,
@@ -143,22 +148,18 @@ export function LarkCommandTargetFields({
         model.setField("planMode", value.planMode);
       },
       reply: (value: "direct" | "quote" | "thread") => model.setField("replyMode", value),
-      voice: (value: boolean) => model.setField("voiceMessageEnabled", value),
-      evaluation: (value: boolean) => model.setField("answerEvaluationEnabled", value),
-      archive: (value: boolean) =>
+      voice: () =>
+        model.setField("voiceMessageEnabled", !model.getState().form.voiceMessageEnabled),
+      evaluation: () =>
+        model.setField("answerEvaluationEnabled", !model.getState().form.answerEvaluationEnabled),
+      archive: (value: import("@/projects/config/project-auto-archive").AutoArchiveDraft) =>
         model.replace({
           ...model.getState().form,
-          autoArchiveAgent: value,
-          ...(value ? { autoDeleteAgent: false } : {}),
+          autoArchiveAgent: value.enabled && value.action !== "delete",
+          autoDeleteAgent: value.enabled && value.action === "delete",
+          autoArchiveDays: value.days.trim() ? Number(value.days) : Number.NaN,
+          autoArchiveDaysText: value.days,
         }),
-      delete: (value: boolean) =>
-        model.replace({
-          ...model.getState().form,
-          autoDeleteAgent: value,
-          ...(value ? { autoArchiveAgent: false } : {}),
-        }),
-      days: (value: string) =>
-        model.setField("autoArchiveDays", value.trim() ? Number(value) : Number.NaN),
     }),
     [model],
   );
@@ -167,6 +168,31 @@ export function LarkCommandTargetFields({
     target: form,
     onChange: fields.execution,
   });
+  const projectFields = (
+    <LarkProjectBindingFields
+      mode={form.projectMode}
+      cwd={form.cwd}
+      newProjectName={form.newProjectName}
+      newProjectNameRevision={0}
+      supportsDirectorylessProjects={supportsDirectorylessProjects}
+      projectOptions={projectOptions}
+      selectedProjectDisplay={form.cwd ? display(projectOptions, form.cwd, displays.project) : null}
+      defaultNameDescription="留空时使用配置名称"
+      testIDPrefix="lark-command"
+      onModeChange={fields.projectMode}
+      onCwdChange={project}
+      onNewProjectNameChange={fields.newProjectName}
+    />
+  );
+  const retention = useMemo(
+    () => ({
+      enabled: !!(form.autoArchiveAgent || form.autoDeleteAgent),
+      action: form.autoDeleteAgent ? ("delete" as const) : ("archive" as const),
+      days: form.autoArchiveDaysText ?? String(form.autoArchiveDays ?? 1),
+    }),
+    [form.autoArchiveAgent, form.autoDeleteAgent, form.autoArchiveDaysText, form.autoArchiveDays],
+  );
+  if (form.processingType === "bash") return projectFields;
   return (
     <>
       <SelectField
@@ -180,22 +206,7 @@ export function LarkCommandTargetFields({
         disabled={disabled}
         testID="lark-command-agent-target"
       />
-      <LarkProjectBindingFields
-        mode={form.projectMode}
-        cwd={form.cwd}
-        newProjectName={form.newProjectName}
-        newProjectNameRevision={0}
-        supportsDirectorylessProjects={supportsDirectorylessProjects}
-        projectOptions={projectOptions}
-        selectedProjectDisplay={
-          form.cwd ? display(projectOptions, form.cwd, displays.project) : null
-        }
-        defaultNameDescription="留空时使用配置名称"
-        testIDPrefix="lark-command"
-        onModeChange={fields.projectMode}
-        onCwdChange={project}
-        onNewProjectNameChange={fields.newProjectName}
-      />
+      {projectFields}
       <ModelScenarioField
         serverId={serverId}
         value={form.modelScenarioId}
@@ -243,59 +254,24 @@ export function LarkCommandTargetFields({
         onThinkingChange={fields.thinking}
         disabled={disabled}
       />
-      <SelectField
-        label="回复方式"
+      <LarkReplyModeField
         value={form.replyMode ?? "thread"}
-        options={REPLY_OPTIONS}
-        selectedDisplay={display(REPLY_OPTIONS, form.replyMode ?? "thread")}
         onChange={fields.reply}
-        placeholder="选择回复方式"
-        emptyText="暂无回复方式"
         disabled={disabled}
-        testID="lark-command-reply-mode"
       />
-      <Field label="语音回复">
-        <Switch
-          value={form.voiceMessageEnabled ?? false}
-          onValueChange={fields.voice}
-          accessibilityLabel="语音回复"
-          disabled={disabled}
-        />
-      </Field>
-      {form.identity.type === "bot" ? (
-        <Field label="回答评价">
-          <Switch
-            value={form.answerEvaluationEnabled ?? false}
-            onValueChange={fields.evaluation}
-            accessibilityLabel="回答评价"
-            disabled={disabled}
-          />
-        </Field>
-      ) : null}
-      <Field label="自动归档">
-        <Switch
-          value={form.autoArchiveAgent ?? false}
-          onValueChange={fields.archive}
-          accessibilityLabel="自动归档"
-          disabled={disabled}
-        />
-      </Field>
-      <Field label="自动删除">
-        <Switch
-          value={form.autoDeleteAgent ?? false}
-          onValueChange={fields.delete}
-          accessibilityLabel="自动删除"
-          disabled={disabled}
-        />
-      </Field>
-      <Field label="归档或删除天数" hint="0 表示任务完成后立即处理；归档与删除互斥。">
-        <FormTextInput
-          initialValue={String(form.autoArchiveDays ?? 1)}
-          onChangeText={fields.days}
-          keyboardType="numeric"
-          editable={!disabled}
-        />
-      </Field>
+      <LarkTaskResponseFields
+        disabled={disabled}
+        voiceEnabled={form.voiceMessageEnabled ?? false}
+        onVoiceToggle={fields.voice}
+        evaluationEnabled={form.answerEvaluationEnabled}
+        onEvaluationToggle={form.identity.type === "bot" ? fields.evaluation : undefined}
+      />
+      <AutoArchiveFields
+        taskPolicy
+        value={retention}
+        onChange={fields.archive}
+        disabled={disabled}
+      />
     </>
   );
 }

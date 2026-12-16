@@ -167,6 +167,46 @@ async function fixture(options: TestAgentClientOptions = {}, scopes = false) {
   };
 }
 
+test("renders fresh prompt variables on each reused turn and updated configuration", async () => {
+  const onStartTurn = vi.fn();
+  const h = await fixture({ onStartTurn });
+  const first = await h.runtime.update(h.config.id, {
+    prompt: "提取={{value}}",
+    promptVariables: [{ name: "value", type: "regex", pattern: "inspect (.*)" }],
+  });
+  await h.runtime.execute(first, h.event);
+  await h.runtime.execute(first!, {
+    ...h.event,
+    eventId: "second",
+    messageId: "second",
+    text: "inspect order",
+  });
+  expect(h.createAgent).toHaveBeenCalledOnce();
+  expect(onStartTurn.mock.calls[0]![0]).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ type: "text", text: expect.stringContaining("提取=alert") }),
+    ]),
+  );
+  expect(onStartTurn.mock.calls[1]![0]).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ type: "text", text: expect.stringContaining("提取=order") }),
+    ]),
+  );
+  const updated = await h.runtime.update(first!.id, { prompt: "更新={{value}}" });
+  await h.runtime.execute(updated!, {
+    ...h.event,
+    eventId: "third",
+    messageId: "third",
+    text: "inspect refund",
+  });
+  expect(h.createAgent).toHaveBeenCalledTimes(2);
+  expect(onStartTurn.mock.calls[2]![0]).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ type: "text", text: expect.stringContaining("更新=refund") }),
+    ]),
+  );
+});
+
 test.each([
   ["inspect alert", "inspect alert"],
   ["\n  排查   支付\t超时  \r\n完整的排查细节", "排查 支付 超时"],

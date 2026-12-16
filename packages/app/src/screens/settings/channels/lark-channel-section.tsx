@@ -59,10 +59,9 @@ import {
   type SelectFieldOption,
 } from "@/components/ui/select-field";
 import { Switch } from "@/components/ui/switch";
-import { LarkBotAnswerEvaluationToggle } from "./lark-bot-answer-evaluation-toggle";
 import { LarkProgressMessagesToggle } from "./lark-progress-messages-toggle";
-import { LarkVoiceMessageField } from "./lark-voice-message-field";
-import { LarkReplyMentionField } from "./lark-reply-mention-field";
+import { LarkTaskResponseFields } from "./lark-task-response-fields";
+import { LarkBotPromptSettingsFields, useLarkBotPromptSettings } from "./lark-bot-prompt-settings";
 import { AutoArchiveFields } from "@/projects/config/auto-archive-fields";
 import {
   autoArchiveDraftError,
@@ -383,6 +382,8 @@ function BotApplicationCard({ channel }: { channel: UseLarkChannelResult }) {
 }
 
 interface CredentialsCardProps {
+  botPrompt: ReturnType<typeof useLarkBotPromptSettings>;
+  serverId: string;
   answerCardActions: LarkAnswerCardAction[];
   supportsAnswerCardActions: boolean;
   onAnswerCardActionsChange: (value: LarkAnswerCardAction[]) => void;
@@ -874,6 +875,11 @@ function CredentialsCard(props: CredentialsCardProps) {
     () => onVoiceMessageEnabledChange(!voiceMessageEnabled),
     [onVoiceMessageEnabledChange, voiceMessageEnabled],
   );
+  const { onAnswerEvaluationEnabledChange, answerEvaluationEnabled } = props;
+  const toggleEvaluation = useCallback(
+    () => onAnswerEvaluationEnabledChange(!answerEvaluationEnabled),
+    [onAnswerEvaluationEnabledChange, answerEvaluationEnabled],
+  );
   return (
     <SettingsSection title={props.creating ? "新机器人配置" : "机器人配置"}>
       <View style={styles.formCard}>
@@ -919,45 +925,45 @@ function CredentialsCard(props: CredentialsCardProps) {
           {props.showOptional ? "隐藏可选设置" : "显示可选设置"}
         </Button>
         {props.showOptional ? <OptionalCredentialFields {...props} /> : null}
+        <LarkBotPromptSettingsFields
+          key={props.formRevision}
+          serverId={props.serverId}
+          state={props.botPrompt}
+          disabled={replySettingsDisabled}
+        />
         <LarkReplyModeField
           value={props.replyMode}
           onChange={props.onReplyModeChange}
           supported={props.supportsReplyMode}
           disabled={replySettingsDisabled}
         />
-        <LarkBotAnswerEvaluationToggle
-          enabled={props.answerEvaluationEnabled}
-          supported={props.supportsBotAnswerEvaluations}
-          disabled={replySettingsDisabled}
-          onChange={props.onAnswerEvaluationEnabledChange}
-        />
-        <LarkAnswerCardActionsField
-          key={`answer-actions:${props.formRevision}`}
-          value={props.answerCardActions}
-          onChange={props.onAnswerCardActionsChange}
-          supported={props.supportsAnswerCardActions}
-          disabled={replySettingsDisabled}
-        />
-        <LarkProgressMessagesToggle
-          enabled={props.progressMessagesEnabled}
-          supported={props.supportsProgressMessages}
-          disabled={replySettingsDisabled}
-          onChange={props.onProgressMessagesEnabledChange}
-        />
-        <LarkReplyMentionField
-          checked={props.replyMentionSender}
-          onToggle={toggleReplyMentionSender}
-          supported={props.supportsReplyMentionSender}
-          isSaving={replySettingsDisabled}
+        <LarkTaskResponseFields
           bot
-        />
-        <LarkVoiceMessageField
-          checked={props.voiceMessageEnabled}
-          onToggle={toggleVoiceMessage}
-          supported={props.supportsVoiceMessageToggle}
-          isSaving={replySettingsDisabled}
-          bot
-        />
+          disabled={replySettingsDisabled}
+          evaluationEnabled={props.answerEvaluationEnabled}
+          onEvaluationToggle={toggleEvaluation}
+          evaluationSupported={props.supportsBotAnswerEvaluations}
+          mentionEnabled={props.replyMentionSender}
+          onMentionToggle={toggleReplyMentionSender}
+          mentionSupported={props.supportsReplyMentionSender}
+          voiceEnabled={props.voiceMessageEnabled}
+          onVoiceToggle={toggleVoiceMessage}
+          voiceSupported={props.supportsVoiceMessageToggle}
+        >
+          <LarkAnswerCardActionsField
+            key={`answer-actions:${props.formRevision}`}
+            value={props.answerCardActions}
+            onChange={props.onAnswerCardActionsChange}
+            supported={props.supportsAnswerCardActions}
+            disabled={replySettingsDisabled}
+          />
+          <LarkProgressMessagesToggle
+            enabled={props.progressMessagesEnabled}
+            supported={props.supportsProgressMessages}
+            disabled={replySettingsDisabled}
+            onChange={props.onProgressMessagesEnabledChange}
+          />
+        </LarkTaskResponseFields>
         {props.supportsBotRetention ? (
           <>
             <Text style={settingsStyles.rowHint}>
@@ -1820,6 +1826,8 @@ function LarkChannelLoadedContent({
     [activeBotId, botStatuses, creatingBot, selectedBotId],
   );
   const selectedBotAppId = getBotAppId(selectedBotStatus);
+  const botPrompt = useLarkBotPromptSettings(serverId, selectedBotStatus, creatingBot);
+  const { reset: resetBotPrompt, input: buildBotPromptInput } = botPrompt;
   const scenarioReference = useLocalSearchParams<{
     scenarioReferenceKind?: string;
     scenarioReferenceId?: string;
@@ -1997,6 +2005,7 @@ function LarkChannelLoadedContent({
   }, [cwd, projectOptions]);
 
   const clearFormForNewBot = useCallback(() => {
+    resetBotPrompt();
     setBotName("");
     setAppId("");
     setAppSecret("");
@@ -2022,7 +2031,7 @@ function LarkChannelLoadedContent({
     setNewProjectNameRevision((value) => value + 1);
     setSaveError(null);
     setFormRevision((value) => value + 1);
-  }, []);
+  }, [resetBotPrompt]);
   const handleSelectBot = useCallback((botId: string) => {
     setCreatingBot(false);
     setSelectedBotId(botId);
@@ -2241,6 +2250,7 @@ function LarkChannelLoadedContent({
     try {
       setSaveError(null);
       assertBotRetentionDraft(botRetention, supportsBotRetention, supportsBotDelete);
+      const promptInput = buildBotPromptInput();
       if (supportsAnswerCardActions) parseLarkAnswerCardActions(answerCardActions);
       let targetCwd = cwd;
       let targetProjectId =
@@ -2267,8 +2277,9 @@ function LarkChannelLoadedContent({
         targetCwd = project.cwd;
         targetProjectId = project.projectId;
       }
-      const nextStatus = await channel.configure(
-        buildConfigureInput({
+      const nextStatus = await channel.configure({
+        ...promptInput,
+        ...buildConfigureInput({
           botId: selectedBotStatus?.id ?? selectedBotId,
           botName,
           creating: creatingBot,
@@ -2302,7 +2313,7 @@ function LarkChannelLoadedContent({
           projectId: targetProjectId,
           status: selectedBotStatus,
         }),
-      );
+      });
       const nextBotId = nextStatus.activeBotId ?? nextStatus.bots[0]?.id ?? null;
       setCreatingBot(false);
       setSelectedBotId(nextBotId);
@@ -2335,6 +2346,7 @@ function LarkChannelLoadedContent({
     supportsAnswerCardActions,
     supportsBotRetention,
     supportsBotDelete,
+    buildBotPromptInput,
     replyMode,
     supportsReplyMode,
     answerEvaluationEnabled,
@@ -2437,6 +2449,8 @@ function LarkChannelLoadedContent({
 
   const credentialsCard = (
     <CredentialsCard
+      botPrompt={botPrompt}
+      serverId={serverId}
       status={selectedBotStatus}
       botName={botName}
       creating={creatingBot}

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { LarkReplyModeSchema } from "./reply-mode.js";
 import { LarkAgentDockSettingsSchema } from "./agent-dock-types.js";
 import { LarkAnswerCardActionsSchema } from "./answer-card-actions.js";
+import { LarkPromptSettingsShape } from "./prompt-variables.js";
 import {
   LarkChannelDomainSchema,
   LarkChannelStatusSchema,
@@ -56,6 +57,8 @@ export const LarkChannelGetStatusResponseSchema = z.object({
 });
 
 export const LarkChannelConfigureRequestSchema = z.object({
+  ...LarkPromptSettingsShape,
+  customPrompt: z.string().max(64000).optional(),
   type: z.literal("channel.lark.configure.request"),
   requestId: z.string(),
   botId: z.string().min(1).optional(),

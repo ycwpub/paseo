@@ -18,6 +18,24 @@ describe("LarkChannelStore", () => {
     await rm(paseoHome, { recursive: true, force: true });
   });
 
+  test("persists independent prompt settings, preserves omitted updates, and supports clearing", async () => {
+    const first = await store.configure({ createNew: true, name: "first" });
+    const second = await store.configure({ createNew: true, name: "second" });
+    const settings = {
+      customPrompt: "提取={{value}}",
+      includeCurrentMessage: false,
+      includeInvocationContext: false,
+      promptVariables: [{ name: "value", type: "regex" as const, pattern: "(.*)" }],
+    };
+    await store.configure({ botId: first.id, ...settings });
+    await store.configure({ botId: first.id, name: "renamed" });
+    const reopened = await LarkChannelStore.open({ paseoHome, logger: pino({ level: "silent" }) });
+    expect(reopened.getStatus().bots.find((bot) => bot.id === first.id)).toMatchObject(settings);
+    expect(reopened.getConfig(second.id).customPrompt).toBeUndefined();
+    await reopened.configure({ botId: first.id, customPrompt: "", promptVariables: [] });
+    expect(reopened.getConfig(first.id)).toMatchObject({ customPrompt: "", promptVariables: [] });
+  });
+
   test("persists independent reply modes, preserves omitted updates, and defaults legacy bots to topics", async () => {
     const first = await store.configure({ createNew: true, name: "first" });
     const second = await store.configure({ createNew: true, name: "second" });

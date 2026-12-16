@@ -20,6 +20,9 @@ export function LarkGroupMessageProcessorProcessingFields({
   onTypeChange,
   onReplyPromptChange,
   onBashScriptChange,
+  promptLabel = "回答提示词",
+  promptHint,
+  testIDPrefix = "lark-group-processor",
 }: {
   form: Pick<ProcessorForm, "processingType" | "replyPrompt" | "bashScript">;
   supportsBash: boolean;
@@ -27,19 +30,22 @@ export function LarkGroupMessageProcessorProcessingFields({
   onTypeChange: (type: ProcessorForm["processingType"]) => void;
   onReplyPromptChange: (value: string) => void;
   onBashScriptChange: (value: string) => void;
+  promptLabel?: string;
+  promptHint?: string;
+  testIDPrefix?: string;
 }) {
   const replyPromptAssist = useMemo<
     import("@/plugins/text-assist").HostTextAssistOptions | undefined
   >(
     () => ({
       mode: "prompt_optimize",
-      label: "回答提示词",
+      label: promptLabel,
       context: {
         purpose: "Lark group message processor",
         variables: ["message", "context", "lark_invocation_context"],
       },
     }),
-    [],
+    [promptLabel],
   );
   return (
     <View style={styles.content}>
@@ -54,7 +60,7 @@ export function LarkGroupMessageProcessorProcessingFields({
         placeholder="选择处理类型"
         emptyText="暂无处理类型"
         disabled={disabled}
-        testID="lark-group-processor-processing-type"
+        testID={`${testIDPrefix}-processing-type`}
       />
       {!supportsBash ? (
         <Text style={settingsStyles.rowHint}>更新宿主后可使用 Bash 处理</Text>
@@ -74,7 +80,7 @@ export function LarkGroupMessageProcessorProcessingFields({
             autoCapitalize="none"
             autoCorrect={false}
             editable={!disabled && supportsBash}
-            testID="lark-group-processor-bash-script"
+            testID={`${testIDPrefix}-bash-script`}
           />
           <Text style={settingsStyles.rowHint}>
             {"占位符作为字符串值使用，不要额外包裹引号；宿主会进行 shell 安全转义。例如："}
@@ -84,15 +90,15 @@ export function LarkGroupMessageProcessorProcessingFields({
           </Text>
         </Field>
       ) : (
-        <Field label="回答提示词">
+        <Field label={promptLabel} hint={promptHint}>
           <FormTextInput
             value={form.replyPrompt}
             textAssist={replyPromptAssist}
             onChangeText={onReplyPromptChange}
-            accessibilityLabel="回答提示词"
+            accessibilityLabel={promptLabel}
             multiline
             editable={!disabled}
-            testID="lark-group-processor-reply-prompt"
+            testID={`${testIDPrefix}-reply-prompt`}
           />
         </Field>
       )}

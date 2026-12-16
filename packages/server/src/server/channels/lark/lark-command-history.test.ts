@@ -134,6 +134,10 @@ async function fixture(
     ]),
   };
   const botFactory = vi.fn();
+  client.groupHistoryPage = vi.fn(async () => ({
+    messages: await client.history!(source.chatId, 0, 30),
+    nextToken: null,
+  }));
   const factory = vi.fn(() => client);
   const query = {
     paseoHome: home,
@@ -219,6 +223,56 @@ test.each(["agent", "paused", "deleted", "configuration", "account", "source", "
     }
   },
 );
+
+test.each([
+  [false, false],
+  [false, true],
+  [true, false],
+])("prompt controls current=%s invocation=%s preserve authority", async (current, invocation) => {
+  const h = await fixture();
+  const admission = new PromptAdmission(10_000);
+  try {
+    h.execution.configurationSnapshot.includeCurrentMessage = current;
+    h.execution.configurationSnapshot.includeInvocationContext = invocation;
+    const verify = vi.fn(async () => {});
+    const identities = new LarkCommandIdentityTransport({
+      store: h.commands,
+      users: h.users,
+      personal: {
+        requireConnection: () => ({ account: h.users.account(h.account.id)!, client: h.client }),
+      },
+      paseoHome: h.home,
+      logger: pino({ level: "silent" }),
+      botConfig: () => null,
+      botSend: async () => null,
+    });
+    const prompt = await prepareLarkCommandHistory({
+      run: {
+        execution: h.execution,
+        event: { messageId: "100", chatId: "200" } as never,
+        agentId: null,
+        admission,
+        onAgent: async () => {},
+      },
+      agentId: "agent",
+      prompt: "custom",
+      contexts: h.contexts,
+      identities: { personalHistory: identities.personalHistory.bind(identities), verify },
+      botHistory: h.botFactory,
+    });
+    expect(prompt).toContain("custom");
+    expect(prompt.includes("<lark_command_history>")).toBe(current);
+    expect(prompt.includes("<lark_invocation_context>")).toBe(invocation);
+    expect(verify).toHaveBeenCalledOnce();
+    expect(h.contexts.getCurrentLarkInvocationContext("agent")?.personalCommandExecutionId).toBe(
+      h.execution.id,
+    );
+    if (!current) expect(h.client.groupHistoryPage).not.toHaveBeenCalled();
+  } finally {
+    admission.dispose();
+    await rm(h.home, { recursive: true, force: true });
+  }
+});
 
 test.each(["private", "group", "topic", "private-topic"])(
   "automatic %s prompt contains full history and a working invocation",

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { BytedcliLarkAuthService } from "./bytedcli-lark-auth-service.js";
 
 describe("bytedcli authorization recovery", () => {
-  it("requests recommended scopes and accepts the real verification_url response", async () => {
+  it("requests only the login scope and accepts the real verification_url response", async () => {
     const runCommand = vi.fn(async () => ({
       stdout: JSON.stringify({
         verification_url: "https://accounts.feishu.cn/oauth/device?user_code=test",
@@ -15,7 +15,15 @@ describe("bytedcli authorization recovery", () => {
       runCommand,
     });
     const result = await service.startAuthorization();
-    expect(runCommand.mock.calls[0]?.[1]).toContain("--recommend");
+    expect(runCommand.mock.calls[0]?.[1]).toEqual([
+      "lark",
+      "auth",
+      "login",
+      "--scope",
+      "offline_access",
+      "--no-wait",
+      "--json",
+    ]);
     expect(result.authorizationUrl).toBe("https://accounts.feishu.cn/oauth/device?user_code=test");
     expect(JSON.stringify(result)).not.toContain("private-challenge");
   });

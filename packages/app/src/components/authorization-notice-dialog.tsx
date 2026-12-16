@@ -171,5 +171,10 @@ const styles = StyleSheet.create((theme) => ({
   message: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   redirectUri: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
   error: { color: theme.colors.destructive, fontSize: theme.fontSize.sm },
-  actions: { flexDirection: "row", gap: theme.spacing[2], justifyContent: "flex-end" },
+  actions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: theme.spacing[2],
+    justifyContent: "flex-end",
+  },
 }));

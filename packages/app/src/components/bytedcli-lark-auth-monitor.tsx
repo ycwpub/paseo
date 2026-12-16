@@ -27,6 +27,11 @@ export function BytedcliLarkAuthMonitor({ serverId }: { serverId: string }) {
     try {
       const started = await client.startBytedcliLarkAuthorization();
       if (!isCurrent()) return;
+      if (!started.error && started.status?.loggedIn) {
+        pendingAuthorization.current = null;
+        setAuthorization(null);
+        return;
+      }
       if (started.error || !started.authorizationUrl) {
         throw new Error(started.error ?? "bytedcli 未返回飞书授权链接");
       }
@@ -65,7 +70,11 @@ export function BytedcliLarkAuthMonitor({ serverId }: { serverId: string }) {
         return;
       }
       if (status.state === "needs_refresh") {
-        setAuthorization({ state: "needs_refresh", authorizationUrl: null, message: status.message });
+        setAuthorization({
+          state: "needs_refresh",
+          authorizationUrl: null,
+          message: status.message,
+        });
         return;
       }
       const pending = pendingAuthorization.current;

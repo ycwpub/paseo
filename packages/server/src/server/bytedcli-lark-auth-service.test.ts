@@ -41,7 +41,7 @@ describe("BytedcliLarkAuthService", () => {
       installed: true,
       loggedIn: true,
       state: "ready",
-      message: "User identity: needs refresh (will auto-refresh on next user API call)",
+      message: "bytedcli 飞书用户身份已登录（下次调用时自动刷新凭证）",
       userName: "袁昌旺",
     });
   });
@@ -86,7 +86,7 @@ describe("BytedcliLarkAuthService", () => {
     expect(JSON.stringify(result)).not.toContain("secret-device-code");
     expect(runCommand).toHaveBeenCalledWith(
       "/usr/local/bin/bytedcli",
-      ["lark", "auth", "login", "--recommend", "--no-wait", "--json"],
+      ["lark", "auth", "login", "--scope", "offline_access", "--no-wait", "--json"],
       expect.objectContaining({
         timeoutMs: 30_000,
         env: {
@@ -210,7 +210,11 @@ describe("BytedcliLarkAuthService", () => {
     await service.startAuthorization();
     const verificationError = await service.verifyAuthorization().catch((error: unknown) => error);
 
-    expect(verificationError).toEqual(new Error("bytedcli 飞书授权尚未完成，请完成授权后重试"));
+    expect(verificationError).toEqual(
+      new Error(
+        "无法完成 bytedcli 飞书授权校验。请确认飞书页面授权成功；若提示企业禁止授权，请联系管理员，处理后生成新的授权链接。",
+      ),
+    );
     expect(String(verificationError)).not.toContain("secret-device-code");
   });
 });

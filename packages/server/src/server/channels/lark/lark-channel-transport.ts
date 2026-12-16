@@ -384,12 +384,24 @@ export class LarkChannelTransport {
     );
   }
 
+  /** 逐项说明投递守卫为什么失效，避免只抛一句笼统的“已取消”。 */
+  private liveFailure(reply: InvocationReply): string | null {
+    if (this.closed) return "transport closed";
+    if (reply.canceled) return "reply canceled";
+    if (reply.deliveryGuard?.signal?.aborted) return "admission aborted";
+    if (reply.context.expiresAt <= Date.now()) return "context expired";
+    if (!(this.options.canDeliver?.(reply.context) ?? true)) return "delivery authority changed";
+    if (this.conversation?.isSourceRevoked(this.target(reply))) return "source revoked";
+    return null;
+  }
+
   private publicationGuard(reply: InvocationReply): LarkDeliveryGuard {
     return {
       signal: reply.deliveryGuard?.signal,
       assertActive: () => {
         reply.deliveryGuard?.assertActive();
-        if (!this.isLive(reply)) throw new Error("Lark automatic publication cancelled");
+        const failure = this.liveFailure(reply);
+        if (failure) throw new Error(`Lark automatic publication cancelled (${failure})`);
       },
     };
   }

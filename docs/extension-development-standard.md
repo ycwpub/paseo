@@ -99,7 +99,9 @@ Owned: `lark-personal-agent-history.ts`、`lark-personal-task-history.ts`；扩�
 `process_management.manage`，旧主机显示升级提示。
 
 `server/process-management` 独立存储配置、期望状态、恢复预算和受限日志，独立 worker
-负责进程生命周期，daemon 与窗口关闭不代表停止用户服务。停止前核验 PID 身份与
+负责进程生命周期，daemon 与窗口关闭不代表停止用户服务。正式版 worker 与登录自启
+使用真实 home 作为工作目录，避免 Electron app.asar 内路径导致启动、停止或删除失败；
+开发模式保留可解析 tsx 的仓库目录。停止前核验 PID 身份与
 进程组，端口归属和健康检查分别展示。手动停止保留下一次登录自启设置并阻止本次
 异常恢复，频繁失败暂停重试。外部服务在手动操作时核验并纳管，无需单独接管操作。
 新增进程使用通用空白表单，不提供内置 Ferry 接入按钮或预设；用户自行配置服务。

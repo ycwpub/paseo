@@ -4,7 +4,6 @@ import { SystemProcesses } from "./system-processes.js";
 import { isAbsolute, join } from "node:path";
 import { promises as fs } from "node:fs";
 import { spawn } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -17,7 +16,7 @@ import {
 import { ServiceStore } from "./store.js";
 import { belongsTo, health, identity, listeners, matches } from "./system.js";
 import { acquireLock } from "./lock.js";
-import { LaunchdAdapter, workerArguments } from "./launchd.js";
+import { LaunchdAdapter, workerArguments, workerWorkingDirectory } from "./launchd.js";
 import {
   assertFerryControl,
   canonicalizeFerry,
@@ -310,7 +309,7 @@ export class ProcessManagementService {
       const child = spawn(process.execPath, args, {
         detached: true,
         stdio: "ignore",
-        cwd: fileURLToPath(new URL("../../..", import.meta.url)),
+        cwd: workerWorkingDirectory(this.home),
       });
       await new Promise<void>((resolve, reject) => {
         child.once("spawn", resolve);

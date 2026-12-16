@@ -25,9 +25,16 @@ export function workerArguments(home: string, id: string): string[] {
       ]
     : [fileURLToPath(new URL("./worker-entrypoint.js", import.meta.url)), home, id];
 }
+export function workerWorkingDirectory(home: string): string {
+  // Dev runs TypeScript via tsx and needs a cwd that resolves tsx; production may run
+  // from app.asar, where an asar-internal path is not a valid OS cwd.
+  return import.meta.url.endsWith(".ts")
+    ? fileURLToPath(new URL("../../..", import.meta.url))
+    : home;
+}
 export function launchdPlist(home: string, config: ProcessConfig & { id: string }): string {
   const args = [process.execPath, ...workerArguments(home, config.id), "--login"];
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>Label</key><string>${xml(launchdLabel(home, config.id))}</string><key>ProgramArguments</key><array>${args.map((arg) => `<string>${xml(arg)}</string>`).join("")}</array><key>WorkingDirectory</key><string>${xml(fileURLToPath(new URL("../../..", import.meta.url)))}</string><key>EnvironmentVariables</key><dict><key>PATH</key><string>${xml([dirname(process.execPath), "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"))}</string></dict><key>RunAtLoad</key><true/><key>KeepAlive</key><false/><key>ThrottleInterval</key><integer>10</integer><key>StandardErrorPath</key><string>${xml(join(home, "services", config.id, "worker.stderr.log"))}</string></dict></plist>\n`;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>Label</key><string>${xml(launchdLabel(home, config.id))}</string><key>ProgramArguments</key><array>${args.map((arg) => `<string>${xml(arg)}</string>`).join("")}</array><key>WorkingDirectory</key><string>${xml(workerWorkingDirectory(home))}</string><key>EnvironmentVariables</key><dict><key>PATH</key><string>${xml([dirname(process.execPath), "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"))}</string></dict><key>RunAtLoad</key><true/><key>KeepAlive</key><false/><key>ThrottleInterval</key><integer>10</integer><key>StandardErrorPath</key><string>${xml(join(home, "services", config.id, "worker.stderr.log"))}</string></dict></plist>\n`;
 }
 export class LaunchdAdapter {
   constructor(private readonly home: string) {}

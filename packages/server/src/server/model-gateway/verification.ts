@@ -38,5 +38,9 @@ export async function verifyModelConnection(
     throw new Error("模型没有返回预期测试结果");
   if (typeof value.model !== "string" || value.model.includes(token) || value.model.length > 256)
     throw new Error("模型返回的身份无效");
+  // LiteLLM returns our routing alias as model. Keep the Agent transport test above,
+  // but read model identity from the upstream API using its original wire protocol.
+  if (connection.proxy?.mode === "local")
+    return verifyModelConnection({ ...connection, proxy: undefined }, apiKey);
   return { model: value.model, source: "response", inputModalities: ["text"] };
 }

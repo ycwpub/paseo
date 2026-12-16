@@ -127,6 +127,10 @@ Owned: `lark-personal-agent-history.ts`、`lark-personal-task-history.ts`；扩�
 普通模型变更在 config-store 队列内按当前配置执行原子操作，保留并发修改与元数据。
 API 模型列表同时展示 Endpoint、API 返回模型名称及展示名，缺失值有明确提示，
 窄屏支持换行；字段含义分别保留，列表读取不额外调用模型 API。
+本机代理测试先验证 Agent 链路，再以提供方原始协议读取上游响应中的模型名称，
+避免 LiteLLM 路由别名覆盖真实身份；外部代理保留其 API 返回名称。归一化清除
+已保存的本机别名（含历史提供方 ID），保留模型能力及展示名，重新测试后获取真名。
+定向回归覆盖四种 Agent 协议、代理与上游失败、旧配置、保存重开及浏览器展示。
 共享 `ArkModelIdentity` 由 Provider 详情、层级列表与独立页面复用；回归入口为
 `ark-provider-page.browser.test.tsx`。
 托管终端名称显示 Agent 与 Provider，不追加模型名称或 Endpoint；多 Provider 通过

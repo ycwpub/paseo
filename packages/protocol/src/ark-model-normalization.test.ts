@@ -47,6 +47,53 @@ describe("provider identity", () => {
 });
 
 describe("legacy normalization", () => {
+  it.each(["ark-a", "ark-old"])("discards saved local gateway identity for %s", (providerId) => {
+    const original = connection("ark-a", {
+      legacyAliases: { connectionIds: ["ark-old"] },
+      defaultModelId: "stable",
+      models: {
+        stable: {
+          endpoint: "ep-deepseek",
+          name: "DeepSeek 展示名",
+          metadata: {
+            model: providerId + "/ep-deepseek",
+            source: "response",
+            contextWindow: 128000,
+            inputModalities: ["text"],
+            reasoningEfforts: ["low", "high"],
+          },
+          agentSettings: { claude: { proxy: { mode: "local" } } },
+        },
+        other: {
+          endpoint: "ep-other",
+          metadata: { model: "other-provider/ep-other", source: "response" },
+        },
+      },
+    });
+    const before = structuredClone(original);
+    const normalized = normalization.normalizeArkConnection(original);
+    expect(normalized.models.stable.metadata).toEqual({
+      source: "response",
+      contextWindow: 128000,
+      inputModalities: ["text"],
+      reasoningEfforts: ["low", "high"],
+    });
+    expect(normalized.metadata?.model).toBeUndefined();
+    expect(normalized.models.stable.name).toBe("DeepSeek 展示名");
+    expect(normalized.models.other.metadata).toEqual(original.models!.other.metadata);
+    expect(original).toEqual(before);
+    expect(normalization.normalizeArkConnection(normalized)).toEqual(normalized);
+  });
+
+  it("clears gateway identity from legacy single-model metadata", () => {
+    const original = connection("ark-a", {
+      metadata: { model: "ark-a/ep-Model", source: "response", inputModalities: ["text"] },
+    });
+    const normalized = normalization.normalizeArkConnection(original);
+    expect(normalized.metadata).toEqual({ source: "response", inputModalities: ["text"] });
+    expect(normalized.models["ep-Model"].metadata).toEqual(normalized.metadata);
+  });
+
   it("retains mapped historical defaults for two-model aliases after repeated normalization", () => {
     const originals = {
       "ark-a": connection("ark-a", {

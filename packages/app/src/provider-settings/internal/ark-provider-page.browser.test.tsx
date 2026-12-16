@@ -31,14 +31,21 @@ vi.mock("expo-router", () => ({
   router: { push: state.push, replace: state.replace, dismissTo: state.back },
   useLocalSearchParams: () => state.params,
 }));
+vi.mock("./provider-detail-page", () => ({ ProviderDetailPage: () => null }));
 vi.mock("@/contexts/toast-api-context", async (original) => ({
   ...(await original<typeof import("@/contexts/toast-api-context")>()),
   useToast: () => ({ show: vi.fn(), error: vi.fn() }),
 }));
-vi.mock("@/runtime/host-features", async (original) => ({
-  ...(await original<typeof import("@/runtime/host-features")>()),
+vi.mock("@/runtime/host-features", () => ({
   useHostFeature: (_: string, feature: string) =>
     feature !== "modelAgentSettings" || state.agentSupported,
+  useHostFeatureAvailability: () => true,
+  useHostFeatureMap: (serverIds: readonly string[]) =>
+    new Map(serverIds.map((serverId) => [serverId, true])),
+  useHostFeatureAvailabilityMap: (serverIds: readonly string[]) =>
+    new Map(serverIds.map((serverId) => [serverId, true])),
+  hostSupportsFeature: () => true,
+  selectHostFeature: () => true,
 }));
 vi.mock("@/hooks/use-daemon-config", () => ({
   useDaemonConfig: () => ({
@@ -226,6 +233,35 @@ it("renders two independent sections and navigates provider → model → Agent 
   await page.viewport(1100, 1050);
   await page.screenshot({ path: "/tmp/paseo-api-provider-page-wide.png", fullPage: true });
 });
+it("shows saved gateway aliases as missing API names until a model test returns its identity", async () => {
+  const model = state.connections[connection.id].models!["local-a"];
+  model.metadata = {
+    model: connection.id + "/" + model.endpoint,
+    source: "response",
+  };
+  model.name = "DeepSeek 展示名";
+  mount();
+  const identity = within(screen.getByTestId("ark-model-identity-local-a"));
+  expect(identity.getByText("模型名称（API 返回）：尚未获取，请测试模型后查看。")).toBeVisible();
+  expect(identity.getByText("展示名：DeepSeek 展示名")).toBeVisible();
+  expect(state.manage).not.toHaveBeenCalled();
+  await page.getByTestId("edit-model-local-a").click();
+  expect(screen.getByTestId("ark-metadata-model").textContent).toBe("尚未获取，请测试模型后查看。");
+  state.manage.mockResolvedValueOnce({
+    ...result,
+    saved: false,
+    diagnostic: {
+      ...result.diagnostic!,
+      verified: true,
+      model: { model: "deepseek-v4-1-flash-260910", source: "response" },
+    },
+  });
+  await page.getByTestId("ark-test").click();
+  await expect
+    .element(page.getByTestId("ark-metadata-model"))
+    .toHaveTextContent("deepseek-v4-1-flash-260910");
+});
+
 it("creates provider and model on routes with real saved identities", async () => {
   mount("/settings/hosts/isolated/providers");
   await page.getByTestId("ark-connections-add").click();

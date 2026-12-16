@@ -160,6 +160,23 @@ function connectionModelEntries(connection: ArkConnection): [string, ArkModel][]
   return entries;
 }
 
+function normalizeModelMetadata(
+  connection: ArkConnection,
+  endpoint: string,
+  metadata: ArkModelMetadata,
+): ArkModelMetadata {
+  const normalized = structuredClone(metadata);
+  // COMPAT(arkGatewayModelAlias): added in v0.19.2, remove after 2027-06-15 once affected models have been reverified.
+  if (
+    normalized.source === "response" &&
+    [connection.id, ...(connection.legacyAliases?.connectionIds ?? [])].some(
+      (id) => normalized.model === `${id}/${endpoint}`,
+    )
+  )
+    delete normalized.model;
+  return normalized;
+}
+
 /** Explicit post-validation normalization. Does not mutate the parsed wire record. */
 export function normalizeArkConnection(connection: ArkConnection): NormalizedArkConnection {
   const models = Object.fromEntries(
@@ -170,15 +187,7 @@ export function normalizeArkConnection(connection: ArkConnection): NormalizedArk
         ...(model.agentSettings ? { agentSettings: structuredClone(model.agentSettings) } : {}),
         ...(model.metadata
           ? {
-              metadata: {
-                ...model.metadata,
-                ...(model.metadata.inputModalities
-                  ? { inputModalities: [...model.metadata.inputModalities] }
-                  : {}),
-                ...(model.metadata.reasoningEfforts
-                  ? { reasoningEfforts: [...model.metadata.reasoningEfforts] }
-                  : {}),
-              },
+              metadata: normalizeModelMetadata(connection, model.endpoint, model.metadata),
             }
           : {}),
         agents: orderedAgents(model.agents ?? connection.agents),

@@ -38,6 +38,9 @@ type CommandAuthority = Pick<
   LarkCommandExecution,
   "identity" | "senderOpenId" | "chatId" | "messageId" | "configurationSnapshot"
 >;
+/** 发送后核对：网关返回 ID 不等于消息可见，读回历史确认，给网关留一点最终一致的时间。 */
+const CONFIRM_DELIVERY_ATTEMPTS = 5;
+const CONFIRM_DELIVERY_RETRY_MS = 300;
 async function readCommandResource(stream: Readable, budget: { total: number }): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let size = 0;
@@ -348,6 +351,7 @@ export class LarkCommandIdentityTransport {
       ),
     );
     const replyInput = personalCommandReplyInput(execution, event.text, text);
+    this.logPersonalReplyTarget(event, replyTarget);
     const delivery = {
       requestId: randomUUID(),
       chatId: event.chatId,
@@ -375,6 +379,7 @@ export class LarkCommandIdentityTransport {
           ...replyTarget,
         }),
       );
+      await this.confirmPersonalDelivery(client, sent.messageId);
       await this.options.users.recordCommandEcho(
         selected.accountId,
         delivery.requestId,
@@ -393,13 +398,49 @@ export class LarkCommandIdentityTransport {
           identityDelivery: {
             ...delivery,
             status: "unknown",
-            error: "发送结果待核对；不会自动重发。",
+            error: `发送结果待核对；不会自动重发。${error instanceof Error ? error.message : String(error)}`,
           },
         },
         new Date().toISOString(),
       );
       throw error;
     }
+  }
+
+  /** 把解析出的投递目标留在日志里，消息“发出去了但看不到”时才有据可查。 */
+  private logPersonalReplyTarget(
+    event: NormalizedLarkMessageEvent,
+    replyTarget: { rootId?: string; quote?: boolean; threadChat?: boolean },
+  ): void {
+    this.options.logger.info(
+      {
+        chatId: event.chatId,
+        sourceMessageId: event.messageId,
+        rootId: replyTarget.rootId ?? null,
+        quote: replyTarget.quote ?? false,
+        threadChat: replyTarget.threadChat ?? false,
+      },
+      "个人指令回复目标已解析",
+    );
+  }
+
+  /**
+   * 飞书网关会为消息返回 ID，但不保证消息挂在了会被渲染的位置：话题群里如果线程归属不对，
+   * 消息会落进话题视图不展示的容器。发送后用可读历史反查，查不到就不算 sent。
+   */
+  private async confirmPersonalDelivery(
+    client: { messagesByIds?: (messageIds: string[]) => Promise<{ messageId: string }[]> },
+    messageId: string,
+  ): Promise<void> {
+    if (!client.messagesByIds) return;
+    for (let attempt = 0; attempt < CONFIRM_DELIVERY_ATTEMPTS; attempt += 1) {
+      const found = await client.messagesByIds([messageId]).catch(() => []);
+      if (found.some((message) => message.messageId === messageId)) return;
+      await new Promise((resolve) => setTimeout(resolve, CONFIRM_DELIVERY_RETRY_MS));
+    }
+    throw new Error(
+      `发送后核对失败：飞书返回消息 ID ${messageId}，但该消息不在可读历史中，可能未挂到可见话题`,
+    );
   }
   async attachments(
     execution: LarkCommandExecution,

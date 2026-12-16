@@ -248,6 +248,52 @@ describe("Lark durable delivery", () => {
       })),
     ).rejects.toThrow("revoked");
   });
+  it("records a failed send instead of leaving the receipt pending forever", async () => {
+    const file = storePath();
+    const service = await LarkDeliveryService.open({ filePath: file, now: () => 100 });
+    await expect(
+      service.send(target, payload, async () => {
+        throw new Error("im gateway 500");
+      }),
+    ).rejects.toThrow("im gateway 500");
+    const failed = await service.get(target);
+    expect(failed).toMatchObject({ status: "pending", error: "im gateway 500", failedAt: 100 });
+    expect(failed?.messageId).toBeNull();
+    const retried = await service.send(target, payload, async () => ({
+      messageId: "om-retry",
+      threadId: null,
+    }));
+    expect(retried).toMatchObject({ status: "sent", messageId: "om-retry" });
+    expect(retried.error).toBeUndefined();
+  });
+
+  it("marks a pending receipt left behind by the previous daemon as failed on load", async () => {
+    const file = storePath();
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        receipts: [
+          {
+            ...target,
+            uuid: "0f0f0f0f-1111-4222-8333-444444444444",
+            digest: "",
+            status: "pending",
+            messageId: null,
+            threadId: null,
+            updatedAt: 100,
+          },
+        ],
+        recalledSources: [],
+      }),
+    );
+    const now = 100 + 11 * 60_000;
+    const service = await LarkDeliveryService.open({ filePath: file, now: () => now });
+    const receipt = await service.get(target);
+    expect(receipt).toMatchObject({ status: "pending", failedAt: now });
+    expect(receipt?.error).toContain("投递超时未完成");
+  });
+
   it("retains fixed delivery IDs across restart until terminal receipt TTL elapses", async () => {
     const file = storePath();
     let now = 100;

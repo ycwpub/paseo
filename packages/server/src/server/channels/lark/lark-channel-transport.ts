@@ -522,9 +522,9 @@ export class LarkChannelTransport {
         answerEvaluationEnabled,
         voiceMessageEnabled === true,
       );
-    } catch {
+    } catch (error) {
       this.options.logger.warn(
-        { agentId },
+        { err: error, agentId, chatId: reply.context.chatId },
         "Lark final delivery failed; receipt retained for retry",
       );
       return null;
@@ -549,7 +549,7 @@ export class LarkChannelTransport {
       answerEvaluationEnabled &&
       Boolean(this.options.answersPath) &&
       resolveLarkAnswerCardActions(config.answerCardActions).length > 0;
-    const chunks = buildLarkFinalAnswerChunks(text, useAnswerCard);
+    const chunks = this.buildAnswerChunks(reply, text, useAnswerCard);
     let first: { messageId: string | null; threadId: string | null } | undefined;
     let last: { messageId: string | null; threadId: string | null } | undefined;
     for (const [index, chunk] of chunks.entries()) {
@@ -583,6 +583,27 @@ export class LarkChannelTransport {
       if (voiceMessageEnabled) await this.publishVoiceSummary(reply, text, config);
     }
     return first ?? null;
+  }
+
+  /**
+   * 卡片排版失败（代码标记/表头超长等）不能连回答一起丢掉：退回普通消息照常发出，
+   * 只有飞书明确拒绝卡片时才维持“不当作已投递”的既有约定。
+   */
+  private buildAnswerChunks(
+    reply: InvocationReply,
+    text: string,
+    useAnswerCard: boolean,
+  ): LarkFinalAnswerChunk[] {
+    try {
+      return buildLarkFinalAnswerChunks(text, useAnswerCard);
+    } catch (error) {
+      if (!useAnswerCard) throw error;
+      this.options.logger.warn(
+        { err: error, agentId: reply.context.agentId, chatId: reply.context.chatId },
+        "Lark answer card formatting failed; sending the answer as ordinary messages",
+      );
+      return buildLarkFinalAnswerChunks(text, false);
+    }
   }
 
   private async sendFinalAnswerChunk(

@@ -54,7 +54,13 @@ async function harness(options: Pick<LarkCommandRuntimeOptions, "resolveConfig">
     stop: () => {},
     reconnect: () => {},
     sendText: vi.fn(async () => ({ messageId: "300" })),
-    messagesByIds: vi.fn(async () => [source]),
+    messagesByIds: vi.fn(async (ids: string[]) => {
+      const found = [source];
+      for (const id of ids) {
+        if (id !== source.messageId) found.push({ ...source, messageId: id });
+      }
+      return found;
+    }),
     downloadResource: vi.fn(async () => Readable.from([Buffer.from("personal attachment")])),
   };
   const personal = new LarkUserRuntime({
@@ -324,6 +330,24 @@ test.each([
     }
   },
 );
+test("a gateway message id that is not readable afterwards is not recorded as sent", async () => {
+  const h = await harness();
+  try {
+    const readMessages = vi.mocked(h.client.messagesByIds!);
+    const readDefault = readMessages.getMockImplementation()!;
+    // 源消息仍可读，只有发送后核对的目标消息查不到。
+    readMessages.mockImplementation(async (ids) => (ids.includes("100") ? readDefault(ids) : []));
+    await h.personal.receive(h.account.id, h.account.version, h.source, "realtime");
+    const execution = h.commands.listExecutions()[0]!;
+    expect(execution.status).toBe("failed");
+    expect(execution.identityDelivery).toMatchObject({ status: "unknown" });
+    expect(execution.identityDelivery?.messageId).toBeUndefined();
+    expect(execution.identityDelivery?.error).toContain("发送后核对失败");
+    expect(h.transport.isEcho(h.account.id, "300", "")).toBe(false);
+  } finally {
+    await h.close();
+  }
+});
 test("personal realtime/backfill dedup, original send and durable echo do not use bot", async () => {
   const h = await harness();
   try {

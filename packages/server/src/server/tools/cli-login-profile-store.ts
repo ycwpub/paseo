@@ -4,9 +4,11 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
   CliLoginProfilesConfigSchema,
+  createBytedcliLoginProfile,
   type CliLoginProfile,
 } from "@getpaseo/protocol/tools/cli-login-profiles";
 import type { SessionInboundMessage, SessionOutboundMessage } from "@getpaseo/protocol/messages";
+import { clearBytedcliLoginPending, runBytedcliLogin } from "./bytedcli-login-runner.js";
 
 const RUN_TIMEOUT_MS = 60_000;
 const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
@@ -137,9 +139,23 @@ export function saveCliLoginProfile(home: string, profile: CliLoginProfile) {
     try {
       const config = await readConfig(home);
       const index = config.source.profiles.findIndex((entry) => entry.id === profile.id);
+      const previous = config.source.profiles[index];
+      if (profile.adapter === "bytedcli") {
+        profile = {
+          ...createBytedcliLoginProfile(profile.command),
+          id: profile.id,
+          name: profile.name,
+        };
+      }
       if (index < 0) config.source.profiles.push(profile);
       else config.source.profiles[index] = profile;
       await writeConfig(config);
+      if (
+        previous &&
+        (previous.adapter !== profile.adapter || previous.command !== profile.command)
+      ) {
+        await clearBytedcliLoginPending(home, profile.id);
+      }
       return { profile, error: null };
     } catch (error) {
       return { profile: null, error: error instanceof Error ? error.message : String(error) };
@@ -153,6 +169,7 @@ export function deleteCliLoginProfile(home: string, id: string) {
       const config = await readConfig(home);
       config.source.profiles = config.source.profiles.filter((entry) => entry.id !== id);
       await writeConfig(config);
+      await clearBytedcliLoginPending(home, id);
       return { id, error: null };
     } catch (error) {
       return { id, error: error instanceof Error ? error.message : String(error) };
@@ -168,6 +185,9 @@ export async function runCliLoginProfile(
   const { profile, error: findError } = await findProfile(home, id);
   if (findError || !profile) {
     return { id, operation, result: null, error: findError ?? "未知 CLI" };
+  }
+  if (profile.adapter === "bytedcli") {
+    return { id, operation, result: await runBytedcliLogin(home, profile, operation), error: null };
   }
   const args = {
     status: profile.statusArgs,

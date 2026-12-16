@@ -1,4 +1,4 @@
-import type { CliLoginProfile } from "@getpaseo/protocol/tools/cli-login-profiles";
+import type { CliLoginProfile, CliLoginState } from "@getpaseo/protocol/tools/cli-login-profiles";
 
 export const CLI_LOGIN_PROFILE_OPERATIONS = ["status", "login", "refresh", "credential"] as const;
 export type CliLoginProfileOperation = (typeof CLI_LOGIN_PROFILE_OPERATIONS)[number];
@@ -12,6 +12,24 @@ export interface CliLoginCommandResult {
   stdout: string;
   stderr: string;
   error: string | null;
+  loginState?: CliLoginState;
+}
+
+export function cliLoginStatusBadgeKey(
+  result: (CliLoginCommandResult & { operation: CliLoginProfileOperation }) | null,
+) {
+  if (result?.loginState) {
+    return (
+      {
+        authenticated: "statusOk",
+        unauthenticated: "statusLoggedOut",
+        pending: "statusPending",
+        unknown: "statusUnknown",
+      } as const
+    )[result.loginState];
+  }
+  if (result?.operation !== "status") return "statusUnknown";
+  return result.exitCode === 0 ? "statusOk" : "statusError";
 }
 
 export interface CliLoginProfileGateway {

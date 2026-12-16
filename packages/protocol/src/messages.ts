@@ -4941,6 +4941,8 @@ export const ServerInfoStatusPayloadSchema = z
         modelScenarios: z.boolean().optional(),
         systemProcesses: z.boolean().optional(),
         cliToolCatalog: z.boolean().optional(),
+        // COMPAT(cliLoginBytedcli): added in v0.19.2, remove gate after 2027-06-16.
+        cliLoginBytedcli: z.boolean().optional(),
         customScriptTools: z.boolean().optional(),
         usageAnalytics: z.boolean().optional(),
         usageScopes: z.boolean().optional(),

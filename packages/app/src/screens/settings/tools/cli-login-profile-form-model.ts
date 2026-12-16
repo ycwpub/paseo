@@ -1,4 +1,7 @@
-import type { CliLoginProfile } from "@getpaseo/protocol/tools/cli-login-profiles";
+import {
+  createBytedcliLoginProfile,
+  type CliLoginProfile,
+} from "@getpaseo/protocol/tools/cli-login-profiles";
 import {
   formatArgsField,
   parseArgsField,
@@ -20,6 +23,7 @@ export interface CliLoginProfileFormSnapshot {
   profile?: CliLoginProfile;
   gateway: CliLoginProfileGateway | null;
   connected: boolean;
+  bytedcliSupported?: boolean;
 }
 
 type ValidationError = "required" | "invalidId" | "argsRequired";
@@ -33,6 +37,8 @@ export interface CliLoginProfileFormState {
   error: string | null;
   saved: boolean;
   canSave: boolean;
+  preset: "custom" | "bytedcli";
+  unsupported: boolean;
 }
 
 const ID_PATTERN = /^[a-z][a-z0-9-]*$/;
@@ -49,7 +55,7 @@ function fieldsFromProfile(profile: CliLoginProfile): CliLoginProfileFields {
   };
 }
 
-function validate(fields: CliLoginProfileFields) {
+function validate(fields: CliLoginProfileFields, preset: CliLoginProfileFormState["preset"]) {
   const errors: CliLoginProfileFormState["errors"] = {};
   if (!ID_PATTERN.test(fields.id)) errors.id = "invalidId";
   if (!fields.name.trim()) errors.name = "required";
@@ -67,6 +73,16 @@ function validate(fields: CliLoginProfileFields) {
         refreshArgs: parseArgsField(fields.refreshArgs),
         credentialArgs: parseArgsField(fields.credentialArgs),
       };
+  if (profile && preset === "bytedcli") {
+    return {
+      errors,
+      profile: {
+        ...createBytedcliLoginProfile(profile.command),
+        id: profile.id,
+        name: profile.name,
+      },
+    };
+  }
   return { errors, profile };
 }
 
@@ -97,16 +113,20 @@ export function openCliLoginProfileForm(snapshot: CliLoginProfileFormSnapshot) {
     error: null,
     saved: false,
     canSave: false,
+    preset: snapshot.profile?.adapter === "bytedcli" ? "bytedcli" : "custom",
+    unsupported: false,
   };
 
   function derive() {
-    const { errors } = validate(state.fields);
+    const { errors } = validate(state.fields, state.preset);
     const available = !closed && runtime.connected && Boolean(runtime.gateway) && !state.busy;
+    const unsupported = state.preset === "bytedcli" && runtime.bytedcliSupported !== true;
     state = {
       ...state,
       errors,
       connected: runtime.connected,
-      canSave: available && Object.keys(errors).length === 0,
+      unsupported,
+      canSave: available && !unsupported && Object.keys(errors).length === 0,
     };
   }
 
@@ -130,20 +150,37 @@ export function openCliLoginProfileForm(snapshot: CliLoginProfileFormSnapshot) {
       closed = true;
       listeners.clear();
     },
-    applyRuntime: (next: { gateway: CliLoginProfileGateway | null; connected: boolean }) => {
+    applyRuntime: (next: {
+      gateway: CliLoginProfileGateway | null;
+      connected: boolean;
+      bytedcliSupported?: boolean;
+    }) => {
       runtime = { ...runtime, ...next };
       publish();
     },
     setField: <K extends keyof CliLoginProfileFields>(key: K, value: CliLoginProfileFields[K]) => {
       if ((key === "id" && state.idLocked) || state.busy) return;
+      if (state.preset === "bytedcli" && key.endsWith("Args")) return;
       publish({ fields: { ...state.fields, [key]: value }, saved: false });
+    },
+    setPreset: (preset: CliLoginProfileFormState["preset"]) => {
+      if (state.busy || preset === state.preset) return;
+      const fields =
+        preset === "bytedcli"
+          ? {
+              ...fieldsFromProfile(createBytedcliLoginProfile()),
+              id: state.fields.id || "bytedcli",
+              name: state.fields.name || "bytedcli",
+            }
+          : state.fields;
+      publish({ preset, fields, saved: false });
     },
     reportError: (error: unknown) => {
       publish({ error: errorMessage(error) });
     },
     save: async () => {
       if (!state.canSave || !runtime.gateway) return false;
-      const { profile } = validate(state.fields);
+      const { profile } = validate(state.fields, state.preset);
       if (!profile) return false;
       publish({ busy: "save", error: null, saved: false });
       try {

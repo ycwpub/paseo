@@ -42,22 +42,19 @@ test("edits names and links, reorders, deletes and restores defaults", async () 
     .element(page.getByRole("textbox", { name: "按钮 1 名称", exact: true }))
     .toHaveValue("满意");
   await page.getByRole("button", { name: "添加外部链接", exact: true }).click();
-  await page.getByRole("textbox", { name: "按钮 4 名称", exact: true }).fill("查看文档");
+  await page.getByRole("textbox", { name: "按钮 7 名称", exact: true }).fill("查看文档");
   await page
-    .getByRole("textbox", { name: "按钮 4 链接", exact: true })
+    .getByRole("textbox", { name: "按钮 7 链接", exact: true })
     .fill("https://example.com/docs");
-  await page.getByRole("button", { name: "上移按钮 4", exact: true }).click();
+  await page.getByRole("button", { name: "上移按钮 7", exact: true }).click();
   await expect
-    .element(page.getByRole("textbox", { name: "按钮 3 名称", exact: true }))
+    .element(page.getByRole("textbox", { name: "按钮 6 名称", exact: true }))
     .toHaveValue("查看文档");
   await expect.element(page.getByTestId("actions")).toHaveTextContent("https://example.com/docs");
-  await page.screenshot({
-    path: "/Users/bytedance/.cache/paseo-bot-answer-buttons-20261216/editor-custom.png",
-  });
-  await page.screenshot({
-    path: "/Users/bytedance/.cache/paseo-bot-answer-buttons-20261216/editor-custom.png",
-  });
-  await page.getByRole("button", { name: "删除按钮 4", exact: true }).click();
+  await expect
+    .element(page.getByRole("textbox", { name: "按钮 4 名称", exact: true }))
+    .toHaveValue("生成朗读摘要");
+  await page.getByRole("button", { name: "删除按钮 6", exact: true }).click();
   await page.getByRole("button", { name: "清空按钮", exact: true }).click();
   await expect
     .element(page.getByText("未配置按钮，将使用普通消息回答。", { exact: true }))
@@ -66,9 +63,6 @@ test("edits names and links, reorders, deletes and restores defaults", async () 
   await expect
     .element(page.getByRole("textbox", { name: "按钮 1 名称", exact: true }))
     .toHaveValue("满意");
-  await page.screenshot({
-    path: "/Users/bytedance/.cache/paseo-bot-answer-buttons-20261216/editor.png",
-  });
 });
 test.each([
   [false, false],

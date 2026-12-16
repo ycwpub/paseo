@@ -164,12 +164,18 @@ describe("Retained voice first expiry", () => {
       answerCardActions: [
         { id: "yes", type: "rating" as const, rating: "positive" as const, label: "解决了" },
         { id: "docs", type: "link" as const, label: "查看文档", url: "https://example.com/docs" },
+        {
+          id: "voice",
+          type: "voice" as const,
+          operation: "generate" as const,
+          label: "生成朗读摘要",
+        },
       ],
     };
     await h.cards.publish(binding({ config }), target());
     const card = h.sent[0]!.card;
     expect(JSON.stringify(card)).toContain("解决了");
-    expect(JSON.stringify(card)).toContain("open_url");
+    expect(JSON.stringify(card)).toContain("[查看文档](https://example.com/docs)");
     expect(JSON.stringify(card)).not.toContain("基本有帮助");
     const value = findBehaviorValue(card, "positive");
     const hidden = await h.cards.handleAction(
@@ -189,6 +195,7 @@ describe("Retained voice first expiry", () => {
     expect(h.evaluationService.get(carrierId)?.policySnapshot.answerCardActions).toMatchObject([
       { label: "解决了" },
       { label: "查看文档" },
+      { label: "生成朗读摘要" },
     ]);
   });
   it("retains full Markdown through ratings, the negative form and voice updates", async () => {
@@ -892,17 +899,15 @@ describe("LarkAnswerEvaluationCards", () => {
     expect(h.evaluationService.list()).toHaveLength(0);
   });
 
-  it("renders a default voice button with the paseo_voice callback value", async () => {
+  it("renders default voice buttons with the paseo_voice callback value", async () => {
     const h = harness();
     await h.cards.publish(binding(), target());
-    const body = h.sent[0]!.card["body"] as Record<string, unknown>;
-    const elements = body["elements"] as Array<Record<string, unknown>>;
-    const voice = elements.find((element) => element.tag === "button");
-    const text = voice!["text"] as Record<string, unknown>;
-    expect(text["content"]).toBe("生成朗读摘要");
-    expect(voice!["type"]).toBe("default");
+    const json = JSON.stringify(h.sent[0]!.card);
+    expect(json).toContain("生成朗读摘要");
+    expect(json).toContain("查询语音状态");
+    expect(json).toContain("取消语音任务");
     const value = findVoiceValue(h.sent[0]!.card);
-    expect(value).toMatchObject({ kind: "paseo_voice", carrierId });
+    expect(value).toMatchObject({ kind: "paseo_voice", carrierId, operation: "generate" });
   });
 
   it("routes a voice click through publishVoice and returns a success toast", async () => {

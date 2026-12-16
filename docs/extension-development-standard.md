@@ -1092,8 +1092,10 @@ Focused list/component tests and the Lark navigation Chromium fixture cover thes
 卡片示例、回答摘要、发送状态、错误码与有效期，按更新时间倒序展示；页面打开时
 每 15 秒刷新反馈。回答登记不代表卡片发送成功，旧记录缺少发送凭据时显示状态未确认。
 回答与按钮共用飞书 JSON 2.0 卡片：机器人通过 `answerCardActions` 自定义 0–12 个按钮，
-支持评价文案、增删排序及具名 HTTP/HTTPS 外链。未配置保留三个默认评价，空列表走普通
-回答；仅链接不标记等待评价。内置评价沿用 positive/progress/negative，语义不能重复。
+支持评价文案、朗读摘要语音操作（generate/query/cancel）及具名 HTTP/HTTPS 外链，均可
+改名、增删与排序。未配置保留三个默认评价和三个默认语音按钮，空列表走普通回答；仅链接
+不标记等待评价。内置评价沿用 positive/progress/negative，语音操作沿用
+generate/query/cancel，语义不能重复。
 `larkAnswerCardActions` 门控独立编辑器；省略配置更新保留原列表。首发冻结列表到
 `policySnapshot`，回调仅接受已展示的评价；任务沿用各自开关并共用实际发送机器人的列表。
 配置解析和卡片渲染分别位于独立的 `answer-card-actions.ts`、`lark-answer-card-format.ts`，

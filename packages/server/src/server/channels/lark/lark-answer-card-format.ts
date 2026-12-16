@@ -48,12 +48,12 @@ function button(
 
 function voiceButton(
   entry: LarkAnswerCardFormatEntry,
-  operation: "generate" | "query" | "cancel" = "generate",
+  operation: "generate" | "query" | "cancel",
+  label: string,
 ): unknown {
-  const labels = { generate: "生成朗读摘要", query: "查询语音状态", cancel: "取消语音任务" };
   return {
     tag: "button",
-    text: { tag: "plain_text", content: labels[operation] },
+    text: { tag: "plain_text", content: label },
     type: "default",
     behaviors: [
       {
@@ -62,6 +62,21 @@ function voiceButton(
       },
     ],
   };
+}
+
+type LarkLinkAction = Extract<LarkAnswerCardAction, { type: "link" }>;
+
+function linkMarkdown(action: LarkLinkAction): string {
+  const label = action.label.replaceAll("\\", "\\\\").replaceAll("[", "\\[").replaceAll("]", "\\]");
+  const url = action.url.replaceAll("(", "%28").replaceAll(")", "%29");
+  return `[${label}](${url})`;
+}
+
+type LarkButtonAction = Extract<LarkAnswerCardAction, { type: "rating" | "voice" }>;
+
+function actionElement(entry: LarkAnswerCardFormatEntry, action: LarkButtonAction): unknown {
+  if (action.type === "rating") return button(entry, action.label, action.rating);
+  return voiceButton(entry, action.operation, action.label);
 }
 
 export function answerCard(
@@ -90,28 +105,26 @@ export function answerCard(
       : []),
   ];
   const actions = submitted
-    ? entry.actions.filter((action) => action.type === "link")
+    ? entry.actions.filter((action) => action.type === "link" || action.type === "voice")
     : entry.actions;
-  for (let index = 0; index < actions.length; index += 3) {
+  const buttonActions = actions.filter((action) => action.type !== "link") as LarkButtonAction[];
+  const linkActions = actions.filter((action) => action.type === "link") as LarkLinkAction[];
+  for (let index = 0; index < buttonActions.length; index += 3) {
     elements.push({
       tag: "column_set",
-      columns: actions.slice(index, index + 3).map((action) => ({
+      columns: buttonActions.slice(index, index + 3).map((action) => ({
         tag: "column",
         width: "weighted",
         weight: 1,
-        elements: [
-          action.type === "rating"
-            ? button(entry, action.label, action.rating)
-            : {
-                tag: "button",
-                text: { tag: "plain_text", content: action.label },
-                type: "default",
-                behaviors: [{ type: "open_url", default_url: action.url }],
-              },
-        ],
+        elements: [actionElement(entry, action)],
       })),
     });
   }
+  if (linkActions.length > 0)
+    elements.push({
+      tag: "markdown",
+      content: linkActions.map(linkMarkdown).join("\n"),
+    });
   if (state === "form")
     elements.push({
       tag: "form",
@@ -141,7 +154,6 @@ export function answerCard(
         ),
       ],
     });
-  elements.push(voiceButton(entry), voiceButton(entry, "query"), voiceButton(entry, "cancel"));
   if (entry.voiceStatus)
     elements.push({
       tag: "div",

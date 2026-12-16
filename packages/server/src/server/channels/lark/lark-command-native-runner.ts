@@ -2,6 +2,7 @@ import path from "node:path";
 import { commandUsageAttribution } from "./lark-usage-attribution.js";
 import { stat } from "node:fs/promises";
 import type { BoundCreateAgentCommand } from "../../agent/create-agent/create.js";
+import { resolveCreateAgentTitles } from "../../agent/create-agent-title.js";
 import type { AgentManager } from "../../agent/agent-manager.js";
 import { AgentNotFoundError } from "../../agent/agent-loading.js";
 import type { AgentStorage } from "../../agent/agent-storage.js";
@@ -62,6 +63,15 @@ function defaultThinkingOptionId(model?: AgentModelDefinition): string | null {
     null
   );
 }
+
+function taskWorkspaceNaming(target: LarkCommandNativeTarget, text: string, commandName: string) {
+  if (target.workspaceId) return {};
+  return {
+    workspaceTitle:
+      resolveCreateAgentTitles({ initialPrompt: text }).provisionalTitle ?? `指令：${commandName}`,
+  };
+}
+
 export function larkCommandNativeRunner(host: LarkCommandNativeHost) {
   async function effectiveTarget(target: LarkCommandNativeTarget) {
     if (target.models?.length) return target;
@@ -309,6 +319,7 @@ export function larkCommandNativeRunner(host: LarkCommandNativeHost) {
           cwd: target.cwd,
           workspaceId: target.workspaceId ?? undefined,
           projectId: target.projectId ?? undefined,
+          ...taskWorkspaceNaming(target, event.text, config.name),
           title: `指令：${config.name}`,
           labels: target.labels,
           config: {

@@ -138,6 +138,17 @@ function projectNameForWorkspace(workspace: WorkspaceDescriptor): string {
   );
 }
 
+function displayNameForWorkspace(workspace: WorkspaceDescriptor): string {
+  if (
+    !workspace.title &&
+    workspace.projectId.startsWith("prj_") &&
+    workspace.name === workspace.projectId
+  ) {
+    return `${projectNameForWorkspace(workspace)} · ${workspace.id.slice(0, 8)}`;
+  }
+  return workspace.name;
+}
+
 function normalizeCurrentBranch(currentBranch: string | null | undefined): string | null {
   if (!currentBranch) {
     return null;
@@ -170,7 +181,7 @@ export function createSidebarWorkspaceEntry(input: {
     projectKind: input.workspace.projectKind,
     workspaceKind: input.workspace.workspaceKind,
     background: input.workspace.background,
-    name: input.workspace.name,
+    name: displayNameForWorkspace(input.workspace),
     title: input.workspace.title ?? null,
     pinnedAt: input.workspace.pinnedAt,
     labels: input.workspace.labels ?? EMPTY_WORKSPACE_LABELS,

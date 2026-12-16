@@ -167,6 +167,40 @@ async function fixture(options: TestAgentClientOptions = {}, scopes = false) {
   };
 }
 
+test.each([
+  ["inspect alert", "inspect alert"],
+  ["\n  排查   支付\t超时  \r\n完整的排查细节", "排查 支付 超时"],
+  ["a".repeat(80), "a".repeat(60)],
+  [" \n\t ", "指令：Task"],
+])("names a new task workspace from message %j and dispatches only once", async (text, title) => {
+  const onStartTurn = vi.fn();
+  const h = await fixture({ onStartTurn });
+  await h.runtime.execute(h.config, { ...h.event, text });
+
+  expect(h.createAgent).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ workspaceTitle: title, title: "指令：Task" }),
+  );
+  expect(vi.mocked(h.createAgent).mock.calls[0]![0]).not.toHaveProperty("initialPrompt");
+  expect(onStartTurn).toHaveBeenCalledOnce();
+  expect(h.runtime.store.listExecutions()[0]).toMatchObject({ status: "completed", error: null });
+});
+
+test("keeps a configured workspace's title when creating and reusing its task Agent", async () => {
+  const onStartTurn = vi.fn();
+  const h = await fixture({ onStartTurn });
+  const config = await h.runtime.update(h.config.id, {
+    target: { ...h.config.target, workspaceId: "existing-workspace" },
+  });
+  await h.runtime.execute(config, h.event);
+  await h.runtime.execute(config, { ...h.event, messageId: "second", text: "another request" });
+
+  expect(h.createAgent).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ workspaceId: "existing-workspace" }),
+  );
+  expect(vi.mocked(h.createAgent).mock.calls[0]![0]).not.toHaveProperty("workspaceTitle");
+  expect(onStartTurn).toHaveBeenCalledTimes(2);
+});
+
 test("scenario changes reach the real task runner without freezing inherited intelligence", async () => {
   const h = await fixture();
   let scenario = {

@@ -31,6 +31,21 @@ const DEFINITIVE_SEND_REJECTIONS = new Set([
   230018, 230019, 230025, 230099, 230110, 232009,
 ]);
 
+/** 在途/未知标记超过这个时间就不再视为可能已发送，允许补发一次回答卡片。 */
+const UNKNOWN_RETRY_MS = 10 * 60_000;
+
+/** 本地取消（进程中断、发布守卫中止）发生在发送之前，飞书侧不可能有消息。 */
+function isPreSendCancellation(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  if ((error as { name?: unknown }).name === "AbortError") return true;
+  const message = (error as { message?: unknown }).message;
+  return (
+    typeof message === "string" &&
+    /cancell?ed|aborted/iu.test(message) &&
+    !/after send/iu.test(message)
+  );
+}
+
 /** 评价卡片绑定在 LarkInteractionBinding 之上额外携带发送所需的渠道配置。 */
 export interface LarkAnswerCardBinding extends LarkInteractionBinding {
   config?: StoredLarkChannelConfig;
@@ -275,11 +290,30 @@ export class LarkAnswerEvaluationCards {
     sendAnswer?: LarkAnswerCardSender,
   ): { blocked: boolean; delivery: LarkAnswerDelivery | null } {
     const previous = answerRecord.policySnapshot.larkEvaluationCard as
-      | { status?: string; messageId?: string | null; deliveryId?: string }
+      | { status?: string; messageId?: string | null; deliveryId?: string; updatedAt?: number }
       | undefined;
     // A lost response may still have created a remote message. Never resend it automatically.
     if (previous?.status === "unknown" || previous?.status === "sending") {
-      if (sendAnswer) throw new Error("Lark answer delivery result is unknown");
+      if (sendAnswer) {
+        // 本地取消/进程中断留下的在途或未知标记会永久挡住这张回答卡片。
+        // 超过阈值后允许再发一次：宁可极端情况下重复一张卡片，也不能让回答永远不到。
+        if (this.now() - (previous.updatedAt ?? 0) >= UNKNOWN_RETRY_MS) {
+          this.ports.evaluationService.recordCardDelivery(
+            answerRecord.carrierId,
+            {
+              status: "failed",
+              deliveryId: previous.deliveryId ?? "",
+              messageId: null,
+              expiresAt: this.now() + UNKNOWN_RETRY_MS,
+              updatedAt: this.now(),
+              errorCode: null,
+            },
+            "",
+          );
+          return { blocked: false, delivery: null };
+        }
+        throw new Error("Lark answer delivery result is unknown");
+      }
       return { blocked: true, delivery: null };
     }
     if (sendAnswer && previous?.status === "sent" && previous.messageId) {
@@ -380,7 +414,10 @@ export class LarkAnswerEvaluationCards {
           !described.transportCode &&
           (described.httpStatus === null || described.httpStatus < 500) &&
           described.httpStatus !== 408;
-        let status: "unavailable" | "failed" | "unknown" = rejected ? "failed" : "unknown";
+        // 本地取消没有触达飞书，记成 failed 才能重试；误记为 unknown 会永久锁死这张回答卡片。
+        const cancelled = isPreSendCancellation(error);
+        let status: "unavailable" | "failed" | "unknown" =
+          rejected || cancelled ? "failed" : "unknown";
         if (entry.messageId) status = "unavailable";
         recordDelivery(status, described.code);
       }

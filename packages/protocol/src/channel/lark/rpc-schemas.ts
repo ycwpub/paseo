@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { LarkReplyModeSchema } from "./reply-mode.js";
 import { LarkAgentDockSettingsSchema } from "./agent-dock-types.js";
+import { LarkAnswerCardActionsSchema } from "./answer-card-actions.js";
 import {
   LarkChannelDomainSchema,
   LarkChannelStatusSchema,
@@ -72,6 +73,7 @@ export const LarkChannelConfigureRequestSchema = z.object({
   // COMPAT(larkReplyMentionSender): omitted on wire means enabled at runtime.
   replyMentionSender: z.boolean().optional(),
   answerEvaluationEnabled: z.boolean().optional(),
+  answerCardActions: LarkAnswerCardActionsSchema.optional(),
   // COMPAT(larkVoiceMessageToggle): added in v0.19.2; omitted means off, retain optional on wire.
   voiceMessageEnabled: z.boolean().optional(),
   // COMPAT(larkProgressMessages): omitted means off; retain optional on the wire.

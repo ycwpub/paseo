@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { LarkAnswerEvaluationRecord } from "@getpaseo/protocol/messages";
+import { LarkAnswerCardActionsSchema } from "@getpaseo/protocol/channel/lark/answer-card-actions";
 import { useHostFeature } from "@/runtime/host-features";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { SettingsDetailRow } from "@/components/settings/detail-row";
@@ -44,6 +45,9 @@ function deliveryInfo(
     status = record.rating ? "sent" : "waiting";
     if (!record.rating && typeof card.expiresAt === "number" && card.expiresAt <= now)
       status = "expired";
+    const actions = LarkAnswerCardActionsSchema.safeParse(record.policySnapshot.answerCardActions);
+    if (actions.success && !actions.data.some((action) => action.type === "rating"))
+      status = "links";
   }
   return { ...card, status };
 }
@@ -166,13 +170,23 @@ export function LarkAnswerEvaluationSection({ serverId }: { serverId: string }) 
                 style={index === 0 ? undefined : settingsStyles.rowBorder}
               >
                 <View style={styles.row}>
-                  <Text style={settingsStyles.rowTitle}>{t(ratingKey(record.rating))}</Text>
+                  <Text style={settingsStyles.rowTitle}>
+                    {card.status === "links"
+                      ? "链接回答"
+                      : (LarkAnswerCardActionsSchema.safeParse(
+                          record.policySnapshot.answerCardActions,
+                        ).data?.find(
+                          (action) => action.type === "rating" && action.rating === record.rating,
+                        )?.label ?? t(ratingKey(record.rating)))}
+                  </Text>
                   <Text
                     style={
                       card.status === "failed" ? settingsStyles.rowError : settingsStyles.rowHint
                     }
                   >
-                    {t(`settings.lark.answerEvaluations.delivery.${card.status}`)}
+                    {card.status === "links"
+                      ? "仅链接按钮，无需评价"
+                      : t(`settings.lark.answerEvaluations.delivery.${card.status}`)}
                   </Text>
                   {typeof preview === "string" && preview ? (
                     <Text style={settingsStyles.rowHint}>{preview}</Text>

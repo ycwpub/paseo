@@ -16,6 +16,7 @@ import type { ArkConnectionInput } from "@getpaseo/protocol/ark-models";
 import { ArkConnectionSchema } from "@getpaseo/protocol/ark-models";
 import { arkConfigPatch, resolveArkOperation } from "./ark-manager-config.js";
 import { resolveArkModel } from "./ark-model-resolver.js";
+import { verifyModelConnection } from "../model-gateway/verification.js";
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return { ...actual, rename: vi.fn(actual.rename) };
@@ -107,6 +108,96 @@ test("Agent test and save register only the selected local model before verifica
     getter.mockRestore();
   }
 });
+test("local Agent verification saves upstream identity and retains it after reload", async () => {
+  const { manager, store, home } = await setup();
+  const created = await manager.manage({
+    action: "save",
+    target: "provider",
+    connection: {
+      ...input,
+      agents: ["claude"],
+      addTerminal: false,
+      defaultModelId: "stable",
+      models: {
+        stable: {
+          endpoint: "ep-deepseek",
+          name: "DeepSeek 展示名",
+          agents: ["claude"],
+          agentSettings: { claude: { proxy: { mode: "local" }, addTerminal: false } },
+        },
+        sibling: {
+          endpoint: "ep-other",
+          metadata: { model: "other-api-model", source: "response" },
+          agents: [],
+        },
+      },
+    },
+  });
+  const id = created.connectionId!;
+  const alias = id + "/ep-deepseek";
+  const legacy = structuredClone(store.get().arkConnections[id]!);
+  legacy.models!.stable.metadata = {
+    model: alias,
+    source: "response",
+    reasoningEfforts: ["low", "high"],
+  };
+  await store.patch({ arkConnections: { [id]: legacy } });
+  const before = structuredClone(store.get().arkConnections[id]!);
+  const gatewayModule = await import("../model-gateway/service.js");
+  const transportModule = await import("../model-gateway/transport.js");
+  const service = new gatewayModule.ModelGatewayService({ directory: path.join(home, "gateway") });
+  const registered = vi.spyOn(service, "registerRoutes").mockResolvedValue({} as never);
+  const getter = vi.spyOn(gatewayModule, "getModelGatewayService").mockReturnValue(service);
+  const transport = vi.spyOn(transportModule, "resolveModelTransport").mockResolvedValue({
+    baseUrl: "http://127.0.0.1:4000/v1",
+    token: "proxy-secret",
+    endpoint: alias,
+  });
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) =>
+    Response.json({
+      model: String(url).startsWith("http://127.0.0.1:") ? alias : "deepseek-v4-1-flash-260910",
+      output_text: "PASEO_MODEL_CONNECTION_OK",
+    }),
+  );
+  const realManager = new ArkConnectionManager(home, store, {
+    credential: async () => ({ status: "found", value: "upstream-secret" }),
+    executable: async () => "/bin/claude",
+    verify: verifyModelConnection,
+  });
+  try {
+    const operation = {
+      target: "agent" as const,
+      connectionId: id,
+      modelId: "stable",
+      agent: "claude" as const,
+    };
+    const tested = await realManager.manage({ ...operation, action: "test" });
+    expect(tested.diagnostic?.model).toMatchObject({
+      model: "deepseek-v4-1-flash-260910",
+      source: "response",
+      reasoningEfforts: ["low", "high"],
+    });
+    expect(store.get().arkConnections[id]).toEqual(before);
+    const saved = await realManager.manage({ ...operation, action: "save", connection: before });
+    expect(saved.connections[id]!.models!.stable.metadata).toEqual(tested.diagnostic!.model);
+    expect(saved.connections[id]!.models!.stable.name).toBe("DeepSeek 展示名");
+    expect(saved.connections[id]!.models!.sibling).toEqual(before.models!.sibling);
+    const reopened = loadPersistedConfig(home).daemon!.arkConnections![id]!;
+    expect(reopened.models!.stable.metadata).toEqual(tested.diagnostic!.model);
+    expect(reopened.metadata?.model).toBe("deepseek-v4-1-flash-260910");
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(registered).toHaveBeenCalledTimes(2);
+    expect(transport).toHaveBeenCalledWith(
+      expect.objectContaining({ proxy: { mode: "local" }, agents: ["claude"] }),
+      "claude",
+    );
+  } finally {
+    getter.mockRestore();
+    transport.mockRestore();
+    fetchMock.mockRestore();
+  }
+});
+
 async function seedHistoricalConnection(
   store: DaemonConfigStore,
   home: string,

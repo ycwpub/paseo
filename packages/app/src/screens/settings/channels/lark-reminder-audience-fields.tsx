@@ -16,6 +16,7 @@ export function LarkReminderAudienceFields({
   serverId,
   directorySupported,
   selectedBot,
+  accountId,
   directory,
   chatId,
   targetOpenIds,
@@ -29,6 +30,7 @@ export function LarkReminderAudienceFields({
   serverId: string;
   directorySupported: boolean;
   selectedBot: LarkChannelBotStatus | null;
+  accountId?: string | null;
   directory: LarkDirectory | null;
   chatId: string;
   targetOpenIds: string[];
@@ -39,10 +41,10 @@ export function LarkReminderAudienceFields({
   resolveDirectoryUsers: (appId: string, emails: string[]) => Promise<LarkDirectoryUser[]>;
   resolveDirectoryChats: (appId: string, query: string) => Promise<LarkDirectoryChat[]>;
 }) {
-  const selectedAppId = selectedBot?.appId ?? "";
+  const selectedAppId = accountId ?? selectedBot?.appId ?? "";
   const renderOAuthErrorAction = useCallback(
     (message: string, clearError: () => void) =>
-      selectedAppId ? (
+      selectedAppId && !accountId ? (
         <LarkUserOAuthErrorAction
           serverId={serverId}
           appId={selectedAppId}
@@ -50,7 +52,7 @@ export function LarkReminderAudienceFields({
           onAuthorized={clearError}
         />
       ) : null,
-    [selectedAppId, serverId],
+    [selectedAppId, serverId, accountId],
   );
 
   if (!directorySupported) {
@@ -74,27 +76,35 @@ export function LarkReminderAudienceFields({
     <>
       <LarkChatDirectoryField
         label="提醒群聊"
-        hint="通过群名称或 oc_xxx 查询；机器人或授权用户必须已加入该群。"
-        appId={selectedBot?.appId ?? ""}
+        hint={
+          accountId
+            ? "从该个人账号的群聊目录选择；账号必须已加入该群。"
+            : "通过群名称或 oc_xxx 查询；机器人或授权用户必须已加入该群。"
+        }
+        appId={selectedAppId}
         chatId={chatId}
         chats={directory?.chats ?? EMPTY_CHATS}
         onChange={onChatIdChange}
         resolveChats={resolveDirectoryChats}
         renderErrorAction={renderOAuthErrorAction}
-        disabled={!selectedBot}
+        disabled={!selectedAppId}
       />
       <LarkUserDirectoryField
         label="被提醒人"
-        hint="仅从 Paseo 本地通讯录按用户名、邮箱或 ou_xxx 搜索选择；任一人回复即停止。"
-        appId={selectedBot?.appId ?? ""}
+        hint={
+          accountId
+            ? "按姓名、邮箱或数字用户 ID 查询；任一人回复即停止。"
+            : "仅从 Paseo 本地通讯录按用户名、邮箱或 ou_xxx 搜索选择；任一人回复即停止。"
+        }
+        appId={selectedAppId}
         openIds={targetOpenIds}
         users={directory?.users ?? EMPTY_USERS}
         onChange={onTargetOpenIdsChange}
         resolveUsers={resolveDirectoryUsers}
         renderErrorAction={renderOAuthErrorAction}
-        disabled={!selectedBot}
+        disabled={!selectedAppId}
         multiple
-        localOnly
+        localOnly={!accountId}
       />
     </>
   );

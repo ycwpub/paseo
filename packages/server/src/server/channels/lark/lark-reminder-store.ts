@@ -9,9 +9,10 @@ import {
   type LarkReminder,
   type LarkReminderCreateInput,
 } from "@getpaseo/protocol/messages";
+import { assertLarkReminderAudience } from "@getpaseo/protocol/channel/lark/reminder-types";
 import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../../private-files.js";
 
-const LARK_REMINDER_STORE_VERSION = 2;
+const LARK_REMINDER_STORE_VERSION = 3;
 const LarkReminderStorePayloadSchema = z.object({
   version: z.literal(LARK_REMINDER_STORE_VERSION),
   reminders: z.array(LarkReminderSchema),
@@ -69,21 +70,28 @@ export class LarkReminderStore {
     return reminder ? cloneReminder(reminder) : null;
   }
 
-  async create(input: LarkReminderCreateInput, now: string): Promise<LarkReminder> {
+  async create(
+    input: LarkReminderCreateInput,
+    now: string,
+    binding?: Pick<LarkReminder, "identity" | "revision">,
+  ): Promise<LarkReminder> {
     return await this.operations.run(async () => {
       this.ensureLoaded();
       const parsed = LarkReminderCreateInputSchema.parse(input);
+      assertLarkReminderAudience(parsed);
       const targetOpenIds = Array.from(new Set(parsed.targetOpenIds.map((entry) => entry.trim())));
       const enabled = parsed.enabled;
       const reminder = LarkReminderSchema.parse({
         id: randomUUID(),
         name: parsed.name?.trim() || parsed.message.slice(0, 80),
-        botId: parsed.botId,
+        botId: parsed.sender.type === "user" ? "" : (parsed.sender.botId ?? parsed.botId),
         chatId: parsed.chatId,
         targetOpenIds,
         message: parsed.message,
         frequencySeconds: parsed.frequencySeconds,
         sender: parsed.sender,
+        identityBindings: parsed.identityBindings,
+        ...binding,
         status: enabled ? "active" : "paused",
         createdAt: now,
         updatedAt: now,
@@ -151,7 +159,15 @@ export class LarkReminderStore {
       version: LARK_REMINDER_STORE_VERSION,
       reminders: stored.reminders.map((reminder) => {
         if (!reminder || typeof reminder !== "object" || Array.isArray(reminder)) return reminder;
-        return { ...reminder, sender: { type: "bot" } };
+        const record = reminder as Record<string, unknown>;
+        const sender = record.sender as Record<string, unknown> | undefined;
+        // 仅修复旧版本没有账号绑定的用户占位记录，保留有效用户身份。
+        return {
+          ...record,
+          botId: record.botId ?? "",
+          sender:
+            !sender || (sender.type === "user" && !sender.accountId) ? { type: "bot" } : sender,
+        };
       }),
     });
     if (stored.version !== LARK_REMINDER_STORE_VERSION) {

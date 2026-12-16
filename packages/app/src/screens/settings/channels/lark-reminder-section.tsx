@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatSystemDateTime } from "@/utils/system-clock";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -12,7 +12,7 @@ import type {
 } from "@getpaseo/protocol/messages";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
-import { SelectField, type SelectFieldOption } from "@/components/ui/select-field";
+
 import { Switch } from "@/components/ui/switch";
 import { useHostFeature } from "@/runtime/host-features";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
@@ -20,6 +20,17 @@ import { settingsStyles } from "@/styles/settings";
 import { formatLarkChatId, formatLarkUserOpenId } from "./lark-directory-format";
 import { LarkReminderAudienceFields } from "./lark-reminder-audience-fields";
 import { useLarkReminders } from "./use-lark-reminders";
+import {
+  larkReminderIdentity,
+  assertLarkReminderAudience,
+} from "@getpaseo/protocol/channel/lark/reminder-types";
+import {
+  larkTaskIdentityKey,
+  type LarkTaskIdentity,
+} from "@getpaseo/protocol/channel/lark/task-identity";
+import { useLarkTaskDirectory } from "./use-lark-task-directory";
+import { LarkTaskIdentitySelector } from "./lark-task-identity-fields";
+import { larkTaskIdentityName } from "./lark-task-identity-name";
 
 interface LarkReminderSharedProps {
   serverId: string;
@@ -40,10 +51,6 @@ interface LarkReminderEditorProps extends LarkReminderSharedProps {
   onSaved: () => void;
 }
 
-function botLabel(bot: LarkChannelBotStatus): string {
-  return bot.bot?.name || bot.name || bot.appId || bot.id;
-}
-
 function splitOpenIds(value: string): string[] {
   return Array.from(
     new Set(
@@ -62,22 +69,16 @@ function getAvailableReminderBots(
   return bots.filter((bot) => bot.enabled || bot.id === reminder?.botId);
 }
 
-function buildReminderBotOptions(bots: LarkChannelBotStatus[]): SelectFieldOption<string>[] {
-  return bots.map((bot) => ({
-    id: bot.id,
-    value: bot.id,
-    label: botLabel(bot),
-    description: bot.appId ?? bot.id,
-  }));
-}
-
 function createReminderEditorInitialState(
   reminder: LarkReminder | null | undefined,
   bots: LarkChannelBotStatus[],
 ) {
   return {
     name: reminder?.name ?? "",
-    botId: reminder?.botId ?? bots[0]?.id ?? null,
+    identity: reminder
+      ? larkReminderIdentity(reminder)
+      : ({ type: "bot", botId: bots[0]?.id ?? "" } as LarkTaskIdentity),
+    bindings: reminder?.identityBindings ?? [],
     chatId: reminder?.chatId ?? "",
     targetOpenIds: reminder?.targetOpenIds ?? [],
     rawTargetOpenIds: reminder?.targetOpenIds.join(", ") ?? "",
@@ -88,7 +89,7 @@ function createReminderEditorInitialState(
 
 interface ReminderEditorValues {
   name: string;
-  botId: string | null;
+  identity: LarkTaskIdentity;
   chatId: string;
   targetOpenIds: string[];
   rawTargetOpenIds: string;
@@ -102,22 +103,25 @@ function buildReminderUpdateInput(
 ): { input: LarkReminderUpdateInput | null; error: string | null } {
   const parsedFrequency = Number(values.frequencyMinutes);
   const openIds = directorySupported ? values.targetOpenIds : splitOpenIds(values.rawTargetOpenIds);
-  if (!values.botId) return { input: null, error: "请选择已启用的飞书机器人" };
+  if (values.identity.type === "bot" && !values.identity.botId)
+    return { input: null, error: "请选择飞书机器人或个人账号" };
   if (!values.chatId.trim()) return { input: null, error: "请选择提醒群聊" };
   if (openIds.length === 0) return { input: null, error: "至少从本地通讯录选择一个被提醒人" };
   if (!values.message.trim()) return { input: null, error: "请输入提醒文案" };
   if (!Number.isInteger(parsedFrequency) || parsedFrequency < 1) {
     return { input: null, error: "提醒频率必须是大于等于 1 的整数分钟" };
   }
+  if (parsedFrequency > 43200)
+    return { input: null, error: "提醒频率必须是 1 到 43200 的整数分钟" };
   return {
     input: {
       name: values.name.trim() || undefined,
-      botId: values.botId,
+      botId: values.identity.type === "bot" ? values.identity.botId : "",
       chatId: values.chatId.trim(),
       targetOpenIds: openIds,
       message: values.message.trim(),
       frequencySeconds: parsedFrequency * 60,
-      sender: { type: "bot" },
+      sender: values.identity.type === "user" ? values.identity : { type: "bot" },
     },
     error: null,
   };
@@ -144,21 +148,48 @@ function formatDate(value: string | null): string {
 
 function ReminderRow({
   reminder,
-  botAppId,
+  serverId,
+  bots,
   directory,
+  resolveDirectoryUsers,
+  resolveDirectoryChats,
   busy,
   onEdit,
   onEnabledChange,
   onDelete,
 }: {
   reminder: LarkReminder;
-  botAppId: string | null;
+  serverId: string;
+  bots: LarkChannelBotStatus[];
   directory: LarkDirectory | null;
+  resolveDirectoryUsers: LarkReminderSharedProps["resolveDirectoryUsers"];
+  resolveDirectoryChats: LarkReminderSharedProps["resolveDirectoryChats"];
   busy: boolean;
   onEdit: (reminder: LarkReminder) => void;
   onEnabledChange: (id: string, enabled: boolean) => void;
   onDelete: (id: string) => void;
 }) {
+  const identitySupported = useHostFeature(serverId, "larkReminderIdentities");
+  const identity = useMemo(() => larkReminderIdentity(reminder), [reminder]);
+  const taskDirectory = useLarkTaskDirectory({
+    serverId,
+    supported: identitySupported,
+    identity,
+    directory,
+    resolveUsers: resolveDirectoryUsers,
+    resolveChats: resolveDirectoryChats,
+  });
+  const bot = identity.type === "bot" ? bots.find((entry) => entry.id === identity.botId) : null;
+  const botAppId = identity.type === "user" ? identity.accountId : (bot?.appId ?? null);
+  const { resolveUsers, resolveChats } = taskDirectory;
+  const targetsKey = reminder.targetOpenIds.join(",");
+  useEffect(() => {
+    if (identity.type !== "user" || !identitySupported) return;
+    // 查询单个任务使用的群聊及联系人，目录失败时继续显示原始 ID。
+    void resolveUsers(identity.accountId, targetsKey.split(",")).catch(() => {});
+    void resolveChats(identity.accountId, reminder.chatId).catch(() => {});
+  }, [identity, identitySupported, reminder.chatId, targetsKey, resolveUsers, resolveChats]);
+  directory = taskDirectory.directory;
   const handleEdit = useCallback(() => onEdit(reminder), [onEdit, reminder]);
   const handleEnabledChange = useCallback(
     (enabled: boolean) => onEnabledChange(reminder.id, enabled),
@@ -172,7 +203,7 @@ function ReminderRow({
       .join("、")}`,
     `每 ${reminder.frequencySeconds / 60} 分钟`,
     `已发送 ${reminder.sendCount} 次`,
-    "机器人身份",
+    larkTaskIdentityName(identity, taskDirectory.accounts, bots),
   ].join(" · ");
   return (
     <View style={styles.reminderRow}>
@@ -233,6 +264,8 @@ export function LarkReminderSection({
   serverId,
   bots,
   directory,
+  resolveDirectoryUsers,
+  resolveDirectoryChats,
   onCreate,
   onEdit,
 }: LarkReminderSectionProps) {
@@ -280,7 +313,10 @@ export function LarkReminderSection({
             <View key={reminder.id} style={index === 0 ? undefined : settingsStyles.rowBorder}>
               <ReminderRow
                 reminder={reminder}
-                botAppId={bots.find((bot) => bot.id === reminder.botId)?.appId ?? null}
+                serverId={serverId}
+                bots={bots}
+                resolveDirectoryUsers={resolveDirectoryUsers}
+                resolveDirectoryChats={resolveDirectoryChats}
                 directory={directory}
                 busy={reminders.isMutating}
                 onEdit={onEdit}
@@ -315,46 +351,122 @@ export function LarkReminderEditor({
   const reminders = useLarkReminders(serverId, supported);
   const isEditing = Boolean(reminder);
   const availableBots = useMemo(() => getAvailableReminderBots(bots, reminder), [bots, reminder]);
-  const botOptions = useMemo<SelectFieldOption<string>[]>(
-    () => buildReminderBotOptions(availableBots),
-    [availableBots],
-  );
+  const identitySupported = useHostFeature(serverId, "larkReminderIdentities");
   const [initialState] = useState(() => createReminderEditorInitialState(reminder, availableBots));
   const [name, setName] = useState(initialState.name);
-  const [botId, setBotId] = useState<string | null>(initialState.botId);
+  const [identity, setIdentity] = useState<LarkTaskIdentity>(initialState.identity);
   const [chatId, setChatId] = useState(initialState.chatId);
   const [targetOpenIds, setTargetOpenIds] = useState<string[]>(initialState.targetOpenIds);
   const [rawTargetOpenIds, setRawTargetOpenIds] = useState(initialState.rawTargetOpenIds);
+  const [bindings, setBindings] = useState<NonNullable<LarkReminder["identityBindings"]>>(
+    initialState.bindings,
+  );
   const [message, setMessage] = useState(initialState.message);
   const [frequencyMinutes, setFrequencyMinutes] = useState(initialState.frequencyMinutes);
   const [formError, setFormError] = useState<string | null>(null);
-
+  const taskDirectory = useLarkTaskDirectory({
+    serverId,
+    supported: identitySupported,
+    identity,
+    directory,
+    resolveUsers: resolveDirectoryUsers,
+    resolveChats: resolveDirectoryChats,
+  });
+  const accounts = taskDirectory.accounts;
+  useEffect(() => {
+    if (
+      !reminder &&
+      identity.type === "bot" &&
+      !identity.botId &&
+      availableBots.length === 0 &&
+      accounts[0] &&
+      identitySupported
+    )
+      setIdentity({ type: "user", accountId: accounts[0].id });
+  }, [reminder, identity, availableBots, accounts, identitySupported]);
   const selectedBot = useMemo(
-    () => availableBots.find((bot) => bot.id === botId) ?? null,
-    [availableBots, botId],
+    () =>
+      identity.type === "bot"
+        ? (availableBots.find((bot) => bot.id === identity.botId) ?? null)
+        : null,
+    [availableBots, identity],
   );
-  const selectedBotDisplay = useMemo(
-    () => (selectedBot ? { label: botLabel(selectedBot) } : null),
-    [selectedBot],
+  const audienceSupported = identity.type === "user" || directorySupported;
+  const identityKey = larkTaskIdentityKey(identity);
+  const audienceScope = useRef(identity);
+  audienceScope.current = identity;
+  const changeChat = useCallback(
+    (value: string) => {
+      if (audienceScope.current === identity) setChatId(value);
+    },
+    [identity],
+  );
+  const changeTargets = useCallback(
+    (value: string[]) => {
+      if (audienceScope.current === identity) setTargetOpenIds(value);
+    },
+    [identity],
+  );
+  const changeRawTargets = useCallback(
+    (value: string) => {
+      if (audienceScope.current === identity) setRawTargetOpenIds(value);
+    },
+    [identity],
+  );
+  const switchIdentity = useCallback(
+    (next: LarkTaskIdentity) => {
+      if (larkTaskIdentityKey(next) === larkTaskIdentityKey(identity)) return;
+      audienceScope.current = next;
+      const saved = {
+        identity,
+        chatId,
+        targetOpenIds: audienceSupported ? targetOpenIds : splitOpenIds(rawTargetOpenIds),
+      };
+      const updated = bindings.filter(
+        (item) => larkTaskIdentityKey(item.identity) !== larkTaskIdentityKey(identity),
+      );
+      if (identity.type !== "bot" || identity.botId) updated.push(saved);
+      const restored = updated.find(
+        (item) => larkTaskIdentityKey(item.identity) === larkTaskIdentityKey(next),
+      );
+      setBindings(updated);
+      setIdentity(next);
+      setChatId(restored?.chatId ?? "");
+      setTargetOpenIds(restored?.targetOpenIds ?? []);
+      setRawTargetOpenIds(restored?.targetOpenIds.join(", ") ?? "");
+      setFormError(null);
+    },
+    [identity, chatId, targetOpenIds, rawTargetOpenIds, audienceSupported, bindings],
   );
   const handleSave = useCallback(async () => {
     const result = buildReminderUpdateInput(
       {
         name,
-        botId,
+        identity,
         chatId,
         targetOpenIds,
         rawTargetOpenIds,
         message,
         frequencyMinutes,
       },
-      directorySupported,
+      audienceSupported,
     );
     if (!result.input) {
       setFormError(result.error);
       return;
     }
+    if (identity.type === "user" && !identitySupported) {
+      setFormError("当前主机不支持用户身份定时提醒，请升级 Paseo daemon");
+      return;
+    }
+    result.input.identityBindings = [
+      ...bindings.filter(
+        (item) => larkTaskIdentityKey(item.identity) !== larkTaskIdentityKey(identity),
+      ),
+      { identity, chatId: result.input.chatId, targetOpenIds: result.input.targetOpenIds },
+    ];
     try {
+      assertLarkReminderAudience(result.input);
       setFormError(null);
       if (reminder) {
         await reminders.update(reminder.id, result.input);
@@ -366,9 +478,11 @@ export function LarkReminderEditor({
       setFormError(error instanceof Error ? error.message : String(error));
     }
   }, [
-    botId,
+    identity,
+    identitySupported,
+    bindings,
     chatId,
-    directorySupported,
+    audienceSupported,
     frequencyMinutes,
     message,
     name,
@@ -420,28 +534,40 @@ export function LarkReminderEditor({
             textAssist={reminderNameAssist}
           />
         </Field>
-        <SelectField
-          label="飞书机器人"
-          value={botId}
-          selectedDisplay={selectedBotDisplay}
-          options={botOptions}
-          onChange={setBotId}
-          placeholder="选择已启用的机器人"
-          emptyText="暂无已启用的机器人"
+        <LarkTaskIdentitySelector
+          label="发送身份"
+          identity={identity}
+          bots={availableBots}
+          accounts={identitySupported ? accounts : []}
+          disabled={reminders.isMutating}
+          onSelect={switchIdentity}
         />
+        <Text style={settingsStyles.rowHint}>
+          所选身份同时用于发送提醒和读取回复；群聊与被提醒人按身份保存。
+        </Text>
+        {!identitySupported ? (
+          <Text style={settingsStyles.rowHint}>
+            当前主机仅支持机器人提醒；升级后可选择用户身份。
+          </Text>
+        ) : null}
+        {reminder?.lastError || taskDirectory.error ? (
+          <Text style={settingsStyles.rowError}>{reminder?.lastError ?? taskDirectory.error}</Text>
+        ) : null}
         <LarkReminderAudienceFields
+          key={identityKey}
           serverId={serverId}
-          directorySupported={directorySupported}
+          directorySupported={audienceSupported}
           selectedBot={selectedBot}
-          directory={directory}
+          accountId={identity.type === "user" ? identity.accountId : null}
+          directory={taskDirectory.directory}
           chatId={chatId}
           targetOpenIds={targetOpenIds}
           rawTargetOpenIds={rawTargetOpenIds}
-          onChatIdChange={setChatId}
-          onTargetOpenIdsChange={setTargetOpenIds}
-          onRawTargetOpenIdsChange={setRawTargetOpenIds}
-          resolveDirectoryUsers={resolveDirectoryUsers}
-          resolveDirectoryChats={resolveDirectoryChats}
+          onChatIdChange={changeChat}
+          onTargetOpenIdsChange={changeTargets}
+          onRawTargetOpenIdsChange={changeRawTargets}
+          resolveDirectoryUsers={taskDirectory.resolveUsers}
+          resolveDirectoryChats={taskDirectory.resolveChats}
         />
         <Field label="@ 提醒文案">
           <FormTextInput
@@ -461,9 +587,6 @@ export function LarkReminderEditor({
             placeholder="30"
           />
         </Field>
-        <Field label="发送身份">
-          <FormTextInput value="机器人身份" editable={false} />
-        </Field>
         {formError || reminders.error ? (
           <Text style={settingsStyles.rowError}>{formError ?? reminders.error?.message}</Text>
         ) : null}
@@ -472,7 +595,7 @@ export function LarkReminderEditor({
             variant="default"
             onPress={handleSave}
             loading={reminders.isMutating}
-            disabled={reminders.isMutating || availableBots.length === 0}
+            disabled={reminders.isMutating || (identity.type === "bot" && !identity.botId)}
           >
             {isEditing ? "保存" : "创建并开启"}
           </Button>

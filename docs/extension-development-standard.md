@@ -1977,6 +1977,16 @@ The branch must keep one owner for each shared concept:
 Do not create a second lifecycle, registry, settings entry, or connection state machine for an
 extension. Add adapters and contribution points to the foundation instead.
 
+Lark scheduled reminders use the existing task identity selector and identity-scoped directory.
+`lark-reminder-identity.ts` owns the adapter to the personal runtime and bot transport;
+`lark-reminder-service.ts` and `lark-reminder-store.ts` own persisted identity snapshots, schedule
+revisions, and delivery receipts. The shared channel service only injects the personal runtime,
+observes personal messages without consuming other tasks, and skips bot-directory enrichment for
+personal reminders. `larkReminderIdentities` gates the new sender contract on older hosts.
+Unknown or interrupted delivery stops automatic sending until the user checks and re-enables it.
+Focused reminder protocol/service/editor tests and `vitest.lark-reminder.config.ts` cover these
+boundaries; real Feishu delivery remains a separate acceptance step.
+
 The daemon starts its WebSocket server paused, permits only internal plugin sessions while the
 plugin catalog settles, and opens normal Direct/Relay/Hub clients afterward. `DirectorySyncService`,
 Workspace Labels, and orchestration Skills are daemon-scoped services and must be injected into

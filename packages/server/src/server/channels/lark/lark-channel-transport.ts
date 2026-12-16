@@ -30,6 +30,8 @@ import type { LarkHandoffRecord } from "./lark-human-handoff-service.js";
 import type { LarkVoicePreparation } from "./lark-voice-summary-service.js";
 import type { LarkCommandDeliveryObserver } from "./lark-command-delivery-bindings.js";
 
+type FinalDeliveryReceipt = { messageId: string | null; threadId: string | null } | null;
+
 interface InvocationReply {
   context: LarkInvocationContext;
   replyMessageId?: string;
@@ -39,6 +41,7 @@ interface InvocationReply {
   previousTurnId?: string;
   deliveries: Array<{ target: LarkDeliveryTarget; payload: LarkMessagePayload }>;
   finishing: boolean;
+  finalDelivery?: Promise<FinalDeliveryReceipt>;
   canceled: boolean;
   deliveryDeferred: boolean;
   permissionWhileDeferred: boolean;
@@ -523,6 +526,8 @@ export class LarkChannelTransport {
       const context = this.options.currentContext(agentId);
       return context && this.sourceRevoked(context) ? null : undefined;
     }
+    // 重复完成必须等待同一张回答的回执，不能提前失败并释放在途投递。
+    if (reply.finalDelivery) return reply.finalDelivery;
     reply.finishing = true;
     reply.deliveryObserver = deliveryObserver;
     reply.deliveryDeferred = false;
@@ -534,20 +539,40 @@ export class LarkChannelTransport {
     if (!this.isLive(reply) || !config?.enabled || config.appId !== reply.context.receivingAppId)
       return null;
     if (!this.options.adapter.sendMessage) return undefined;
-    try {
-      return await this.deliverFinal(
-        reply,
-        text,
-        config,
-        answerEvaluationEnabled,
-        voiceMessageEnabled === true,
-      );
-    } catch (error) {
+    return this.completeFinal(
+      reply,
+      text,
+      config,
+      answerEvaluationEnabled,
+      voiceMessageEnabled === true,
+    );
+  }
+
+  private async completeFinal(
+    reply: InvocationReply,
+    text: string,
+    config: StoredLarkChannelConfig,
+    answerEvaluationEnabled: boolean,
+    voiceMessageEnabled: boolean,
+  ): Promise<FinalDeliveryReceipt> {
+    const delivery = this.deliverFinal(
+      reply,
+      text,
+      config,
+      answerEvaluationEnabled,
+      voiceMessageEnabled,
+    ).catch((error: unknown) => {
       this.options.logger.warn(
-        { err: error, agentId, chatId: reply.context.chatId },
+        { err: error, agentId: reply.context.agentId, chatId: reply.context.chatId },
         "Lark final delivery failed; receipt retained for retry",
       );
       return null;
+    });
+    reply.finalDelivery = delivery;
+    try {
+      return await delivery;
+    } finally {
+      if (reply.finalDelivery === delivery) reply.finalDelivery = undefined;
     }
   }
 
@@ -960,8 +985,10 @@ export class LarkChannelTransport {
   async release(agentId: string, sourceMessageId?: string): Promise<void> {
     const reply = this.invocations.get(agentId);
     if (!reply || (sourceMessageId && reply.context.messageId !== sourceMessageId)) return;
+    // release 是完成清理；真正的取消仍由 discard、撤回和权限守卫立即执行。
+    if (reply.finalDelivery) await reply.finalDelivery;
     reply.canceled = true;
-    this.invocations.delete(agentId);
+    if (this.invocations.get(agentId) === reply) this.invocations.delete(agentId);
   }
 
   /** 只读查询最终回答评价账本，透传给渠道服务。 */

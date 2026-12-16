@@ -98,6 +98,91 @@ async function harness(answers = false, sourceThread: string | null = "thread") 
 }
 
 describe("Lark channel transport lifecycle", () => {
+  it("waits for final delivery during release and preserves a replacement binding", async () => {
+    const h = await harness();
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let finishSend!: () => void;
+    const sending = new Promise<void>((resolve) => {
+      finishSend = resolve;
+    });
+    h.adapter.sendMessage.mockImplementationOnce(async () => {
+      markStarted();
+      await sending;
+      return { messageId: "old-answer", threadId: "thread" };
+    });
+    try {
+      h.bridge.register(h.context(), "root", "sender");
+      await h.timeline("回答");
+      const first = h.bridge.complete("agent", "回答", "source");
+      await started;
+      const release = h.bridge.release("agent", "source");
+      h.replaceContext();
+      const replacement = h.bridge.stage(h.context(), "new-root", "sender")!;
+      await replacement.commit({ acceptSameTurn: false });
+      finishSend();
+      expect(await first).toMatchObject({ messageId: "old-answer" });
+      await release;
+      expect(await h.bridge.complete("agent", "新回答", "new-source")).toMatchObject({
+        messageId: "owned",
+      });
+      expect(h.adapter.sendMessage).toHaveBeenCalledTimes(2);
+      expect(h.adapter.deleteMessage).not.toHaveBeenCalled();
+    } finally {
+      finishSend();
+      await h.bridge.close();
+    }
+  });
+
+  it("joins concurrent final deliveries before releasing the answer binding", async () => {
+    const h = await harness(true);
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let finishSend!: () => void;
+    const sending = new Promise<void>((resolve) => {
+      finishSend = resolve;
+    });
+    h.adapter.sendMessage.mockImplementation(async () => {
+      markStarted();
+      await sending;
+      return { messageId: "owned", threadId: "thread" };
+    });
+    try {
+      h.adapter.startEvents.mockResolvedValue({ close() {} });
+      await h.bridge.conversation.startBotEvents("bot", h.config, async () => {});
+      h.bridge.register(h.context(), "root", "sender");
+      await h.bridge.handleAgentEvent({
+        type: "agent_stream",
+        agentId: "agent",
+        event: { type: "turn_started", provider: "claude", turnId: "turn" },
+      });
+      const first = h.bridge.complete("agent", "回答", "source");
+      await started;
+      const duplicate = h.bridge.complete("agent", "回答", "source").then(async (receipt) => {
+        await h.bridge.release("agent", "source");
+        return receipt;
+      });
+      finishSend();
+      const receipts = await Promise.all([first, duplicate]);
+      expect(receipts).toEqual([
+        { messageId: "owned", cardId: null, threadId: "thread" },
+        { messageId: "owned", cardId: null, threadId: "thread" },
+      ]);
+      expect(h.adapter.sendMessage).toHaveBeenCalledTimes(1);
+      expect(h.adapter.deleteMessage).not.toHaveBeenCalled();
+      expect(
+        h.bridge.getAnswerEvaluation("answer:agent:invocation:turn")?.policySnapshot,
+      ).toMatchObject({ larkEvaluationCard: { status: "sent", messageId: "owned" } });
+    } finally {
+      finishSend();
+      await h.bridge.close();
+    }
+  });
+
   it("retries a definitively rejected card with the same UUID and reports the final receipt", async () => {
     const h = await harness(true);
     try {

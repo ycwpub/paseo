@@ -26,6 +26,11 @@ Agent or permission queue. The callback answers the original `AgentManager` pend
   binding before awaiting revocation and removes it only if it still owns the map entry afterward.
   Await source-scoped `release` after completion and `close` during channel stop.
 
+Concurrent completion events share one relay completion and one invocation-local final delivery.
+Every caller waits for the same receipt before cleanup. `release` waits for an in-flight final
+delivery and removes only its captured binding, preserving a replacement invocation. Source
+recall, policy discard and permission guards retain their immediate cancellation behavior.
+
 Final routing remains the existing user directive, bot mention routing, substitute disclosure,
 human mention prefix, thread bookkeeping, local substitute relay, and task completion sequence.
 Incomplete routing markers and policy-skip markers never enter published answers. All assistant

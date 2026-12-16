@@ -471,6 +471,7 @@ interface PendingRelay {
   userId: string;
   title: string;
   agentDockBindingKey?: string;
+  completion?: Promise<void>;
 }
 
 interface PendingGroupMessageProcessorRelay {
@@ -10967,7 +10968,12 @@ export class LarkChannelService {
     await this.autoArchiveSubstituteAgent(relay.substituteTaskId, agent.id);
   }
 
-  private async handleCompletedAgentRelay(agent: ManagedAgent, relay: PendingRelay): Promise<void> {
+  private handleCompletedAgentRelay(agent: ManagedAgent, relay: PendingRelay): Promise<void> {
+    // 完成事件可能并发到达，必须在第一次落盘前绑定同一个投递任务。
+    return (relay.completion ??= this.completeAgentRelay(agent, relay));
+  }
+
+  private async completeAgentRelay(agent: ManagedAgent, relay: PendingRelay): Promise<void> {
     const attemptId = randomUUID();
     const deliveryId = `${relay.botId}:${relay.sourceMessageId}`;
     this.replyDeliveries.set(agent.id, (this.replyDeliveries.get(agent.id) ?? 0) + 1);

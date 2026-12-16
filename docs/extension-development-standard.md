@@ -1,5 +1,17 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-17 lark-final-delivery-race
+
+飞书 Agent 的重复完成事件共用同一个 relay 完成任务；同一 invocation 的并发
+`complete` 调用等待同一次最终回答投递，避免后一轮遇到 `sending` 提前失败后
+调用 `release`，取消或撤回前一轮回答。`release` 等待在途发送结束，并只删除
+捕获的绑定；源消息撤回、策略丢弃和权限守卫仍可立即取消投递。
+
+Owned：`lark-final-delivery-race.test.ts`；共享 `lark-channel-service.ts` 只合并
+完成处理，`lark-channel-transport.ts` 管理 invocation 投递与释放，沿用现有
+评价卡片、UUID 和回执账本。50 项定向回归及服务端类型、lint、格式检查通过，
+覆盖重复完成、发送中释放、绑定替换和原有撤回行为；未向真实飞书发送验收消息。
+
 ## 2026-12-16 lark-model-scenarios-priority
 
 模型提供方页新增模型场景列表及二级新建/编辑页，配置 provider/model、智能级别、

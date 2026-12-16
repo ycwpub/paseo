@@ -1,13 +1,26 @@
 import { createHash, randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { access, chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import {
+  access,
+  chmod,
+  cp,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import path from "node:path";
+import os from "node:os";
+import type { ModelGatewayInstallation } from "@getpaseo/protocol/model-gateway";
 import { writePrivateFileAtomic } from "../private-files.js";
 import type { GatewayRoute } from "./routes.js";
 
 export const LITELLM_MIN_VERSION = "1.113.5";
-const MANAGED_PYTHON = "3.12.12";
+export const MANAGED_PYTHON = "3.12.12";
 const UV_VERSION = "0.9.18";
 const PYTHON_CANDIDATES = [
   "/opt/homebrew/bin/python3",
@@ -34,12 +47,23 @@ export async function runInstallerCommand(
     throw new Error(`代理安装命令失败：${path.basename(command)} ${args[0] ?? ""}`);
   }
 }
-export async function findSystemPython(): Promise<string | undefined> {
-  for (const candidate of PYTHON_CANDIDATES) {
+export async function findSystemPython(userHome = os.homedir()): Promise<string | undefined> {
+  const versions = path.join(userHome, ".pyenv/versions");
+  const installed = await readdir(versions).catch(() => []);
+  const candidates = [
+    ...installed
+      .filter((name) => /^3\.(?:1[0-5])\./.test(name))
+      .sort()
+      .toReversed()
+      .map((name) => path.join(versions, name, "bin/python3")),
+    path.join(userHome, ".local/bin/python3.12"),
+    ...PYTHON_CANDIDATES,
+  ];
+  for (const candidate of candidates) {
     try {
       const { stdout } = await execute(
         candidate,
-        ["-c", "import sys, venv; print('%d.%d' % sys.version_info[:2])"],
+        ["-I", "-B", "-c", "import sys, venv; print('%d.%d' % sys.version_info[:2])"],
         { timeout: 30000, maxBuffer: 1024 * 1024 },
       );
       const [major, minor] = stdout
@@ -53,46 +77,76 @@ export async function findSystemPython(): Promise<string | undefined> {
   }
   return undefined;
 }
-interface GatewayRuntime {
+export interface GatewayRuntime {
   python: string;
   env: NodeJS.ProcessEnv;
-  install(spec: string): Promise<unknown>;
+  install(spec: string, target?: string, installer?: string): Promise<unknown>;
 }
-async function pathExists(file: string): Promise<boolean> {
-  return access(file).then(
-    () => true,
-    () => false,
-  );
-}
-export async function installGatewayPython(directory: string): Promise<GatewayRuntime> {
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  const venv = path.join(directory, "venv");
-  const python = path.join(venv, "bin", "python");
-  const systemPython = await findSystemPython();
-  if (systemPython) {
-    const env = { ...process.env };
-    if (!(await pathExists(python)))
-      await runInstallerCommand(systemPython, ["-m", "venv", venv], env);
-    return {
-      python,
-      env,
-      install: (spec) => runInstallerCommand(python, ["-m", "pip", "install", spec], env),
-    };
+export async function installGatewayPython(
+  directory: string,
+  plan: ModelGatewayInstallation,
+): Promise<GatewayRuntime> {
+  let basePython = plan.paths.python;
+  if (plan.items.find((item) => item.component === "python")?.operation === "download") {
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const uv = await ensureUv(
+      directory,
+      plan.items.some((item) => item.component === "installer" && item.operation === "download"),
+    );
+    await mkdir(path.dirname(basePython), { recursive: true, mode: 0o700 });
+    const staging = await mkdtemp(basePython + ".download-");
+    try {
+      const managed = path.join(staging, "managed");
+      await runInstallerCommand(uv, ["python", "install", MANAGED_PYTHON], {
+        ...process.env,
+        UV_PYTHON_INSTALL_DIR: managed,
+        UV_PYTHON_BIN_DIR: path.join(staging, "bin"),
+        UV_CACHE_DIR: path.join(directory, "cache"),
+        UV_PYTHON_PREFERENCE: "only-managed",
+      });
+      const names = await readdir(managed);
+      const installed = names.find((name) => name.startsWith(`cpython-${MANAGED_PYTHON}-`));
+      if (!installed) throw new Error("下载的 Python 目录不完整。");
+      await rename(path.join(managed, installed), basePython);
+    } finally {
+      await rm(staging, { recursive: true, force: true });
+    }
+    basePython = path.join(basePython, "bin/python3");
+  } else {
+    const { stat } = await import("node:fs/promises");
+    if ((await stat(basePython)).isDirectory()) {
+      const names = await readdir(path.join(basePython, "bin"));
+      const executable = [
+        "python3",
+        "python",
+        ...names
+          .filter((name) => /^python3\.\d+$/.test(name))
+          .sort()
+          .toReversed(),
+      ].find((name) => names.includes(name));
+      if (!executable) throw new Error("Python 解释器不存在，请重新检查。");
+      basePython = path.join(basePython, "bin", executable);
+    }
   }
-  const uv = await ensureUv(directory);
+  const python = path.join(plan.paths.venv, "bin/python");
   const env = {
     ...process.env,
-    UV_PYTHON_INSTALL_DIR: path.join(directory, "python"),
-    UV_CACHE_DIR: path.join(directory, "cache"),
-    UV_PYTHON_PREFERENCE: "only-managed",
+    PYTHONPATH: plan.paths.litellm,
+    LITELLM_LOCAL_MODEL_COST_MAP: "True",
   };
-  await runInstallerCommand(uv, ["python", "install", MANAGED_PYTHON], env);
-  if (!(await pathExists(python)))
-    await runInstallerCommand(uv, ["venv", "--python", MANAGED_PYTHON, venv], env);
+  if (plan.items.find((item) => item.component === "venv")?.operation === "create") {
+    await mkdir(path.dirname(plan.paths.venv), { recursive: true, mode: 0o700 });
+    await runInstallerCommand(basePython, ["-m", "venv", plan.paths.venv], env);
+  }
   return {
     python,
     env,
-    install: (spec) => runInstallerCommand(uv, ["pip", "install", "--python", python, spec], env),
+    install: (spec, target = plan.paths.litellm, installer = python) =>
+      runInstallerCommand(
+        installer,
+        ["-m", "pip", "install", "--upgrade", "--target", target, spec],
+        { ...env, PYTHONPATH: undefined },
+      ),
   };
 }
 function uvAssetName(): string {
@@ -100,13 +154,13 @@ function uvAssetName(): string {
   const platform = process.platform === "linux" ? "unknown-linux-musl" : "apple-darwin";
   return `uv-${arch}-${platform}.tar.gz`;
 }
-async function ensureUv(directory: string): Promise<string> {
+async function ensureUv(directory: string, allowDownload: boolean): Promise<string> {
   const uv = path.join(directory, "uv");
   try {
     await access(uv);
     return uv;
   } catch {
-    // Download below.
+    if (!allowDownload) throw new Error("Python 安装工具已变化，请重新检查并确认。");
   }
   const filename = uvAssetName();
   const url = `https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/${filename}`;
@@ -143,33 +197,122 @@ export function meetsMinimumVersion(installed: string | undefined, minimum: stri
   }
   return true;
 }
-async function installedLitellmVersion(
-  python: string,
-  env: NodeJS.ProcessEnv,
-): Promise<string | undefined> {
+export interface GatewayPackageUpdate {
+  commit(): Promise<void>;
+  rollback(): Promise<void>;
+  finish(): Promise<void>;
+  cleanup(): Promise<void>;
+}
+async function mergePackageUpgrade(incoming: string, staging: string) {
+  const entries = await readdir(incoming);
+  const metadata = (name: string) =>
+    name.endsWith(".dist-info") ? name.split("-")[0].toLowerCase() : undefined;
+  const replaced = new Set(entries.map(metadata).filter(Boolean));
+  for (const name of await readdir(staging)) {
+    if (replaced.has(metadata(name)))
+      await rm(path.join(staging, name), { recursive: true, force: true });
+  }
+  // Merge namespace packages while preserving distributions outside this upgrade.
+  await cp(incoming, staging, { recursive: true });
+}
+async function verifyLiteLLM(python: string, packages: string) {
+  const { installationProbes } = await import("./installation-plan.js");
+  const installed = await installationProbes.litellm(python, packages);
+  const { realpath } = await import("node:fs/promises");
+  const target = await realpath(path.join(packages, "litellm"));
+  if (
+    !installed?.proxy ||
+    !meetsMinimumVersion(installed.version, LITELLM_MIN_VERSION) ||
+    !installed.origin.startsWith(target + path.sep)
+  )
+    throw new Error("LiteLLM 安装验证失败，请重新检查指定环境。");
+}
+export async function installLiteLLM(
+  runtime: GatewayRuntime,
+  plan: ModelGatewayInstallation,
+): Promise<GatewayPackageUpdate | undefined> {
+  const item = plan.items.find((component) => component.component === "litellm");
+  if (item?.operation === "reuse") {
+    await verifyLiteLLM(runtime.python, plan.paths.litellm);
+    return;
+  }
+  const target = plan.paths.litellm;
+  await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+  const staging = await mkdtemp(target + ".install-");
+  const backup = staging + ".previous";
+  const installer = staging + ".installer";
+  const incoming = staging + ".packages";
+  let previousMoved = false;
+  let activated = false;
   try {
-    const { stdout } = await execute(
-      python,
-      [
-        "-c",
-        "from importlib.metadata import version; from litellm.proxy.proxy_cli import run_server; print(version('litellm'))",
-      ],
-      { env, timeout: 120000, maxBuffer: 1024 * 1024 },
+    const present = await access(target).then(
+      () => true,
+      () => false,
     );
-    return stdout.trim();
-  } catch {
-    return undefined;
+    if (present) await cp(target, staging, { recursive: true });
+    // Bootstrap pip from bundled wheels in a temporary venv; never mutate the selected venv.
+    await runInstallerCommand(runtime.python, ["-m", "venv", installer], {
+      ...runtime.env,
+      PYTHONPATH: undefined,
+    });
+    await mkdir(incoming, { mode: 0o700 });
+    await runtime.install(
+      `litellm[proxy]>=${LITELLM_MIN_VERSION}`,
+      incoming,
+      path.join(installer, "bin/python"),
+    );
+    await mergePackageUpgrade(incoming, staging);
+    await verifyLiteLLM(runtime.python, staging);
+    return {
+      async commit() {
+        if (present) {
+          await rename(target, backup);
+          previousMoved = true;
+        }
+        await rename(staging, target);
+        activated = true;
+      },
+      async rollback() {
+        if (activated) {
+          await rm(target, { recursive: true, force: true });
+          activated = false;
+        }
+        if (previousMoved) {
+          await rename(backup, target);
+          previousMoved = false;
+        }
+      },
+      finish: () => rm(backup, { recursive: true, force: true }),
+      cleanup: () => rm(staging, { recursive: true, force: true }),
+    };
+  } catch (error) {
+    await rm(staging, { recursive: true, force: true });
+    throw error;
+  } finally {
+    await Promise.all([
+      rm(installer, { recursive: true, force: true }),
+      rm(incoming, { recursive: true, force: true }),
+    ]);
   }
 }
-export async function installLiteLLM(runtime: GatewayRuntime) {
-  const installed = await installedLitellmVersion(runtime.python, runtime.env);
-  if (meetsMinimumVersion(installed, LITELLM_MIN_VERSION)) return;
-  await runtime.install(`litellm[proxy]>=${LITELLM_MIN_VERSION}`);
-  await runInstallerCommand(
-    runtime.python,
-    ["-c", "from litellm.proxy.proxy_cli import run_server"],
-    runtime.env,
+export async function gatewayRuntimePython(directory: string) {
+  const text = await readFile(path.join(directory, "runtime.json"), "utf8").catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    },
   );
+  // COMPAT(modelGatewayInstallPaths): old installations use the original venv.
+  if (text === undefined) return path.join(directory, "venv/bin/python");
+  const runtime = JSON.parse(text) as { interpreter?: string };
+  if (
+    !runtime.interpreter ||
+    !path.isAbsolute(runtime.interpreter) ||
+    runtime.interpreter.includes(String.fromCharCode(0)) ||
+    /[\r\n]/.test(runtime.interpreter)
+  )
+    throw new Error("代理运行路径配置无效。");
+  return runtime.interpreter;
 }
 export async function writeGatewayConfiguration(
   directory: string,
@@ -239,5 +382,35 @@ export async function writeGatewayConfiguration(
     }),
   );
 }
-export const gatewayRunner =
-  'import json, os, pathlib, signal, subprocess, sys\nroot = pathlib.Path(__file__).resolve().parent\nsecrets = json.loads((root / "credentials.json").read_text())\nactive = json.loads((root / "active.json").read_text())\nenv = dict(os.environ)\nenv.update(secrets["env"])\nenv["MODEL_GATEWAY_TOKEN"] = secrets["gatewayToken"]\nenv["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"\nenv["LITELLM_LOG"] = "ERROR"\ncommand = [str(root / "venv/bin/python"), "-c",\n    "from litellm.proxy.proxy_cli import run_server; run_server()",\n    "--config", str(root / "config.yaml"), "--host", "127.0.0.1",\n    "--port", str(active["port"])]\nchild = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)\ndef stop(signum, frame):\n    child.send_signal(signum)\nsignal.signal(signal.SIGTERM, stop)\nsignal.signal(signal.SIGINT, stop)\nredactions = [secrets["gatewayToken"]] + list(secrets["env"].values())\nfor line in iter(child.stdout.readline, b""):\n    text = line.decode("utf-8", errors="replace")\n    for value in redactions:\n        if value:\n            text = text.replace(value, "[redacted]")\n    sys.stdout.write(text)\n    sys.stdout.flush()\nsys.exit(child.wait())\n';
+export const gatewayRunner = `import json, os, pathlib, signal, subprocess, sys
+root = pathlib.Path(__file__).resolve().parent
+secrets = json.loads((root / "credentials.json").read_text())
+active = json.loads((root / "active.json").read_text())
+runtime_file = root / "runtime.json"
+runtime = json.loads(runtime_file.read_text()) if runtime_file.exists() else {}
+env = dict(os.environ)
+env.update(secrets["env"])
+env["MODEL_GATEWAY_TOKEN"] = secrets["gatewayToken"]
+env["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+env["LITELLM_LOG"] = "ERROR"
+if runtime:
+    env["PYTHONPATH"] = runtime["litellm"]
+command = [runtime["interpreter"] if runtime else str(root / "venv/bin/python"), "-c",
+    "from litellm.proxy.proxy_cli import run_server; run_server()",
+    "--config", str(root / "config.yaml"), "--host", "127.0.0.1",
+    "--port", str(active["port"])]
+child = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+def stop(signum, frame):
+    child.send_signal(signum)
+signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGINT, stop)
+redactions = [secrets["gatewayToken"]] + list(secrets["env"].values())
+for line in iter(child.stdout.readline, b""):
+    text = line.decode("utf-8", errors="replace")
+    for value in redactions:
+        if value:
+            text = text.replace(value, "[redacted]")
+    sys.stdout.write(text)
+    sys.stdout.flush()
+sys.exit(child.wait())
+`;

@@ -3116,6 +3116,7 @@ export class VoiceAssistantWebSocketServer {
         modelScenarios: true,
         modelGateway: true,
         modelGatewayRouting: true,
+        modelGatewayInstallPaths: true,
         modelAgentSettings: true,
         // COMPAT(importSessionWorkspaceTarget): added in v0.1.110, remove gate after 2027-01-16.
         importSessionWorkspaceTarget: true,

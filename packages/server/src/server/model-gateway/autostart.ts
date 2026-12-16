@@ -5,6 +5,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { writePrivateFileAtomic } from "../private-files.js";
 import { gatewayLabel } from "./paths.js";
+import { gatewayRuntimePython } from "./installer.js";
 
 const exec = promisify(execFile);
 const xml = (value: string) =>
@@ -14,7 +15,8 @@ const xml = (value: string) =>
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
 const systemdQuote = (value: string) =>
-  '"' + value.replaceAll("\\", "\\\\").replaceAll('"', '\\"') + '"';
+  '"' + value.replaceAll("%", "%%").replaceAll("\\", "\\\\").replaceAll('"', '\\"') + '"';
+const systemdCommandQuote = (value: string) => systemdQuote(value).replaceAll("$", () => "$$");
 export class GatewayAutostart {
   constructor(
     readonly directory: string,
@@ -49,7 +51,7 @@ export class GatewayAutostart {
     if (process.platform === "linux") return this.registerSystemd();
     await mkdir(path.dirname(this.unitFile), { recursive: true, mode: 0o700 });
     const args = [
-      path.join(this.directory, "venv/bin/python"),
+      await gatewayRuntimePython(this.directory),
       path.join(this.directory, "runner.py"),
     ];
     await writePrivateFileAtomic(
@@ -68,12 +70,12 @@ export class GatewayAutostart {
   }
   private async registerSystemd() {
     await mkdir(path.dirname(this.unitFile), { recursive: true, mode: 0o700 });
-    const python = path.join(this.directory, "venv/bin/python");
+    const python = await gatewayRuntimePython(this.directory);
     const runner = path.join(this.directory, "runner.py");
     const log = path.join(this.directory, "service.log");
     await writePrivateFileAtomic(
       this.unitFile,
-      `[Unit]\nDescription=LiteLLM model gateway\n\n[Service]\nExecStart=${systemdQuote(python)} ${systemdQuote(runner)}\nWorkingDirectory=${systemdQuote(this.directory)}\nRestart=always\nRestartSec=10\nStandardOutput=append:${log}\nStandardError=append:${log}\n\n[Install]\nWantedBy=default.target\n`,
+      `[Unit]\nDescription=LiteLLM model gateway\n\n[Service]\nExecStart=${systemdCommandQuote(python)} ${systemdCommandQuote(runner)}\nWorkingDirectory=${systemdQuote(this.directory)}\nRestart=always\nRestartSec=10\nStandardOutput=append:${log.replaceAll("%", "%%")}\nStandardError=append:${log.replaceAll("%", "%%")}\n\n[Install]\nWantedBy=default.target\n`,
     );
     await exec("systemctl", ["--user", "daemon-reload"]);
     await exec("systemctl", ["--user", "enable", this.label]);
@@ -81,6 +83,8 @@ export class GatewayAutostart {
   async start() {
     if (process.platform === "linux") {
       await readFile(this.unitFile);
+      // Reload restored units too, so rollback cannot start the replacement interpreter.
+      await exec("systemctl", ["--user", "daemon-reload"]);
       await exec("systemctl", ["--user", "start", this.label]);
       return;
     }

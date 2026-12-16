@@ -1018,7 +1018,12 @@ node scripts/check-upstream-file-budget.mjs \
 连接方式、测试、独立启动文件和 Claude 默认连接同步。Ark 适配层注册当前模型，
 通用服务不读取 arkConnections；单模型及并发更新保留其他路由，失败恢复原配置和运行状态。
 可选 modelGatewayRouting 能力门控新接入操作，旧客户端请求在会话边界继续兼容。安装先
-检测本机 Python ≥ 3.10 与 LiteLLM ≥ 1.113.5，不满足才下载对应版本并惰性创建 venv；
+检测 Python 3.10–3.15 与 LiteLLM ≥ 1.113.5。新增可选 `modelGatewayInstallPaths`
+门控只读预检和确认安装：三项路径可编辑并优先复用，缺少 Python 的默认下载目录为
+`~/.pyenv/versions/3.12.12/`；venv 与 LiteLLM 默认沿用独立环境目录。
+显示工具下载与逐项计划，修改路径或端口使计划失效；服务端确认限时、单次使用并在锁内复检。
+没有有效确认不得安装，不改全局 Python 或命令软链接。`runtime.json` 统一 runner 与
+自启的解释器和包路径，旧安装保留原 venv；依赖在副本中安装，失败恢复依赖及配置。
 独立 Agent 启动文件支持多选。安装目录位于 `ModelGateways/local`，脱离
 Paseo.app 和 `.paseo`。进程管理委托同一登录服务的启停和日志，模型提供方界面
 通过 `modelGateway` 能力门控发送管理 RPC，旧主机不收到未知操作。

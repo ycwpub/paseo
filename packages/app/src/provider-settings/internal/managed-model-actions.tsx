@@ -219,8 +219,10 @@ export function ManagedModelRow({
     <View style={managementStyles.modelRow}>
       <View style={managementStyles.identity}>
         <Text>{label}</Text>
-        <Text style={managementStyles.id}>{id}</Text>
-        {endpoint ? <Text style={managementStyles.id}>{endpoint}</Text> : null}
+        {id !== label && id !== endpoint ? <Text style={managementStyles.id}>{id}</Text> : null}
+        {endpoint && endpoint !== label ? (
+          <Text style={managementStyles.id}>{endpoint}</Text>
+        ) : null}
       </View>
       {onEdit ? (
         <Button

@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { type ArkConnection } from "@getpaseo/protocol/ark-models";
+import { normalizeArkConnection } from "@getpaseo/protocol/ark-model-normalization";
 import { ArkEditorFrame, type ArkEditorPresentation } from "./ark-editor-frame";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
@@ -31,6 +32,30 @@ export function ArkModelSheet(props: ArkModelSheetProps) {
       {...props}
     />
   ) : null;
+}
+
+function ArkMetadataModel({
+  connection,
+  modelId,
+  endpoint,
+  diagnostic,
+}: {
+  connection: ArkConnection;
+  modelId?: string;
+  endpoint: string;
+  diagnostic: import("@getpaseo/protocol/ark-models").ArkConnectionDiagnostic | null;
+}) {
+  const { t } = useTranslation();
+  const model = modelId ? normalizeArkConnection(connection).models[modelId] : undefined;
+  const modelName =
+    diagnostic?.model?.model ?? (model?.endpoint === endpoint ? model?.metadata?.model : undefined);
+  return (
+    <Field label={t("arkConnections.fields.metadataModel")}>
+      <Text selectable style={styles.hint} testID="ark-metadata-model">
+        {modelName || t("arkConnections.metadataModelMissing")}
+      </Text>
+    </Field>
+  );
 }
 
 function ArkModelEditor({
@@ -109,6 +134,12 @@ function ArkModelEditor({
             testID="ark-endpoint"
           />
         </Field>
+        <ArkMetadataModel
+          connection={connection}
+          modelId={modelId}
+          endpoint={values.endpoint}
+          diagnostic={diagnostic}
+        />
         <Field label={t("arkConnections.fields.name")} error={fieldErrors.name}>
           <FormTextInput
             value={values.name}

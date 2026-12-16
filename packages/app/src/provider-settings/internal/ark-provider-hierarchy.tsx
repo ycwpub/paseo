@@ -168,7 +168,7 @@ function HierarchyModelRow({
   serverId: string;
   connection: ArkConnection;
   id: string;
-  model: { name?: string; endpoint: string };
+  model: { name?: string; endpoint: string; metadata?: { model?: string } };
   onEdit: (id: string) => void;
 }) {
   const edit = useCallback(() => onEdit(id), [onEdit, id]);
@@ -178,7 +178,7 @@ function HierarchyModelRow({
       provider={connection.id}
       arkProvider
       id={id}
-      label={model.name ?? model.endpoint}
+      label={model.name ?? model.metadata?.model ?? model.endpoint}
       endpoint={model.endpoint}
       onEdit={edit}
     />

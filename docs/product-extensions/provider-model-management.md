@@ -37,7 +37,9 @@ executable command, terminal entry or selectable model until a model is added ba
 Managed API terminal profiles carry their Agent icon, including model-specific profiles and
 retained connection aliases. Previously saved profiles without an icon resolve it from their
 managed connection identity and Agent prefix; renamed labels and Node launcher commands do not
-affect recognition. Explicit user-selected icons retain priority.
+affect recognition. Explicit user-selected icons retain priority. Labels identify the Agent and
+provider; multiple providers are distinguished by their provider names. Model names and endpoints
+are not appended to terminal labels.
 
 Ordinary providers store labels in `modelLabels`, model removals in `excludedModels` and provider
 removal in the `excluded` tombstone. Existing commands and configuration are retained. Add-back

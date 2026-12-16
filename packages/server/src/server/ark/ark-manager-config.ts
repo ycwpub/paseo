@@ -374,7 +374,7 @@ function appendAgentTerminals(
         throw new Error(`Terminal ${terminalId} is owned by another configuration`);
       terminalProfiles.push({
         id: terminalId,
-        name: `${provider.label} · ${model.name ?? model.endpoint}`,
+        name: provider.label,
         icon: agent,
         command: command[0]!,
         args: [...command.slice(1), "--model", modelId],

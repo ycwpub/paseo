@@ -71,6 +71,9 @@ Owned: `lark-personal-agent-history.ts`、`lark-personal-task-history.ts`；扩�
 排除与加回、Provider tombstone。设置页和共用选择器接入独立管理组件，New Task
 创建前拒绝已移除模型；旧宿主由 `modelProviderManagement` 门控并显示升级提示。
 普通模型变更在 config-store 队列内按当前配置执行原子操作，保留并发修改与元数据。
+托管终端名称显示 Agent 与 Provider，不追加模型名称或 Endpoint；多 Provider 通过
+各自名称区分。重新生成终端时移除历史模型后缀，保留终端 ID、图标与模型启动参数。
+实现归属 `ark-manager-config.ts`，回归入口为 `ark-terminal-labels.test.ts`。
 原生 Agent 的创建、恢复、导入、切换和重载共用所选模型准备，保存原 ID 与命令别名；
 导入适配由 `agent/ark-session-import.ts` 负责。运行时租约绑定连接、模型和 Agent，
 删除默认仅影响 Paseo，显式 Agent 清理只处理停止且哈希匹配的托管文件，不杀进程，

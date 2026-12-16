@@ -201,6 +201,7 @@ export function ManagedModelRow({
   id,
   label,
   endpoint,
+  children,
   source,
   arkProvider,
   onEdit,
@@ -210,6 +211,7 @@ export function ManagedModelRow({
   id: string;
   label: string;
   endpoint?: string;
+  children?: ReactNode;
   source?: "builtin" | "custom";
   arkProvider?: boolean;
   onEdit?: () => void;
@@ -218,11 +220,15 @@ export function ManagedModelRow({
   return (
     <View style={managementStyles.modelRow}>
       <View style={managementStyles.identity}>
-        <Text>{label}</Text>
-        {id !== label && id !== endpoint ? <Text style={managementStyles.id}>{id}</Text> : null}
-        {endpoint && endpoint !== label ? (
-          <Text style={managementStyles.id}>{endpoint}</Text>
-        ) : null}
+        {children ?? (
+          <>
+            <Text>{label}</Text>
+            {id !== label && id !== endpoint ? <Text style={managementStyles.id}>{id}</Text> : null}
+            {endpoint && endpoint !== label ? (
+              <Text style={managementStyles.id}>{endpoint}</Text>
+            ) : null}
+          </>
+        )}
       </View>
       {onEdit ? (
         <Button

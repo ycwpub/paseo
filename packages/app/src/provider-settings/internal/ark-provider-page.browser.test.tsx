@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { ScrollView, useWindowDimensions } from "react-native";
@@ -79,7 +79,12 @@ const connection: ArkConnection = {
   addTerminal: false,
   defaultModelId: "local-a",
   models: {
-    "local-a": { endpoint: "model-a", name: "推理模型", agents: ["claude"] },
+    "local-a": {
+      endpoint: "model-a",
+      name: "推理模型",
+      metadata: { model: "doubao-seed-code-preview" },
+      agents: ["claude"],
+    },
     "local-b": { endpoint: "model-b", name: "代码模型", agents: [] },
   },
 };
@@ -182,6 +187,15 @@ afterEach(() => {
 
 it("renders two independent sections and navigates provider → model → Agent without editor dialogs", async () => {
   mount();
+  const identity = within(screen.getByTestId("ark-model-identity-local-a"));
+  expect(identity.getByText("Endpoint 接入点：model-a")).toBeVisible();
+  expect(identity.getByText("模型名称（API 返回）：doubao-seed-code-preview")).toBeVisible();
+  expect(identity.getByText("展示名：推理模型")).toBeVisible();
+  expect(
+    within(screen.getByTestId("ark-model-identity-local-b")).getByText(
+      "模型名称（API 返回）：尚未获取，请测试模型后查看。",
+    ),
+  ).toBeVisible();
   expect(
     screen.getByTestId("ark-provider-sheet").contains(screen.getByTestId("ark-page-models")),
   ).toBe(false);
@@ -258,8 +272,13 @@ it("preserves edited fields on save failure and renders unavailable selections w
 });
 it("fits a narrow screen and gates older Agent hosts", async () => {
   await page.viewport(390, 844);
+  state.connections[connection.id].models!["local-a"].endpoint =
+    "ep-20261214193227-fjkqw-with-a-long-endpoint-identifier";
+  state.connections[connection.id].models!["local-b"].name = undefined;
   mount();
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
+  const identity = within(screen.getByTestId("ark-model-identity-local-b"));
+  expect(identity.getByText("展示名：未设置")).toBeVisible();
   await expect.element(page.getByTestId("ark-page-models")).toBeVisible();
   await page.viewport(390, 1200);
   await page.screenshot({ path: "/tmp/paseo-api-provider-page-narrow.png", fullPage: true });

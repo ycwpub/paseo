@@ -7,6 +7,7 @@ import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { ArkProviderHierarchy } from "./ark-provider-hierarchy";
 import { ManagedModelRow } from "./managed-model-actions";
+import { ArkModelIdentity } from "./ark-model-identity";
 import { ManagedProviderActions } from "./managed-provider-actions";
 import { managementStyles } from "./management-styles";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
@@ -40,7 +41,9 @@ function ArkModelListRow({
       label={model.name ?? model.metadata?.model ?? model.endpoint}
       endpoint={model.endpoint}
       onEdit={edit}
-    />
+    >
+      <ArkModelIdentity id={id} model={model} />
+    </ManagedModelRow>
   );
 }
 

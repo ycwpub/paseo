@@ -400,13 +400,16 @@ export class LarkAnswerEvaluationCards {
       entry.messageId = sent.messageId;
       entry.threadId =
         "threadId" in sent && typeof sent.threadId === "string" ? sent.threadId : null;
+      // 消息已经在飞书侧发出，即使随后的守卫判定失效也要落成 sent，
+      // 否则回执停留在 pending，撤回与重试都无从判断。
+      recordDelivery("sent");
       guard?.assertActive();
       if (!this.assert(entry)) throw new Error("Answer evaluation conversation expired");
-      recordDelivery("sent");
       return { messageId: entry.messageId, cardId: null, threadId: entry.threadId };
     } catch (error) {
       this.drop(entry);
-      if (attempted) {
+      // entry.messageId 存在说明消息已经发出并记为 sent，不能用失败状态覆盖它。
+      if (attempted && !entry.messageId) {
         const described = describeLarkApiError(error);
         const rejected =
           described.code !== null &&

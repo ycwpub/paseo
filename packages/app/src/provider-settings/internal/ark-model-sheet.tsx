@@ -93,6 +93,7 @@ function ArkModelEditor({
       endpoint: (value: string) => change("endpoint", value),
       name: (value: string) => change("name", value),
       contextWindow: (value: string) => change("contextWindow", value),
+      reasoningEfforts: (value: string) => change("reasoningEfforts", value),
     }),
     [change],
   );
@@ -159,6 +160,21 @@ function ArkModelEditor({
             invalid={Boolean(fieldErrors.contextWindow)}
             accessibilityLabel={t("arkConnections.fields.contextWindow")}
             testID="ark-contextWindow"
+          />
+        </Field>
+        <Field
+          label={t("arkConnections.fields.reasoningEfforts")}
+          hint={t("arkConnections.reasoningEffortsHint")}
+        >
+          <FormTextInput
+            value={values.reasoningEfforts}
+            onChangeText={textChanges.reasoningEfforts}
+            editable={busy !== "save"}
+            placeholder="low, medium, high"
+            autoCapitalize="none"
+            autoCorrect={false}
+            accessibilityLabel={t("arkConnections.fields.reasoningEfforts")}
+            testID="ark-reasoningEfforts"
           />
         </Field>
         <Text style={styles.hint}>{t("arkConnections.testHint")}</Text>

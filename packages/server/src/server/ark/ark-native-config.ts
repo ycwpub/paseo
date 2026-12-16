@@ -120,13 +120,14 @@ export function buildArkNativeLaunch(
       overrides.model_context_window = arkContextWindow(connection);
       overrides.model_auto_compact_token_limit = Math.floor(arkContextWindow(connection) * 0.9);
       overrides.notify = [];
-      const effort = connection.metadata?.reasoningEfforts?.[0];
-      if (effort) overrides.model_reasoning_effort = effort;
     } else {
       env.TRAE_HOME = runtime.home;
       files[path.join(runtime.home, "traecli.toml")] =
         `model_provider = "paseo_ark"\nmodel = ${JSON.stringify(connection.endpoint)}\n[model_providers.paseo_ark]\nname = "Paseo Ark"\nbase_url = ${JSON.stringify(runtime.baseUrl)}\nenv_key = "${ARK_LOCAL_TOKEN_ENV}"\nwire_api = "responses"\nrequires_openai_auth = false\n`;
     }
+    // Codex and TRAE CLI both accept `model_reasoning_effort`; the first listed level is the default.
+    const effort = connection.metadata?.reasoningEfforts?.[0];
+    if (effort) overrides.model_reasoning_effort = effort;
     for (const [key, value] of Object.entries(overrides)) {
       const toml =
         value !== null && typeof value === "object" && !Array.isArray(value)

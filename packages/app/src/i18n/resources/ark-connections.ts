@@ -23,7 +23,10 @@ const en = {
     name: "Display name",
     metadataModel: "Model name (returned by API)",
     contextWindow: "Context window in tokens (optional)",
+    reasoningEfforts: "Reasoning levels (optional)",
   },
+  reasoningEffortsHint:
+    "Comma-separated reasoning effort levels, e.g. low, medium, high. The first level is the default for Codex and TRAE CLI.",
   credentialHint:
     "Enter an environment variable NAME, such as MODEL_API_KEY. Never paste the secret value.",
   metadataModelMissing: "Not available yet. Test the model to retrieve it.",
@@ -128,7 +131,10 @@ const zhCN: typeof en = {
     name: "展示名",
     metadataModel: "模型名称（API 返回）",
     contextWindow: "上下文窗口 token 数（可选）",
+    reasoningEfforts: "推理级别（可选）",
   },
+  reasoningEffortsHint:
+    "逗号分隔的推理级别，例如 low, medium, high。第一个级别作为 Codex 和 TRAE CLI 的默认级别。",
   credentialHint: "填写环境变量名称，例如 MODEL_API_KEY。请勿粘贴密钥值。",
   metadataModelMissing: "尚未获取，请测试模型后查看。",
   displayNameMissing: "未设置",

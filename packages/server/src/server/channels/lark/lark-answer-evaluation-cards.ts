@@ -15,7 +15,14 @@ import type {
 import type { LarkVoiceSummaryBinding, LarkVoiceSummaryJob } from "./lark-voice-summary-service.js";
 import { voiceSummaryCardResult } from "./lark-voice-summary-projection.js";
 import { describeLarkApiError } from "./lark-api-request.js";
-import { formatLarkAnswerCardText } from "./lark-answer-card.js";
+import {
+  answerCard as renderAnswerCard,
+  type LarkAnswerCardFormatEntry,
+} from "./lark-answer-card-format.js";
+import {
+  resolveLarkAnswerCardActions,
+  parseLarkAnswerCardActions,
+} from "@getpaseo/protocol/channel/lark/answer-card-actions";
 
 // Permission, invalid request/target, restricted chat and rejected content have no accepted message.
 // Internal errors (e.g. 2200) and unknown codes may have committed the send.
@@ -78,7 +85,7 @@ interface Ports {
   now?: () => number;
 }
 
-interface Entry {
+interface Entry extends LarkAnswerCardFormatEntry {
   key: string;
   binding: LarkAnswerCardBinding;
   token: string;
@@ -127,118 +134,9 @@ function isRating(value: unknown): value is LarkAnswerRating {
   return value === "positive" || value === "progress" || value === "negative";
 }
 
-function buttonType(rating: LarkAnswerRating): string {
-  if (rating === "positive") return "primary";
-  if (rating === "negative") return "danger";
-  return "default";
-}
-
-function button(entry: Entry, label: string, rating: LarkAnswerRating, submit = false): unknown {
-  return {
-    tag: "button",
-    text: { tag: "plain_text", content: label },
-    type: buttonType(rating),
-    ...(submit ? { name: "submit", form_action_type: "submit" } : {}),
-    behaviors: [
-      {
-        type: "callback",
-        value: {
-          kind: "paseo_answer",
-          nonce: entry.nonce,
-          carrierId: entry.carrierId,
-          rating,
-          operation: submit ? "submit" : "rate",
-        },
-      },
-    ],
-  };
-}
-
-function voiceButton(
-  entry: Entry,
-  operation: "generate" | "query" | "cancel" = "generate",
-): unknown {
-  const labels = { generate: "生成朗读摘要", query: "查询语音状态", cancel: "取消语音任务" };
-  return {
-    tag: "button",
-    text: { tag: "plain_text", content: labels[operation] },
-    type: "default",
-    behaviors: [
-      {
-        type: "callback",
-        value: { kind: "paseo_voice", nonce: entry.nonce, carrierId: entry.carrierId, operation },
-      },
-    ],
-  };
-}
-
-function answerCard(
-  entry: Entry,
-  state: "initial" | "form" | LarkAnswerRating = "initial",
-): Record<string, unknown> {
+function answerCard(entry: Entry, state: "initial" | "form" | LarkAnswerRating = "initial") {
   entry.cardState = state;
-  const submitted = isRating(state);
-  const labels = { positive: "满意", progress: "基本有帮助", negative: "不满意" };
-  const elements: unknown[] = [
-    {
-      tag: "markdown",
-      content: formatLarkAnswerCardText(entry.cardText),
-    },
-    {
-      tag: "markdown",
-      content: submitted
-        ? `已选择：${labels[state as LarkAnswerRating]}，感谢你的反馈。`
-        : "这个回答对你有帮助吗？只有发起人可以评价；卡片发送后 10 分钟内有效。",
-    },
-  ];
-  if (!submitted)
-    elements.push({
-      tag: "column_set",
-      columns: (["positive", "progress", "negative"] as const).map((rating) => ({
-        tag: "column",
-        width: "weighted",
-        weight: 1,
-        elements: [button(entry, labels[rating], rating)],
-      })),
-    });
-  if (state === "form")
-    elements.push({
-      tag: "form",
-      name: "answer_evaluation_form",
-      elements: [
-        {
-          tag: "input",
-          name: "reason",
-          width: "fill",
-          placeholder: { tag: "plain_text", content: "原因（可选）" },
-        },
-        {
-          tag: "input",
-          name: "comment",
-          input_type: "multiline_text",
-          rows: 3,
-          auto_resize: true,
-          max_rows: 8,
-          width: "fill",
-          placeholder: { tag: "plain_text", content: "补充说明（可选）" },
-        },
-        button(entry, "提交差评", "negative", true),
-      ],
-    });
-  elements.push(voiceButton(entry), voiceButton(entry, "query"), voiceButton(entry, "cancel"));
-  if (entry.voiceStatus)
-    elements.push({
-      tag: "div",
-      text: { tag: "plain_text", content: entry.voiceStatus },
-    });
-  return {
-    schema: "2.0",
-    header: {
-      title: { tag: "plain_text", content: submitted ? "回答 · 已评价" : "回答" },
-      template: "blue",
-    },
-    body: { elements },
-  };
+  return renderAnswerCard(entry, state);
 }
 
 /** 最终回答评价卡片：临时 nonce 授权，持久评价写入 LarkAnswerEvaluationService。 */
@@ -304,7 +202,12 @@ export class LarkAnswerEvaluationCards {
       return null;
     }
     const answerRecord = this.registerAnswer(binding, answer, sendAnswer);
-    if (answer.cardEnabled === false) return null;
+    if (
+      answer.cardEnabled === false ||
+      (answerRecord.policySnapshot.answerCardActions !== undefined &&
+        parseLarkAnswerCardActions(answerRecord.policySnapshot.answerCardActions).length === 0)
+    )
+      return null;
     const previous = this.previousDelivery(binding, answerRecord, sendAnswer);
     if (previous.blocked) return previous.delivery;
     const token = this.ports.token(binding.botId);
@@ -357,6 +260,10 @@ export class LarkAnswerEvaluationCards {
         : answer.delivery,
       carrierId: answer.carrierId,
       policySnapshot: {
+        answerCardActions:
+          answer.cardEnabled === false
+            ? []
+            : resolveLarkAnswerCardActions(binding.config?.answerCardActions),
         larkVoiceExpiresAt: voiceBinding ? voiceBinding.expiresAt : this.now() + 10 * 60_000,
       },
     });
@@ -398,6 +305,10 @@ export class LarkAnswerEvaluationCards {
     const answerId = answer.invocationId;
     return {
       key,
+      actions:
+        answerRecord.policySnapshot.answerCardActions === undefined
+          ? resolveLarkAnswerCardActions(binding.config?.answerCardActions)
+          : parseLarkAnswerCardActions(answerRecord.policySnapshot.answerCardActions),
       binding,
       token,
       deliveryId: answer.deliveryId ?? `answer:${randomUUID()}`,
@@ -489,6 +400,8 @@ export class LarkAnswerEvaluationCards {
       return result("error", "评价不属于当前回答");
     const rating = event.value.rating;
     if (!isRating(rating)) return result("error", "无效的评价类型");
+    if (!entry.actions.some((action) => action.type === "rating" && action.rating === rating))
+      return result("error", "当前回答未提供此评价按钮");
     try {
       if (!this.assert(entry)) return result("error", "评价会话已过期");
       // 操作者身份只信任官方回调携带的身份，绝不从按钮 value 自报。

@@ -264,6 +264,42 @@ test("explains the card flow and distinguishes delivery facts from unrated legac
   await page.screenshot({ path: "/tmp/paseo-answer-feedback-mobile.png", fullPage: true });
 });
 
+test("shows frozen rating names and link-only delivery without waiting for feedback", async () => {
+  runtime.listLarkAnswerEvaluations.mockResolvedValue({
+    evaluations: [
+      {
+        ...fixture,
+        policySnapshot: {
+          answerCardActions: [
+            { id: "yes", type: "rating", rating: "positive", label: "问题已解决" },
+          ],
+        },
+      },
+      {
+        ...fixture,
+        carrierId: "links-only",
+        rating: null,
+        policySnapshot: {
+          answerCardActions: [
+            { id: "docs", type: "link", label: "文档", url: "https://example.com" },
+          ],
+          larkEvaluationCard: { status: "sent", expiresAt: Date.now() + 600000 },
+        },
+      },
+    ],
+    error: null,
+  });
+  mount(<LarkAnswerEvaluationSection serverId="host" />);
+  await expect
+    .element(
+      page
+        .getByTestId(`evaluation-record-${fixture.carrierId}`)
+        .getByText("问题已解决", { exact: true }),
+    )
+    .toBeVisible();
+  await expect.element(page.getByText("仅链接按钮，无需评价", { exact: true })).toBeVisible();
+});
+
 test("shows loading and empty states on the detail page", async () => {
   const pending = {
     finish: (_value: { evaluations: LarkAnswerEvaluationRecord[]; error: null }): void => {
@@ -281,6 +317,36 @@ test("shows loading and empty states on the detail page", async () => {
   await expect.element(page.getByText("正在加载回答评价…", { exact: true })).toBeVisible();
   pending.finish({ evaluations: [], error: null });
   await expect.element(page.getByText("暂无回答评价。", { exact: true })).toBeVisible();
+});
+
+test("shows frozen custom ratings and marks link-only cards as not waiting for evaluation", async () => {
+  runtime.listLarkAnswerEvaluations.mockResolvedValue({
+    evaluations: [
+      {
+        ...fixture,
+        carrierId: "custom",
+        policySnapshot: {
+          answerCardActions: [{ id: "yes", type: "rating", rating: "positive", label: "已解决" }],
+          larkEvaluationCard: { status: "sent", expiresAt: Date.now() + 60_000 },
+        },
+      },
+      {
+        ...fixture,
+        carrierId: "links",
+        rating: null,
+        policySnapshot: {
+          answerCardActions: [
+            { id: "docs", type: "link", label: "文档", url: "https://example.com" },
+          ],
+          larkEvaluationCard: { status: "sent", expiresAt: Date.now() + 60_000 },
+        },
+      },
+    ],
+    error: null,
+  });
+  mount(<LarkAnswerEvaluationSection serverId="host" />);
+  await expect.element(page.getByText("已解决", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("仅链接按钮，无需评价", { exact: true })).toBeVisible();
 });
 
 test("keeps read failures visible at the entry and on the detail page", async () => {

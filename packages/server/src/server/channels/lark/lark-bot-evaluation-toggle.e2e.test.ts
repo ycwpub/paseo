@@ -127,12 +127,21 @@ test("real isolated bot configure RPC persists preference and preserves task pre
     await client.connect();
     await client.fetchAgents({ subscribe: {} });
     expect(client.getLastServerInfoMessage()?.features?.larkBotAnswerEvaluations).toBe(true);
+    expect(client.getLastServerInfoMessage()).toMatchObject({
+      features: { larkAnswerCardActions: true },
+    });
     expect(client.getLastServerInfoMessage()?.features?.larkBotRetention).toBe(true);
     const configured = await client.configureLarkChannel({ createNew: true, name: "isolated bot" });
     expect(configured.error).toBeNull();
     const bot = configured.status?.bots[0];
     if (!bot) throw new Error("Bot configuration missing");
     expect(bot.answerEvaluationEnabled).toBe(false);
+    const actions = [
+      { id: "docs", type: "link" as const, label: "文档", url: "https://example.com/docs" },
+    ];
+    const custom = await client.configureLarkChannel({ botId: bot.id, answerCardActions: actions });
+    expect(custom.error).toBeNull();
+    expect(custom.status).toMatchObject({ bots: [{ answerCardActions: actions }] });
     const target = { kind: "workspace", cwd: null, workspaceId: null };
     const substitute = await client.createLarkSubstituteMode(
       LarkSubstituteModeCreateInputSchema.parse({
@@ -170,6 +179,7 @@ test("real isolated bot configure RPC persists preference and preserves task pre
       });
       expect(saved.error).toBeNull();
       expect(saved.status?.bots[0]?.answerEvaluationEnabled).toBe(enabled);
+      expect(saved.status).toMatchObject({ bots: [{ answerCardActions: actions }] });
       expect(saved.status?.bots[0]).toMatchObject({
         autoArchiveAgent: enabled,
         autoDeleteAgent: !enabled,
@@ -185,6 +195,7 @@ test("real isolated bot configure RPC persists preference and preserves task pre
         logger: pino({ level: "silent" }),
       });
       expect(reopened.getStatus().bots[0]?.answerEvaluationEnabled).toBe(enabled);
+      expect(reopened.getStatus()).toMatchObject({ bots: [{ answerCardActions: actions }] });
       expect(reopened.getStatus().bots[0]).toMatchObject({
         autoArchiveAgent: enabled,
         autoDeleteAgent: !enabled,

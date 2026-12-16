@@ -28,6 +28,13 @@ import type {
 import type { ConfigureLarkChannelOptions } from "@getpaseo/client";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
+import { LarkAnswerCardActionsField } from "./lark-answer-card-actions-field";
+import { isAnswerCardSaveDisabled } from "./lark-answer-card-actions-model";
+import {
+  resolveLarkAnswerCardActions,
+  parseLarkAnswerCardActions,
+  type LarkAnswerCardAction,
+} from "@getpaseo/protocol/channel/lark/answer-card-actions";
 import {
   SelectField,
   type SelectFieldDisplay,
@@ -358,6 +365,9 @@ function BotApplicationCard({ channel }: { channel: UseLarkChannelResult }) {
 }
 
 interface CredentialsCardProps {
+  answerCardActions: LarkAnswerCardAction[];
+  supportsAnswerCardActions: boolean;
+  onAnswerCardActionsChange: (value: LarkAnswerCardAction[]) => void;
   status: LarkChannelBotStatus | null;
   botName: string;
   creating: boolean;
@@ -511,6 +521,8 @@ function addTrimmedField<T extends string>(
 }
 
 function buildConfigureInput(input: {
+  answerCardActions: LarkAnswerCardAction[];
+  supportsAnswerCardActions: boolean;
   botId: string | null;
   botName: string;
   creating: boolean;
@@ -549,6 +561,9 @@ function buildConfigureInput(input: {
   return {
     ...(input.creating || !input.botId ? { createNew: true } : { botId: input.botId }),
     name: input.botName,
+    ...(input.supportsAnswerCardActions
+      ? { answerCardActions: parseLarkAnswerCardActions(input.answerCardActions) }
+      : {}),
     ...secrets,
     domain: input.status?.domain ?? "feishu",
     ...(input.supportsReplyMode ? { replyMode: input.replyMode } : {}),
@@ -851,11 +866,7 @@ function CredentialsCard(props: CredentialsCardProps) {
         </Field>
         <Field
           label="应用密钥"
-          hint={
-            props.status?.hasAppSecret
-              ? "Configured. Leave blank to keep existing secret."
-              : undefined
-          }
+          hint={props.status?.hasAppSecret ? "已配置。留空以保留现有密钥。" : undefined}
           testID="host-page-lark-app-secret"
         >
           <FormTextInput
@@ -881,6 +892,13 @@ function CredentialsCard(props: CredentialsCardProps) {
           supported={props.supportsBotAnswerEvaluations}
           disabled={replySettingsDisabled}
           onChange={props.onAnswerEvaluationEnabledChange}
+        />
+        <LarkAnswerCardActionsField
+          key={`answer-actions:${props.formRevision}`}
+          value={props.answerCardActions}
+          onChange={props.onAnswerCardActionsChange}
+          supported={props.supportsAnswerCardActions}
+          disabled={replySettingsDisabled}
         />
         <LarkProgressMessagesToggle
           enabled={props.progressMessagesEnabled}
@@ -1000,9 +1018,13 @@ function CredentialsCard(props: CredentialsCardProps) {
             variant="default"
             onPress={props.onSave}
             loading={props.saving}
-            disabled={!props.connected}
+            disabled={isAnswerCardSaveDisabled(
+              replySettingsDisabled,
+              props.supportsAnswerCardActions,
+              props.answerCardActions,
+            )}
           >
-            Save
+            保存
           </Button>
           <Button
             variant="outline"
@@ -1010,17 +1032,17 @@ function CredentialsCard(props: CredentialsCardProps) {
             loading={props.saving}
             disabled={!props.connected}
           >
-            Test & Connect
+            测试并连接
           </Button>
           <Button
             variant="destructive"
             onPress={props.onDelete}
             disabled={!props.canDelete || props.saving || !props.connected}
           >
-            Delete bot
+            删除机器人
           </Button>
           <Button variant="ghost" onPress={props.onOpenDocs} leftIcon={ExternalLink}>
-            Lark docs
+            飞书文档
           </Button>
         </View>
       </View>
@@ -1444,6 +1466,7 @@ function useSelectedLarkBotId(input: {
 }
 
 function useLarkBotFormSynchronization(input: {
+  setAnswerCardActions: (value: LarkAnswerCardAction[]) => void;
   creatingBot: boolean;
   selectedBotStatus: LarkChannelBotStatus | null;
   setBotName: (value: string) => void;
@@ -1472,6 +1495,7 @@ function useLarkBotFormSynchronization(input: {
 }): void {
   const {
     creatingBot,
+    setAnswerCardActions,
     selectedBotStatus,
     setBotName,
     setAppId,
@@ -1507,6 +1531,7 @@ function useLarkBotFormSynchronization(input: {
       setVerificationToken("");
       setReplyMode("thread");
       setAnswerEvaluationEnabled(false);
+      setAnswerCardActions(resolveLarkAnswerCardActions());
       setVoiceMessageEnabled(false);
       setProgressMessagesEnabled(false);
       setReplyMentionSender(true);
@@ -1532,6 +1557,7 @@ function useLarkBotFormSynchronization(input: {
     setVerificationToken("");
     setReplyMode(selectedBotStatus.replyMode ?? "thread");
     setAnswerEvaluationEnabled(selectedBotStatus.answerEvaluationEnabled === true);
+    setAnswerCardActions(resolveLarkAnswerCardActions(selectedBotStatus.answerCardActions));
     setVoiceMessageEnabled(selectedBotStatus.voiceMessageEnabled === true);
     setProgressMessagesEnabled(selectedBotStatus.progressMessagesEnabled === true);
     setReplyMentionSender(selectedBotStatus.replyMentionSender !== false);
@@ -1565,6 +1591,7 @@ function useLarkBotFormSynchronization(input: {
     incrementFormRevision();
   }, [
     creatingBot,
+    setAnswerCardActions,
     incrementFormRevision,
     incrementNewProjectNameRevision,
     selectedBotStatus,
@@ -1626,6 +1653,10 @@ function LarkChannelLoadedContent({
   const [replyMode, setReplyMode] = useState<"thread" | "direct" | "quote">("thread");
   const supportsReplyMode = useHostFeature(serverId, "larkReplyMode");
   const [answerEvaluationEnabled, setAnswerEvaluationEnabled] = useState(false);
+  const [answerCardActions, setAnswerCardActions] = useState<LarkAnswerCardAction[]>(
+    resolveLarkAnswerCardActions,
+  );
+  const supportsAnswerCardActions = useHostFeature(serverId, "larkAnswerCardActions");
   const [voiceMessageEnabled, setVoiceMessageEnabled] = useState(false);
   const [progressMessagesEnabled, setProgressMessagesEnabled] = useState(false);
   const [replyMentionSender, setReplyMentionSender] = useState(true);
@@ -1716,6 +1747,7 @@ function LarkChannelLoadedContent({
   );
   const incrementFormRevision = useCallback(() => setFormRevision((value) => value + 1), []);
   useLarkBotFormSynchronization({
+    setAnswerCardActions,
     creatingBot,
     selectedBotStatus,
     setBotName,
@@ -1788,6 +1820,7 @@ function LarkChannelLoadedContent({
     setVerificationToken("");
     setReplyMode("thread");
     setAnswerEvaluationEnabled(false);
+    setAnswerCardActions(resolveLarkAnswerCardActions());
     setVoiceMessageEnabled(false);
     setProgressMessagesEnabled(false);
     setReplyMentionSender(true);
@@ -2020,6 +2053,7 @@ function LarkChannelLoadedContent({
     try {
       setSaveError(null);
       assertBotRetentionDraft(botRetention, supportsBotRetention, supportsBotDelete);
+      if (supportsAnswerCardActions) parseLarkAnswerCardActions(answerCardActions);
       let targetCwd = cwd;
       let targetProjectId =
         findLarkProjectIdByCwd(projects, serverId, cwd) ??
@@ -2057,6 +2091,8 @@ function LarkChannelLoadedContent({
           replyMode,
           supportsReplyMode,
           answerEvaluationEnabled,
+          answerCardActions,
+          supportsAnswerCardActions,
           voiceMessageEnabled,
           progressMessagesEnabled,
           replyMentionSender,
@@ -2105,6 +2141,8 @@ function LarkChannelLoadedContent({
     }
   }, [
     botRetention,
+    answerCardActions,
+    supportsAnswerCardActions,
     supportsBotRetention,
     supportsBotDelete,
     replyMode,
@@ -2220,6 +2258,9 @@ function LarkChannelLoadedContent({
       supportsReplyMode={supportsReplyMode}
       onReplyModeChange={setReplyMode}
       answerEvaluationEnabled={answerEvaluationEnabled}
+      answerCardActions={answerCardActions}
+      supportsAnswerCardActions={supportsAnswerCardActions}
+      onAnswerCardActionsChange={setAnswerCardActions}
       voiceMessageEnabled={voiceMessageEnabled}
       progressMessagesEnabled={progressMessagesEnabled}
       replyMentionSender={replyMentionSender}

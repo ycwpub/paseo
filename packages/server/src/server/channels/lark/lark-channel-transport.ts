@@ -1,4 +1,5 @@
 import path from "node:path";
+import { resolveLarkAnswerCardActions } from "@getpaseo/protocol/channel/lark/answer-card-actions";
 import { larkUsageAttribution } from "./lark-usage-attribution.js";
 import type { LarkReplyMode } from "@getpaseo/protocol/channel/lark/reply-mode";
 import { effectiveLarkReplyMode } from "./lark-reply-mode.js";
@@ -544,7 +545,10 @@ export class LarkChannelTransport {
     voiceMessageEnabled: boolean,
   ): Promise<{ messageId: string | null; threadId: string | null } | null> {
     if (!(await this.prepareDelivery(reply, text))) return null;
-    const useAnswerCard = answerEvaluationEnabled && Boolean(this.options.answersPath);
+    const useAnswerCard =
+      answerEvaluationEnabled &&
+      Boolean(this.options.answersPath) &&
+      resolveLarkAnswerCardActions(config.answerCardActions).length > 0;
     const chunks = buildLarkFinalAnswerChunks(text, useAnswerCard);
     let first: { messageId: string | null; threadId: string | null } | undefined;
     let last: { messageId: string | null; threadId: string | null } | undefined;

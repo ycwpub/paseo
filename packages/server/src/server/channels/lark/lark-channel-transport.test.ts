@@ -340,6 +340,40 @@ describe("Lark channel transport lifecycle", () => {
     }
   });
 
+  it.each([false, true])(
+    "uses the sending bot's empty or link-only list (links=%s)",
+    async (links) => {
+      const h = await harness(true);
+      h.config.answerCardActions = links
+        ? [{ id: "docs", type: "link", label: "业务文档", url: "https://example.com/docs" }]
+        : [];
+      try {
+        h.adapter.startEvents.mockResolvedValue({ close() {} });
+        await h.bridge.conversation.startBotEvents("bot", h.config, async () => {});
+        h.bridge.register(h.context(), "root", "sender");
+        await h.bridge.handleAgentEvent({
+          type: "agent_stream",
+          agentId: "agent",
+          event: { type: "turn_started", provider: "claude", turnId: "turn" },
+        });
+        const receipt = await h.bridge.complete("agent", "完整回答", "source", undefined, true);
+        expect(receipt?.messageId).toBe("owned");
+        const input = h.adapter.sendMessage.mock.calls[0]![1];
+        expect(input.msgType).toBe(links ? "interactive" : "text");
+        if (links) {
+          expect(input.content).toContain("业务文档");
+          expect(input.content).not.toContain("paseo_answer");
+        }
+        expect(
+          h.bridge.conversation.getAnswerEvaluation("answer:agent:invocation:turn")?.policySnapshot
+            .answerCardActions,
+        ).toEqual(h.config.answerCardActions);
+      } finally {
+        await h.bridge.close();
+      }
+    },
+  );
+
   it("does not report a rejected answer card as delivered", async () => {
     const h = await harness(true);
     try {

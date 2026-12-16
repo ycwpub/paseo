@@ -142,6 +142,55 @@ function harness(
 }
 
 describe("Retained voice first expiry", () => {
+  it("freezes custom labels and links, rejects hidden ratings and retains links after evaluation and voice", async () => {
+    const h = harness({
+      voiceJob: deliveredVoiceJob({ principal: "ou-user", openId: "ou-user", unionId: null }),
+    });
+    const config = {
+      enabled: true,
+      appId: "app",
+      appSecret: "s",
+      encryptKey: null,
+      verificationToken: null,
+      domain: "feishu" as const,
+      target: {
+        kind: "workspace" as const,
+        provider: null,
+        model: null,
+        cwd: null,
+        workspaceId: null,
+      },
+      substitute: { enabled: false, openId: null, name: null },
+      answerCardActions: [
+        { id: "yes", type: "rating" as const, rating: "positive" as const, label: "解决了" },
+        { id: "docs", type: "link" as const, label: "查看文档", url: "https://example.com/docs" },
+      ],
+    };
+    await h.cards.publish(binding({ config }), target());
+    const card = h.sent[0]!.card;
+    expect(JSON.stringify(card)).toContain("解决了");
+    expect(JSON.stringify(card)).toContain("open_url");
+    expect(JSON.stringify(card)).not.toContain("基本有帮助");
+    const value = findBehaviorValue(card, "positive");
+    const hidden = await h.cards.handleAction(
+      "bot",
+      cardAction({ value: { ...value, rating: "negative" } }),
+    );
+    expect(hidden.toast.type).toBe("error");
+    config.answerCardActions[0]!.label = "修改后";
+    const rated = await h.cards.handleAction("bot", cardAction({ value }));
+    expect(JSON.stringify(rated.card)).toContain("已选择：解决了");
+    expect(JSON.stringify(rated.card)).toContain("https://example.com/docs");
+    const voiced = await h.cards.handleVoiceAction(
+      "bot",
+      cardAction({ value: findVoiceValue(card) }),
+    );
+    expect(JSON.stringify(voiced.card)).toContain("https://example.com/docs");
+    expect(h.evaluationService.get(carrierId)?.policySnapshot.answerCardActions).toMatchObject([
+      { label: "解决了" },
+      { label: "查看文档" },
+    ]);
+  });
   it("retains full Markdown through ratings, the negative form and voice updates", async () => {
     const h = harness({
       voiceJob: deliveredVoiceJob({ principal: "ou-user", openId: "ou-user", unionId: null }),

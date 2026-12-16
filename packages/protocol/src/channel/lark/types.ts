@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LarkAnswerCardActionsSchema } from "./answer-card-actions.js";
 import { LarkReplyModeSchema } from "./reply-mode.js";
 import { LarkDirectorySchema } from "./directory-types.js";
 import { LarkQueuedMessageSchema } from "./queued-message-types.js";
@@ -112,6 +113,8 @@ export const LarkChannelBotStatusSchema = z.object({
   replyMentionSender: z.boolean().optional(),
   // COMPAT(larkBotAnswerEvaluations): added in v0.19.2, remove optional after 2027-06-11.
   answerEvaluationEnabled: z.boolean().optional(),
+  // COMPAT(larkAnswerCardActions): added in v0.19.2; remove optional after 2027-06-16.
+  answerCardActions: LarkAnswerCardActionsSchema.optional(),
   // COMPAT(larkVoiceMessageToggle): added in v0.19.2; omitted means off, retain optional on wire.
   voiceMessageEnabled: z.boolean().optional(),
   // COMPAT(larkProgressMessages): omitted means off; retain optional on the wire.

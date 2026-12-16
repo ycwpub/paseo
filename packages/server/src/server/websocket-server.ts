@@ -3183,6 +3183,7 @@ export class VoiceAssistantWebSocketServer {
         larkProgressMessages: true,
         larkReplyMentionSender: true,
         larkBotAnswerEvaluations: true,
+        larkAnswerCardActions: true,
         larkReplyMode: true,
         larkBotRetention: true,
         larkPromptSettings: true,

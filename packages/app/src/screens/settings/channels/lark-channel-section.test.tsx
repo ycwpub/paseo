@@ -403,12 +403,14 @@ vi.mock("@/components/ui/button", () => ({
     disabled,
     testID,
     variant,
+    accessibilityLabel,
   }: {
     children: ReactNode;
     onPress?: () => void;
     disabled?: boolean;
     testID?: string;
     variant?: string;
+    accessibilityLabel?: string;
   }) => (
     <button
       type="button"
@@ -416,6 +418,7 @@ vi.mock("@/components/ui/button", () => ({
       onClick={onPress}
       data-testid={testID}
       data-variant={variant}
+      aria-label={accessibilityLabel}
     >
       {children}
     </button>
@@ -1146,7 +1149,7 @@ describe("LarkChannelSection", () => {
     fireEvent.click(screen.getByRole("button", { name: "添加" }));
     fireEvent.change(screen.getByLabelText("机器人名称"), { target: { value: "New bot" } });
     fireEvent.change(screen.getByLabelText("应用 ID"), { target: { value: "cli_new" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
 
     await waitFor(() =>
       expect(channelState.current.configure).toHaveBeenCalledWith(
@@ -1164,8 +1167,39 @@ describe("LarkChannelSection", () => {
     render(<LarkChannelSection serverId="server-1" />);
 
     fireEvent.click(screen.getByTestId("host-page-lark-bot-edit-bot-1"));
-    fireEvent.click(screen.getByRole("button", { name: "Delete bot" }));
+    fireEvent.click(screen.getByRole("button", { name: "删除机器人" }));
     await waitFor(() => expect(channelState.current.deleteBot).toHaveBeenCalledWith("bot-1"));
+  });
+
+  test("loads custom actions, blocks invalid links, and saves the edited list", async () => {
+    const actions = [
+      { id: "docs", type: "link" as const, label: "业务文档", url: "https://example.com/docs" },
+    ];
+    const bot = makeBot({ answerCardActions: actions });
+    channelState.current.status = makeStatus([bot]);
+    channelState.current.configure.mockResolvedValue(makeStatus([bot]));
+    render(<LarkChannelSection serverId="server-1" />);
+    fireEvent.click(screen.getByTestId("host-page-lark-bot-edit-bot-1"));
+    expect(screen.getByDisplayValue("业务文档")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("按钮 1 名称"), { target: { value: "查看文档" } });
+    fireEvent.change(screen.getByLabelText("按钮 1 链接"), {
+      target: { value: "javascript:alert(1)" },
+    });
+    expect((screen.getByRole("button", { name: "保存" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("按钮 1 链接"), {
+      target: { value: "https://example.com/updated" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() =>
+      expect(channelState.current.configure).toHaveBeenCalledWith(
+        expect.objectContaining({
+          botId: bot.id,
+          answerCardActions: [
+            { id: "docs", type: "link", label: "查看文档", url: "https://example.com/updated" },
+          ],
+        }),
+      ),
+    );
   });
 
   test.each([undefined, "thread", "direct"] as const)(
@@ -1183,7 +1217,7 @@ describe("LarkChannelSection", () => {
       fireEvent.click(
         screen.getByRole("button", { name: selected === "直接回复" ? "话题回复" : "直接回复" }),
       );
-      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
       await waitFor(() =>
         expect(channelState.current.configure).toHaveBeenCalledWith(
           expect.objectContaining({
@@ -1207,7 +1241,7 @@ describe("LarkChannelSection", () => {
       expect(toggle.checked).toBe(enabled === true);
       expect(screen.getByText(/仅控制直接 @ 机器人的回答/)).toBeTruthy();
       fireEvent.click(toggle);
-      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
       await waitFor(() =>
         expect(channelState.current.configure).toHaveBeenCalledWith(
           expect.objectContaining({ botId: bot.id, answerEvaluationEnabled: enabled !== true }),
@@ -1227,7 +1261,7 @@ describe("LarkChannelSection", () => {
       const toggle = screen.getByLabelText("发送过程/思考信息") as HTMLInputElement;
       expect(toggle.checked).toBe(enabled === true);
       fireEvent.click(toggle);
-      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
       await waitFor(() =>
         expect(channelState.current.configure).toHaveBeenCalledWith(
           expect.objectContaining({ botId: bot.id, progressMessagesEnabled: enabled !== true }),
@@ -1252,7 +1286,7 @@ describe("LarkChannelSection", () => {
     expect(screen.getByLabelText("归档 / 删除时间（天）")).toHaveProperty("value", "3");
     fireEvent.click(screen.getByLabelText("自动删除"));
     fireEvent.change(screen.getByLabelText("归档 / 删除时间（天）"), { target: { value: "0" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() =>
       expect(channelState.current.configure).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1274,7 +1308,7 @@ describe("LarkChannelSection", () => {
     const toggle = screen.getByLabelText("回答时 @ 消息发送方") as HTMLInputElement;
     expect(toggle.checked).toBe(enabled !== false);
     fireEvent.click(toggle);
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() =>
       expect(channelState.current.configure).toHaveBeenCalledWith(
         expect.objectContaining({ botId: bot.id, replyMentionSender: enabled === false }),
@@ -1325,7 +1359,7 @@ describe("LarkChannelSection", () => {
     expect((screen.getByPlaceholderText("新项目名称") as HTMLInputElement).value).toBe(
       "财务机器人",
     );
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
 
     await waitFor(() =>
       expect(projectRuntime.createDirectorylessProject).toHaveBeenCalledWith({
@@ -1361,7 +1395,7 @@ describe("LarkChannelSection", () => {
     fireEvent.change(screen.getByLabelText("思考模式"), { target: { value: "low" } });
     fireEvent.change(screen.getByLabelText("安全模式"), { target: { value: "ask" } });
 
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
 
     await waitFor(() =>
       expect(channelState.current.configure).toHaveBeenCalledWith(
@@ -1622,7 +1656,7 @@ describe("LarkChannelSection", () => {
     fireEvent.change(screen.getByLabelText("助手或团队"), {
       target: { value: "team:team-1" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
 
     await waitFor(() =>
       expect(channelState.current.configure).toHaveBeenCalledWith(

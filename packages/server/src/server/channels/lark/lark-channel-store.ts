@@ -5,6 +5,11 @@ import { randomUUID } from "node:crypto";
 import type pino from "pino";
 import { z } from "zod";
 import {
+  LarkAnswerCardActionsSchema,
+  parseLarkAnswerCardActions,
+  type LarkAnswerCardAction,
+} from "@getpaseo/protocol/channel/lark/answer-card-actions";
+import {
   LarkReplyModeSchema,
   type LarkReplyMode,
 } from "@getpaseo/protocol/channel/lark/reply-mode";
@@ -48,6 +53,7 @@ const LegacyStoredLarkChannelConfigBaseSchema = z.object({
   replyMode: LarkReplyModeSchema.optional(),
   replyMentionSender: z.boolean().optional(),
   answerEvaluationEnabled: z.boolean().optional(),
+  answerCardActions: LarkAnswerCardActionsSchema.optional(),
   voiceMessageEnabled: z.boolean().optional(),
   progressMessagesEnabled: z.boolean().optional(),
   autoArchiveAgent: z.boolean().optional(),
@@ -183,6 +189,7 @@ export interface ConfigureLarkChannelStoreInput {
   replyMode?: LarkReplyMode;
   replyMentionSender?: boolean;
   answerEvaluationEnabled?: boolean;
+  answerCardActions?: LarkAnswerCardAction[];
   voiceMessageEnabled?: boolean;
   progressMessagesEnabled?: boolean;
   autoArchiveAgent?: boolean;
@@ -236,6 +243,8 @@ function applyBotReplySettings(
   if (input.replyMentionSender !== undefined) config.replyMentionSender = input.replyMentionSender;
   if (input.answerEvaluationEnabled !== undefined)
     config.answerEvaluationEnabled = input.answerEvaluationEnabled;
+  if (input.answerCardActions !== undefined)
+    config.answerCardActions = parseLarkAnswerCardActions(input.answerCardActions);
   if (input.voiceMessageEnabled !== undefined)
     config.voiceMessageEnabled = input.voiceMessageEnabled;
   if (input.progressMessagesEnabled !== undefined)
@@ -470,6 +479,7 @@ function buildBotStatus(
     replyMode: bot.config.replyMode ?? "thread",
     replyMentionSender: bot.config.replyMentionSender !== false,
     answerEvaluationEnabled: bot.config.answerEvaluationEnabled === true,
+    answerCardActions: bot.config.answerCardActions,
     voiceMessageEnabled: bot.config.voiceMessageEnabled === true,
     progressMessagesEnabled: bot.config.progressMessagesEnabled === true,
     autoArchiveAgent: bot.config.autoArchiveAgent === true,
@@ -591,6 +601,7 @@ export class LarkChannelStore {
           replyMode: activeStatus.replyMode,
           replyMentionSender: activeStatus.replyMentionSender,
           answerEvaluationEnabled: activeStatus.answerEvaluationEnabled,
+          answerCardActions: activeStatus.answerCardActions,
           voiceMessageEnabled: activeStatus.voiceMessageEnabled,
           progressMessagesEnabled: activeStatus.progressMessagesEnabled,
           autoArchiveAgent: activeStatus.autoArchiveAgent,

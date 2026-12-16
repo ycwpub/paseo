@@ -1,4 +1,6 @@
 import path from "node:path";
+import { readFile } from "node:fs/promises";
+import { writeJsonFileAtomic } from "../../atomic-file.js";
 import { LarkCommandStore } from "./lark-command-store.js";
 import {
   readFirstBotGroupMessageText,
@@ -98,6 +100,7 @@ import {
   type PersonalBotReplyChat,
 } from "./lark-personal-bot-reply-chat.js";
 import { resolvePersonalBotReplyTopic } from "./lark-personal-bot-reply-topic.js";
+import { resolvePersonalReplyTarget } from "./user-session/reply-target.js";
 import { formatLarkSubstituteTaskReply } from "./lark-substitute-task-reply.js";
 import type {
   LarkUserIdentityAction,
@@ -158,7 +161,10 @@ import {
   type LarkChannelClientAdapter,
   type LarkChannelEventSubscription,
 } from "./lark-client-adapter.js";
-import { LarkPersonalQuestionService } from "./lark-personal-question.js";
+import {
+  LarkPersonalQuestionService,
+  type LarkPersonalQuestionTopic,
+} from "./lark-personal-question.js";
 import type { LarkDirectoryMessageContext } from "./lark-directory-message-name-refresh.js";
 import {
   LarkChannelStore,
@@ -1004,6 +1010,8 @@ export class LarkChannelService {
     lanesPath?: string;
     /** 最终回答评价 store 文件路径；提供时启用评价卡片与只读查询。 */
     answersPath?: string;
+    /** 待答补充信息文件路径；提供时问答可跨 daemon 重启继续应答。 */
+    personalQuestionsPath?: string;
     /** 解析 TTS provider；返回 null 时语音总结落 unavailable。 */
     resolveTts?: () => TextToSpeechProvider | null;
     resolveVoicePreparation?: LarkChannelTransportOptions["resolveVoicePreparation"];
@@ -1331,11 +1339,28 @@ export class LarkChannelService {
       onError: (error) => this.logger.error({ err: error }, "Lark command task failed"),
     });
     this.personalQuestions = new LarkPersonalQuestionService({
-      sendText: async (accountId, chatId, text) => {
+      sendText: async (accountId, topic, text) => {
         const { client } = this.userIdentity.runtime.requireConnection(accountId);
         const requestId = randomUUID();
         await this.userIdentity.store.recordCommandEcho(accountId, requestId);
-        const sent = await client.sendText({ chatId, text, requestId });
+        const replyTarget = await resolvePersonalReplyTarget(
+          { replyMode: "direct" },
+          {
+            messageId: topic.messageId || topic.threadId || topic.chatId,
+            chatId: topic.chatId,
+            chatType: "group",
+            rootId: topic.rootId ?? topic.threadId ?? "",
+            threadId: topic.threadId ?? "",
+            raw: {},
+          },
+          client,
+        ).catch(() => ({}));
+        const sent = await client.sendText({
+          chatId: topic.chatId,
+          text,
+          requestId,
+          ...replyTarget,
+        });
         await this.userIdentity.store.recordCommandEcho(accountId, requestId, sent.messageId);
         return sent;
       },
@@ -1346,9 +1371,21 @@ export class LarkChannelService {
           requestId,
           response,
           logger: this.logger,
+          // Answering a question must never replace the turn that asked it.
+          replaceRunning: false,
         });
       },
+      ...(options.personalQuestionsPath
+        ? {
+            load: () =>
+              readFile(options.personalQuestionsPath!, "utf8")
+                .then((saved) => JSON.parse(saved) as unknown)
+                .catch(() => []),
+            save: (records) => writeJsonFileAtomic(options.personalQuestionsPath!, records),
+          }
+        : {}),
     });
+
     this.commandRecoveredDelivery = new LarkCommandRecoveredDelivery({
       runtime: this.commandTasks,
       manager: this.agentManager,
@@ -10441,9 +10478,11 @@ export class LarkChannelService {
     }
   }
 
-  private resolvePersonalQuestionContext(
-    agentId: string,
-  ): { agentId: string; accountId: string; chatId: string } | null {
+  private resolvePersonalQuestionContext(agentId: string): {
+    agentId: string;
+    accountId: string;
+    topic: LarkPersonalQuestionTopic;
+  } | null {
     const labels = this.agentManager.getAgent(agentId)?.labels ?? {};
     const chatId = labels["lark.chatId"];
     if (!chatId) return null;
@@ -10454,7 +10493,22 @@ export class LarkChannelService {
       accountId = labels["lark.commandIdentity"].slice("user:".length);
     }
     if (!accountId) return null;
-    return { agentId, accountId, chatId };
+    // The question belongs to the topic that carried the instruction; a reply typed in the
+    // main chat cannot be routed back to the turn that asked it.
+    const execution = labels["lark.commandExecutionId"]
+      ? this.commandTasks.store.getExecution(labels["lark.commandExecutionId"])
+      : null;
+    const threadId = execution?.threadId ?? labels["lark.threadId"] ?? null;
+    return {
+      agentId,
+      accountId,
+      topic: {
+        chatId,
+        threadId: threadId || null,
+        rootId: execution?.rootId ?? threadId ?? null,
+        messageId: execution?.messageId ?? null,
+      },
+    };
   }
 
   private async handleAgentManagerEvent(

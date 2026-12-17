@@ -12,6 +12,7 @@ import { CliLoginProfilesSection } from "./cli-login-profiles-section";
 
 const fixture = vi.hoisted(() => ({
   supported: true,
+  customSupported: true,
   connected: true,
   save: vi.fn(),
   run: vi.fn(),
@@ -19,7 +20,8 @@ const fixture = vi.hoisted(() => ({
   remove: vi.fn(),
 }));
 vi.mock("@/runtime/host-features", () => ({
-  useHostFeature: () => fixture.supported,
+  useHostFeature: (_serverId: string, feature: string) =>
+    feature === "cliLoginCustomAdapters" ? fixture.customSupported : fixture.supported,
   useHostFeatureAvailability: () => fixture.supported,
   useHostFeatureMap: () => new Map(),
   useHostFeatureAvailabilityMap: () => new Map(),
@@ -61,6 +63,11 @@ await i18n.use(initReactI18next).init({
   interpolation: { escapeValue: false },
 });
 const profile = createBytedcliLoginProfile();
+const customProfile = {
+  ...profile,
+  adapter: undefined,
+  customAdapter: { name: "公司解析器", code: "console.log('{}')" },
+};
 const onSaved = async () => {};
 const onClose = () => {};
 function mount(element: React.ReactNode) {
@@ -77,6 +84,7 @@ beforeEach(async () => {
   await page.viewport(1000, 1400);
   vi.clearAllMocks();
   fixture.supported = true;
+  fixture.customSupported = true;
   fixture.connected = true;
   fixture.run.mockImplementation(async (id, operation) => ({
     id,
@@ -98,11 +106,11 @@ beforeEach(async () => {
   });
 });
 afterEach(cleanup);
-it("opens a blank form without presets and saves manually entered bytedcli commands", async () => {
+it("defaults to generic and saves manually entered bytedcli commands", async () => {
   const closed = vi.fn();
   mount(<CliLoginProfileEditor serverId="s" onSaved={onSaved} onClose={closed} />);
   expect(screen.queryByText("CLI 预设")).toBeNull();
-  expect(screen.queryByRole("button", { name: "bytedcli（内置）" })).toBeNull();
+  expect(screen.getByTestId("cli-login-adapter-bytedcli")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "自定义 CLI" })).toBeNull();
   const fields = {
     id: "bytedcli",
@@ -139,10 +147,21 @@ it("opens a blank form without presets and saves manually entered bytedcli comma
   );
   expect(closed).toHaveBeenCalledOnce();
 });
-it("allows editing all arguments of an existing profile and saves those manual commands", async () => {
+it("preserves built-in execution when its path changes and edits arguments after selecting generic", async () => {
   mount(
     <CliLoginProfileEditor serverId="s" profile={profile} onSaved={onSaved} onClose={onClose} />,
   );
+  expect(screen.getByTestId("cli-login-statusArgs").getAttribute("readonly")).not.toBeNull();
+  await act(async () => {
+    await page.getByTestId("cli-login-command").fill("/local/bin/bytedcli");
+    await page.getByRole("button", { name: "保存", exact: true }).click();
+  });
+  await waitFor(() =>
+    expect(fixture.save).toHaveBeenCalledWith(createBytedcliLoginProfile("/local/bin/bytedcli")),
+  );
+  await act(async () => {
+    await page.getByTestId("cli-login-adapter-generic").click();
+  });
   for (const field of ["statusArgs", "loginArgs", "refreshArgs", "credentialArgs"]) {
     expect(screen.getByTestId(`cli-login-${field}`).tagName).toBe("INPUT");
     await act(async () => {
@@ -167,7 +186,7 @@ it("allows editing all arguments of an existing profile and saves those manual c
     }),
   );
 });
-it("blocks unchanged legacy execution on an older host but permits saving manual arguments", async () => {
+it("blocks built-in execution on an older host and permits explicitly selecting generic", async () => {
   fixture.supported = false;
   mount(
     <CliLoginProfileEditor serverId="s" profile={profile} onSaved={onSaved} onClose={onClose} />,
@@ -177,6 +196,7 @@ it("blocks unchanged legacy execution on an older host but permits saving manual
   ).toBeTruthy();
   expect(screen.getByRole("button", { name: "保存" }).getAttribute("aria-disabled")).toBe("true");
   await act(async () => {
+    await page.getByTestId("cli-login-adapter-generic").click();
     await page.getByTestId("cli-login-loginArgs").fill("auth login");
   });
   expect(screen.getByRole("button", { name: "保存" }).getAttribute("aria-disabled")).not.toBe(
@@ -192,6 +212,159 @@ it("blocks unchanged legacy execution on an older host but permits saving manual
   await waitFor(() => expect(screen.getByTestId("cli-login-profile-bytedcli")).toBeTruthy());
   expect(screen.getByRole("button", { name: "登录" }).getAttribute("aria-disabled")).toBe("true");
   expect(fixture.run).not.toHaveBeenCalled();
+});
+it("selects built-in arguments and restores the generic draft on a narrow screen", async () => {
+  await page.viewport(390, 1100);
+  mount(<CliLoginProfileEditor serverId="s" onSaved={onSaved} onClose={onClose} />);
+  await act(async () => {
+    await page.getByTestId("cli-login-statusArgs").fill("my status");
+  });
+  await act(async () => {
+    await page.getByTestId("cli-login-adapter-bytedcli").click();
+  });
+  expect((screen.getByTestId("cli-login-statusArgs") as HTMLInputElement).value).toBe(
+    "--no-auto-upgrade --json auth status",
+  );
+  expect((screen.getByTestId("cli-login-command") as HTMLInputElement).value).toBe("bytedcli");
+  expect(screen.getByTestId("cli-login-statusArgs").getAttribute("readonly")).not.toBeNull();
+  await act(async () => {
+    await page.getByTestId("cli-login-adapter-custom").click();
+  });
+  expect((screen.getByTestId("cli-login-statusArgs") as HTMLInputElement).value).toBe("my status");
+  expect(screen.getByTestId("cli-login-statusArgs").getAttribute("readonly")).toBeNull();
+  expect(screen.getByTestId("cli-login-customAdapterCode").tagName).toBe("TEXTAREA");
+  await page.screenshot({
+    path: "/Users/bytedance/.cache/paseo-cli-login-adapters-20261217/narrow-editor.png",
+    fullPage: true,
+  });
+});
+it("adds a custom parser, displays save failure, retries, and restores it on edit", async () => {
+  const closed = vi.fn();
+  fixture.save.mockResolvedValueOnce({ profile: null, error: "配置已变更，请刷新后重试" });
+  mount(<CliLoginProfileEditor serverId="s" onSaved={onSaved} onClose={closed} />);
+  await act(async () => {
+    await page.getByTestId("cli-login-adapter-custom").click();
+  });
+  const fields = {
+    id: "custom",
+    name: "公司 CLI",
+    command: "company-cli",
+    statusArgs: "auth status --json",
+    loginArgs: "auth login",
+    customAdapterName: "公司解析器",
+  };
+  for (const [field, value] of Object.entries(fields)) {
+    await act(async () => {
+      await page.getByTestId(`cli-login-${field}`).fill(value);
+    });
+  }
+  await act(async () => {
+    await page.getByRole("button", { name: "使用示例脚本", exact: true }).click();
+  });
+  const code = (screen.getByTestId("cli-login-customAdapterCode") as HTMLTextAreaElement).value;
+  expect(code).toContain("for await");
+  expect(code).toContain("loginState");
+  await act(async () => {
+    await page.getByRole("button", { name: "保存", exact: true }).click();
+  });
+  await waitFor(() => expect(screen.getByText("配置已变更，请刷新后重试")).toBeTruthy());
+  expect(closed).not.toHaveBeenCalled();
+  expect((screen.getByTestId("cli-login-customAdapterCode") as HTMLTextAreaElement).value).toBe(
+    code,
+  );
+  await act(async () => {
+    await page.getByRole("button", { name: "保存", exact: true }).click();
+  });
+  await waitFor(() => expect(closed).toHaveBeenCalledOnce());
+  const saved = fixture.save.mock.calls[1][0];
+  expect(saved).toMatchObject({ id: "custom", customAdapter: { name: "公司解析器", code } });
+  expect(saved).not.toHaveProperty("adapter");
+  cleanup();
+  mount(<CliLoginProfileEditor serverId="s" profile={saved} onSaved={onSaved} onClose={onClose} />);
+  expect((screen.getByTestId("cli-login-customAdapterName") as HTMLInputElement).value).toBe(
+    "公司解析器",
+  );
+  expect((screen.getByTestId("cli-login-customAdapterCode") as HTMLTextAreaElement).value).toBe(
+    code,
+  );
+  await page.screenshot({
+    path: "/Users/bytedance/.cache/paseo-cli-login-adapters-20261217/custom-editor.png",
+    fullPage: true,
+  });
+});
+it("blocks custom save and run on an old host without blocking its built-in adapter", async () => {
+  fixture.customSupported = false;
+  mount(
+    <CliLoginProfileEditor
+      serverId="s"
+      profile={customProfile}
+      onSaved={onSaved}
+      onClose={onClose}
+    />,
+  );
+  expect(
+    screen.getByText("当前 Host 不支持自定义 CLI 适配器，请升级 Host 或选择通用模式。"),
+  ).toBeTruthy();
+  expect(screen.getByRole("button", { name: "保存" }).getAttribute("aria-disabled")).toBe("true");
+  await act(async () => {
+    await page.getByTestId("cli-login-adapter-bytedcli").click();
+  });
+  expect(screen.getByRole("button", { name: "保存" }).getAttribute("aria-disabled")).not.toBe(
+    "true",
+  );
+  cleanup();
+  fixture.list.mockResolvedValue({
+    profiles: [customProfile],
+    configPath: "",
+    configError: null,
+    error: null,
+  });
+  mount(<CliLoginProfilesSection serverId="s" />);
+  await waitFor(() => expect(screen.getByTestId("cli-login-profile-bytedcli")).toBeTruthy());
+  expect(screen.getByRole("button", { name: "登录" }).getAttribute("aria-disabled")).toBe("true");
+  expect(
+    screen.getByText("当前 Host 不支持自定义 CLI 适配器，请升级 Host 或选择通用模式。"),
+  ).toBeTruthy();
+  expect(fixture.run).not.toHaveBeenCalled();
+});
+it("shows the custom summary and retains known state when a later parser fails", async () => {
+  fixture.list.mockResolvedValue({
+    profiles: [
+      { ...profile, adapter: undefined, customAdapter: { name: "公司解析器", code: "parser" } },
+    ],
+    configPath: "",
+    configError: null,
+    error: null,
+  });
+  fixture.run.mockImplementation(async (id, operation) => ({
+    id,
+    operation,
+    error: null,
+    result: {
+      exitCode: 0,
+      stdout: "账号：公司用户",
+      stderr: "",
+      error: null,
+      loginState: "authenticated",
+    },
+  }));
+  mount(<CliLoginProfilesSection serverId="s" />);
+  await waitFor(() => expect(screen.getByText("已登录")).toBeTruthy());
+  expect(screen.getAllByText("账号：公司用户")).toHaveLength(1);
+  fixture.run.mockImplementation(async (id, operation) => ({
+    id,
+    operation,
+    error: null,
+    result: { exitCode: 0, stdout: "", stderr: "", error: "自定义适配器输出不是合法 JSON" },
+  }));
+  await act(async () => {
+    await page.getByRole("button", { name: "刷新凭证", exact: true }).click();
+  });
+  await waitFor(() => expect(screen.getByText("自定义适配器输出不是合法 JSON")).toBeTruthy());
+  expect(screen.getByText("已登录")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "刷新凭证" }).getAttribute("aria-disabled")).not.toBe(
+    "true",
+  );
 });
 it("shows only login and refresh and automatically displays checked status and credentials", async () => {
   mount(<CliLoginProfilesSection serverId="s" />);

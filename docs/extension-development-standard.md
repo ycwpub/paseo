@@ -1853,18 +1853,28 @@ model adherence.
 
 ### CLI tool catalog and Git maintenance
 
-CLI login profiles are created manually from a blank form, with no built-in CLI presets or
-automatic command filling. The executable and all arguments remain editable and save as entered.
-Existing profiles retain their explicit `bytedcli` adapter only while the executable and operation
-arguments are unchanged; editing those commands saves a generic profile. `cliLoginBytedcli` gates
-unchanged adapter save/run on older Hosts. Generic profiles keep their existing argv behavior. Optional `loginState`
+CLI login profiles start with a blank form in Generic mode. Create and edit explicitly select
+Generic (raw output), built-in bytedcli, or a custom adapter. Generic and custom modes keep
+user-entered commands; bytedcli displays its canonical arguments read-only and allows executable
+path edits without dropping the selected adapter. Switching away from bytedcli restores the
+manual argument draft. `cliLoginBytedcli` gates built-in save/run on older Hosts;
+`cliLoginCustomAdapters` separately gates custom save/run and offers an upgrade or Generic mode.
+Existing profiles never infer an adapter from their name. Generic profiles keep their existing argv behavior. Optional `loginState`
 updates badges after status, login and refresh operations using authentication truth
 rather than the CLI's exit code. Native credentials display only account and expiry summaries.
 The row displays one latest summary after successful login or refresh, retaining authorization
 links and failed-operation output when action is needed. Native summaries show one login validity,
 preferring the refresh-credential expiry over short-lived access-token expiry, in the Host's local
-timezone. Existing wrapper-script profiles are corrected explicitly to native bytedcli argv;
-creation remains a blank manual form and never automatically fills commands.
+timezone. Existing wrapper-script or generic profiles are corrected explicitly by selecting
+the built-in adapter in the editor.
+Custom adapters persist as optional `{name, code}` alongside the profile, mutually exclusive with
+the existing `adapter: "bytedcli"` field. Their JavaScript runs as an independent Node.js process
+on the selected Host: stdin JSON `{operation, exitCode, stdout, stderr}` becomes stdout JSON
+`{loginState, summary}`. Execution is limited to 2 seconds, parser output to 64 KiB and summary
+to 16,384 characters. CLI spawn failures, parser failures, invalid JSON/state and exceeded limits return
+explicit errors with no raw CLI or parser diagnostics; the last known login state remains visible.
+The editor provides an example script. This is user-authored Host code, with the Host process's
+permissions, rather than a sandbox or a separate adapter registry.
 The list exposes only login and refresh-credential actions. Initial connection, command changes,
 reconnection, list refresh and completed actions automatically inspect status and configured credentials.
 The feature-owned run model stores status, operation output and credential output separately;
@@ -1873,12 +1883,13 @@ are skipped; missing refresh commands disable that action with an edit hint. Ret
 changed commands and closed rows cannot publish late results or continue the old query sequence.
 Owned implementation lives in protocol `tools/cli-login-profiles.ts`, server
 `tools/bytedcli-login-{runner,pending}.ts` and App `screens/settings/tools/cli-login-profile*`.
-The profile store and server-info payload only wire the native adapter. Two-step completion
+The profile store and server-info payload wire both adapter modes. Two-step completion
 tokens stay in the Host's private `cli-login-pending` directory (0700/files 0600), expire locally,
 survive network failures and are cleared on success, terminal failure, profile deletion or
 executable change. Per-profile serialization and a shared 50-second execution budget bound RPCs.
-Verification includes JSON fixtures, real generic/native child processes, form model tests,
-Chromium manual-create/edit/two-action/automatic-status/upgrade/badge regressions, run model
+Verification includes compatible optional wire fields, JSON fixtures, real generic/native/custom
+child processes and parser limits, form mode/draft/capability tests,
+Chromium create/edit/mode/example/save-retry/narrow-layout/two-action/automatic-status/upgrade/badge regressions, run model
 lifecycle tests and isolated-daemon status/credential queries.
 
 Custom Bash/Python tools extend the same Host `tools.json` registry. Settings → Host → Tools

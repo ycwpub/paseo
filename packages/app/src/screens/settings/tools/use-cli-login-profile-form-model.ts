@@ -18,15 +18,23 @@ export function useCliLoginProfileFormModel({
   const gateway = useHostRuntimeClient(serverId);
   const connected = useHostRuntimeIsConnected(serverId) && Boolean(gateway);
   const bytedcliSupported = useHostFeature(serverId, "cliLoginBytedcli");
+  const customAdaptersSupported = useHostFeature(serverId, "cliLoginCustomAdapters");
   const [model] = useState(() =>
-    openCliLoginProfileForm({ serverId, profile, gateway, connected, bytedcliSupported }),
+    openCliLoginProfileForm({
+      serverId,
+      profile,
+      gateway,
+      connected,
+      bytedcliSupported,
+      customAdaptersSupported,
+    }),
   );
   const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
 
   useEffect(() => () => model.close(), [model]);
   useEffect(() => {
-    model.applyRuntime({ gateway, connected, bytedcliSupported });
-  }, [model, gateway, connected, bytedcliSupported]);
+    model.applyRuntime({ gateway, connected, bytedcliSupported, customAdaptersSupported });
+  }, [model, gateway, connected, bytedcliSupported, customAdaptersSupported]);
 
   const refresh = useCallback(async () => {
     try {

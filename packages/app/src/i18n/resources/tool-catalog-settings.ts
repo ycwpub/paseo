@@ -361,6 +361,17 @@ const cliLoginEn = {
     "This Host does not support this CLI's login method. Upgrade the Host or edit the commands manually.",
   noOutput: "No output from {{operation}}.",
   argsHint: "Separate arguments with spaces.",
+  adapter: "Adapter",
+  adapters: { generic: "Generic", bytedcli: "bytedcli", custom: "Custom" },
+  genericArgsHint: "Generic displays raw CLI output. Separate arguments with spaces.",
+  bytedcliArgsHint: "bytedcli uses these built-in arguments. You can change the executable path.",
+  customAdapterName: "Adapter name",
+  customAdapterCode: "JavaScript parser",
+  customAdapterUnsupported:
+    "This Host does not support custom CLI adapters. Upgrade the Host or select Generic.",
+  customAdapterContract:
+    "Runs with Node.js on this Host. Read JSON {operation, exitCode, stdout, stderr} from stdin; write JSON {loginState, summary} to stdout. loginState: authenticated, unauthenticated, pending, unknown. Execution limit: 2 seconds; output limit: 64 KiB. Only the summary is displayed.",
+  useAdapterExample: "Use example parser",
   id: "CLI ID",
   name: "Display name",
   command: "Executable",
@@ -378,6 +389,7 @@ const cliLoginEn = {
     required: "This field is required.",
     invalidId: "Start with a lowercase letter; use lowercase letters, numbers, or hyphens.",
     argsRequired: "Provide at least one argument.",
+    tooLong: "This value exceeds the length limit.",
   },
 };
 
@@ -415,6 +427,16 @@ const cliLoginZh: typeof cliLoginEn = {
   loginMethodUnsupported: "当前 Host 不支持此 CLI 的登录方式，请升级 Host 或修改为手动命令。",
   noOutput: "{{operation}}无输出。",
   argsHint: "多个参数用空格分隔。",
+  adapter: "适配器",
+  adapters: { generic: "通用", bytedcli: "bytedcli", custom: "自定义" },
+  genericArgsHint: "通用模式显示 CLI 原始输出，多个参数用空格分隔。",
+  bytedcliArgsHint: "bytedcli 内置适配器使用以下固定参数，可修改可执行文件路径。",
+  customAdapterName: "适配器名称",
+  customAdapterCode: "JavaScript 解析脚本",
+  customAdapterUnsupported: "当前 Host 不支持自定义 CLI 适配器，请升级 Host 或选择通用模式。",
+  customAdapterContract:
+    "脚本在当前 Host 上使用 Node.js 执行。从标准输入读取 JSON {operation, exitCode, stdout, stderr}，向标准输出写入 JSON {loginState, summary}。loginState 支持 authenticated、unauthenticated、pending、unknown。执行上限 2 秒，输出上限 64 KiB；页面只展示摘要。",
+  useAdapterExample: "使用示例脚本",
   id: "CLI ID",
   name: "名称",
   command: "可执行命令",
@@ -432,6 +454,7 @@ const cliLoginZh: typeof cliLoginEn = {
     required: "此项必填。",
     invalidId: "以小写字母开头，仅使用小写字母、数字或连字符。",
     argsRequired: "请至少提供一个参数。",
+    tooLong: "内容超过长度限制。",
   },
 };
 

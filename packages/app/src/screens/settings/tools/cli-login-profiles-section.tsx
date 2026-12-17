@@ -60,7 +60,11 @@ function CliLoginProfileRow({
 }) {
   const { t } = useTranslation();
   const bytedcliSupported = useHostFeature(serverId, "cliLoginBytedcli");
-  const canRun = connected && (profile.adapter !== "bytedcli" || bytedcliSupported);
+  const customAdaptersSupported = useHostFeature(serverId, "cliLoginCustomAdapters");
+  const unsupported =
+    (profile.adapter === "bytedcli" && !bytedcliSupported) ||
+    (Boolean(profile.customAdapter) && !customAdaptersSupported);
+  const canRun = connected && !unsupported;
   const { model, state } = useCliLoginProfileRunModel({
     profile,
     gateway,
@@ -163,10 +167,12 @@ function CliLoginProfileRow({
             {t("settings.host.tools.cliLogin.refreshNotConfigured")}
           </Text>
         ) : null}
-        {profile.adapter === "bytedcli" && !bytedcliSupported ? (
+        {unsupported ? (
           <Alert
             variant="warning"
-            description={t("settings.host.tools.cliLogin.loginMethodUnsupported")}
+            description={t(
+              `settings.host.tools.cliLogin.${profile.customAdapter ? "customAdapterUnsupported" : "loginMethodUnsupported"}`,
+            )}
           />
         ) : null}
         {deletion.error ? (

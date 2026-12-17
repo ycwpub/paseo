@@ -4945,6 +4945,8 @@ export const ServerInfoStatusPayloadSchema = z
         cliToolCatalog: z.boolean().optional(),
         // COMPAT(cliLoginBytedcli): added in v0.19.2, remove gate after 2027-06-16.
         cliLoginBytedcli: z.boolean().optional(),
+        // COMPAT(cliLoginCustomAdapters): added in v0.19.2, remove gate after 2027-06-17.
+        cliLoginCustomAdapters: z.boolean().optional(),
         customScriptTools: z.boolean().optional(),
         usageAnalytics: z.boolean().optional(),
         usageScopes: z.boolean().optional(),

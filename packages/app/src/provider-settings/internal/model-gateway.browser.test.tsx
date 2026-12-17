@@ -15,6 +15,8 @@ const fixture = vi.hoisted(() => ({
   supported: true,
   routing: true,
   installPaths: true,
+  diagnostics: true,
+  copy: vi.fn(),
   connected: true,
   config: { arkConnections: {} as Record<string, unknown> },
 }));
@@ -34,7 +36,8 @@ vi.mock("@/runtime/host-features", () => ({
   useHostFeature: (_server: string, feature: string) =>
     fixture.supported &&
     (feature !== "modelGatewayRouting" || fixture.routing) &&
-    (feature !== "modelGatewayInstallPaths" || fixture.installPaths),
+    (feature !== "modelGatewayInstallPaths" || fixture.installPaths) &&
+    (feature !== "modelGatewayDiagnostics" || fixture.diagnostics),
   useHostFeatureAvailability: () => fixture.supported,
   useHostFeatureMap: () => new Map(),
   useHostFeatureAvailabilityMap: () => new Map(),
@@ -63,6 +66,7 @@ vi.mock("@/hooks/use-daemon-config", () => ({
   useDaemonConfig: () => ({ config: fixture.config }),
 }));
 vi.mock("@/plugins/text-assist", () => ({ HostTextAssistControl: () => null }));
+vi.mock("@/utils/copy-to-clipboard", () => ({ copyToClipboard: fixture.copy }));
 const provider = ArkConnectionSchema.parse({
   id: "ark-example",
   providerName: "Provider A",
@@ -87,6 +91,7 @@ const installPaths = {
 const installation = {
   paths: installPaths,
   pythonVersion: "3.12.12",
+  pip: { operation: "bootstrap" },
   canInstall: true,
   confirmationId: "checked-plan",
   items: [
@@ -125,7 +130,9 @@ beforeEach(async () => {
   fixture.supported = true;
   fixture.routing = true;
   fixture.installPaths = true;
+  fixture.diagnostics = true;
   fixture.connected = true;
+  fixture.copy.mockResolvedValue(undefined);
   fixture.config = { arkConnections: { [provider.id]: provider } };
   fixture.request.mockResolvedValue({ result: absent, error: null });
   fixture.manageArk.mockResolvedValue({
@@ -160,6 +167,7 @@ it("checks host defaults without installing, shows all actions, and explicitly c
   expect(screen.getByTestId("model-gateway-plan").textContent).toContain(
     "安装工具 / 依赖 · 下载 · 2.6.0",
   );
+  expect(screen.getByTestId("model-gateway-plan").textContent).toContain("pip · 自动引导");
   expect(screen.getByTestId("model-gateway-plan").textContent).toContain("/tools/python-build");
   await page.getByRole("button", { name: "确认安装 / 更新", exact: true }).click();
   await waitFor(() =>
@@ -343,6 +351,43 @@ it("shows an install failure and requires checking again before retrying", async
   expect(screen.getByTestId("model-gateway-install").getAttribute("aria-disabled")).not.toBe(
     "true",
   );
+});
+it("shows staged failure details, copies diagnostics, and runs environment diagnosis", async () => {
+  const checks = [
+    { id: "python", label: "Python", status: "pass", message: "Python 3.12.12 可用" },
+    { id: "pip", label: "pip", status: "fail", message: "已有 venv 缺少 pip" },
+  ];
+  const diagnostics = "失败阶段：pip 依赖安装 (pip)\n原因：LiteLLM 依赖下载安装失败";
+  fixture.request.mockImplementation(async (action) => ({
+    result:
+      action.type === "diagnose"
+        ? { ...absent, stage: "failed", port: 4000, checks }
+        : {
+            ...absent,
+            stage: "failed",
+            port: 4000,
+            error: "LiteLLM 依赖下载安装失败",
+            errorStage: "pip",
+            diagnostics,
+          },
+    error: null,
+  }));
+  mount(<ModelGatewayPanel serverId="test" />);
+  await act(async () => {
+    await page.getByRole("button", { name: "管理代理" }).click();
+  });
+  await waitFor(() => expect(screen.getByText("失败阶段：pip 依赖安装")).toBeTruthy());
+  expect(screen.getByTestId("model-gateway-diagnostics").textContent).toContain(diagnostics);
+  await page.getByTestId("model-gateway-copy-diagnostics").click();
+  expect(fixture.copy).toHaveBeenCalledWith(diagnostics);
+  await page.getByTestId("model-gateway-diagnose").click();
+  await waitFor(() =>
+    expect(fixture.request).toHaveBeenCalledWith({ type: "diagnose", port: 4000 }),
+  );
+  await waitFor(() => expect(screen.getByTestId("model-gateway-diagnostics-checks")).toBeTruthy());
+  expect(screen.getByText("环境诊断")).toBeTruthy();
+  expect(screen.getByText("pip · 失败")).toBeTruthy();
+  expect(screen.getByText("已有 venv 缺少 pip")).toBeTruthy();
 });
 it("shows port validation and disables checking without sending an inspect", async () => {
   mount(<ModelGatewayPanel serverId="test" />);

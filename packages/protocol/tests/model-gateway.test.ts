@@ -78,6 +78,47 @@ it("accepts inspection and confirmation without requiring new fields in legacy i
   ).toMatchObject({ paths, confirmationId: "confirmation" });
   expect(ModelGatewayActionSchema.safeParse({ type: "install", port: 4600 }).success).toBe(true);
 });
+it("accepts staged diagnostics, pip plans and diagnose actions while keeping legacy statuses valid", () => {
+  expect(ModelGatewayActionSchema.parse({ type: "diagnose", port: 4600 })).toEqual({
+    type: "diagnose",
+    port: 4600,
+  });
+  const status = {
+    stage: "failed",
+    port: 4600,
+    providerIds: [],
+    supported: true,
+    running: false,
+    directory: "/independent",
+    error: "LiteLLM 依赖下载安装失败",
+    errorStage: "pip",
+    diagnostics: "失败阶段：pip 依赖安装 (pip)",
+    failureSnapshot: "/independent/failures/2026-12-17T00-00-00-000Z-pip.json",
+    checks: [{ id: "pip", label: "pip", status: "fail", message: "venv 缺少 pip" }],
+    installation: {
+      paths: { python: "/python", venv: "/venv", litellm: "/packages" },
+      pip: { operation: "bootstrap" },
+      canInstall: true,
+      items: [{ component: "venv", operation: "reuse", path: "/venv" }],
+    },
+  };
+  expect(ModelGatewayStatusSchema.parse(status)).toEqual(status);
+  const response = {
+    type: "model_gateway.manage.response",
+    payload: { requestId: "diagnose", error: null, result: status },
+  };
+  expect(ModelGatewayResponseSchema.parse(response)).toEqual(response);
+  expect(validateWSOutboundMessage({ type: "session", message: response }).success).toBe(true);
+  expect(
+    ModelGatewayStatusSchema.safeParse({
+      stage: "failed",
+      providerIds: [],
+      supported: true,
+      running: false,
+      directory: "/independent",
+    }).success,
+  ).toBe(true);
+});
 it("preserves installation plans through both response validators", () => {
   const response = {
     type: "model_gateway.manage.response",

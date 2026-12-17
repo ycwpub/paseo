@@ -17,6 +17,9 @@ interface PythonProbe {
   baseExecutable: string;
   prefix: string;
   basePrefix: string;
+  pip?: boolean;
+  ensurepip?: boolean;
+  pipVersion?: string;
 }
 interface LitellmProbe {
   version: string;
@@ -54,7 +57,7 @@ export const installationProbes: InstallationProbes = {
   python: (python) =>
     probe<PythonProbe>(
       python,
-      'import json, sys, ssl, venv; print(json.dumps(dict(version="%d.%d.%d" % sys.version_info[:3], executable=sys.executable, baseExecutable=getattr(sys, "_base_executable", sys.executable), prefix=sys.prefix, basePrefix=sys.base_prefix)))',
+      'import json, sys, ssl, venv, importlib.util, importlib.metadata\npip = importlib.util.find_spec("pip") is not None\nensurepip = importlib.util.find_spec("ensurepip") is not None\npipVersion = None\nif pip:\n try:\n  pipVersion = importlib.metadata.version("pip")\n except Exception:\n  pass\nprint(json.dumps(dict(version="%d.%d.%d" % sys.version_info[:3], executable=sys.executable, baseExecutable=getattr(sys, "_base_executable", sys.executable), prefix=sys.prefix, basePrefix=sys.base_prefix, pip=pip, ensurepip=ensurepip, pipVersion=pipVersion)))',
     ),
   litellm: (python, packages, isolated) =>
     probe<LitellmProbe>(
@@ -197,7 +200,43 @@ async function venvItem(
     item.error = "venv 与指定 Python 的解释器冲突，请修改路径后重新检查。";
   if (venv.valid && !compatible(python.info))
     item.error = "已有 venv 与指定 Python 无法匹配，请修改路径后重新检查。";
+  if (!venv.present && python.present && python.info?.ensurepip === false)
+    item.error =
+      "指定 Python 缺少 ensurepip，无法创建带 pip 的 venv；请安装 python3-venv 或选择其他 Python。";
   return item;
+}
+function inspectPip(
+  venv: Awaited<ReturnType<typeof inspectVenv>>,
+  python: Awaited<ReturnType<typeof inspectPython>>,
+): ModelGatewayInstallation["pip"] | undefined {
+  if (venv.present) {
+    if (!venv.valid || !venv.info) return undefined;
+    if (venv.info.pip === true) {
+      return {
+        operation: "reuse",
+        ...(venv.info.pipVersion ? { version: venv.info.pipVersion } : {}),
+      };
+    }
+    if (venv.info.pip === false) {
+      if (venv.info.ensurepip === false) {
+        return {
+          operation: "unavailable",
+          error:
+            "已有 venv 缺少 pip 且基础 Python 缺少 ensurepip，无法自动修复；请安装 python3-venv 或选择新的 venv 路径。",
+        };
+      }
+      return { operation: "bootstrap" };
+    }
+    return undefined;
+  }
+  if (python.present && compatible(python.info) && python.info.ensurepip === false) {
+    return {
+      operation: "unavailable",
+      error:
+        "基础 Python 缺少 ensurepip，无法创建带 pip 的 venv；请安装 python3-venv 或选择其他 Python。",
+    };
+  }
+  return { operation: "create" };
 }
 async function inspectPackage(
   target: string,
@@ -292,10 +331,12 @@ export async function inspectGatewayInstallation(options: {
   const packages = await inspectPackage(litellm, python, venv, probes);
   await validatePackageDestination(litellm, packages);
   items.push(environment, packages);
+  const pip = inspectPip(venv, python);
   return {
     paths: { python: python.target, venv: venvPath, litellm },
     pythonVersion: python.version,
     items,
-    canInstall: !items.some((item) => item.error),
+    ...(pip ? { pip } : {}),
+    canInstall: !items.some((item) => item.error) && pip?.operation !== "unavailable",
   };
 }

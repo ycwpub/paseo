@@ -177,3 +177,94 @@ it("rejects a dangling installer symlink rather than authorizing an unlisted dow
     error: expect.any(String),
   });
 });
+it("plans to reuse pip in a healthy existing venv", async () => {
+  const { base, venv } = await environment();
+  const packages = path.join(home, "packages");
+  await mkdir(path.join(packages, "litellm"), { recursive: true });
+  await writeFile(path.join(packages, "litellm/__init__.py"), "");
+  vi.mocked(probes.litellm).mockResolvedValue({
+    version: "1.113.5",
+    origin: path.join(packages, "litellm/__init__.py"),
+    proxy: true,
+  });
+  vi.mocked(probes.python).mockImplementation(async (python) => ({
+    version: "3.12.12",
+    executable: python,
+    baseExecutable: base,
+    prefix: python.startsWith(venv) ? venv : path.join(home, "python"),
+    basePrefix: path.join(home, "python"),
+    pip: true,
+    ensurepip: true,
+    pipVersion: "24.3.1",
+  }));
+  const plan = await inspect({ python: base, venv, litellm: packages });
+  expect(plan.canInstall).toBe(true);
+  expect(plan.pip).toEqual({ operation: "reuse", version: "24.3.1" });
+});
+it("plans to bootstrap pip in an existing venv when ensurepip is available", async () => {
+  const { base, venv } = await environment();
+  const packages = path.join(home, "packages");
+  await mkdir(path.join(packages, "litellm"), { recursive: true });
+  await writeFile(path.join(packages, "litellm/__init__.py"), "");
+  vi.mocked(probes.litellm).mockResolvedValue({
+    version: "1.113.5",
+    origin: path.join(packages, "litellm/__init__.py"),
+    proxy: true,
+  });
+  vi.mocked(probes.python).mockImplementation(async (python) => ({
+    version: "3.12.12",
+    executable: python,
+    baseExecutable: base,
+    prefix: python.startsWith(venv) ? venv : path.join(home, "python"),
+    basePrefix: path.join(home, "python"),
+    pip: false,
+    ensurepip: true,
+  }));
+  const plan = await inspect({ python: base, venv, litellm: packages });
+  expect(plan.canInstall).toBe(true);
+  expect(plan.pip).toEqual({ operation: "bootstrap" });
+});
+it("blocks an existing venv that lacks both pip and ensurepip", async () => {
+  const { base, venv } = await environment();
+  const packages = path.join(home, "packages");
+  await mkdir(path.join(packages, "litellm"), { recursive: true });
+  await writeFile(path.join(packages, "litellm/__init__.py"), "");
+  vi.mocked(probes.litellm).mockResolvedValue({
+    version: "1.113.5",
+    origin: path.join(packages, "litellm/__init__.py"),
+    proxy: true,
+  });
+  vi.mocked(probes.python).mockImplementation(async (python) => ({
+    version: "3.12.12",
+    executable: python,
+    baseExecutable: base,
+    prefix: python.startsWith(venv) ? venv : path.join(home, "python"),
+    basePrefix: path.join(home, "python"),
+    pip: false,
+    ensurepip: false,
+  }));
+  const plan = await inspect({ python: base, venv, litellm: packages });
+  expect(plan.canInstall).toBe(false);
+  expect(plan.pip).toMatchObject({
+    operation: "unavailable",
+    error: expect.stringMatching(/pip.*ensurepip/),
+  });
+});
+it("blocks creating a venv from a Python without ensurepip", async () => {
+  const base = path.join(home, "python/bin/python3");
+  await mkdir(path.dirname(base), { recursive: true });
+  await writeFile(base, "python");
+  vi.mocked(probes.python).mockResolvedValue({
+    version: "3.12.12",
+    executable: base,
+    baseExecutable: base,
+    prefix: path.join(home, "python"),
+    basePrefix: path.join(home, "python"),
+    pip: false,
+    ensurepip: false,
+  });
+  const plan = await inspect({ python: base });
+  expect(plan.canInstall).toBe(false);
+  expect(plan.items.find((item) => item.component === "venv")?.error).toMatch(/ensurepip/);
+  expect(plan.pip).toMatchObject({ operation: "unavailable" });
+});

@@ -286,3 +286,27 @@ it("treats whitespace-only inputs as blank defaults", async () => {
   expect(request).toHaveBeenCalledWith({ type: "inspect", port: 4000 });
   expect(form.getState().paths).toEqual(paths);
 });
+it("diagnoses the current port and paths, then clears stale checks when inputs change", async () => {
+  const { form, request } = setup();
+  const checks = [
+    { id: "python", label: "Python", status: "pass" as const, message: "Python 3.12.12" },
+    { id: "pip", label: "pip", status: "fail" as const, message: "venv 缺少 pip" },
+  ];
+  request.mockResolvedValueOnce({ ...status, checks });
+  form.setPath("python", "~/custom python");
+  await form.diagnose();
+  expect(request).toHaveBeenLastCalledWith({
+    type: "diagnose",
+    port: 4000,
+    paths: { python: "~/custom python" },
+  });
+  expect(form.getState().checks).toEqual(checks);
+  form.setPort("4600");
+  expect(form.getState().checks).toBeNull();
+});
+it("does not diagnose an invalid port", async () => {
+  const { form, request } = setup();
+  form.setPort("80");
+  await form.diagnose();
+  expect(request).not.toHaveBeenCalled();
+});

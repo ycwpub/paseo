@@ -1,7 +1,7 @@
 import os from "node:os";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { readFile, rm } from "node:fs/promises";
+import { access, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { isDeepStrictEqual } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -9,14 +9,39 @@ import type {
   ModelGatewayAction,
   ModelGatewayStatus,
   ModelGatewayInstallation,
+  ModelGatewayDiagnosticCheck,
 } from "@getpaseo/protocol/model-gateway";
 import { ModelGatewayActionSchema } from "@getpaseo/protocol/model-gateway";
 import { writePrivateFileAtomic } from "../private-files.js";
 import { acquireLock } from "../process-management/lock.js";
 import { gatewayDirectory } from "./paths.js";
-import { installGatewayPython, installLiteLLM, writeGatewayConfiguration } from "./installer.js";
+import {
+  gatewayRuntimePython,
+  installGatewayPython,
+  installLiteLLM,
+  writeGatewayConfiguration,
+} from "./installer.js";
 import type { GatewayPackageUpdate } from "./installer.js";
 import { GatewayAutostart } from "./autostart.js";
+import {
+  appendGatewayInstallLog,
+  checkPipIndexReachability,
+  litellmDiagnostic,
+  pipDiagnostic,
+  pythonDiagnostic,
+  readGatewayFileTail,
+  saveGatewayFailureSnapshot,
+  updateGatewayFailureSnapshot,
+  venvDiagnostic,
+  type GatewayFailureSnapshot,
+} from "./diagnostics.js";
+import {
+  GATEWAY_STAGE_LABELS,
+  GatewayInstallError,
+  asGatewayInstallError,
+  formatGatewayDiagnostics,
+  type GatewayFailureStage,
+} from "./errors.js";
 import { inspectGatewayInstallation, resolveInstallPath } from "./installation-plan.js";
 import {
   readGatewayModels,
@@ -47,6 +72,55 @@ async function portAvailable(port: number) {
     server.once("error", () => reject(new Error(`本地端口 ${port} 已被占用。`)));
     server.listen(port, "127.0.0.1", () => server.close(() => resolve()));
   });
+}
+function previousStatusFields(
+  previous: ModelGatewayStatus | undefined,
+): Partial<ModelGatewayStatus> {
+  const fields: Partial<ModelGatewayStatus> = {};
+  if (previous?.error) fields.error = previous.error;
+  if (previous?.errorStage) fields.errorStage = previous.errorStage;
+  if (previous?.diagnostics) fields.diagnostics = previous.diagnostics;
+  if (previous?.failureSnapshot) fields.failureSnapshot = previous.failureSnapshot;
+  return fields;
+}
+async function readActiveState(directory: string) {
+  try {
+    const text = await readFile(path.join(directory, "active.json"), "utf8");
+    return JSON.parse(text) as { port: number; providerIds?: string[]; aliases?: string[] };
+  } catch {
+    return undefined;
+  }
+}
+function statusPort(
+  previous: ModelGatewayStatus | undefined,
+  active: { port?: number } | undefined,
+): number | undefined {
+  if (previous?.stage === "failed") return active?.port ?? previous?.port;
+  return previous?.port ?? active?.port;
+}
+function installFailureMessage(
+  failure: GatewayInstallError,
+  recovered: boolean,
+  replaced: boolean,
+  hadExisting: boolean,
+): string {
+  if (!recovered) {
+    return `${failure.message}；恢复旧服务失败，请检查独立目录和代理运行状态。`;
+  }
+  if (replaced) {
+    return hadExisting ? `${failure.message}；已恢复原有代理配置和服务。` : failure.message;
+  }
+  return hadExisting ? `${failure.message}；原有代理配置和服务未改动。` : failure.message;
+}
+function installRollbackSummary(
+  replaced: boolean,
+  recovered: boolean,
+  hadExisting: boolean,
+  errors: string[],
+): string {
+  if (!replaced) return hadExisting ? "原有配置和服务未改动。" : "首次安装未产生原有配置。";
+  if (!recovered) return `恢复旧服务失败：${errors.join("；")}`;
+  return hadExisting ? "已恢复原有配置和服务。" : "已清理本次失败产生的配置。";
 }
 async function gatewayModelStatus(directory: string, installed: boolean) {
   try {
@@ -90,24 +164,18 @@ export class ModelGatewayService {
   }
   async status(): Promise<ModelGatewayStatus> {
     const previous = await this.state();
-    const active = await readFile(path.join(this.directory, "active.json"), "utf8")
-      .then(
-        (text) => JSON.parse(text) as { port: number; providerIds?: string[]; aliases?: string[] },
-      )
-      .catch(() => undefined);
+    const active = await readActiveState(this.directory);
     const installed = active !== undefined || previous?.stage === "ready";
+    const supported = supportsLocalGateway();
     return {
       stage: previous?.stage ?? "absent",
-      port:
-        previous?.stage === "failed"
-          ? (active?.port ?? previous?.port)
-          : (previous?.port ?? active?.port),
+      port: statusPort(previous, active),
       providerIds: active?.providerIds ?? previous?.providerIds ?? [],
       ...(await gatewayModelStatus(this.directory, installed)),
       directory: this.directory,
-      supported: supportsLocalGateway(),
-      running: supportsLocalGateway() && (await this.autostart.running()),
-      ...(previous?.error ? { error: previous.error } : {}),
+      supported,
+      running: supported && (await this.autostart.running()),
+      ...previousStatusFields(previous),
       installation: this.installation,
     };
   }
@@ -116,6 +184,9 @@ export class ModelGatewayService {
     port: number,
     providerIds: string[],
     error?: string,
+    details: Partial<
+      Pick<ModelGatewayStatus, "errorStage" | "diagnostics" | "failureSnapshot">
+    > = {},
   ) {
     await writePrivateFileAtomic(
       path.join(this.directory, "status.json"),
@@ -126,9 +197,15 @@ export class ModelGatewayService {
         directory: this.directory,
         supported: true,
         running: false,
-        error,
+        ...(error ? { error } : {}),
+        ...(details.errorStage ? { errorStage: details.errorStage } : {}),
+        ...(details.diagnostics ? { diagnostics: details.diagnostics } : {}),
+        ...(details.failureSnapshot ? { failureSnapshot: details.failureSnapshot } : {}),
       }),
     );
+  }
+  private async logInstall(message: string) {
+    await appendGatewayInstallLog(this.directory, message);
   }
   async manage(
     input: ModelGatewayAction,
@@ -140,24 +217,23 @@ export class ModelGatewayService {
     if (!supportsLocalGateway())
       throw new Error("本机自动安装当前支持 macOS 与 Linux；其他主机请使用外部模型代理。");
     if (action.type === "inspect") return this.inspect(action);
+    if (action.type === "diagnose") return this.diagnose(action);
     if (action.type === "install") return this.beginInstall(action, routes);
     if (action.type === "logs") {
-      const file = path.join(this.directory, "service.log");
-      let logs = "";
-      try {
-        const { open } = await import("node:fs/promises");
-        const handle = await open(file, "r");
-        try {
-          const size = (await handle.stat()).size;
-          const buffer = Buffer.alloc(Math.min(size, 32768));
-          await handle.read(buffer, 0, buffer.length, Math.max(0, size - buffer.length));
-          logs = buffer.toString();
-        } finally {
-          await handle.close();
-        }
-      } catch {
-        /* No log until the first start. */
-      }
+      const serviceLogs = await readGatewayFileTail(
+        path.join(this.directory, "service.log"),
+        32768,
+      );
+      const installLogs = await readGatewayFileTail(
+        path.join(this.directory, "install.log"),
+        32768,
+      );
+      const logs = [
+        serviceLogs && `=== service.log ===\n${serviceLogs}`,
+        installLogs && `=== install.log ===\n${installLogs}`,
+      ]
+        .filter(Boolean)
+        .join("\n\n");
       return { ...(await this.status()), logs };
     }
     if (this.installing) throw new Error("代理正在安装，请等待安装完成。");
@@ -191,6 +267,119 @@ export class ModelGatewayService {
       });
     }
     return { ...(await this.status()), installation: plan };
+  }
+  private async checkAutostartUnit(): Promise<ModelGatewayDiagnosticCheck> {
+    try {
+      const unit = await this.autostart.previewUnit();
+      if (process.platform === "linux") {
+        const workingDirectory = /^WorkingDirectory=(.*)$/m.exec(unit)?.[1] ?? "";
+        if (!workingDirectory.startsWith("/") || workingDirectory.startsWith('"')) {
+          return {
+            id: "unit",
+            label: "登录自启配置",
+            status: "fail",
+            message: "WorkingDirectory 必须是无外层引号的绝对路径。",
+          };
+        }
+        const python = await gatewayRuntimePython(this.directory).catch(() => undefined);
+        const runner = path.join(this.directory, "runner.py");
+        const ready =
+          python !== undefined &&
+          (await access(python).then(
+            () => true,
+            () => false,
+          )) &&
+          (await access(runner).then(
+            () => true,
+            () => false,
+          ));
+        if (!ready) {
+          return {
+            id: "unit",
+            label: "登录自启配置",
+            status: "warn",
+            message:
+              "运行文件尚未生成，已校验 unit 路径格式；完整 systemd-analyze 校验将在安装时执行。",
+          };
+        }
+        const verification = await this.autostart.verifyPreviewUnit?.();
+        if (verification && !verification.ok) {
+          return {
+            id: "unit",
+            label: "登录自启配置",
+            status: "fail",
+            message: verification.message,
+          };
+        }
+        return {
+          id: "unit",
+          label: "登录自启配置",
+          status: "pass",
+          message: verification?.message ?? "systemd unit 校验通过。",
+        };
+      }
+      return {
+        id: "unit",
+        label: "登录自启配置",
+        status: "pass",
+        message: "LaunchAgent 配置可生成。",
+      };
+    } catch (error) {
+      const failure = asGatewayInstallError(error, "unit");
+      return {
+        id: "unit",
+        label: "登录自启配置",
+        status: "fail",
+        message: failure.message,
+      };
+    }
+  }
+  private async checkPort(
+    port: number,
+    state: ModelGatewayStatus,
+  ): Promise<ModelGatewayDiagnosticCheck> {
+    if (state.running && state.port === port) {
+      return {
+        id: "port",
+        label: "本地端口",
+        status: "pass",
+        message: `当前代理服务正在使用端口 ${port}。`,
+      };
+    }
+    try {
+      await portAvailable(port);
+      return {
+        id: "port",
+        label: "本地端口",
+        status: "pass",
+        message: `端口 ${port} 可用。`,
+      };
+    } catch (error) {
+      return {
+        id: "port",
+        label: "本地端口",
+        status: "fail",
+        message: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+  private async diagnose(action: Extract<ModelGatewayAction, { type: "diagnose" }>) {
+    const plan = await inspectGatewayInstallation({
+      directory: this.directory,
+      userHome: this.userHome,
+      paths: action.paths,
+    });
+    const state = await this.status();
+    const checks = [
+      pythonDiagnostic(plan),
+      venvDiagnostic(plan),
+      pipDiagnostic(plan),
+      await checkPipIndexReachability(plan),
+      litellmDiagnostic(plan),
+      await this.checkAutostartUnit(),
+      await this.checkPort(action.port, state),
+    ];
+    return { ...state, installation: plan, checks };
   }
   private async beginInstall(
     action: Extract<ModelGatewayAction, { type: "install" }>,
@@ -244,6 +433,70 @@ export class ModelGatewayService {
       });
     return this.status();
   }
+  private async captureInstallFailure(
+    failure: GatewayInstallError,
+    plan: ModelGatewayInstallation,
+  ) {
+    const unit = await readFile(this.autostart.unitFile, "utf8").catch(() => undefined);
+    let autostart: string | undefined;
+    try {
+      autostart = await this.autostart.diagnostics?.();
+    } catch (diagnosticsError) {
+      autostart = `采集自启诊断失败：${asGatewayInstallError(diagnosticsError, failure.stage).message}`;
+    }
+    const snapshot: GatewayFailureSnapshot = {
+      timestamp: new Date().toISOString(),
+      stage: failure.stage,
+      message: failure.message,
+      detail: failure.detail,
+      command: failure.command,
+      exitCode: failure.exitCode,
+      signal: failure.signal,
+      stderr: failure.stderr,
+      directory: this.directory,
+      plan,
+      unit,
+      autostart: autostart || undefined,
+      diagnostics: "",
+    };
+    snapshot.diagnostics = formatGatewayDiagnostics(failure, {
+      directory: this.directory,
+      autostart: snapshot.autostart,
+    });
+    const snapshotPath = await saveGatewayFailureSnapshot(this.directory, snapshot);
+    return { snapshot, snapshotPath };
+  }
+  private async rollbackInstall(
+    backups: Map<string, string | undefined>,
+    wasRunning: boolean,
+    packages: GatewayPackageUpdate | undefined,
+  ) {
+    let recovered = true;
+    const errors: string[] = [];
+    const record = (message: string, error: unknown) => {
+      recovered = false;
+      errors.push(`${message}：${asGatewayInstallError(error, "rollback").message}`);
+    };
+    await this.autostart.stop().catch((error: unknown) => record("停止新服务失败", error));
+    await packages?.rollback().catch((error: unknown) => record("回滚依赖失败", error));
+    for (const [name, contents] of backups) {
+      const file =
+        name === "launch-agent" ? this.autostart.unitFile : path.join(this.directory, name);
+      if (contents !== undefined) {
+        await writePrivateFileAtomic(file, contents).catch((error: unknown) =>
+          record(`恢复 ${name} 失败`, error),
+        );
+      } else {
+        await rm(file, { force: true }).catch((error: unknown) =>
+          record(`删除 ${name} 失败`, error),
+        );
+      }
+    }
+    if (backups.get("active.json") && wasRunning) {
+      await this.autostart.start().catch((error: unknown) => record("重启旧服务失败", error));
+    }
+    return { recovered, errors };
+  }
   private async install(
     port: number,
     routes: GatewayRoute[],
@@ -254,7 +507,9 @@ export class ModelGatewayService {
     const backups = new Map<string, string | undefined>();
     let replaced = false;
     let wasRunning = false;
+    let hadExisting = false;
     let packages: GatewayPackageUpdate | undefined;
+    let phase: GatewayFailureStage = "python";
     try {
       wasRunning = await this.autostart.running();
       for (const name of [
@@ -274,59 +529,84 @@ export class ModelGatewayService {
         "launch-agent",
         await readFile(this.autostart.unitFile, "utf8").catch(() => undefined),
       );
+      hadExisting =
+        backups.get("active.json") !== undefined || backups.get("launch-agent") !== undefined;
+      await this.logInstall(
+        `开始安装：python=${plan.paths.python} venv=${plan.paths.venv} litellm=${plan.paths.litellm}`,
+      );
+      phase = "python";
       const runtime = await installGatewayPython(this.directory, plan);
+      await this.logInstall("Python 环境准备完成。");
+      phase = "litellm";
       await this.stage("litellm", port, ids);
       packages = await installLiteLLM(runtime, plan);
+      await this.logInstall(
+        packages ? "LiteLLM 安装验证完成，等待切换。" : "LiteLLM 已复用并通过验证。",
+      );
+      phase = "configuration";
       await this.stage("configuration", port, ids);
       // Credentials/configuration are snapshotted separately from Paseo.
+      phase = "start";
       await this.autostart.stop();
       replaced = true;
+      phase = "configuration";
       await packages?.commit();
       await writeGatewayConfiguration(this.directory, port, routes, ids);
       await writePrivateFileAtomic(
         path.join(this.directory, "runtime.json"),
         JSON.stringify({ ...plan.paths, interpreter: runtime.python }),
       );
+      await this.logInstall("代理配置已写入。");
+      phase = "unit";
       await this.stage("autostart", port, ids);
       await this.autostart.register();
+      await this.logInstall("登录自启服务已注册并通过校验。");
+      phase = "start";
       await this.autostart.start();
+      await this.logInstall("模型代理服务已启动，开始健康检查。");
+      phase = "health";
       await this.waitHealthy();
+      await this.logInstall(`安装成功：健康检查通过（端口 ${port}）。`);
       await this.stage("ready", port, ids);
       await packages?.finish().catch(() => {});
-    } catch {
-      let recovered = true;
-      if (replaced) {
-        await this.autostart.stop().catch(() => {
-          recovered = false;
-        });
-        await packages?.rollback().catch(() => {
-          recovered = false;
-        });
-        for (const [name, contents] of backups) {
-          const file =
-            name === "launch-agent" ? this.autostart.unitFile : path.join(this.directory, name);
-          if (contents !== undefined)
-            await writePrivateFileAtomic(file, contents).catch(() => {
-              recovered = false;
-            });
-          else
-            await rm(file, { force: true }).catch(() => {
-              recovered = false;
-            });
-        }
-        if (backups.get("active.json") && wasRunning)
-          await this.autostart.start().catch(() => {
-            recovered = false;
-          });
-      }
-      await this.stage(
-        "failed",
-        port,
-        ids,
-        recovered
-          ? "安装失败，请检查网络、Python 下载源和本地端口；原有代理配置已保留。"
-          : "安装失败，恢复旧服务时发生错误。请检查独立目录和代理运行状态。",
+    } catch (error) {
+      const failure = asGatewayInstallError(error, phase);
+      // Capture the failure scene before rollback mutates files and the unit.
+      const { snapshot, snapshotPath } = await this.captureInstallFailure(failure, plan);
+      await this.logInstall(
+        `安装失败（阶段：${GATEWAY_STAGE_LABELS[failure.stage]}）：${failure.message}`,
       );
+      const rollback = replaced
+        ? await this.rollbackInstall(backups, wasRunning, packages)
+        : { recovered: true, errors: [] };
+      const finalStage: GatewayFailureStage = rollback.recovered ? failure.stage : "rollback";
+      const rollbackSummary = installRollbackSummary(
+        replaced,
+        rollback.recovered,
+        hadExisting,
+        rollback.errors,
+      );
+      const message = installFailureMessage(failure, rollback.recovered, replaced, hadExisting);
+      const diagnostics = formatGatewayDiagnostics(failure, {
+        directory: this.directory,
+        autostart: snapshot.autostart,
+        rollback: rollbackSummary,
+        snapshot: snapshotPath,
+      });
+      if (snapshotPath) {
+        snapshot.stage = finalStage;
+        snapshot.diagnostics = diagnostics;
+        snapshot.rollback = { recovered: rollback.recovered, errors: rollback.errors };
+        await updateGatewayFailureSnapshot(snapshotPath, snapshot);
+      }
+      await this.logInstall(
+        `安装结果：${rollback.recovered ? "已恢复" : "恢复失败"}；${rollbackSummary}${snapshotPath ? `；失败快照：${snapshotPath}` : ""}`,
+      );
+      await this.stage("failed", port, ids, message, {
+        errorStage: finalStage,
+        diagnostics,
+        failureSnapshot: snapshotPath,
+      });
     } finally {
       await packages?.cleanup().catch(() => {});
       await release();
@@ -351,7 +631,9 @@ export class ModelGatewayService {
       }
       await sleep(1000);
     }
-    throw new Error("代理健康检查失败");
+    throw new GatewayInstallError("代理健康检查失败，请查看日志和诊断信息。", {
+      stage: "health",
+    });
   }
   async registerRoutes(updates: GatewayRoute[]) {
     if (this.installing) throw new Error("代理正在安装，请等待安装完成。");

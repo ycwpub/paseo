@@ -1086,6 +1086,14 @@ node scripts/check-upstream-file-budget.mjs \
 显示工具下载与逐项计划，修改路径或端口使计划失效；服务端确认限时、单次使用并在锁内复检。
 没有有效确认不得安装，不改全局 Python 或命令软链接。`runtime.json` 统一 runner 与
 自启的解释器和包路径，旧安装保留原 venv；依赖在副本中安装，失败恢复依赖及配置。
+安装前探测 venv 的 pip 与基础 Python 的 ensurepip，缺 pip 时按计划自动引导，两者都缺
+则阻止静默复用；pip 安装带超时重试，支持 `PASEO_MODEL_GATEWAY_PIP_INDEX_URLS` 多镜像
+回退、代理 CONNECT 失败绕过，以及慢链路下的长超时。Linux systemd 的 `WorkingDirectory`
+使用无外层引号的绝对路径，注册前执行 `systemd-analyze --user verify`。失败状态记录
+`errorStage`、脱敏 `diagnostics` 和失败快照，回滚前保存 unit 文本、计划与服务摘要，安装
+日志独立写入并轮转。新增可选 `modelGatewayDiagnostics` 能力与只读 `diagnose` 操作检查
+Python、venv、pip、pip 源、LiteLLM、unit 与端口；首次安装失败不提示保留原有配置，更新
+恢复与回滚失败分别提示。旧客户端与旧主机继续兼容新增的可选字段与操作。
 独立 Agent 启动文件支持多选。安装目录位于 `ModelGateways/local`，脱离
 Paseo.app 和 `.paseo`。进程管理委托同一登录服务的启停和日志，模型提供方界面
 通过 `modelGateway` 能力门控发送管理 RPC，旧主机不收到未知操作。

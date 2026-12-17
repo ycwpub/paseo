@@ -5336,6 +5336,7 @@ export const ServerInfoStatusPayloadSchema = z
         larkReplyMentionSender: z.boolean().optional(),
         larkBotAnswerEvaluations: z.boolean().optional(),
         larkAnswerCardActions: z.boolean().optional(),
+        larkTaskAnswerCardActions: z.boolean().optional(),
         larkReplyMode: z.boolean().optional(),
         larkUnifiedTasks: z.boolean().optional(),
         larkPersonalSubstituteScanJobs: z.boolean().optional(),

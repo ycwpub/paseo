@@ -1221,6 +1221,7 @@ export class LarkChannelService {
               config.answerEvaluationEnabled === true,
               config.voiceMessageEnabled === true,
               observer,
+              config.answerCardActions,
             );
             return sent?.messageId ?? null;
           } finally {
@@ -1472,8 +1473,15 @@ export class LarkChannelService {
             replyMessageId: context.replyMessageId,
             replyMode: context.direct ? "direct" : "thread",
             text: prefixLarkReplyMention(task.draft ?? "", { openId: context.mentionOpenId }),
-            answerEvaluationEnabled: this.substituteAnswerEvaluationEnabled(task.modeId),
-            voiceMessageEnabled: this.substituteVoiceMessageEnabled(task.modeId),
+            answerEvaluationEnabled:
+              (task.configurationSnapshot ?? this.substituteModeStore.get(task.modeId ?? ""))
+                ?.answerEvaluationEnabled === true,
+            voiceMessageEnabled:
+              (task.configurationSnapshot ?? this.substituteModeStore.get(task.modeId ?? ""))
+                ?.voiceMessageEnabled === true,
+            answerCardActions: (
+              task.configurationSnapshot ?? this.substituteModeStore.get(task.modeId ?? "")
+            )?.answerCardActions,
           });
           if (sent !== undefined) return sent;
         }
@@ -4869,6 +4877,7 @@ export class LarkChannelService {
     task: LarkSubstituteTask | LarkGroupMessageProcessorTask,
     delivery: { chatId: string; body: string; requestId: string },
     target: { rootId?: string; quote?: boolean; threadChat?: boolean },
+    reviewed = false,
   ): Promise<string> {
     const identity = task.identity!;
     const reply = identity.reply;
@@ -4891,6 +4900,7 @@ export class LarkChannelService {
     }
     const bot = this.requireStoredBot(reply.botId);
     if (
+      !reviewed &&
       task.agentId &&
       this.getCurrentLarkInvocationContext(task.agentId)?.receivingBotId === reply.botId
     ) {
@@ -4901,11 +4911,24 @@ export class LarkChannelService {
         undefined,
         task.configurationSnapshot?.answerEvaluationEnabled === true,
         task.configurationSnapshot?.voiceMessageEnabled === true,
+        undefined,
+        task.configurationSnapshot?.answerCardActions,
       );
       await this.transport.release(task.agentId, task.messageId);
       if (!sent?.messageId) throw new Error("机器人投递未确认，请人工核对；不会自动重发");
       return sent.messageId;
     }
+    return this.sendUnboundBotIdentityTaskText(task, delivery, target, bot);
+  }
+
+  private async sendUnboundBotIdentityTaskText(
+    task: LarkSubstituteTask | LarkGroupMessageProcessorTask,
+    delivery: { chatId: string; body: string; requestId: string },
+    target: { rootId?: string },
+    bot: StoredLarkChannelBot,
+  ): Promise<string> {
+    const identity = task.identity!;
+    const reply = identity.reply;
     if (!this.adapter.sendMessage) throw new Error("机器人发送接口不可用");
     const config = task.configurationSnapshot!;
     const sameAuthority =
@@ -4920,19 +4943,94 @@ export class LarkChannelService {
       threadId: typeof raw.threadId === "string" ? raw.threadId : null,
     });
     const root = this.personalIdentityReplyRoot(task);
+    const replyRoot =
+      (sameAuthority && replyMode !== "direct") || target.rootId
+        ? (target.rootId ?? root)
+        : undefined;
+    // Reviewed/recovered tasks may no longer have a live transport binding. Keep
+    // their captured settings and stable delivery identity in the same card path.
+    if (task.agentId && (config.answerEvaluationEnabled || config.voiceMessageEnabled)) {
+      return this.sendReviewedBotIdentityTaskText(
+        task,
+        delivery,
+        bot,
+        replyMode,
+        replyRoot,
+        sameAuthority ? task.chatId : delivery.chatId,
+      );
+    }
     const messageId = (
       await this.adapter.sendMessage(bot.config, {
         chatId: delivery.chatId,
         uuid: delivery.requestId,
         msgType: "text",
         content: JSON.stringify({ text: this.formatTaskReply(delivery.body, task) }),
-        ...((sameAuthority && replyMode !== "direct") || target.rootId
-          ? { replyMessageId: target.rootId ?? root, replyInThread: replyMode !== "quote" }
-          : {}),
+        ...(replyRoot ? { replyMessageId: replyRoot, replyInThread: replyMode !== "quote" } : {}),
       })
     ).messageId;
     if (!messageId) throw new Error("机器人发送确认缺少消息 ID");
     return messageId;
+  }
+
+  private async sendReviewedBotIdentityTaskText(
+    task: LarkSubstituteTask | LarkGroupMessageProcessorTask,
+    delivery: { chatId: string; body: string; requestId: string },
+    bot: StoredLarkChannelBot,
+    replyMode: LarkReplyMode,
+    replyRoot: string | undefined,
+    sourceChatId: string,
+  ): Promise<string> {
+    const config = task.configurationSnapshot!;
+    const topicRoot = replyRoot && replyMode !== "quote" ? replyRoot : null;
+    const invocation: LarkInvocationContext = {
+      invocationId: delivery.requestId,
+      agentId: task.agentId!,
+      receivingBotId: bot.id,
+      receivingAppId: bot.config.appId!,
+      historyBotId: bot.id,
+      historyAppId: bot.config.appId!,
+      userId: null,
+      chatId: sourceChatId,
+      threadId: topicRoot,
+      rootMessageId: topicRoot,
+      historyScope: topicRoot ? "topic" : "chat",
+      messageId: task.messageId,
+      quotedMessageId: null,
+      beforeTime: null,
+      expiresAt: Date.now() + 10 * 60_000,
+    };
+    const sent = await this.transport.sendReviewedReply({
+      invocation,
+      turnId: `task:${task.id}`,
+      chatId: delivery.chatId,
+      replyMessageId: replyRoot ?? task.messageId,
+      replyMode: replyRoot ? replyMode : "direct",
+      replyInThread: replyMode !== "quote",
+      text: this.formatTaskReply(delivery.body, task),
+      answerEvaluationEnabled: config.answerEvaluationEnabled === true,
+      voiceMessageEnabled: config.voiceMessageEnabled === true,
+      answerCardActions: config.answerCardActions,
+    });
+    if (!sent?.messageId) throw new Error("机器人投递未确认，请人工核对；不会自动重发");
+    return sent.messageId;
+  }
+
+  private taskAnswerCardActions(
+    config: LarkSubstituteMode | LarkGroupMessageProcessor | null | undefined,
+  ) {
+    return config?.answerCardActions;
+  }
+
+  private relayTaskAnswerCardActions(relay: PendingRelay) {
+    if (relay.substituteTaskId)
+      return this.taskAnswerCardActions(
+        this.substituteTaskStore.get(relay.substituteTaskId)?.configurationSnapshot,
+      );
+    if (relay.substituteTrigger)
+      return this.taskAnswerCardActions(
+        this.substituteModeStore.get(relay.substituteTrigger.modeId ?? ""),
+      );
+    return undefined;
   }
 
   private async deliverIdentityTask(
@@ -5012,6 +5110,7 @@ export class LarkChannelService {
         task,
         delivery,
         botTarget ? { ...target, ...botTarget } : target,
+        reviewed,
       );
       await store.updateIdentityDelivery(taskId, { ...delivery, status: "sent", messageId });
       await store.markCompleted(taskId, "completed", new Date().toISOString());
@@ -6891,6 +6990,9 @@ export class LarkChannelService {
         { chatId: input.relayChatId, replyMessageId: input.forwardedMessageId },
         this.substituteAnswerEvaluationEnabled(modeId),
         this.substituteVoiceMessageEnabled(modeId),
+        undefined,
+        (task?.configurationSnapshot ?? this.substituteModeStore.get(modeId ?? ""))
+          ?.answerCardActions,
       );
       const sent =
         delivered === undefined
@@ -10902,6 +11004,8 @@ export class LarkChannelService {
       undefined,
       processor?.answerEvaluationEnabled === true,
       this.taskVoiceMessageEnabled(processor),
+      undefined,
+      this.taskAnswerCardActions(processor),
     );
     const sent =
       delivered === undefined
@@ -11180,6 +11284,8 @@ export class LarkChannelService {
         undefined,
         this.relayAnswerEvaluationEnabled(relay),
         this.relayVoiceMessageEnabled(relay),
+        undefined,
+        this.relayTaskAnswerCardActions(relay),
       );
       const sent =
         delivered === undefined

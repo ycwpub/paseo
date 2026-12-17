@@ -90,6 +90,9 @@ async function harness(answers = false, sourceThread: string | null = "thread") 
     onCancelled,
     config,
     context: () => current,
+    setContext: (context: LarkInvocationContext) => {
+      current = context;
+    },
     replaceContext: () => {
       current = { ...current, invocationId: "new", messageId: "new-source" };
     },
@@ -98,6 +101,89 @@ async function harness(answers = false, sourceThread: string | null = "thread") 
 }
 
 describe("Lark channel transport lifecycle", () => {
+  it.each(["automatic", "review"])(
+    "uses each task's buttons and freezes its policy (%s)",
+    async (mode) => {
+      const h = await harness(true);
+      const botActions = [
+        { id: "bot", type: "link" as const, label: "机器人文档", url: "https://example.com/bot" },
+      ];
+      h.config.answerCardActions = botActions;
+      try {
+        h.adapter.startEvents.mockResolvedValue({ close() {} });
+        await h.bridge.conversation.startBotEvents("bot", h.config, async () => {});
+        for (const [index, actions] of [
+          null,
+          [],
+          [
+            {
+              id: "task",
+              type: "link" as const,
+              label: "任务文档",
+              url: "https://example.com/task",
+            },
+          ],
+        ].entries()) {
+          const context = {
+            ...h.context(),
+            invocationId: `task-${index}`,
+            messageId: `source-${index}`,
+          };
+          h.setContext(context);
+          if (mode === "automatic") {
+            await h.bridge.stage(context, "root", "sender")!.commit({ acceptSameTurn: false });
+            await h.bridge.handleAgentEvent({
+              type: "agent_stream",
+              agentId: "agent",
+              event: { type: "turn_started", provider: "claude", turnId: `turn-${index}` },
+            });
+            await h.bridge.complete(
+              "agent",
+              "回答",
+              context.messageId,
+              undefined,
+              true,
+              false,
+              undefined,
+              actions,
+            );
+          } else {
+            await h.bridge.sendReviewedReply({
+              invocation: context,
+              turnId: `turn-${index}`,
+              chatId: "chat",
+              replyMessageId: "root",
+              replyMode: "thread",
+              text: "回答",
+              answerEvaluationEnabled: true,
+              answerCardActions: actions,
+            });
+          }
+          const sent = h.adapter.sendMessage.mock.calls.at(-1)![1];
+          expect(sent.msgType).toBe(index === 1 ? "text" : "interactive");
+          if (index === 2) {
+            expect(sent.content).toContain("任务文档");
+            expect(sent.content).not.toContain("机器人文档");
+          }
+          const record = h.bridge.conversation.getAnswerEvaluation(
+            `answer:agent:task-${index}:turn-${index}`,
+          );
+          expect(record?.policySnapshot.answerCardActions).toEqual(actions ?? botActions);
+          expect(h.config.answerCardActions).toEqual(botActions);
+          if (actions) actions.splice(0);
+          const capturedActions = [
+            botActions,
+            [],
+            [{ id: "task", type: "link", label: "任务文档", url: "https://example.com/task" }],
+          ];
+          expect(record?.policySnapshot.answerCardActions).toEqual(capturedActions[index]);
+          await h.bridge.release("agent", context.messageId);
+        }
+      } finally {
+        await h.bridge.close();
+      }
+    },
+  );
   it("waits for final delivery during release and preserves a replacement binding", async () => {
     const h = await harness();
     let markStarted!: () => void;

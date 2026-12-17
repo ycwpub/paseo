@@ -88,7 +88,7 @@ export function LarkAnswerCardActionsField({
     <View style={settingsStyles.card}>
       <Text style={settingsStyles.rowTitle}>回答按钮（{value.length}/12）</Text>
       <Text style={settingsStyles.rowHint}>
-        每行最多三个。外部链接直接打开，不提交评价；任务共用发送机器人的按钮配置。
+        每行最多三个。外部链接直接打开，不提交评价；任务默认沿用发送机器人，也可独立定制。
       </Text>
       {!supported ? (
         <Text style={settingsStyles.rowHint}>请更新主机端后自定义回答按钮。</Text>

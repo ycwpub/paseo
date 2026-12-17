@@ -1,5 +1,6 @@
 import { StoreOperations, pathExists } from "../async-storage.js";
 import { randomUUID } from "node:crypto";
+import { parseLarkAnswerCardActions } from "@getpaseo/protocol/channel/lark/answer-card-actions";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
@@ -76,6 +77,7 @@ export class LarkGroupMessageProcessorStore {
       this.ensureLoaded();
       if (!hasLarkGroupProcessorBashCompatibleRules(input))
         throw new Error(LARK_GROUP_PROCESSOR_BASH_RULE_ERROR);
+      if (input.answerCardActions != null) parseLarkAnswerCardActions(input.answerCardActions);
       const processor = migrateLarkTriggerRules(
         LarkGroupMessageProcessorSchema.parse({
           ...LarkGroupMessageProcessorCreateInputSchema.parse(input),
@@ -103,10 +105,15 @@ export class LarkGroupMessageProcessorStore {
       if (!hasLarkGroupProcessorBashCompatibleRules(input))
         throw new Error(LARK_GROUP_PROCESSOR_BASH_RULE_ERROR);
       const current = this.payload.processors[index]!;
+      if (input.answerCardActions != null) parseLarkAnswerCardActions(input.answerCardActions);
       const updated = migrateLarkTriggerRules(
         LarkGroupMessageProcessorSchema.parse({
           ...LarkGroupMessageProcessorUpdateInputSchema.parse(input),
           replyMentionSender: input.replyMentionSender ?? current.replyMentionSender ?? true,
+          answerCardActions:
+            input.answerCardActions === undefined
+              ? current.answerCardActions
+              : input.answerCardActions,
           id,
           createdAt: current.createdAt,
           updatedAt: now,

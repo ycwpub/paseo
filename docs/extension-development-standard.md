@@ -1162,7 +1162,15 @@ Focused list/component tests and the Lark navigation Chromium fixture cover thes
 不标记等待评价。内置评价沿用 positive/progress/negative，语音操作沿用
 generate/query/cancel，语义不能重复。
 `larkAnswerCardActions` 门控独立编辑器；省略配置更新保留原列表。首发冻结列表到
-`policySnapshot`，回调仅接受已展示的评价；任务沿用各自开关并共用实际发送机器人的列表。
+`policySnapshot`，回调仅接受已展示的评价；任务沿用各自开关，默认继承实际发送机器人的列表。
+替身、群消息处理与指令任务通过可选 nullable `answerCardActions` 独立覆盖；缺省/null
+继承，空数组明确无按钮，非空数组使用本任务列表。三类编辑页共用
+`lark-task-answer-card-actions-field.tsx`，由 `larkTaskAnswerCardActions` 门控。首次定制
+复制机器人的有效列表，恢复默认与恢复继承分别保存标准列表和 null；旧 Host 更新省略
+字段保留原配置。指令目标继承与按钮来源互相独立，切换身份/AI-Bash 保留按钮草稿。
+用户身份回答保留普通消息，Bash 保留日志；自动、审核、恢复发送使用任务快照，已发布
+回答使用首次冻结的有效列表。协议、三类 Store/表单与 Chromium 回归覆盖保存回显、
+空列表、任务独立性、重复动作校验及宿主兼容。
 配置解析和卡片渲染分别位于独立的 `answer-card-actions.ts`、`lark-answer-card-format.ts`，
 旧大文件只保留接线。不满意展开可选说明，提交和语音操作更新原卡片并
 保留正文与外链；可信操作者与会话绑定、10 分钟 nonce 和语音原始期限保持不变。

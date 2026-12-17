@@ -1,4 +1,5 @@
 import { migrateLarkTriggerRules } from "@getpaseo/protocol/channel/lark/trigger-rules";
+import { taskAnswerCardActionsInput } from "./lark-task-answer-card-actions-model";
 import type { ModelScenarioExecutionParameters } from "@getpaseo/protocol/model-scenarios";
 import type {
   LarkChannelBotStatus,
@@ -53,6 +54,7 @@ export interface ProcessorForm
   enabled: boolean;
   replyMode: "thread" | "direct" | "quote";
   answerEvaluationEnabled: boolean;
+  answerCardActions?: LarkGroupMessageProcessorCreateInput["answerCardActions"];
   replyMentionSender: boolean;
   voiceMessageEnabled: boolean;
   taskListScope: LarkTaskListScope;
@@ -148,6 +150,7 @@ function defaultProcessorForm(target: LarkChannelTarget | null, botId: string): 
     enabled: true,
     replyMode: "thread",
     answerEvaluationEnabled: false,
+    answerCardActions: null,
     replyMentionSender: true,
     voiceMessageEnabled: false,
     taskListScope: "processed",
@@ -189,6 +192,7 @@ function storedProcessorForm(
     enabled: processor.enabled,
     replyMode: processor.replyMode ?? "thread",
     answerEvaluationEnabled: processor.answerEvaluationEnabled === true,
+    answerCardActions: processor.answerCardActions ?? null,
     replyMentionSender: processor.replyMentionSender !== false,
     voiceMessageEnabled: processor.voiceMessageEnabled === true,
     taskListScope: processor.taskListScope ?? "processed",
@@ -344,6 +348,7 @@ export function buildProcessorInput(input: {
   supportsRuleTrees?: boolean;
   supportsReplyMode?: boolean;
   supportsTaskAnswerEvaluations?: boolean;
+  supportsTaskAnswerCardActions?: boolean;
   supportsVoiceMessageToggle?: boolean;
   supportsReplyMentionSender?: boolean;
   supportsTaskIdentities?: boolean;
@@ -363,6 +368,10 @@ export function buildProcessorInput(input: {
   }
   return {
     ...(input.supportsReplyMode !== false ? { replyMode: input.form.replyMode } : {}),
+    ...taskAnswerCardActionsInput(
+      input.form.answerCardActions,
+      input.supportsTaskAnswerCardActions,
+    ),
     ...(input.supportsReplyMentionSender !== false
       ? { replyMentionSender: input.form.replyMentionSender }
       : {}),

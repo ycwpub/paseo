@@ -932,6 +932,7 @@ it("cannot send an old answer when the source refreshes during reply-target look
       expect.objectContaining({ content: "final question" }),
       expect.objectContaining({ body: "final answer" }),
       undefined,
+      false,
     );
   } finally {
     await rm(home, { recursive: true, force: true });

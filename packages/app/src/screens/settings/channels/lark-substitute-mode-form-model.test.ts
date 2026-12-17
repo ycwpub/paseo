@@ -57,6 +57,25 @@ function storedMode(): LarkSubstituteMode {
   };
 }
 
+test("task buttons roundtrip inheritance, explicit empty and custom, with semantic validation", () => {
+  const link = { id: "docs", type: "link" as const, label: "文档", url: "https://example.com" };
+  for (const actions of [null, [], [link]]) {
+    const saved = saveForm({ ...validForm(), answerCardActions: actions });
+    expect(saved.answerCardActions).toEqual(actions);
+    expect(
+      createSubstituteModeFormState({ ...storedMode(), ...saved }, [testBot]).answerCardActions,
+    ).toEqual(actions);
+  }
+  expect(() => saveForm({ ...validForm(), answerCardActions: [link, link] })).toThrow("ID");
+  expect(() =>
+    buildSubstituteModeInput({
+      form: { ...validForm(), answerCardActions: [] },
+      selectedBot: testBot,
+      supportsTaskAnswerCardActions: false,
+    }),
+  ).toThrow("更新主机");
+});
+
 describe("substitute dialogue limits and editable prompts", () => {
   test("sender mention defaults on, survives reopening, and is omitted for old hosts", () => {
     expect(validForm().replyMentionSender).toBe(true);

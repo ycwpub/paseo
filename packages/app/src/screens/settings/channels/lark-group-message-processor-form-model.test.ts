@@ -49,6 +49,26 @@ function storedProcessor(): LarkGroupMessageProcessor {
   };
 }
 
+test("task buttons roundtrip inheritance, explicit empty and custom, retaining Bash draft", () => {
+  const link = { id: "docs", type: "link" as const, label: "文档", url: "https://example.com" };
+  for (const actions of [null, [], [link]]) {
+    const saved = saveForm({ ...validForm(), answerCardActions: actions });
+    expect(saved.answerCardActions).toEqual(actions);
+    expect(formFromProcessor({ ...storedProcessor(), ...saved }, []).answerCardActions).toEqual(
+      actions,
+    );
+  }
+  expect(
+    saveForm({
+      ...validForm(),
+      answerCardActions: [link],
+      processingType: "bash",
+      bashScript: "true",
+    }).answerCardActions,
+  ).toEqual([link]);
+  expect(() => saveForm({ ...validForm(), answerCardActions: [link, link] })).toThrow("ID");
+});
+
 describe("group message processor form", () => {
   test("sender mention defaults on, survives reopening, and is omitted for old hosts", () => {
     expect(validForm().replyMentionSender).toBe(true);

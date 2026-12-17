@@ -2,6 +2,7 @@ import type {
   LarkCommandConfig,
   LarkCommandConfigCreateInput,
 } from "@getpaseo/protocol/channel/lark/command-types";
+import { taskAnswerCardActionsInput } from "./lark-task-answer-card-actions-model";
 import type { ModelScenarioExecutionParameters } from "@getpaseo/protocol/model-scenarios";
 import { buildModelScenarioCommandTarget } from "@/model-scenarios/command-target";
 import {
@@ -84,6 +85,7 @@ type CommandSettings = Pick<
 >;
 export type LarkCommandBot = CommandSettings & {
   id: string;
+  answerCardActions?: LarkCommandConfigCreateInput["answerCardActions"];
   target: LarkCommandConfigCreateInput["target"];
 };
 const DEFAULT_SETTINGS = {
@@ -109,6 +111,7 @@ function commandSettings(config: CommandSettings): Required<CommandSettings> {
   };
 }
 export interface LarkCommandForm extends CommandSettings, ModelScenarioExecutionParameters {
+  answerCardActions?: LarkCommandConfigCreateInput["answerCardActions"];
   modelScenarioId?: string | null;
   name: string;
   description: string;
@@ -142,6 +145,7 @@ export function createLarkCommandForm(
   if (!config)
     return {
       ...DEFAULT_SETTINGS,
+      answerCardActions: null,
       name: "",
       description: "",
       botId,
@@ -166,6 +170,7 @@ export function createLarkCommandForm(
     };
   return {
     ...commandSettings(config),
+    answerCardActions: config.answerCardActions ?? null,
     name: config.name,
     description: config.description,
     botId: config.botId ?? "",
@@ -432,6 +437,7 @@ function validateCustomTarget(form: LarkCommandForm, projectId: string | null) {
 export function buildLarkCommandInput(
   form: LarkCommandForm,
   projectId: string | null,
+  supportsTaskAnswerCardActions = true,
 ): LarkCommandConfigCreateInput {
   if (!form.name.trim()) throw new Error("请输入配置名称");
   if (form.identity.type === "bot" && !form.identity.botId.trim())
@@ -453,6 +459,7 @@ export function buildLarkCommandInput(
       ? null
       : form.provider || (form.target.kind === "workspace" ? "claude" : null);
   const parsed = LarkCommandConfigCreateInputSchema.safeParse({
+    ...taskAnswerCardActionsInput(form.answerCardActions, supportsTaskAnswerCardActions),
     name: form.name.trim(),
     description: form.description.trim(),
     botId: form.identity.type === "bot" ? form.identity.botId : undefined,
@@ -477,6 +484,12 @@ export function buildLarkCommandInput(
     includeCurrentMessage: form.includeCurrentMessage,
     includeInvocationContext: form.includeInvocationContext,
   });
+  return parsedCommandInput(parsed);
+}
+
+function parsedCommandInput(
+  parsed: ReturnType<typeof LarkCommandConfigCreateInputSchema.safeParse>,
+) {
   if (!parsed.success) throw new Error(larkCommandErrorMessage(parsed.error));
   return parsed.data;
 }
@@ -497,6 +510,7 @@ export async function saveLarkCommandForm(input: {
   projectId: string | null;
   client: LarkProjectBindingClient | null;
   supportsDirectorylessProjects: boolean;
+  supportsTaskAnswerCardActions?: boolean;
   registerProject: Parameters<typeof createLarkProjectBinding>[0]["registerProject"];
   unregisterProject: (projectId: string) => void;
   persist: (config: LarkCommandConfigCreateInput) => Promise<unknown>;
@@ -505,6 +519,7 @@ export async function saveLarkCommandForm(input: {
   const base = buildLarkCommandInput(
     creating ? { ...input.form, cwd: "pending-project" } : input.form,
     creating ? "pending-project" : input.projectId,
+    input.supportsTaskAnswerCardActions,
   );
   const binding = creating
     ? await createLarkProjectBinding({

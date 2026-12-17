@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LarkAnswerCardActionsSchema } from "./answer-card-actions.js";
 import { LarkChannelTargetSchema } from "./types.js";
 import { LarkReplyModeSchema } from "./reply-mode.js";
 import { LarkPromptSettingsShape } from "./prompt-variables.js";
@@ -24,6 +25,8 @@ export const LarkCommandConfigCreateInputSchema = z.object({
   replySignature: z.string().max(1000).optional(),
   voiceMessageEnabled: z.boolean().optional(),
   answerEvaluationEnabled: z.boolean().optional(),
+  // COMPAT(larkTaskAnswerCardActions): added in v0.19.2; missing/null inherits the bot.
+  answerCardActions: LarkAnswerCardActionsSchema.nullable().optional(),
   autoArchiveAgent: z.boolean().optional(),
   autoDeleteAgent: z.boolean().optional(),
   autoArchiveDays: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),

@@ -60,6 +60,11 @@ retain saved executable commands and session bindings. Explicit-ID edits resolve
 connection; legacy references are connection-qualified so equal model names cannot cross owners.
 Ambiguous migrated aliases without an explicit selection or historical default reject.
 
+The disk conflict guard compares managed providers after applying the same inferred thinking
+capabilities as startup. Old configuration can omit these derived fields without blocking a
+context-window edit. Explicit thinking options and all other provider changes still participate
+in conflict detection; only a successful save writes the context window.
+
 Ordinary exclusion and add-back use `addExcludedModels`, `removeExcludedModels` and
 `addAdditionalModels` PATCH operations. The config-store queue resolves them against current state,
 not a caller snapshot, preserving unrelated concurrent exclusions, additions and metadata. Legacy

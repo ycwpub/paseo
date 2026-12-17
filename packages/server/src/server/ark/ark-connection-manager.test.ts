@@ -55,6 +55,77 @@ const input = {
   agents: ["codex", "claude"] as ("codex" | "claude")[],
   addTerminal: true,
 };
+test.each(
+  (["codex", "traecli"] as const).flatMap((agent) =>
+    [true, false].map((inferred) => ({ agent, inferred })),
+  ),
+)(
+  "$agent model context edits survive runtime thinking defaults ($inferred) and disk reload",
+  async ({ agent, inferred }) => {
+    const { manager, store, home } = await setup();
+    const endpoint = "ep-20261214193227-fjkqw";
+    const created = await manager.manage({
+      action: "save",
+      target: "provider",
+      connection: {
+        ...input,
+        agents: [agent],
+        defaultModelId: endpoint,
+        models: {
+          [endpoint]: { endpoint, name: "deepseek-v4-1-flash", agents: [agent] },
+        },
+      },
+    });
+    const id = created.connectionId!;
+    const persisted = loadPersistedConfig(home);
+    delete persisted.agents!.providers![`${id}-${agent}`].models![0].thinkingOptions;
+    await writeFile(path.join(home, "config.json"), JSON.stringify(persisted));
+    // Startup adds inferred capabilities to the runtime without rewriting old configuration.
+    const runtime = structuredClone(store.get());
+    if (!inferred) delete runtime.providers[`${id}-${agent}`].models![0].thinkingOptions;
+    const reloadedStore = new DaemonConfigStore(home, runtime);
+    const reloadedManager = new ArkConnectionManager(home, reloadedStore, {
+      credential: async () => ({ status: "found", value: "must-never-persist" }),
+      executable: async (name) => `/bin/${name}`,
+      verify: async () => ({ model: "deepseek-v4-1-flash", source: "response" }),
+    });
+    const before = structuredClone(reloadedStore.get().arkConnections[id]!);
+    const connection = structuredClone(before);
+    connection.models![endpoint].contextWindow = 256000;
+    connection.contextWindow = 256000;
+    const saved = await reloadedManager.manage({
+      action: "save",
+      target: "model",
+      modelId: endpoint,
+      connection,
+      expectedConnection: before,
+    });
+    expect(saved.connections[id].models![endpoint].contextWindow).toBe(256000);
+    expect(
+      loadPersistedConfig(home).daemon!.arkConnections![id].models![endpoint].contextWindow,
+    ).toBe(256000);
+    await reloadedManager.manage({
+      action: "save",
+      target: "provider",
+      connection: saved.connections[id],
+    });
+    expect(
+      loadPersistedConfig(home).daemon!.arkConnections![id].models![endpoint].contextWindow,
+    ).toBe(256000);
+    const changed = loadPersistedConfig(home);
+    changed.agents!.providers![`${id}-${agent}`].models![0].thinkingOptions = [];
+    const bytes = JSON.stringify(changed);
+    await writeFile(path.join(home, "config.json"), bytes);
+    await expect(
+      reloadedManager.manage({
+        action: "save",
+        target: "provider",
+        connection: saved.connections[id],
+      }),
+    ).rejects.toThrow("changed on disk");
+    expect(await readFile(path.join(home, "config.json"), "utf8")).toBe(bytes);
+  },
+);
 test("Agent test and save register only the selected local model before verification", async () => {
   const { manager, store, home } = await setup();
   const created = await manager.manage({

@@ -33,6 +33,7 @@ import { ScriptToolSettingsPage } from "@/screens/settings/tools/script-tool-set
 import { CliLoginProfileSettingsPage } from "@/screens/settings/tools/cli-login-profile-settings-page";
 import { ProcessEditorScreen } from "@/process-management/process-editor-screen";
 import { UsageScreen } from "@/usage/usage-screen";
+import { UsageScopeScreen } from "@/usage/usage-scope-screen";
 import { ModelScenarioEditor } from "@/model-scenarios/model-scenario-editor";
 
 export interface SettingsDetailHeader {
@@ -72,6 +73,15 @@ export function renderNestedSettingsContent(
       );
     case "usage-budget":
       return <UsageScreen key={view.serverId} serverId={view.serverId} />;
+    case "token-statistics":
+      return (
+        <UsageScopeScreen
+          key={view.serverId}
+          serverId={view.serverId}
+          initialFilters={view.initialFilters}
+          initialScope={view.initialScope}
+        />
+      );
     case "plugin":
       return <InstalledPluginSettingsPage view={view} onBack={onDone} />;
     case "project":
@@ -178,6 +188,7 @@ export function getResourceDetailHeader(
 ): SettingsDetailHeader | null {
   if (view.kind === "model-scenario")
     return { title: view.scenarioId ? "编辑模型场景" : "新建模型场景", Icon: Sparkles, onBack };
+  if (view.kind === "token-statistics") return { title: "Token 统计", Icon: Gauge, onBack };
   return getOtherResourceDetailHeader(view, onBack);
 }
 

@@ -1,5 +1,6 @@
 import { router, type Href } from "expo-router";
 import { arkPageParent, type ArkPage } from "@/provider-settings/internal/ark-page-route";
+import type { Scope, ScopeFilters } from "@/usage/usage-scope-model";
 import {
   openHostOverview,
   openProjectSettings,
@@ -48,6 +49,12 @@ export type SettingsView =
   | { kind: "cli-login-profile"; serverId: string; profileId?: string }
   | { kind: "process-editor"; serverId: string; processId?: string }
   | { kind: "usage-budget"; serverId: string }
+  | {
+      kind: "token-statistics";
+      serverId: string;
+      initialFilters: ScopeFilters;
+      initialScope: Scope;
+    }
   | { kind: "model-scenario"; serverId: string; scenarioId?: string }
   | { kind: "memory-page"; serverId: string; page: HostMemorySettingsPage }
   | { kind: "resource-sync"; serverId: string; page: HostResourceSyncPage }
@@ -153,7 +160,7 @@ function returnFromOtherFeatureSettings(view: Exclude<SettingsView, CoreSettings
     parent = buildSettingsHostSectionRoute(view.serverId, "tools");
   } else if (view.kind === "process-editor") {
     parent = buildSettingsHostSectionRoute(view.serverId, "processes");
-  } else if (view.kind === "usage-budget") {
+  } else if (view.kind === "usage-budget" || view.kind === "token-statistics") {
     parent = buildSettingsHostSectionRoute(view.serverId, "usage");
   } else if (view.kind === "memory-page" || view.kind === "memory") {
     parent = buildSettingsHostSectionRoute(view.serverId, "memory");

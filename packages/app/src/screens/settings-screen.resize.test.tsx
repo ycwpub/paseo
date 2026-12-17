@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import React from "react";
-import { cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useTranslation } from "react-i18next";
 import SettingsScreen, { type SettingsScreenProps } from "./settings-screen";
+import { TokenStatisticsRoute } from "@/usage/token-statistics-route";
 import { AgentProfilesPage } from "@/agent-profiles/settings/agent-profiles-section";
 import type { AgentProfileFormSession } from "@/agent-profiles/internal/use-profile-form-model";
 import { router } from "expo-router";
@@ -51,19 +52,37 @@ function SettingsTestRoot({ view }: SettingsScreenProps) {
   );
 }
 
-const layout = vi.hoisted(() => ({ width: 1440 }));
+function TokenStatisticsTestRoot() {
+  return (
+    <div style={TEST_ROOT_STYLE}>
+      <WindowChromeRootRegion corners="both">
+        <TokenStatisticsRoute />
+      </WindowChromeRootRegion>
+    </div>
+  );
+}
+
+const layout = vi.hoisted(() => ({ width: 1440, listeners: new Set<() => void>() }));
 const settingsRouter = vi.hoisted(() => ({
+  params: {} as Record<string, string | undefined>,
   back: vi.fn(),
   canGoBack: vi.fn(() => false),
   push: vi.fn(),
   replace: vi.fn(),
   dismissTo: vi.fn(),
 }));
+// Layout tests never receive wire messages. Avoid loading the large generated validator
+// through unrelated settings imports, and fail if a test unexpectedly uses transport.
+vi.mock("@getpaseo/protocol/validation/ws-outbound", () => ({
+  validateWSOutboundMessage: () => {
+    throw new Error("Settings layout tests must not receive wire messages");
+  },
+}));
 vi.mock("expo-router", () => ({
   router: settingsRouter,
   useRouter: () => settingsRouter,
   usePathname: () => "/settings/hosts/host/usage-budget",
-  useLocalSearchParams: () => ({}),
+  useLocalSearchParams: () => settingsRouter.params,
   useNavigation: () => settingsRouter,
 }));
 const pluginState = vi.hoisted(() => ({
@@ -80,6 +99,7 @@ vi.mock("lucide-react-native", async (importOriginal) => {
     MessageCircle: actual.Settings,
     Code2: actual.Settings,
     Webhook: actual.Settings,
+    KeyRound: actual.Settings,
     FolderGit2: actual.Settings,
     Bell: actual.Settings,
     SlidersHorizontal: actual.Settings,
@@ -88,7 +108,14 @@ vi.mock("lucide-react-native", async (importOriginal) => {
 vi.mock("@/constants/layout", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/constants/layout")>()),
   SETTINGS_DESKTOP_SIDEBAR_WIDTH: 240,
-  useIsCompactFormFactor: () => layout.width < 768,
+  useIsCompactFormFactor: () =>
+    React.useSyncExternalStore(
+      (listener) => {
+        layout.listeners.add(listener);
+        return () => layout.listeners.delete(listener);
+      },
+      () => layout.width < 768,
+    ),
 }));
 vi.mock("@react-navigation/native", () => ({ useFocusEffect: () => {} }));
 vi.mock("@/hooks/use-settings", () => ({
@@ -148,6 +175,16 @@ vi.mock("@/desktop/updates/use-desktop-app-updater", () => ({
 vi.mock("@/components/hosts/host-picker", () => ({ HostPicker: () => null }));
 vi.mock("@/usage/usage-screen", () => ({
   UsageScreen: UsageBudgetTestContent,
+}));
+vi.mock("@/usage/usage-scope-screen", () => ({
+  UsageScopeScreen: ({ serverId, initialFilters, initialScope }: Record<string, unknown>) => (
+    <div data-testid="token-test-content">
+      {JSON.stringify({ serverId, initialFilters, initialScope })}
+    </div>
+  ),
+}));
+vi.mock("@/components/host-route-bootstrap-boundary", () => ({
+  HostRouteBootstrapBoundary: ({ children }: { children: React.ReactNode }) => children,
 }));
 vi.mock("@/components/host-status-dot", () => ({ HostStatusDot: () => null }));
 vi.mock("@/components/pair-device-section", () => ({ PairDeviceSection: () => null }));
@@ -381,6 +418,8 @@ function ProfileDialogFrame({ session }: { session: AgentProfileFormSession }) {
 
 beforeEach(() => {
   layout.width = 1440;
+  settingsRouter.params = {};
+  settingsRouter.canGoBack.mockReturnValue(false);
   pluginState.connected = true;
   pluginState.supported = true;
   pluginState.requested = [];
@@ -499,6 +538,97 @@ it("budget 二级页保留左侧设置导航，并在右侧显示标准返回页
   fireEvent.click(view.getByTestId("settings-detail-back"));
   expect(router.dismissTo).toHaveBeenCalledWith("/settings/hosts/host/usage");
 });
+
+it.each([true, false])(
+  "Token 快捷二级页保留左侧导航、机器人筛选及返回行为（历史：%s）",
+  async (history) => {
+    if ("__vitest_browser__" in globalThis) {
+      const { page } = await import("vitest/browser");
+      await page.viewport(1440, 900);
+    }
+    settingsRouter.params = { serverId: "host", botId: "bot-1", scope: "bot" };
+    settingsRouter.canGoBack.mockReturnValue(history);
+    const view = render(<TokenStatisticsTestRoot />);
+    const sidebar = view.getByTestId("settings-sidebar");
+    const detail = view.getByTestId("settings-detail-pane");
+    const content = view.getByTestId("token-test-content");
+    expect(detail.contains(content)).toBe(true);
+    expect(sidebar.contains(content)).toBe(false);
+    expect(view.getByTestId("settings-detail-header-title").textContent).toBe("Token 统计");
+    expect(content.textContent).toBe(
+      JSON.stringify({ serverId: "host", initialFilters: { botId: "bot-1" }, initialScope: "bot" }),
+    );
+    expect(view.getByTestId("settings-host-section-usage").getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    if ("__vitest_browser__" in globalThis) {
+      const { page } = await import("vitest/browser");
+      const sidebarRect = sidebar.getBoundingClientRect();
+      const detailRect = detail.getBoundingClientRect();
+      expect(sidebarRect.width).toBeGreaterThan(100);
+      expect(sidebarRect.right).toBeLessThanOrEqual(detailRect.left);
+      await page.screenshot({
+        path: `/Users/bytedance/.cache/paseo-token-statistics-sidebar-20261217/token-sidebar-${history}.png`,
+      });
+    }
+    fireEvent.click(view.getByTestId("settings-detail-back"));
+    if (history) expect(settingsRouter.back).toHaveBeenCalledOnce();
+    else expect(router.dismissTo).toHaveBeenCalledWith("/settings/hosts/host/usage");
+  },
+);
+
+it.each([
+  { params: { projectId: "project-1" }, filters: { projectId: "project-1" }, scope: "project" },
+  {
+    params: { taskId: "task-1", taskType: "lark-command", scope: "task" },
+    filters: { taskId: "task-1", taskType: "lark-command" },
+    scope: "task",
+  },
+])(
+  "Token $scope 二级页在桌面和窄屏切换时保留来源筛选与返回",
+  async ({ params, filters, scope }) => {
+    settingsRouter.params = { serverId: "host", ...params };
+    const view = render(<TokenStatisticsTestRoot />);
+    const pane = view.getByTestId("settings-detail-pane");
+    const content = view.getByTestId("token-test-content");
+    expect(content.textContent).toBe(
+      JSON.stringify({ serverId: "host", initialFilters: filters, initialScope: scope }),
+    );
+    act(() => {
+      layout.width = 580;
+      layout.listeners.forEach((listener) => listener());
+    });
+    if ("__vitest_browser__" in globalThis) {
+      const { page } = await import("vitest/browser");
+      await page.viewport(580, 900);
+    }
+    view.rerender(<TokenStatisticsTestRoot />);
+    expect(view.queryByTestId("settings-sidebar")).toBeNull();
+    expect(view.getByTestId("settings-detail-pane")).toBe(pane);
+    expect(view.getByTestId("token-test-content")).toBe(content);
+    expect(view.getByTestId("settings-detail-header-title").textContent).toBe("Token 统计");
+    if ("__vitest_browser__" in globalThis) {
+      const { page } = await import("vitest/browser");
+      const rect = pane.getBoundingClientRect();
+      expect(rect.width).toBeGreaterThan(500);
+      expect(rect.left).toBeGreaterThanOrEqual(0);
+      expect(rect.right).toBeLessThanOrEqual(580);
+      await page.screenshot({
+        path: `/Users/bytedance/.cache/paseo-token-statistics-sidebar-20261217/token-narrow-${scope}.png`,
+      });
+      await page.viewport(1440, 900);
+    }
+    act(() => {
+      layout.width = 1440;
+      layout.listeners.forEach((listener) => listener());
+    });
+    view.rerender(<TokenStatisticsTestRoot />);
+    expect(view.queryByTestId("settings-sidebar")).not.toBeNull();
+    expect(view.getByTestId("token-test-content")).toBe(content);
+    fireEvent.click(view.getByTestId("settings-detail-back"));
+    expect(router.dismissTo).toHaveBeenCalledWith("/settings/hosts/host/usage");
+  },
+);
 
 it("budget 二级页在桌面与窄屏切换时保留预算草稿和内容区域", () => {
   const view = render(<SettingsTestRoot view={BUDGET_VIEW} />);

@@ -32,9 +32,9 @@ vi.mock("expo-router", () => ({
 vi.mock("@/components/host-route-bootstrap-boundary", () => ({
   HostRouteBootstrapBoundary: ({ children }: { children: React.ReactNode }) => children,
 }));
-vi.mock("./usage-scope-screen", () => ({
-  UsageScopeScreen: (props: unknown) => {
-    navigation.screen(props);
+vi.mock("@/screens/settings-screen", () => ({
+  default: ({ view }: { view: unknown }) => {
+    navigation.screen(view);
     return null;
   },
 }));
@@ -77,7 +77,7 @@ test.each([
     },
   });
 });
-test("task params reach statistics and return uses existing navigation history", async () => {
+test("task params reach statistics through the shared settings layout", () => {
   navigation.params = {
     serverId: "host",
     taskId: "business",
@@ -87,23 +87,16 @@ test("task params reach statistics and return uses existing navigation history",
   render(<TokenStatisticsRoute />);
   expect(navigation.screen).toHaveBeenCalledWith(
     expect.objectContaining({
+      kind: "token-statistics",
       serverId: "host",
       initialScope: "task",
       initialFilters: { taskId: "business", taskType: "lark-command" },
     }),
   );
-  await page.getByRole("button", { name: "返回", exact: true }).click();
-  expect(navigation.back).toHaveBeenCalledOnce();
-  expect(navigation.replace).not.toHaveBeenCalled();
 });
-test("cold route returns to host usage and malformed task identity is not queried", async () => {
+test("malformed task identity is not queried", () => {
   navigation.params = { serverId: "host", taskId: "business", taskType: "invalid" };
   navigation.canGoBack = false;
   render(<TokenStatisticsRoute />);
   expect(navigation.screen).toHaveBeenCalledWith(expect.objectContaining({ initialFilters: {} }));
-  await page.getByRole("button", { name: "返回", exact: true }).click();
-  expect(navigation.replace).toHaveBeenCalledWith({
-    pathname: "/settings/hosts/[serverId]/usage",
-    params: { serverId: "host" },
-  });
 });

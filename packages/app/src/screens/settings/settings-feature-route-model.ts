@@ -9,6 +9,7 @@ const HOST_SECTION_ENTRIES: Partial<Record<HostSectionSlug, HostSectionSlug>> = 
   processes: "system-processes",
 };
 
+// oxlint-disable-next-line complexity -- Explicit route cases preserve which settings views own a host.
 export function getSettingsViewServerId(view: SettingsView): string | null {
   switch (view.kind) {
     case "host":
@@ -29,6 +30,7 @@ export function getSettingsViewServerId(view: SettingsView): string | null {
     case "script-tool":
     case "process-editor":
     case "usage-budget":
+    case "token-statistics":
     case "model-scenario":
       return view.serverId;
     default:
@@ -39,6 +41,7 @@ export function getSettingsViewServerId(view: SettingsView): string | null {
 const DETAIL_HOST_SECTIONS: Partial<Record<SettingsView["kind"], HostSectionSlug>> = {
   "process-editor": "system-processes",
   "usage-budget": "usage",
+  "token-statistics": "usage",
   "model-scenario": "providers",
 };
 

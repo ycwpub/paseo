@@ -1,13 +1,10 @@
-import { useCallback, useMemo } from "react";
-import { useLocalSearchParams, useRouter } from "expo-router";
-import { ScrollView, View } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
+import { useMemo } from "react";
+import { useLocalSearchParams } from "expo-router";
 import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-boundary";
-import { Button } from "@/components/ui/button";
+import SettingsScreen from "@/screens/settings-screen";
 import { normalizeProjectSettingsRouteId } from "@/utils/host-routes";
 import { UsageTaskTypeSchema } from "@getpaseo/protocol/usage/usage-scope-messages";
-import { UsageScopeScreen } from "./usage-scope-screen";
-import { type ScopeFilters } from "./usage-scope-model";
+import { type Scope, type ScopeFilters } from "./usage-scope-model";
 
 export function TokenStatisticsRoute() {
   const params = useLocalSearchParams<{
@@ -19,12 +16,6 @@ export function TokenStatisticsRoute() {
     scope?: string;
   }>();
   const serverId = normalizeProjectSettingsRouteId(params.serverId);
-  const router = useRouter();
-  const hostParams = useMemo(() => ({ serverId }), [serverId]);
-  const back = useCallback(() => {
-    if (router.canGoBack()) router.back();
-    else router.replace({ pathname: "/settings/hosts/[serverId]/usage", params: hostParams });
-  }, [router, hostParams]);
   const filters = useMemo<ScopeFilters>(() => {
     const taskType = UsageTaskTypeSchema.safeParse(params.taskType);
     return {
@@ -35,26 +26,20 @@ export function TokenStatisticsRoute() {
         : {}),
     };
   }, [params.projectId, params.botId, params.taskId, params.taskType]);
+  const initialScope: Scope =
+    params.scope === "task" || params.scope === "bot" ? params.scope : "project";
+  const view = useMemo(
+    () => ({
+      kind: "token-statistics" as const,
+      serverId,
+      initialFilters: filters,
+      initialScope,
+    }),
+    [serverId, filters, initialScope],
+  );
   return (
     <HostRouteBootstrapBoundary>
-      <ScrollView contentContainerStyle={styles.container}>
-        <View style={styles.content}>
-          <Button size="sm" variant="outline" onPress={back}>
-            返回
-          </Button>
-          <UsageScopeScreen
-            serverId={serverId}
-            initialFilters={filters}
-            initialScope={
-              params.scope === "task" || params.scope === "bot" ? params.scope : "project"
-            }
-          />
-        </View>
-      </ScrollView>
+      <SettingsScreen view={view} />
     </HostRouteBootstrapBoundary>
   );
 }
-const styles = StyleSheet.create((theme) => ({
-  container: { padding: theme.spacing[4], backgroundColor: theme.colors.background, flexGrow: 1 },
-  content: { maxWidth: 1100, width: "100%", alignSelf: "center", gap: theme.spacing[4] },
-}));

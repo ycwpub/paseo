@@ -223,6 +223,16 @@ API 模型列表同时展示 Endpoint、API 返回模型名称及展示名，缺
 本地协议/进程夹具与 Chromium 验收不代表真实厂商或方舟服务验收。详见
 [Provider 与模型管理](product-extensions/provider-model-management.md)。
 
+## 2026-12-17 linux-process-management
+
+Linux 系统端口检查优先使用 iproute2 的 `ss`，缺失时回退 `lsof`；macOS 保留
+`lsof`。解析 TCP、UDP、IPv4、IPv6 与多 PID，保留部分结果并区分缺失工具、
+权限不足和超时；系统 PID 保护及身份复核继续适用，配置服务核验仍需 `lsof`。
+归属 `server/process-management/system-processes.ts` 及定向测试与隔离 RPC 验收。
+27 项回归、真实 Linux TCP/UDP 与 lsof 回退、SIGTERM/SIGKILL 和隔离 daemon
+RPC 已通过；未控制用户现有服务。详见 [进程管理](product-extensions/process-management.md)。
+预算保持 492，无源码 overlay。
+
 ## 2026-12-15 process-management
 
 进程新增和编辑使用独立 `process-editor/[processId]` 设置路由，`ProcessEditorScreen` 读取当前

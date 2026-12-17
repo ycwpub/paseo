@@ -15,6 +15,13 @@ export interface LarkAnswerDelivery {
   threadId: string | null;
 }
 
+/** Proactive attribution for scheduled notifications; never fabricates a received user message. */
+export interface LarkAnswerSchedule {
+  scheduleId: string;
+  runId: string;
+  agentId: string | null;
+}
+
 /** Neutral binding tying a delivered final answer to its invocation and evaluation carrier. */
 export interface LarkAnswerBinding {
   agentId: string;
@@ -25,6 +32,7 @@ export interface LarkAnswerBinding {
   delivery: LarkAnswerDelivery;
   carrierId: string;
   policySnapshot: Record<string, unknown>;
+  schedule?: LarkAnswerSchedule;
 }
 
 export type LarkAnswerRating = "positive" | "progress" | "negative";
@@ -67,6 +75,11 @@ const DeliverySchema = z.object({
   cardId: z.string().nullable(),
   threadId: z.string().nullable(),
 });
+const ScheduleSchema = z.object({
+  scheduleId: z.string().min(1),
+  runId: z.string().min(1),
+  agentId: z.string().nullable(),
+});
 const RecordSchema = z.object({
   agentId: z.string(),
   sessionId: z.string(),
@@ -76,6 +89,7 @@ const RecordSchema = z.object({
   delivery: DeliverySchema,
   carrierId: z.string(),
   policySnapshot: z.record(z.string(), z.unknown()),
+  schedule: ScheduleSchema.optional(),
   rating: RatingSchema.nullable(),
   reason: z.string().nullable(),
   comment: z.string().nullable(),
@@ -98,6 +112,13 @@ const EvaluationInputSchema = z.object({
   comment: z.string().optional(),
 });
 
+function sameSchedule(a: LarkAnswerSchedule | undefined, b: LarkAnswerSchedule | undefined) {
+  return (
+    a?.scheduleId === b?.scheduleId &&
+    a?.runId === b?.runId &&
+    (a?.agentId ?? null) === (b?.agentId ?? null)
+  );
+}
 function sameIdentity(a: LarkAnswerBinding, b: LarkAnswerBinding): boolean {
   return (
     a.agentId === b.agentId &&
@@ -110,7 +131,8 @@ function sameIdentity(a: LarkAnswerBinding, b: LarkAnswerBinding): boolean {
     a.source.messageId === b.source.messageId &&
     a.delivery.messageId === b.delivery.messageId &&
     a.delivery.cardId === b.delivery.cardId &&
-    a.delivery.threadId === b.delivery.threadId
+    a.delivery.threadId === b.delivery.threadId &&
+    sameSchedule(a.schedule, b.schedule)
   );
 }
 
@@ -169,6 +191,7 @@ export class LarkAnswerEvaluationService {
       source: { ...binding.source },
       delivery: { ...binding.delivery },
       policySnapshot: { ...binding.policySnapshot },
+      ...(binding.schedule ? { schedule: { ...binding.schedule } } : {}),
       rating: null,
       reason: null,
       comment: null,

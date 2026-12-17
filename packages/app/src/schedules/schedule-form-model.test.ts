@@ -98,6 +98,9 @@ function scheduleOnHost(input: {
   model: string;
   provider?: string;
   thinkingOptionId?: string | null;
+  modelScenarioId?: string;
+  speed?: string | null;
+  planMode?: boolean | null;
   cadence?: ScheduleSummary["cadence"];
 }): TestSchedule {
   return {
@@ -116,6 +119,9 @@ function scheduleOnHost(input: {
         modeId: "load-test",
         thinkingOptionId:
           input.thinkingOptionId === undefined ? "high" : (input.thinkingOptionId ?? undefined),
+        ...(input.modelScenarioId ? { modelScenarioId: input.modelScenarioId } : {}),
+        ...(input.speed !== undefined ? { speed: input.speed } : {}),
+        ...(input.planMode !== undefined ? { planMode: input.planMode } : {}),
         archiveOnFinish: false,
         isolation: "worktree",
       },
@@ -181,6 +187,70 @@ function open(snapshot: Omit<ScheduleFormSnapshot, "hosts">) {
 function openWithHosts(snapshot: ScheduleFormSnapshot) {
   return openScheduleForm(snapshot);
 }
+
+it("keeps schedule scenario selection and overrides across catalog refresh, and clears them on host switch", () => {
+  const schedule = scheduleOnHost({
+    serverId: "host-b",
+    serverName: "Host B",
+    cwd: "/repo/b",
+    model: "model-b",
+  });
+  const form = open({
+    mode: "edit",
+    schedule,
+    defaults: { serverId: null, projectTargets: PROJECT_TARGETS, preferences: {} },
+  });
+  form.setModelScenario({
+    id: "daily",
+    name: "每日",
+    provider: "mock",
+    model: "model-b",
+    thinkingOptionId: "high",
+  });
+  form.applyProviderSnapshot("host-b", providerSnapshot(HOST_B_MODELS));
+  expect(form.getState()).toMatchObject({
+    modelScenarioId: "daily",
+    selectedThinkingOptionId: "",
+    speed: null,
+    planMode: null,
+    canSubmit: true,
+  });
+  form.setExecutionParameters({ speed: "fast", planMode: false });
+  form.setThinking("low");
+  form.applyProviderSnapshot("host-b", providerSnapshot(HOST_B_MODELS));
+  expect(form.getState()).toMatchObject({
+    selectedThinkingOptionId: "low",
+    speed: "fast",
+    planMode: false,
+  });
+  form.setHost("host-a");
+  expect(form.getState()).toMatchObject({ modelScenarioId: null, speed: null, planMode: null });
+});
+
+it("reopens a saved schedule with its scenario and execution overrides", () => {
+  const form = open({
+    mode: "edit",
+    schedule: scheduleOnHost({
+      serverId: "host-b",
+      serverName: "Host B",
+      cwd: "/repo/b",
+      model: "model-b",
+      modelScenarioId: "daily",
+      speed: "fast",
+      planMode: false,
+      thinkingOptionId: null,
+    }),
+    defaults: { serverId: null, projectTargets: PROJECT_TARGETS, preferences: {} },
+  });
+  form.applyProviderSnapshot("host-b", providerSnapshot(HOST_B_MODELS));
+  expect(form.getState()).toMatchObject({
+    modelScenarioId: "daily",
+    speed: "fast",
+    planMode: false,
+    selectedThinkingOptionId: "",
+    canSubmit: true,
+  });
+});
 
 function applyPreferences(form: ReturnType<typeof open>, preferences: FormPreferences) {
   form.applyPreferences(preferences);

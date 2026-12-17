@@ -1,5 +1,6 @@
 import type {
   ModelGatewayAction,
+  ModelGatewayDiagnosticCheck,
   ModelGatewayInstallPaths,
   ModelGatewayInstallation,
   ModelGatewayStatus,
@@ -15,6 +16,7 @@ export interface ModelGatewayFormState {
   paths: ModelGatewayInstallPaths;
   status: ModelGatewayStatus | null;
   installation: ModelGatewayInstallation | null;
+  checks: ModelGatewayDiagnosticCheck[] | null;
   busy: ModelGatewayAction["type"] | null;
   error: string | null;
   portError: string | null;
@@ -33,6 +35,7 @@ export function openModelGatewayForm(connection: GatewayConnection) {
     paths: { python: "", venv: "", litellm: "" },
     status: null,
     installation: null,
+    checks: null,
     busy: null,
     error: null,
     portError: null,
@@ -67,17 +70,25 @@ export function openModelGatewayForm(connection: GatewayConnection) {
   function invalidate() {
     revision++;
     confirmed = false;
-    publish({ ...state, installation: null, busy: null, error: null });
+    publish({ ...state, installation: null, checks: null, busy: null, error: null });
   }
   function mergeStatus(result: ModelGatewayStatus) {
     // Polls report runtime state, never an install authorization.
     return {
       ...result,
       installation: undefined,
+      checks: undefined,
       logs: result.logs ?? state.status?.logs,
       profilePath: result.profilePath ?? state.status?.profilePath,
       profilePaths: result.profilePaths ?? state.status?.profilePaths,
     };
+  }
+  function currentPaths(): Partial<ModelGatewayInstallPaths> {
+    const paths: Partial<ModelGatewayInstallPaths> = {};
+    for (const component of ["python", "venv", "litellm"] as const) {
+      if (state.paths[component].trim()) paths[component] = state.paths[component];
+    }
+    return paths;
   }
   async function execute(action: ModelGatewayAction) {
     const current = ++revision;
@@ -87,8 +98,10 @@ export function openModelGatewayForm(connection: GatewayConnection) {
       if (!active || current !== revision) return;
       let installation = state.installation;
       let paths = state.paths;
+      let checks = state.checks;
       if (action.type === "inspect") {
         installation = result.installation ?? null;
+        checks = null;
         if (installation) {
           paths = {
             python: paths.python.trim() ? paths.python : installation.paths.python,
@@ -97,8 +110,12 @@ export function openModelGatewayForm(connection: GatewayConnection) {
           };
         }
       }
-      if (action.type === "install") installation = result.installation ?? installation;
-      publish({ ...state, status: mergeStatus(result), paths, installation });
+      if (action.type === "diagnose") checks = result.checks ?? null;
+      if (action.type === "install") {
+        installation = result.installation ?? installation;
+        checks = null;
+      }
+      publish({ ...state, status: mergeStatus(result), paths, installation, checks });
     } catch (error) {
       if (active && current === revision)
         publish({
@@ -145,13 +162,20 @@ export function openModelGatewayForm(connection: GatewayConnection) {
       if (!active || !state.canCheck) return;
       portSeeded = true;
       confirmed = false;
-      const paths: Partial<ModelGatewayInstallPaths> = {};
-      for (const component of ["python", "venv", "litellm"] as const) {
-        if (state.paths[component].trim()) paths[component] = state.paths[component];
-      }
-      publish({ ...state, installation: null });
+      const paths = currentPaths();
+      publish({ ...state, installation: null, checks: null });
       const action: ModelGatewayAction = {
         type: "inspect",
+        port: Number(state.port),
+      };
+      if (Object.keys(paths).length) action.paths = paths;
+      await execute(action);
+    },
+    async diagnose() {
+      if (!active || state.disabled || !!state.portError) return;
+      const paths = currentPaths();
+      const action: ModelGatewayAction = {
+        type: "diagnose",
         port: Number(state.port),
       };
       if (Object.keys(paths).length) action.paths = paths;

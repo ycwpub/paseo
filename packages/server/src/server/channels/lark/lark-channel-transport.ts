@@ -1006,6 +1006,21 @@ export class LarkChannelTransport {
     if (this.invocations.get(agentId) === reply) this.invocations.delete(agentId);
   }
 
+  /** 发送主动定时结果卡片；没有评价卡片运行时时返回 null，由调用方退回文本。 */
+  sendScheduledNotificationCard(input: {
+    scheduleId: string;
+    runId: string;
+    agentId: string | null;
+    botId: string;
+    appId: string;
+    chatId: string;
+    text: string;
+    actions: readonly import("@getpaseo/protocol/channel/lark/answer-card-actions").LarkAnswerCardAction[];
+    requestId: string;
+  }): Promise<{ messageId: string } | null> {
+    return this.conversation.publishScheduledAnswerCard(input);
+  }
+
   /** 只读查询最终回答评价账本，透传给渠道服务。 */
   listAnswerEvaluations(): LarkAnswerEvaluationRecord[] {
     return this.conversation.listAnswerEvaluations();

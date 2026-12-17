@@ -19,6 +19,7 @@ export function LarkTaskAnswerCardActionsField({
   bash = false,
   evaluationPolicy,
   evaluationEnabled = evaluationPolicy?.answerEvaluationEnabled === true,
+  allowVoice = true,
 }: {
   value?: LarkAnswerCardAction[] | null;
   sendingBot?: { answerCardActions?: LarkAnswerCardAction[] } | null;
@@ -30,6 +31,7 @@ export function LarkTaskAnswerCardActionsField({
   bash?: boolean;
   evaluationEnabled?: boolean;
   evaluationPolicy?: { answerEvaluationEnabled?: boolean } | null;
+  allowVoice?: boolean;
 }) {
   const [draft, setDraft] = useState<LarkAnswerCardAction[] | null>(value ?? null);
   const locked = disabled || !supported || personal || bash;
@@ -75,6 +77,7 @@ export function LarkTaskAnswerCardActionsField({
         personal={personal}
         bash={bash}
         evaluationEnabled={evaluationEnabled}
+        allowVoice={allowVoice}
       />
       {custom ? (
         <LarkAnswerCardActionsField
@@ -82,6 +85,7 @@ export function LarkTaskAnswerCardActionsField({
           onChange={change}
           supported={supported}
           disabled={locked}
+          allowVoice={allowVoice}
         />
       ) : null}
     </View>
@@ -93,11 +97,13 @@ function TaskAnswerCardHints({
   personal,
   bash,
   evaluationEnabled,
+  allowVoice,
 }: {
   supported: boolean;
   personal: boolean;
   bash: boolean;
   evaluationEnabled: boolean;
+  allowVoice: boolean;
 }) {
   return (
     <>
@@ -117,6 +123,11 @@ function TaskAnswerCardHints({
       {!personal && !bash && !evaluationEnabled ? (
         <Text style={settingsStyles.rowHint}>
           开启回答评价卡片后，非空按钮列表才会用于最终回答。
+        </Text>
+      ) : null}
+      {!allowVoice ? (
+        <Text style={settingsStyles.rowHint}>
+          定时结果通知仅支持评价和外部链接按钮；已有语音按钮不会发送。
         </Text>
       ) : null}
     </>

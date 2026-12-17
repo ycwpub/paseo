@@ -10,6 +10,9 @@ interface CreateTargetOptions {
 }
 
 interface UpdateTargetOptions {
+  modelScenario?: string | false;
+  speed?: string;
+  planMode?: boolean;
   type?: string;
   provider?: string;
   model?: string;
@@ -74,6 +77,9 @@ export function validateTypeSpecificUpdateOptions(
   const hasBashOption =
     options.shell !== undefined || options.timeout !== undefined || options.clearTimeout;
   const hasNewAgentOption =
+    options.modelScenario !== undefined ||
+    options.speed !== undefined ||
+    options.planMode !== undefined ||
     options.provider !== undefined ||
     options.model !== undefined ||
     options.mode !== undefined ||

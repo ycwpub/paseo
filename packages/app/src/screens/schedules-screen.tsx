@@ -40,6 +40,7 @@ import {
   buildScheduleProjectTargets,
 } from "@/schedules/schedule-project-targets";
 import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
+import { router, useLocalSearchParams } from "expo-router";
 
 type FormState =
   | { mode: "closed" }
@@ -68,6 +69,7 @@ export function SchedulesScreen(): ReactElement {
 }
 
 function SchedulesScreenContent(): ReactElement {
+  const params = useLocalSearchParams<{ scheduleId?: string; scheduleServerId?: string }>();
   const { loadState, hostWarnings, isError, refetch } = useSchedules();
   const schedules = loadState.status === "loaded" ? loadState.data : EMPTY_SCHEDULES;
   const { agents } = useAggregatedAgents({ includeArchived: true });
@@ -100,6 +102,15 @@ function SchedulesScreenContent(): ReactElement {
   const [history, setHistory] = useState<HistoryState>({ mode: "closed" });
   const [selectedHost, setSelectedHost] = useState(ALL_HOSTS_OPTION_ID);
   const [statusFilter, setStatusFilter] = useState<ScheduleBucket>("runnable");
+  useEffect(() => {
+    if (!params.scheduleId || !params.scheduleServerId) return;
+    const schedule = schedules.find(
+      (item) => item.id === params.scheduleId && item.serverId === params.scheduleServerId,
+    );
+    if (!schedule) return;
+    setForm({ mode: "edit", serverId: schedule.serverId, schedule });
+    router.setParams({ scheduleId: undefined, scheduleServerId: undefined });
+  }, [params.scheduleId, params.scheduleServerId, schedules]);
 
   useEffect(() => {
     if (

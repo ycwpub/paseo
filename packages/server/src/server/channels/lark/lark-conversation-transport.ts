@@ -78,6 +78,7 @@ export interface LarkConversationTransportOptions {
     Pick<AgentManager, "subscribe" | "getPendingPermissions"> &
     Partial<Pick<AgentManager, "getRunLivenessConfig"> & LarkRecoveryManager>;
   logger: Logger;
+  config?(botId: string): StoredLarkChannelConfig | null;
   receiptsPath: string;
   /** 评价 store 文件路径；提供时启用最终回答评价卡片。 */
   answersPath?: string;
@@ -248,6 +249,10 @@ export class LarkConversationTransport {
           token: (botId) => (!this.closed ? this.botTokens.get(botId) : undefined),
           isAuthorized: (binding, deliveryId, messageId) => {
             if (this.closed) return false;
+            if (binding.schedule) {
+              const config = this.options.config?.(binding.botId);
+              return Boolean(config?.enabled && config.appId === binding.appId);
+            }
             const target = {
               botId: binding.botId,
               appId: binding.appId,
@@ -663,6 +668,48 @@ export class LarkConversationTransport {
     guard?.assertActive();
     if (!this.answers) return Promise.resolve(null);
     return this.answers.publish(binding, answer, guard, sendAnswer);
+  }
+
+  /** 发送主动定时结果卡片；缺少卡片运行时返回 null，由渠道层退回普通文本通知。 */
+  async publishScheduledAnswerCard(input: {
+    scheduleId: string;
+    runId: string;
+    agentId: string | null;
+    botId: string;
+    appId: string;
+    chatId: string;
+    text: string;
+    actions: readonly import("@getpaseo/protocol/channel/lark/answer-card-actions").LarkAnswerCardAction[];
+    requestId: string;
+  }): Promise<{ messageId: string } | null> {
+    if (this.closed || !this.answers) return null;
+    const config = this.options.config?.(input.botId);
+    if (!config || !config.enabled || config.appId !== input.appId)
+      throw new Error("飞书机器人未启用");
+    const sendMessage = this.options.adapter.sendMessage;
+    if (!sendMessage) throw new Error("机器人发送接口不可用");
+    return this.answers.publishScheduled(
+      {
+        scheduleId: input.scheduleId,
+        runId: input.runId,
+        agentId: input.agentId,
+        botId: input.botId,
+        appId: input.appId,
+        chatId: input.chatId,
+        text: input.text,
+        actions: input.actions,
+        config,
+      },
+      async (card) => {
+        const sent = await sendMessage(config, {
+          chatId: input.chatId,
+          uuid: input.requestId,
+          msgType: "interactive",
+          content: JSON.stringify(card),
+        });
+        return { messageId: sent.messageId, threadId: sent.threadId };
+      },
+    );
   }
 
   /** 发布转人工确认卡片；未启用或失败时保持静默。 */

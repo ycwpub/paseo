@@ -66,3 +66,50 @@ it("maps uncertain Lark delivery to the persisted unknown state", async () => {
     }),
   ).rejects.toBeInstanceOf(ScheduleNotificationUnknownError);
 });
+
+it("passes frozen bot card policy and run attribution to scheduled notifications", async () => {
+  const lark = {
+    sendScheduledText: vi.fn(),
+    sendScheduledNotification: vi.fn(async () => ({ messageId: "card-msg" })),
+  };
+  const wecom = { sendScheduledText: vi.fn() };
+  const notification = {
+    destination: {
+      channel: "lark" as const,
+      identity: { type: "bot" as const, botId: "b" },
+      chatId: "oc_c",
+    },
+    condition: "always" as const,
+    content: "result" as const,
+    answerEvaluationEnabled: true,
+    answerCardActions: [
+      { id: "ok", type: "rating" as const, rating: "positive" as const, label: "满意" },
+    ],
+  };
+  await expect(
+    createScheduleNotificationSender(
+      lark,
+      wecom,
+    )({
+      destination: notification.destination,
+      text: "结果",
+      requestId: "run",
+      scheduleId: "sched",
+      runId: "run",
+      agentId: "agent",
+      notification,
+    }),
+  ).resolves.toEqual({ messageId: "card-msg" });
+  expect(lark.sendScheduledNotification).toHaveBeenCalledWith({
+    identity: { type: "bot", botId: "b" },
+    chatId: "oc_c",
+    text: "结果",
+    requestId: "run",
+    scheduleId: "sched",
+    runId: "run",
+    agentId: "agent",
+    answerEvaluationEnabled: true,
+    answerCardActions: notification.answerCardActions,
+  });
+  expect(lark.sendScheduledText).not.toHaveBeenCalled();
+});

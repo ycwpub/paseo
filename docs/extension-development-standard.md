@@ -1,5 +1,15 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-17 schedule-upgrades
+
+定时任务表单的飞书用户会话查找改为读取账号后台完整目录（含私聊与群聊），完成后按名称/ID 本地筛选并复用缓存，不再把姓名传给仅群聊的 `chats.query`；切换账号、主机或关闭表单会取消旧查询并隔离迟到响应。
+
+新建 Agent 定时任务接入现有模型场景：协议保存可选的 `modelScenarioId`、`speed`、`planMode`，表单选择场景后隐藏自定义模型并支持参数继承/覆盖，CLI 增加 `--model-scenario`、`--speed` 与 `--plan-mode`。执行时复用 `LarkModelRouting` 每轮读取最新场景、候选优先级与同 Agent 失败切换；场景引用统计包含启用和停用定时任务，阻止删除被引用场景；已有 Agent/Bash/Workflow 任务保持各自执行配置。
+
+飞书机器人结果通知增加评价开关与任务按钮编辑器（仅机器人身份生效，其他身份保留草稿但不用）：通知字段 `answerEvaluationEnabled`、`answerCardActions` 缺省/null 继承发送机器人，非空覆盖，空数组禁用；评价关闭或有效按钮为空时退回文本。每轮冻结通知快照，卡片、评价账本与按钮策略归属 `scheduleId`/`runId`/真实 `agentId`，不伪造用户入站消息；回调校验机器人、App、目标会话、消息 ID 和动作快照，支持评价与外部链接，忽略不适用于主动通知的语音按钮；重复回调幂等、旧卡片不受编辑影响，未知发送不重跑、不自动重发。动态卡片复用现有回答评价服务，留痕属于 `lark-answer-evaluation-service` / `lark-answer-evaluation-cards`，渠道层缺少卡片运行时退回普通文本。
+
+归属：`app/src/components/schedules/schedule-notification-fields.tsx`、`app/src/schedules/schedule-notification-model.ts`、`protocol/src/schedule/*`、`server/src/server/schedule/*`、`server/src/server/channels/lark/lark-*`、`packages/cli/src/commands/schedule/*`。使用说明：[定时任务结果通知](./product-extensions/schedule-result-notifications.md)。
+
 ## 2026-12-17 lark-personal-agent-tools
 
 普通 Agent 与外部 MCP/CLI 可通过既有飞书网页版个人身份发送文本、提及和话题回复。
@@ -1086,6 +1096,14 @@ node scripts/check-upstream-file-budget.mjs \
 显示工具下载与逐项计划，修改路径或端口使计划失效；服务端确认限时、单次使用并在锁内复检。
 没有有效确认不得安装，不改全局 Python 或命令软链接。`runtime.json` 统一 runner 与
 自启的解释器和包路径，旧安装保留原 venv；依赖在副本中安装，失败恢复依赖及配置。
+安装前探测 venv 的 pip 与基础 Python 的 ensurepip，缺 pip 时按计划自动引导，两者都缺
+则阻止静默复用；pip 安装带超时重试，支持 `PASEO_MODEL_GATEWAY_PIP_INDEX_URLS` 多镜像
+回退、代理 CONNECT 失败绕过，以及慢链路下的长超时。Linux systemd 的 `WorkingDirectory`
+使用无外层引号的绝对路径，注册前执行 `systemd-analyze --user verify`。失败状态记录
+`errorStage`、脱敏 `diagnostics` 和失败快照，回滚前保存 unit 文本、计划与服务摘要，安装
+日志独立写入并轮转。新增可选 `modelGatewayDiagnostics` 能力与只读 `diagnose` 操作检查
+Python、venv、pip、pip 源、LiteLLM、unit 与端口；首次安装失败不提示保留原有配置，更新
+恢复与回滚失败分别提示。旧客户端与旧主机继续兼容新增的可选字段与操作。
 独立 Agent 启动文件支持多选。安装目录位于 `ModelGateways/local`，脱离
 Paseo.app 和 `.paseo`。进程管理委托同一登录服务的启停和日志，模型提供方界面
 通过 `modelGateway` 能力门控发送管理 RPC，旧主机不收到未知操作。

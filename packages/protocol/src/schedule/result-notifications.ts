@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+  LarkAnswerCardActionsSchema,
+  parseLarkAnswerCardActions,
+} from "../channel/lark/answer-card-actions.js";
 
 export const ScheduleNotificationDestinationSchema = z.discriminatedUnion("channel", [
   z.object({
@@ -26,6 +30,10 @@ export const ScheduleResultNotificationSchema = z.object({
   flags: z.string().max(4).optional(),
   content: z.enum(["result", "match", "template"]),
   template: z.string().max(20000).optional(),
+  // COMPAT(scheduleNotificationCards): omitted/null inherits the sending bot's
+  // answer evaluation and button settings; [] disables buttons explicitly.
+  answerEvaluationEnabled: z.boolean().nullable().optional(),
+  answerCardActions: LarkAnswerCardActionsSchema.nullable().optional(),
 });
 export type ScheduleResultNotification = z.infer<typeof ScheduleResultNotificationSchema>;
 
@@ -58,7 +66,8 @@ export const ScheduleNotificationEvaluationSchema = z.object({
 export type ScheduleNotificationEvaluation = z.infer<typeof ScheduleNotificationEvaluationSchema>;
 
 export function validateScheduleNotification(config: ScheduleResultNotification): void {
-  ScheduleResultNotificationSchema.parse(config);
+  const parsed = ScheduleResultNotificationSchema.parse(config);
+  if (parsed.answerCardActions != null) parseLarkAnswerCardActions(parsed.answerCardActions);
   const flags = config.flags ?? "";
   if (!/^[imsu]*$/.test(flags) || new Set(flags).size !== flags.length) {
     throw new Error("正则标志仅支持 i、m、s、u，且不可重复");

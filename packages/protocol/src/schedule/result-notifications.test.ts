@@ -4,7 +4,10 @@ import {
   ScheduleCreateRequestSchema,
   ScheduleUpdateRequestSchema,
 } from "./extended-rpc-schemas.js";
-import { ScheduleResultNotificationSchema } from "./result-notifications.js";
+import {
+  ScheduleResultNotificationSchema,
+  validateScheduleNotification,
+} from "./result-notifications.js";
 
 const notification = {
   destination: { channel: "wecom", botId: "bot", chatId: "chat" },
@@ -58,4 +61,33 @@ it("registers preview as a pure wire message", () => {
       context: { taskName: "task", result: "ok", status: "succeeded", error: "" },
     }).type,
   ).toBe("schedule.notification.preview.request");
+});
+
+it("preserves frozen bot card policy on result notifications and validates actions", () => {
+  const config = {
+    ...notification,
+    destination: { channel: "lark", identity: { type: "bot", botId: "b" }, chatId: "oc_c" },
+    answerEvaluationEnabled: true,
+    answerCardActions: [
+      { id: "ok", type: "rating", rating: "positive", label: "满意" },
+      { id: "docs", type: "link", label: "文档", url: "https://example.com" },
+    ],
+  };
+  expect(ScheduleResultNotificationSchema.parse(config)).toEqual(config);
+  expect(() =>
+    validateScheduleNotification({
+      ...config,
+      answerCardActions: [
+        { id: "dup", type: "rating", rating: "positive", label: "A" },
+        { id: "dup", type: "link", label: "B", url: "https://example.com" },
+      ],
+    }),
+  ).toThrow("按钮 ID 不能重复");
+  expect(
+    ScheduleResultNotificationSchema.parse({
+      ...config,
+      answerEvaluationEnabled: null,
+      answerCardActions: [],
+    }),
+  ).toMatchObject({ answerEvaluationEnabled: null, answerCardActions: [] });
 });

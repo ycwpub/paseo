@@ -111,3 +111,31 @@ describe("parseScheduleUpdateInput", () => {
     });
   });
 });
+
+describe("schedule model scenarios", () => {
+  test("retains scenario and execution overrides on create and update", () => {
+    expect(
+      parseScheduleCreateInput({
+        ...baseOptions,
+        modelScenario: " daily ",
+        speed: "fast",
+        planMode: false,
+      }).target,
+    ).toMatchObject({ config: { modelScenarioId: "daily", speed: "fast", planMode: false } });
+    expect(
+      parseScheduleUpdateInput({ id: "s", modelScenario: false, planMode: false }),
+    ).toMatchObject({ newAgentConfig: { modelScenarioId: null, planMode: false } });
+  });
+
+  test("rejects scenario overrides for bash and existing-agent targets", () => {
+    expect(() =>
+      parseScheduleCreateInput({ ...baseOptions, type: "bash", modelScenario: "daily" }),
+    ).toThrow();
+    expect(() =>
+      parseScheduleUpdateInput({ id: "s", type: "bash", modelScenario: "daily" }),
+    ).toThrow();
+    expect(() =>
+      parseScheduleCreateInput({ ...baseOptions, target: "agent-id", modelScenario: "daily" }),
+    ).toThrow();
+  });
+});

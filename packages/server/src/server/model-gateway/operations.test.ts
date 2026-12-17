@@ -6,6 +6,7 @@ import { ArkConnectionSchema } from "@getpaseo/protocol/ark-models";
 import type { ModelGatewayAction } from "@getpaseo/protocol/model-gateway";
 import { ModelGatewayService } from "./service.js";
 import { writePrivateFileAtomic } from "../private-files.js";
+import { GatewayInstallError } from "./errors.js";
 const fixture = vi.hoisted(() => ({
   python: vi.fn(),
   dependencies: vi.fn(),
@@ -17,6 +18,9 @@ const fixture = vi.hoisted(() => ({
   register: vi.fn(),
   running: vi.fn(),
   inspect: vi.fn(),
+  previewUnit: vi.fn(),
+  verifyPreviewUnit: vi.fn(),
+  diagnostics: vi.fn(),
 }));
 vi.mock("./installation-plan.js", async (original) => ({
   ...(await original<typeof import("./installation-plan.js")>()),
@@ -42,6 +46,9 @@ vi.mock("./autostart.js", () => ({
     start = fixture.start;
     stop = fixture.stop;
     register = fixture.register;
+    previewUnit = fixture.previewUnit;
+    verifyPreviewUnit = fixture.verifyPreviewUnit;
+    diagnostics = fixture.diagnostics;
   },
 }));
 const provider = ArkConnectionSchema.parse({
@@ -65,6 +72,7 @@ beforeEach(async () => {
   fixture.running.mockResolvedValue(false);
   fixture.inspect.mockImplementation(async () => ({
     paths: { python: "/selected/python", venv: "/selected/venv", litellm: "/selected/packages" },
+    pip: { operation: "reuse", version: "24.3.1" },
     canInstall: true,
     items: [
       { component: "python", operation: "reuse", path: "/selected/python" },
@@ -74,6 +82,9 @@ beforeEach(async () => {
   }));
   fixture.python.mockResolvedValue({ python: "/independent/python" });
   fixture.dependencies.mockResolvedValue(undefined);
+  fixture.previewUnit.mockResolvedValue("[Unit]\n[Service]\nWorkingDirectory=/selected/venv\n");
+  fixture.verifyPreviewUnit.mockResolvedValue({ ok: true, message: "systemd unit 校验通过" });
+  fixture.diagnostics.mockResolvedValue("systemctl status: inactive");
   fixture.configuration.mockImplementation(async (_dir, port, _routes, providerIds) => {
     await writePrivateFileAtomic(
       path.join(directory, "active.json"),
@@ -128,15 +139,110 @@ describe("independent gateway operations", () => {
     expect(fixture.configuration).toHaveBeenLastCalledWith(directory, 4300, [route], []);
   });
   it("retries dependencies after a partial Python installation", async () => {
-    fixture.dependencies.mockRejectedValueOnce(new Error("secret-download-output"));
+    fixture.dependencies.mockRejectedValueOnce(
+      new GatewayInstallError("LiteLLM 依赖下载安装失败", {
+        stage: "pip",
+        stderr: "ERROR: token=secret-download-output",
+      }),
+    );
     await confirmed({ type: "install", port: 4300, providerIds: [provider.id] });
     await settled("failed");
-    expect((await service.status()).error).not.toContain("secret-download-output");
+    const failed = await service.status();
+    expect(failed.error).toBe("LiteLLM 依赖下载安装失败");
+    expect(failed.errorStage).toBe("pip");
+    expect(failed.diagnostics).toContain("token=[REDACTED]");
+    expect(failed.diagnostics).not.toContain("secret-download-output");
+    expect(failed.failureSnapshot).toBeTruthy();
     fixture.release.mockClear();
     await confirmed({ type: "install", port: 4300, providerIds: [provider.id] });
     await settled("ready");
     expect(fixture.dependencies).toHaveBeenCalledTimes(2);
     expect(fixture.register).toHaveBeenCalledTimes(1);
+  });
+  it("reports staged errors, diagnostics and a failure snapshot for a first installation", async () => {
+    fixture.python.mockRejectedValueOnce(
+      new GatewayInstallError("下载 Python 安装工具失败，请检查网络或代理设置。", {
+        stage: "python",
+        exitCode: 1,
+        stderr: "ERROR: token=download-secret",
+      }),
+    );
+    await confirmed({ type: "install", port: 4300 });
+    await settled("failed");
+    const failed = await service.status();
+    expect(failed.errorStage).toBe("python");
+    expect(failed.error).toBe("下载 Python 安装工具失败，请检查网络或代理设置。");
+    expect(failed.error).not.toContain("原有代理配置");
+    expect(failed.diagnostics).toContain("失败阶段：Python 环境");
+    expect(failed.diagnostics).toContain("token=[REDACTED]");
+    expect(failed.diagnostics).not.toContain("download-secret");
+    expect(failed.failureSnapshot).toBeTruthy();
+    const snapshot = JSON.parse(await readFile(failed.failureSnapshot!, "utf8"));
+    expect(snapshot).toMatchObject({
+      stage: "python",
+      exitCode: 1,
+      directory,
+      rollback: { recovered: true, errors: [] },
+    });
+    expect(snapshot.plan.paths).toEqual({
+      python: "/selected/python",
+      venv: "/selected/venv",
+      litellm: "/selected/packages",
+    });
+    expect(snapshot.stderr).toContain("token=[REDACTED]");
+    expect(snapshot.autostart).toContain("systemctl status");
+    const installLog = await readFile(path.join(directory, "install.log"), "utf8");
+    expect(installLog).toContain("开始安装");
+    expect(installLog).toContain("安装失败（阶段：Python 环境）");
+  });
+  it("reports rollback failures distinctly and keeps the failure snapshot", async () => {
+    await writePrivateFileAtomic(
+      path.join(directory, "active.json"),
+      JSON.stringify({ port: 4301, providerIds: [] }),
+    );
+    fixture.running.mockResolvedValue(true);
+    const packages = {
+      commit: vi.fn().mockResolvedValue(undefined),
+      rollback: vi.fn().mockRejectedValue(new Error("rollback failed")),
+      finish: vi.fn().mockResolvedValue(undefined),
+      cleanup: vi.fn().mockResolvedValue(undefined),
+    };
+    fixture.dependencies.mockResolvedValueOnce(packages);
+    fixture.register.mockRejectedValueOnce(
+      new GatewayInstallError("生成的 systemd unit 校验失败", { stage: "unit" }),
+    );
+    await confirmed({ type: "install", port: 4302 });
+    await settled("failed");
+    const failed = await service.status();
+    expect(failed.errorStage).toBe("rollback");
+    expect(failed.error).toContain("生成的 systemd unit 校验失败");
+    expect(failed.error).toContain("恢复旧服务失败");
+    expect(failed.diagnostics).toContain("回滚依赖失败");
+    const snapshot = JSON.parse(await readFile(failed.failureSnapshot!, "utf8"));
+    expect(snapshot.stage).toBe("rollback");
+    expect(snapshot.rollback).toMatchObject({ recovered: false });
+    expect(snapshot.rollback.errors.join("")).toContain("rollback failed");
+  });
+  it("diagnoses environment, pip source, unit and port without installing", async () => {
+    const result = await service.manage({ type: "diagnose", port: 4300 });
+    expect(result.checks?.map((check) => check.id)).toEqual([
+      "python",
+      "venv",
+      "pip",
+      "pip-index",
+      "litellm",
+      "unit",
+      "port",
+    ]);
+    expect(result.checks?.find((check) => check.id === "pip")).toMatchObject({
+      status: "pass",
+      message: "pip 24.3.1 可用。",
+    });
+    expect(result.checks?.find((check) => check.id === "pip-index")?.status).toBe("pass");
+    expect(result.checks?.find((check) => check.id === "unit")?.status).toBe("pass");
+    expect(result.checks?.find((check) => check.id === "port")?.status).toBe("pass");
+    expect(fixture.python).not.toHaveBeenCalled();
+    expect(fixture.stop).not.toHaveBeenCalled();
   });
   it("does not overwrite another installer's state when acquiring the lock fails", async () => {
     await writePrivateFileAtomic(

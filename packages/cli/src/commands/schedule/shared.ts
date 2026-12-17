@@ -163,6 +163,9 @@ export function parseScheduleCreateInput(options: {
   provider?: string;
   mode?: string;
   thinking?: string;
+  modelScenario?: string;
+  speed?: string;
+  planMode?: boolean;
   assistant?: string;
   archiveOnFinish?: boolean;
   cwd?: string;
@@ -214,6 +217,9 @@ export function parseScheduleCreateInput(options: {
     } satisfies CommandError;
   }
   const hasExplicitNewAgentOption =
+    options.modelScenario !== undefined ||
+    options.speed !== undefined ||
+    options.planMode !== undefined ||
     options.provider !== undefined ||
     options.mode !== undefined ||
     options.thinking !== undefined ||
@@ -237,6 +243,13 @@ export function parseScheduleCreateInput(options: {
     return {
       type: "new-agent",
       config: {
+        ...(options.modelScenario !== undefined
+          ? { modelScenarioId: parseOptionalStringFlag(options.modelScenario, "--model-scenario") }
+          : {}),
+        ...(options.speed !== undefined
+          ? { speed: parseOptionalStringFlag(options.speed, "--speed") }
+          : {}),
+        ...(options.planMode !== undefined ? { planMode: options.planMode } : {}),
         provider: resolvedProviderModel.provider,
         cwd: cwdInput ?? process.cwd(),
         ...(resolvedProviderModel.model ? { model: resolvedProviderModel.model } : {}),
@@ -298,6 +311,9 @@ export interface ScheduleUpdateOptionsInput {
   prompt?: string;
   provider?: string;
   model?: string;
+  modelScenario?: string | false;
+  speed?: string;
+  planMode?: boolean;
   mode?: string;
   assistant?: string | false;
   archiveOnFinish?: boolean;
@@ -478,6 +494,13 @@ function buildNewAgentConfigPatch(
   options: ScheduleUpdateOptionsInput,
 ): UpdateScheduleNewAgentConfig | undefined {
   const patch: UpdateScheduleNewAgentConfig = {};
+  if (options.modelScenario !== undefined)
+    patch.modelScenarioId =
+      options.modelScenario === false
+        ? null
+        : parseOptionalStringFlag(options.modelScenario, "--model-scenario");
+  if (options.speed !== undefined) patch.speed = parseOptionalStringFlag(options.speed, "--speed");
+  if (options.planMode !== undefined) patch.planMode = options.planMode;
   if (options.provider !== undefined) {
     const resolved = resolveProviderAndModel({
       provider: options.provider,

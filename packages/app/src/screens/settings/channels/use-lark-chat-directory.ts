@@ -96,6 +96,10 @@ export function useLarkChatDirectory({
   );
   useEffect(() => {
     lifecycle.mounted = true;
+    setResult(null);
+    setProgress(null);
+    setNotice(null);
+    setError(null);
     if (lifecycle.reading) {
       lifecycle.reading = false;
       setLoading(false);
@@ -162,6 +166,7 @@ export function useLarkChatDirectory({
     lifecycle.reading = true;
     setLoading(true);
     try {
+      if (!connected || !accountId) throw new Error("请选择已连接的用户账号");
       const startTime = timeValue(start, "开始时间"),
         endTime = timeValue(end, "结束时间");
       if (startTime && endTime && Date.parse(startTime) > Date.parse(endTime))

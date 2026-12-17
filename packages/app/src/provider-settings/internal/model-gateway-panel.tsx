@@ -5,7 +5,13 @@ import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
-import type { ModelGatewayAction, ModelGatewayStatus } from "@getpaseo/protocol/model-gateway";
+import type {
+  ModelGatewayAction,
+  ModelGatewayDiagnosticCheck,
+  ModelGatewayFailureStage,
+  ModelGatewayStatus,
+} from "@getpaseo/protocol/model-gateway";
+import { copyToClipboard } from "@/utils/copy-to-clipboard";
 import { openModelGatewayForm, type ModelGatewayFormState } from "./model-gateway-form";
 
 const bodyStyle = { padding: 16, gap: 12 };
@@ -32,6 +38,28 @@ const actionLabels = {
   logs: "日志",
 };
 const actionTypes = ["start", "stop", "restart", "test", "logs"] as const;
+const failureStages: Record<ModelGatewayFailureStage, string> = {
+  python: "Python 环境",
+  venv: "Python 虚拟环境",
+  pip: "pip 依赖安装",
+  litellm: "LiteLLM 验证",
+  configuration: "代理配置",
+  unit: "登录自启服务",
+  start: "服务启动",
+  health: "健康检查",
+  rollback: "失败恢复",
+};
+const checkStatusLabels = {
+  pass: "通过",
+  warn: "警告",
+  fail: "失败",
+} as const;
+const pipOperationLabels = {
+  reuse: "复用",
+  create: "随 venv 创建",
+  bootstrap: "自动引导",
+  unavailable: "不可用",
+} as const;
 const protocolLabels = {
   responses: "Responses",
   messages: "Anthropic Messages",
@@ -44,6 +72,7 @@ function useGatewayController(serverId: string) {
   const supported = useHostFeature(serverId, "modelGateway");
   const routing = useHostFeature(serverId, "modelGatewayRouting");
   const installPaths = useHostFeature(serverId, "modelGatewayInstallPaths");
+  const diagnostics = useHostFeature(serverId, "modelGatewayDiagnostics");
   const client = useHostRuntimeClient(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
   const request = useCallback(
@@ -77,7 +106,7 @@ function useGatewayController(serverId: string) {
       clearTimeout(timer);
     };
   }, [canManage, form, request]);
-  return { form, state, canInstall };
+  return { form, state, canInstall, diagnostics };
 }
 export function ModelGatewayPanel({ serverId }: { serverId: string }) {
   return <GatewayPanel key={serverId} serverId={serverId} />;
@@ -106,15 +135,16 @@ function GatewayPanel({ serverId }: { serverId: string }) {
   );
 }
 function GatewayManagement({ serverId }: { serverId: string }) {
-  const { form, state, canInstall } = useGatewayController(serverId);
+  const { form, state, canInstall, diagnostics } = useGatewayController(serverId);
   return (
     <View style={bodyStyle}>
       <GatewayStatus state={state.status} error={state.error} />
+      <GatewayChecks checks={state.checks} />
       <Text>
         本机安装支持 macOS 与 Linux，优先复用本机 Python 与
         LiteLLM，不满足最低版本时才下载对应版本；登录后自动启动。
       </Text>
-      <GatewayInstall form={form} state={state} canInstall={canInstall} />
+      <GatewayInstall form={form} state={state} canInstall={canInstall} diagnostics={diagnostics} />
     </View>
   );
 }
@@ -127,6 +157,10 @@ function GatewayStatus({
 }) {
   const stage = state ? stages[state.stage] : "读取状态…";
   const message = error ?? state?.error;
+  const diagnostics = state?.diagnostics;
+  const copyDiagnostics = useCallback(() => {
+    if (diagnostics) void copyToClipboard(diagnostics).catch(() => {});
+  }, [diagnostics]);
   return (
     <>
       <Text>
@@ -135,8 +169,39 @@ function GatewayStatus({
       <Text>独立目录：{state?.directory ?? "—"}</Text>
       <GatewayModels state={state} />
       {state?.logs ? <Text selectable>{state.logs}</Text> : null}
+      {state?.errorStage ? <Text>失败阶段：{failureStages[state.errorStage]}</Text> : null}
       {message ? <Text accessibilityRole="alert">{message}</Text> : null}
+      {diagnostics ? (
+        <>
+          <Text selectable testID="model-gateway-diagnostics">
+            {diagnostics}
+          </Text>
+          <Button
+            variant="outline"
+            onPress={copyDiagnostics}
+            testID="model-gateway-copy-diagnostics"
+          >
+            复制诊断信息
+          </Button>
+        </>
+      ) : null}
     </>
+  );
+}
+function GatewayChecks({ checks }: { checks: ModelGatewayDiagnosticCheck[] | null }) {
+  if (!checks) return null;
+  return (
+    <View style={modelStyle} testID="model-gateway-diagnostics-checks">
+      <Text>环境诊断</Text>
+      {checks.map((check) => (
+        <View key={check.id} style={modelStyle}>
+          <Text>
+            {check.label} · {checkStatusLabels[check.status]}
+          </Text>
+          <Text selectable>{check.message}</Text>
+        </View>
+      ))}
+    </View>
   );
 }
 function GatewayModels({ state }: { state: ModelGatewayStatus | null }) {
@@ -190,16 +255,27 @@ function GatewayAction({
     </Button>
   );
 }
+function canRunGatewayDiagnosis(
+  diagnostics: boolean,
+  canInstall: boolean,
+  state: ModelGatewayFormState,
+): boolean {
+  if (!diagnostics || !canInstall || state.disabled || state.portError) return false;
+  return state.status?.supported !== false;
+}
 function GatewayInstall({
   form,
   state,
   canInstall,
+  diagnostics,
 }: {
   form: GatewayForm;
   state: ModelGatewayFormState;
   canInstall: boolean;
+  diagnostics: boolean;
 }) {
   const editDisabled = state.disabled && state.busy !== "inspect";
+  const canDiagnose = canRunGatewayDiagnosis(diagnostics, canInstall, state);
   return (
     <>
       <Field label="本地端口" error={state.portError ?? undefined}>
@@ -233,6 +309,16 @@ function GatewayInstall({
         {canInstall ? (
           <Button disabled={!state.canCheck} onPress={form.check} testID="model-gateway-check">
             {state.busy === "inspect" ? "检查中…" : "检查环境"}
+          </Button>
+        ) : null}
+        {diagnostics && canInstall ? (
+          <Button
+            variant="outline"
+            disabled={!canDiagnose}
+            onPress={form.diagnose}
+            testID="model-gateway-diagnose"
+          >
+            {state.busy === "diagnose" ? "诊断中…" : "诊断"}
           </Button>
         ) : null}
         {state.installation || !canInstall ? (
@@ -321,6 +407,17 @@ function GatewayPlan({
         </Text>
       ))}
       {installation.pythonVersion ? <Text>Python 版本：{installation.pythonVersion}</Text> : null}
+      {installation.pip ? (
+        <View style={modelStyle}>
+          <Text>
+            pip · {pipOperationLabels[installation.pip.operation]}
+            {installation.pip.version ? ` · ${installation.pip.version}` : ""}
+          </Text>
+          {installation.pip.error ? (
+            <Text accessibilityRole="alert">{installation.pip.error}</Text>
+          ) : null}
+        </View>
+      ) : null}
       {installation.items.map((item) => (
         <View
           key={`${item.component}:${item.operation}:${item.path}:${item.version}`}

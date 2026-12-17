@@ -263,7 +263,7 @@ export interface ModelScenarioReference {
   scenarioId: string;
   id: string;
   name: string;
-  kind: "bot" | "command" | "processor" | "mode" | "scenario";
+  kind: "bot" | "command" | "processor" | "mode" | "scenario" | "schedule";
   enabled: boolean;
 }
 export interface ModelScenarioReferenceSources {
@@ -272,6 +272,12 @@ export interface ModelScenarioReferenceSources {
   processors: readonly ScenarioConfiguration[];
   modes: readonly ScenarioConfiguration[];
   scenarios?: readonly ModelScenario[];
+  schedules?: readonly {
+    id: string;
+    name?: string | null;
+    status: string;
+    target: { type: string; config?: { modelScenarioId?: string | null }; agentId?: string };
+  }[];
 }
 export function collectModelScenarioReferences(
   sources: ModelScenarioReferenceSources,
@@ -308,6 +314,19 @@ export function collectModelScenarioReferences(
   });
   sources.processors.forEach((processor) => add(processor, "processor"));
   sources.modes.forEach((mode) => add(mode, "mode"));
+  sources.schedules?.forEach((schedule) => {
+    const scenarioId = schedule.target.config?.modelScenarioId;
+    if (schedule.target.type === "new-agent" && scenarioId)
+      add(
+        {
+          id: schedule.id,
+          name: schedule.name,
+          enabled: schedule.status === "active",
+          target: { modelScenarioId: scenarioId },
+        },
+        "schedule",
+      );
+  });
   sources.scenarios?.forEach((scene) =>
     add({ id: scene.id, name: scene.name, enabled: true, target: scene }, "scenario"),
   );

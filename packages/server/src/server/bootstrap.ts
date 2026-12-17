@@ -56,6 +56,7 @@ import {
   withProjectTerminalAdmission,
 } from "./project/project-lifecycle-admission.js";
 import express from "express";
+import { LarkModelRouting } from "./model-scenarios/lark-routing.js";
 import { LarkPersonalToolAccess } from "./channels/lark/personal-tools/access.js";
 import { createPersonalToolHost } from "./channels/lark/personal-tools/runtime.js";
 import { removeProjectAgentRecordFiles } from "./project/project-lifecycle-resources.js";
@@ -3648,6 +3649,10 @@ async function assemblePaseoDaemon({
     },
   });
   const scheduleService = new ScheduleService({
+    modelRouting: new LarkModelRouting(
+      agentManager,
+      () => daemonConfigStore.get().modelScenarios ?? [],
+    ),
     paseoHome: config.paseoHome,
     logger,
     agentManager,

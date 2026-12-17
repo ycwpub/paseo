@@ -24,6 +24,9 @@ export interface ScheduleUpdateOptions extends ScheduleCommandOptions {
   prompt?: string;
   provider?: string;
   model?: string;
+  modelScenario?: string | false;
+  speed?: string;
+  planMode?: boolean;
   mode?: string;
   assistant?: string | false;
   archiveOnFinish?: boolean;
@@ -51,6 +54,9 @@ export async function runUpdateCommand(
     prompt: options.prompt,
     provider: options.provider,
     model: options.model,
+    modelScenario: options.modelScenario,
+    speed: options.speed,
+    planMode: command.getOptionValueSource("planMode") === "cli" ? options.planMode : undefined,
     mode: options.mode,
     assistant: options.assistant,
     archiveOnFinish:

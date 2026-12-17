@@ -4,6 +4,7 @@ import type {
   LarkAnswerEvaluationRecord,
   LarkAnswerEvaluationService,
   LarkAnswerRating,
+  LarkAnswerSchedule,
 } from "./lark-answer-evaluation-service.js";
 import type { StoredLarkChannelConfig } from "./lark-channel-store.js";
 import type { LarkInteractionBinding } from "./lark-interaction-service.js";
@@ -22,6 +23,7 @@ import {
 import {
   resolveLarkAnswerCardActions,
   parseLarkAnswerCardActions,
+  type LarkAnswerCardAction,
 } from "@getpaseo/protocol/channel/lark/answer-card-actions";
 
 // Permission, invalid request/target, restricted chat and rejected content have no accepted message.
@@ -50,6 +52,8 @@ function isPreSendCancellation(error: unknown): boolean {
 export interface LarkAnswerCardBinding extends LarkInteractionBinding {
   config?: StoredLarkChannelConfig;
   sourceChatId?: string;
+  /** Set only for proactive scheduled notifications; conversation cards leave it unset. */
+  schedule?: LarkAnswerSchedule;
 }
 
 /** 一次最终回答的评价发布目标：绑定到某个调用轮次的回答载体。 */
@@ -71,6 +75,19 @@ export interface LarkAnswerEvaluationTarget {
 export type LarkAnswerCardSender = (
   card: Record<string, unknown>,
 ) => Promise<{ messageId: string | null; threadId: string | null }>;
+
+/** A scheduled result card is owned by scheduleId/runId, not by a received user message. */
+export interface LarkScheduledAnswerCardTarget {
+  scheduleId: string;
+  runId: string;
+  agentId: string | null;
+  botId: string;
+  appId: string;
+  chatId: string;
+  text: string;
+  actions: readonly LarkAnswerCardAction[];
+  config: StoredLarkChannelConfig;
+}
 
 interface Ports {
   evaluationService: LarkAnswerEvaluationService;
@@ -127,11 +144,14 @@ function result(
   return { toast: { type, content } };
 }
 
-function entryKey(binding: LarkInteractionBinding, token: string, carrierId: string): string {
+function entryKey(binding: LarkAnswerCardBinding, token: string, carrierId: string): string {
   return JSON.stringify([
     binding.botId,
     binding.appId,
     binding.chatId,
+    binding.schedule ? "schedule" : "conversation",
+    binding.schedule?.scheduleId ?? "",
+    binding.schedule?.runId ?? "",
     binding.userOpenId,
     binding.agentId,
     token,
@@ -187,7 +207,7 @@ export class LarkAnswerEvaluationCards {
       this.now() < entry.expiresAt &&
       this.ports.token(binding.botId) === entry.token &&
       this.ports.isAuthorized(binding, entry.deliveryId, entry.messageId) &&
-      Boolean(binding.sourceMessageId || binding.replyMessageId)
+      (Boolean(binding.schedule) || Boolean(binding.sourceMessageId || binding.replyMessageId))
     );
   }
 
@@ -249,6 +269,90 @@ export class LarkAnswerEvaluationCards {
     this.entries.set(key, entry);
     this.nonces.set(entry.nonce, entry);
     return this.sendEntry(entry, guard, sendAnswer);
+  }
+
+  /** 主动定时结果卡片：归属 scheduleId/runId，不伪造收到的用户消息。 */
+  async publishScheduled(
+    target: LarkScheduledAnswerCardTarget,
+    sendCard: LarkAnswerCardSender,
+  ): Promise<{ messageId: string }> {
+    this.prune();
+    const actions = parseLarkAnswerCardActions(target.actions).filter(
+      (action) => action.type !== "voice",
+    );
+    if (actions.length === 0) throw new Error("Scheduled answer card has no applicable actions");
+    const binding: LarkAnswerCardBinding = {
+      botId: target.botId,
+      appId: target.appId,
+      chatId: target.chatId,
+      userOpenId: "",
+      agentId: target.agentId ?? "",
+      config: target.config,
+      schedule: {
+        scheduleId: target.scheduleId,
+        runId: target.runId,
+        agentId: target.agentId,
+      },
+    };
+    if (!this.ports.isAuthorized(binding, "", null))
+      throw new Error("Lark schedule notification unavailable");
+    const token = this.ports.token(target.botId);
+    if (!token) throw new Error("Lark answer bot unavailable");
+    const carrierId = `schedule:${target.scheduleId}:${target.runId}`;
+    const deliveryId = carrierId;
+    const answerRecord = this.ports.evaluationService.registerAnswer({
+      agentId: target.agentId ?? "",
+      sessionId: `schedule:${target.scheduleId}`,
+      invocationId: `schedule:${target.scheduleId}:${target.runId}`,
+      turnId: "notification",
+      source: {
+        botId: target.botId,
+        appId: target.appId,
+        chatId: target.chatId,
+        messageId: "",
+      },
+      delivery: { messageId: "", cardId: null, threadId: null },
+      carrierId,
+      schedule: {
+        scheduleId: target.scheduleId,
+        runId: target.runId,
+        agentId: target.agentId,
+      },
+      policySnapshot: { answerCardActions: actions },
+    });
+    const previous = answerRecord.policySnapshot.larkEvaluationCard as
+      | { status?: string; messageId?: string | null }
+      | undefined;
+    if (previous?.status === "sent" && previous.messageId) return { messageId: previous.messageId };
+    // 发送结果未知时绝不自动重发，保持与普通回答卡片及结果通知一致的幂等边界。
+    if (previous?.status === "unknown" || previous?.status === "sending")
+      throw new Error("Lark answer delivery result is unknown");
+    const key = entryKey(binding, token, carrierId);
+    const existing = this.entries.get(key);
+    if (existing) {
+      if (!existing.messageId) throw new Error("Lark answer delivery result is unknown");
+      return { messageId: existing.messageId };
+    }
+    if (this.nonces.size + 1 > 512) throw new Error("Lark answer evaluation capacity reached");
+    const answer: LarkAnswerEvaluationTarget = {
+      agentId: target.agentId ?? "",
+      invocationId: `schedule:${target.scheduleId}:${target.runId}`,
+      turnId: "notification",
+      delivery: { messageId: "", cardId: null, threadId: null },
+      carrierId,
+      answerText: target.text,
+      cardEnabled: true,
+      deliveryId,
+    };
+    const entry = this.createEntry(binding, answer, answerRecord, token, key);
+    entry.actionId = "";
+    entry.answerId = "";
+    entry.evaluationPrompt = "这个结果对你有帮助吗？卡片发送后 10 分钟内有效。";
+    this.entries.set(key, entry);
+    this.nonces.set(entry.nonce, entry);
+    const delivery = await this.sendEntry(entry, undefined, sendCard);
+    if (!delivery.messageId) throw new Error("Answer evaluation message unavailable");
+    return { messageId: delivery.messageId };
   }
 
   private registerAnswer(
@@ -478,6 +582,7 @@ export class LarkAnswerEvaluationCards {
     const entry = this.nonces.get(nonce);
     if (!entry || event.value.kind !== "paseo_voice")
       return result("error", "语音总结已过期或不可用");
+    if (entry.binding.schedule) return result("error", "定时任务结果卡片不支持语音操作");
     if (!this.cardTargetMatches(entry, botId, event))
       return result("error", "语音总结不属于当前会话");
     if (
@@ -544,7 +649,7 @@ export class LarkAnswerEvaluationCards {
       botId === binding.botId &&
       event.appId === binding.appId &&
       event.chatId === binding.chatId &&
-      event.userOpenId === binding.userOpenId &&
+      (Boolean(binding.schedule) || event.userOpenId === binding.userOpenId) &&
       Boolean(entry.messageId) &&
       event.messageId === entry.messageId
     );

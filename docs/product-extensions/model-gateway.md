@@ -43,8 +43,15 @@ pyenv 版本目录和本机 Python 3.10–3.15。缺少兼容 Python 时，默�
 venv 默认在独立目录的 `venv/`，LiteLLM 默认在其 `lib/pythonX.Y/site-packages/`；
 两者均可修改，LiteLLM 也可指定已有 `litellm/` 包目录。`~/` 在目标主机展开。
 已有 Python 验证版本与标准库，venv 验证环境归属与解释器一致性，LiteLLM 在最终环境
-验证版本、包来源和代理依赖。无效路径或依赖缺失显示原因，不默默改用其他目录。
+验证版本、包来源和代理依赖。检查还会探测 venv 的 pip 与基础 Python 的 ensurepip：
+缺少 pip 且可引导时计划自动执行 `ensurepip --upgrade`，两者都缺失时阻止静默复用并提示
+安装 `python3-venv`。无效路径或依赖缺失显示原因，不默默改用其他目录。
 满足要求的环境直接复用。venv 是本地创建，依赖下载和升级均包含在确认计划中。
+pip 安装使用非交互参数、超时与重试；可通过 `PASEO_MODEL_GATEWAY_PIP_INDEX_URLS`
+（逗号或空白分隔，兼容 `PASEO_MODEL_GATEWAY_PIP_INDEX_URL`）配置多镜像回退，通过
+`PASEO_MODEL_GATEWAY_PIP_TIMEOUT`、`PASEO_MODEL_GATEWAY_PIP_RETRIES` 调整超时与重试。
+检测到代理 CONNECT 失败时会移除代理环境变量重试一次，再继续尝试下一个镜像；镜像地址中
+的凭据不会出现在界面或诊断信息中。
 配置、永久网关令牌、提供方凭据快照与运行路径配置 `runtime.json` 仍存放在：
 
 macOS：`~/Library/Application Support/ModelGateways/local/`
@@ -52,10 +59,17 @@ Linux：`~/.local/share/ModelGateways/local/`（遵循 `XDG_DATA_HOME`）
 
 macOS 使用 `~/Library/LaunchAgents/` 下的 LaunchAgent（`RunAtLoad`、`KeepAlive`），
 Linux 使用 `~/.config/systemd/user/` 下的用户 systemd 服务（`WantedBy=default.target`、
-`Restart=always`），均在用户登录后启动。代理绑定 `127.0.0.1`；如需远程网关，使用
-自行维护的外部服务。安装过程后台执行，界面显示阶段和失败信息。安装加锁，重复点击
-不重复安装；依赖下载失败可重新检查后重试。LiteLLM 升级先在副本安装并验证，停止
-服务后切换依赖目录；切换或配置更新失败恢复原依赖、运行路径、配置和服务状态。
+`Restart=always`），均在用户登录后启动。Linux unit 的 `WorkingDirectory` 使用无外层
+引号的绝对路径（仅转义 `%`），`ExecStart` 参数继续转义；写入后先执行
+`systemd-analyze --user verify`，校验失败不会启用服务。代理绑定 `127.0.0.1`；如需远程
+网关，使用自行维护的外部服务。安装过程后台执行，界面显示阶段和失败信息。安装加锁，
+重复点击不重复安装；依赖下载失败可重新检查后重试。LiteLLM 升级先在副本安装并验证，
+停止服务后切换依赖目录；切换或配置更新失败恢复原依赖、运行路径、配置和服务状态。
+失败时保留失败阶段、脱敏后的 stderr、退出码与原因，并区分首次安装、更新恢复和回滚失败；
+回滚前保存包含 unit 文本、安装计划和服务诊断摘要的失败快照到独立目录的 `failures/`，
+安装日志写入 `install.log` 并轮转，界面提供复制诊断信息。安装与自检受可选
+`modelGatewayDiagnostics` 能力门控；新增只读 `diagnose` 操作检查 Python、venv、pip、
+pip 源可达性、LiteLLM、自启 unit 与本地端口。
 
 凭据文件权限为 0600，运行目录为私有目录。启动 Python 不依赖用户 shell、Node、
 Paseo.app 或 `.paseo`。runner 与登录自启使用 `runtime.json` 中的实际解释器与包路径；

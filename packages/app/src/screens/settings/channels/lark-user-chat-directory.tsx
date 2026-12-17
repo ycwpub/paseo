@@ -15,7 +15,7 @@ import { personalLayout } from "./lark-user-identity-layout";
 import { useLarkChatDirectory } from "./use-lark-chat-directory";
 
 const timeHint = "YYYY-MM-DD HH:mm，按本机时区；留空不限制这一端。";
-function progressLabel(progress: LarkUserChatProgress | null) {
+export function larkChatDirectoryProgressLabel(progress: LarkUserChatProgress | null) {
   if (!progress) return "正在建立会话读取任务…";
   switch (progress.stage) {
     case "feed":
@@ -140,7 +140,9 @@ export function LarkUserChatDirectory({
           clearable
         />
       </Field>
-      {loading ? <Text style={settingsStyles.rowHint}>{progressLabel(progress)}</Text> : null}
+      {loading ? (
+        <Text style={settingsStyles.rowHint}>{larkChatDirectoryProgressLabel(progress)}</Text>
+      ) : null}
       {notice ? <Text style={settingsStyles.rowHint}>{notice}</Text> : null}
       {error ? <Text style={settingsStyles.rowError}>{error}</Text> : null}
       {copyStatus ? <Text style={settingsStyles.rowHint}>{copyStatus}</Text> : null}

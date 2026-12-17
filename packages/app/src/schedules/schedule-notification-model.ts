@@ -2,6 +2,7 @@ import {
   validateScheduleNotification,
   type ScheduleResultNotification,
 } from "@getpaseo/protocol/schedule/result-notifications";
+import type { LarkAnswerCardAction } from "@getpaseo/protocol/channel/lark/answer-card-actions";
 
 export interface ScheduleNotificationDraft {
   channel: "none" | "lark-user" | "lark-bot" | "wecom";
@@ -13,6 +14,9 @@ export interface ScheduleNotificationDraft {
   flags: string;
   content: ScheduleResultNotification["content"];
   template: string;
+  /** null inherits the sending bot; kept while switching identity so drafts survive. */
+  answerEvaluationEnabled: boolean | null;
+  answerCardActions: LarkAnswerCardAction[] | null;
 }
 function notificationIdentity(
   destination?: ScheduleResultNotification["destination"],
@@ -33,6 +37,14 @@ function notificationIdentity(
   }
   return { channel, identityId };
 }
+function notificationCardDraft(
+  config?: ScheduleResultNotification | null,
+): Pick<ScheduleNotificationDraft, "answerEvaluationEnabled" | "answerCardActions"> {
+  return {
+    answerEvaluationEnabled: config?.answerEvaluationEnabled ?? null,
+    answerCardActions: config?.answerCardActions ? structuredClone(config.answerCardActions) : null,
+  };
+}
 export function scheduleNotificationDraft(
   config?: ScheduleResultNotification | null,
 ): ScheduleNotificationDraft {
@@ -46,6 +58,7 @@ export function scheduleNotificationDraft(
     flags: config?.flags ?? "",
     content: config?.content ?? "result",
     template: config?.template ?? "",
+    ...notificationCardDraft(config),
   };
 }
 export function buildScheduleNotification(
@@ -75,13 +88,23 @@ export function buildScheduleNotification(
           chatId: draft.chatId.trim(),
           label: draft.label,
         };
-  const config = {
+  const config: ScheduleResultNotification = {
     destination,
     condition: draft.condition,
     pattern: draft.pattern,
     flags: draft.flags,
     content: draft.content,
     template: draft.template,
+    ...(draft.channel === "lark-bot"
+      ? {
+          ...(draft.answerEvaluationEnabled !== null
+            ? { answerEvaluationEnabled: draft.answerEvaluationEnabled }
+            : {}),
+          ...(draft.answerCardActions !== null
+            ? { answerCardActions: draft.answerCardActions }
+            : {}),
+        }
+      : {}),
   };
   validateScheduleNotification(config);
   return config;

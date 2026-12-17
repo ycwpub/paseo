@@ -56,6 +56,8 @@ import {
   withProjectTerminalAdmission,
 } from "./project/project-lifecycle-admission.js";
 import express from "express";
+import { LarkPersonalToolAccess } from "./channels/lark/personal-tools/access.js";
+import { createPersonalToolHost } from "./channels/lark/personal-tools/runtime.js";
 import { removeProjectAgentRecordFiles } from "./project/project-lifecycle-resources.js";
 import { createServer as createHTTPServer, type IncomingMessage, type ServerResponse } from "http";
 import { constants, existsSync, unlinkSync } from "fs";
@@ -3308,6 +3310,23 @@ async function assemblePaseoDaemon({
   });
   await larkChannelService.initialize();
 
+  const larkPersonalAccess = new LarkPersonalToolAccess(
+    config.paseoHome,
+    createPersonalToolHost(larkChannelService.userIdentity),
+    {
+      enabled: () =>
+        getCurrentToolsConfig().enabled &&
+        getCurrentToolsConfig().groups.orchestration &&
+        !daemonConfigStore.get().externalProxy.enabled,
+      agentExists: (agentId) => {
+        const agent = agentManager.getAgent(agentId);
+        return Boolean(agent);
+      },
+      catalog: (agentId) => createAgentToolCatalog({ callerAgentId: agentId }),
+    },
+  );
+  await larkPersonalAccess.initialize();
+
   const loopService = new LoopService({
     paseoHome: config.paseoHome,
     logger,
@@ -3941,6 +3960,7 @@ async function assemblePaseoDaemon({
     teamStore,
     pluginProjectService: pluginService,
     projectCallAuthorizer,
+    larkPersonalTools: larkPersonalAccess.tools,
     paseoHome: config.paseoHome,
     worktreesRoot: config.worktreesRoot,
     callerAgentId: runtime.callerAgentId,
@@ -4325,6 +4345,7 @@ async function assemblePaseoDaemon({
       speechService.start();
       scriptHealthMonitor.start();
       await larkChannelService.start();
+      await larkPersonalAccess.start();
       await wecomChannelManagement.initialize();
       projectAutoArchiveService.start();
       await projectLarkContextService.start();
@@ -4380,6 +4401,7 @@ async function assemblePaseoDaemon({
       await cleanup("stop Argos manager", () => argosTroubleshooterManager?.stop());
       await cleanup("stop Bamboo manager", () => bambooTroubleshooterManager?.stop());
       await cleanup("stop project Lark context", () => projectLarkContextService.stop());
+      await cleanup("stop personal Lark agent tools", () => larkPersonalAccess.close());
       await cleanup("stop Lark channel", () => larkChannelService.stop());
       await cleanup("stop WeCom channel", () => wecomChannelManagement.stop());
       await cleanup("stop script health monitor", () => scriptHealthMonitor.stop());
@@ -4486,6 +4508,7 @@ async function assemblePaseoDaemon({
       await argosTroubleshooterManager?.stop().catch(() => undefined);
       await bambooTroubleshooterManager?.stop().catch(() => undefined);
       await projectLarkContextService.stop().catch(() => undefined);
+      await larkPersonalAccess.close().catch(() => undefined);
       await larkChannelService.stop().catch(() => undefined);
       await wecomChannelManagement.stop().catch(() => undefined);
       scriptHealthMonitor.stop();

@@ -1,5 +1,15 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-17 lark-personal-agent-tools
+
+普通 Agent 与外部 MCP/CLI 可通过既有飞书网页版个人身份发送文本、提及和话题回复。
+`channels/lark/personal-tools/` 承载参数、账号适配、持久化回执、认证回环入口和生命周期。
+bootstrap 仅接入既有 userIdentity、Agent 目录及 start/close；工具目录与元数据仅注册六个工具。
+复用个人 runtime，保留账号版本和数字 ID 边界；源消息验证会话归属与删除状态。
+发送前持久化、同调用身份/requestId 去重，未知结果与重启遗留发送不自动重放。
+外部访问凭证可撤销且不暴露飞书凭证；原生调用执行其当前工具目录，沿用权限和网络策略。
+使用说明：[飞书网页版个人身份 Agent 工具](./product-extensions/lark-personal-agent-tools.md)。
+
 ## 2026-12-17 schedule-result-notifications
 
 定时任务可选择飞书用户、飞书机器人或企业微信机器人结果通知，旧任务默认不通知。

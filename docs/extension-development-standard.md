@@ -193,6 +193,15 @@ Owned: `lark-personal-agent-history.ts`、`lark-personal-task-history.ts`；扩�
 发送与断点续跑均经过身份传输入口，保持原生提及及发送回执。验收使用隔离 home
 和本地 Chromium，不向真实飞书发送消息。冻结上限保持 492，禁止 overlay。
 
+## 2026-12-17 doubao-image-read
+
+豆包支持 PNG、JPEG、GIF、WebP、多图与纯图片输入，通过每轮独立的临时文件和
+原生 Read 读取图片。输入校验数量、总大小、base64 与 MIME；目录 0700、文件
+0600，启动重试复用文件，成功、失败与取消均在终态事件前清理，用户回显保留原文。
+归属 `server/agent/providers/doubao/prompt.ts`，既有 agent 只接解析、暂存和清理。
+41 项定向回归及 Doubao CLI 2.37.2 原生图片 E2E 通过；识别依赖所选模型的视觉
+和 Read 能力。详见 [豆包 Provider](doubao-provider.md)。预算保持 492，无源码 overlay。
+
 ## 2026-12-15 provider-model-management
 
 方舟连接支持独立 Provider 名称和多个稳定 ID 模型；普通 Provider 支持模型名称、

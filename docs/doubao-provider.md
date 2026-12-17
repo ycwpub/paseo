@@ -33,19 +33,38 @@ An explicit shared-service connection failure (`service_unavailable:`) may be re
 the original deadline, only if the invocation produced no native output. Turns that have received
 any native frame are never replayed.
 
-| Capability                                                 | Behavior                                                                                  |
-| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| Text streaming                                             | Native deltas, with completed snapshots reconciled by native message ID                   |
-| Tool display                                               | Tool-use/result pairs retain native call IDs; Read/Bash/Edit/Write get structured details |
-| Model/effort selection                                     | Dynamic native catalog, applied on the next turn                                          |
-| Resume                                                     | Durable native numeric session ID                                                         |
-| List/import                                                | Up to 100 native list entries; entries without cwd are excluded; optional cwd filter      |
-| Imported history                                           | Native `--export` query/response pairs only; no historical tool or reasoning data         |
-| Approvals                                                  | Unsupported; `interaction_required` is surfaced as a failed turn                          |
-| MCP/Paseo tool injection                                   | Unsupported; explicit configuration is rejected                                           |
-| Project managed execution / enabled tool auditing          | Unsupported; rejected before launch; inactive daemon audit bridges are accepted           |
-| Hooks, rewind, structured output, images, reasoning stream | Unsupported                                                                               |
-| System instructions                                        | User-level preamble on each prompt, not a native system/developer field                   |
+Paseo text and image prompt blocks are supported. PNG, JPEG, GIF, and WebP images are validated
+for base64 encoding and matching raster MIME signatures, with a maximum of 100 images and 64 MiB
+of aggregate base64 payload per prompt. Each turn stages numbered files in an owner-only temporary
+directory (0700), with exclusive file creation and mode 0600. Only generated local paths are passed
+to Doubao; prompt blocks cannot reference arbitrary caller-provided paths.
+
+The native prompt asks Doubao to call its Read tool for each image before answering. This is a
+Read-based image bridge: it retains the existing stream-json transport and does not require an
+unsupported `--image` flag or the CLI TUI's internal attachment interface. Image-only prompts and
+multiple images are supported; the live Paseo user echo preserves the original text without these
+Read instructions. Files remain available through startup recovery, then are removed before the
+turn's terminal event, including failure and interruption. Doubao's exported native history retains
+the instructions and temporary paths; those paths are unavailable after the original turn.
+
+Recognition depends on the selected native model supporting images and permitting Read. Verification
+used Doubao CLI 2.37.2 with its native DeepSeek V4.1 Flash 1214 model; this does not configure a custom
+Ark endpoint or provide tool-free direct vision input. Non-image attachment blocks remain unsupported.
+
+| Capability                                         | Behavior                                                                                   |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Text streaming                                     | Native deltas, with completed snapshots reconciled by native message ID                    |
+| Image input                                        | PNG/JPEG/GIF/WebP through temporary files and native Read; requires a vision-capable model |
+| Tool display                                       | Tool-use/result pairs retain native call IDs; Read/Bash/Edit/Write get structured details  |
+| Model/effort selection                             | Dynamic native catalog, applied on the next turn                                           |
+| Resume                                             | Durable native numeric session ID                                                          |
+| List/import                                        | Up to 100 native list entries; entries without cwd are excluded; optional cwd filter       |
+| Imported history                                   | Native `--export` query/response pairs only; no historical tool or reasoning data          |
+| Approvals                                          | Unsupported; `interaction_required` is surfaced as a failed turn                           |
+| MCP/Paseo tool injection                           | Unsupported; explicit configuration is rejected                                            |
+| Project managed execution / enabled tool auditing  | Unsupported; rejected before launch; inactive daemon audit bridges are accepted            |
+| Hooks, rewind, structured output, reasoning stream | Unsupported                                                                                |
+| System instructions                                | User-level preamble on each prompt, not a native system/developer field                    |
 
 The only mode is `ask_risky`. Doubao performs its native risk checks, but the stream-json interface
 does not provide bidirectional permission responses. Paseo never selects a permission bypass mode.
@@ -82,4 +101,8 @@ npx vitest run src/server/agent/providers/doubao/agent.test.ts \
 RUN_DOUBAO_REAL_E2E=1 npx vitest run \
   src/server/agent/providers/doubao/agent.real.e2e.test.ts \
   src/server/daemon-e2e/doubao-provider.real.e2e.test.ts --maxWorkers=1 --bail=1
+# Isolated native image test; select an installed vision-capable numeric model ID.
+RUN_DOUBAO_REAL_E2E=1 DOUBAO_REAL_MODEL=YOUR_NUMERIC_MODEL_ID npx vitest run \
+  src/server/agent/providers/doubao/agent.real.e2e.test.ts \
+  --testNamePattern 'recognizes image blocks' --maxWorkers=1 --bail=1
 ```

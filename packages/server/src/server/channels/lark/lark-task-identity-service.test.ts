@@ -114,8 +114,17 @@ it.each(["manual", "echo", "late", "other-chat", "concurrent-manual"] as const)(
           scheduledIdentitySubstituteTasks: new Map(),
           requireTaskIdentity: () => {},
           dispatchNativeIdentitySubstitute: dispatch,
+          personalQuestions: { consumeReply: vi.fn().mockResolvedValue(false) },
+          commandIdentityTransport: { isEcho: vi.fn().mockReturnValue(false) },
+          commandTasks: { store: { list: () => [] } },
           userIdentity: {
-            store: { isEcho: () => kind === "echo" },
+            store: {
+              account: (accountId: string) =>
+                accountId === user.accountId
+                  ? { id: user.accountId, userId: "1", name: "本人", region: "feishu" }
+                  : null,
+              isEcho: () => kind === "echo",
+            },
             runtime: {
               requireConnection: () => ({
                 account: { userId: "1", name: "本人", region: "feishu" },
@@ -486,6 +495,9 @@ it.each(["substitute", "group"] as const)(
                 processorId: "config",
                 processorName: "config",
                 source: "listener",
+                senderKind: "human",
+                senderAppId: null,
+                senderUnionId: null,
                 configurationSnapshot: LarkGroupMessageProcessorSchema.parse(common),
               },
               now,
@@ -688,6 +700,7 @@ it("keeps same-bot automatic substitute replies on the existing transport after 
     Object.create(LarkChannelService.prototype),
     {
       substituteTaskStore: { get: () => task, isCurrentSource: () => true },
+      claimPersonalTaskTopic: vi.fn().mockResolvedValue(true),
       substituteModeStore: { get: () => ({ ...config, botId: "new" }) },
       requireTaskIdentity: vi.fn(),
       handleIncomingEvent,
@@ -848,7 +861,7 @@ it("sends a pinned personal task after selector changes, but blocks logout and n
     expect(sendText).toHaveBeenCalledWith(
       expect.objectContaining({
         chatId: "123",
-        text: "@2 answer",
+        text: "@2 【机器人代答】\n\nanswer",
         mentions: [{ userId: "2", content: "2", offset: 0 }],
         requestId: expect.any(String),
       }),
@@ -1006,6 +1019,7 @@ it("does not let an old native Agent's bot stream claim the refreshed personal t
           identity: { read: { type: "user", accountId: "personal" } },
         },
       }),
+      commandDeliveryBindings: { canDeliver: vi.fn().mockReturnValue(undefined) },
       beginBotTaskDelivery: begin,
     },
   );
@@ -1283,7 +1297,16 @@ it.each(["disabled", "outside", "replied"] as const)(
         taskIdentityDirectory: async () => null,
         admitIdentitySubstitute,
         enqueueGroupMessageProcessorEvents: vi.fn().mockResolvedValue(false),
-        userIdentity: { runtime: { requireConnection: () => ({ account: { userId: "1" } }) } },
+        personalQuestions: { consumeReply: vi.fn().mockResolvedValue(false) },
+        commandIdentityTransport: { isEcho: vi.fn().mockReturnValue(false) },
+        commandTasks: { store: { list: () => [] } },
+        userIdentity: {
+          store: {
+            account: (accountId: string) =>
+              accountId === user.accountId ? { id: user.accountId, userId: "1" } : null,
+          },
+          runtime: { requireConnection: () => ({ account: { userId: "1" } }) },
+        },
         taskHistory: async () => [{ openId: "1", createTime: Date.now() - 1000 }],
       },
     );

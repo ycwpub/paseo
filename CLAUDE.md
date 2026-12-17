@@ -60,6 +60,7 @@ At the start of non-trivial work, list `docs/` and skim anything relevant to the
 | [docs/memory.md](docs/memory.md)                                                               | Global long-term memory layers, extraction lifecycle, scope, privacy, and user controls                                        |
 | [docs/plugins.md](docs/plugins.md)                                                             | Codex-compatible plugin packages, local marketplaces, ownership, activation, and trust boundaries                              |
 | [docs/product-extensions/lark-user-identity.md](docs/product-extensions/lark-user-identity.md) | 飞书个人账号替身接入、审核投递与平台验收边界                                                                                   |
+| [docs/lark-workbench.md](docs/lark-workbench.md)                                               | 飞书工作台、人工事项、关注规则、同步范围与 AI 会话                                                                             |
 | [SECURITY.md](SECURITY.md)                                                                     | Relay threat model, E2E encryption, DNS rebinding, agent auth                                                                  |
 | [public-docs/hub/security.md](public-docs/hub/security.md)                                     | Public Hub guide — trust boundaries, untrusted triggers, provider controls, and output authority                               |
 

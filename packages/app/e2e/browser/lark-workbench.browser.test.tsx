@@ -1,0 +1,730 @@
+/* oxlint-disable react-perf/jsx-no-new-array-as-prop, react-perf/jsx-no-new-object-as-prop -- Fixture values intentionally change on remount. */
+import React from "react";
+import { flushSync } from "react-dom";
+import { createRoot, type Root } from "react-dom/client";
+import { page } from "vitest/browser";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type {
+  LarkWorkbenchAction,
+  LarkWorkbenchMessage,
+  LarkWorkbenchResponse,
+} from "@getpaseo/protocol/channel/lark/workbench-types";
+import { WorkbenchInbox } from "@/lark-workbench/inbox";
+import { useWorkbenchLocalState } from "@/lark-workbench/local-state";
+
+const message: LarkWorkbenchMessage = {
+  id: "one",
+  accountId: "account",
+  accountVersion: 1,
+  messageId: "source-one",
+  chatId: "chat",
+  chatType: "group",
+  chatName: "项目群",
+  senderId: "person",
+  senderName: "小王",
+  senderType: "human",
+  content: "请确认会议时间",
+  createTime: 1,
+  outbound: false,
+  source: "realtime",
+  categories: ["meeting", "watched_group"],
+  completed: false,
+};
+let root: Root | null = null;
+let container: HTMLDivElement | null = null;
+const request = vi.fn<(action: LarkWorkbenchAction) => Promise<LarkWorkbenchResponse>>(
+  async () => ({ requestId: "test", error: null, agentId: "agent" }),
+);
+function mount(accountId = "account", defaultProjectId?: string) {
+  if (!container) {
+    container = document.createElement("div");
+    container.style.height = "100vh";
+    container.style.display = "flex";
+    container.style.flexDirection = "column";
+    document.body.style.margin = "0";
+    document.body.appendChild(container);
+    root = createRoot(container);
+  }
+  flushSync(() =>
+    root?.render(
+      <WorkbenchInbox
+        serverId="host"
+        accountId={accountId}
+        config={{
+          accountId,
+          enabled: true,
+          defaultProjectId,
+          watchedUserIds: ["person"],
+          watchedChatIds: ["chat"],
+        }}
+        messages={[{ ...message, accountId }]}
+        conversations={[{ accountId, chatId: "chat", chatType: "group", name: "项目群" }]}
+        request={request}
+        onRefresh={vi.fn()}
+        onOpenAgent={vi.fn()}
+      />,
+    ),
+  );
+}
+const avatar = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#88aadd"/></svg>')}`;
+function mountPeople(accountId = "account", senderId = "person") {
+  mount(accountId);
+  flushSync(() =>
+    root?.render(
+      <WorkbenchInbox
+        serverId="host"
+        accountId={accountId}
+        config={{ accountId, enabled: true, watchedUserIds: [senderId], watchedChatIds: ["chat"] }}
+        messages={[{ ...message, accountId, senderId, senderAvatarUrl: avatar }]}
+        conversations={[
+          { accountId, chatId: "chat", chatType: "group", name: "项目群", avatarUrl: avatar },
+        ]}
+        profiles={[{ accountId, userId: senderId, name: "小王", avatarUrl: avatar }]}
+        request={request}
+        onRefresh={vi.fn()}
+        onOpenAgent={vi.fn()}
+      />,
+    ),
+  );
+}
+beforeEach(() => {
+  useWorkbenchLocalState.setState({
+    drafts: {},
+    requests: {},
+    accounts: {},
+    ai: {},
+    aiPending: {},
+  });
+  request.mockImplementation(async () => ({ requestId: "test", error: null, agentId: "agent" }));
+});
+afterEach(() => {
+  flushSync(() => root?.unmount());
+  container?.remove();
+  root = null;
+  container = null;
+  request.mockClear();
+});
+
+test("列表、关注名单和原始消息展示头像名称，点击用户查看真实资料", async () => {
+  await page.viewport(1500, 950);
+  mountPeople();
+  request.mockImplementation(async (action) => ({
+    requestId: "test",
+    error: null,
+    ...(action.op === "profile"
+      ? {
+          profile: {
+            accountId: action.accountId,
+            userId: action.userId,
+            name: "小王",
+            email: "wang@example.com",
+            departmentNames: ["研发部", "应用团队"],
+            avatarUrl: avatar,
+          },
+        }
+      : {}),
+  }));
+  await expect.element(page.getByRole("img", { name: "项目群的头像" }).first()).toBeVisible();
+  await expect.element(page.getByRole("img", { name: "小王的头像" }).first()).toBeVisible();
+  expect(
+    [...document.querySelectorAll("img")].filter((image) => image.getAttribute("src") === avatar)
+      .length,
+  ).toBeGreaterThanOrEqual(2);
+  await page.getByRole("button", { name: "查看小王的资料", exact: true }).first().click();
+  await expect
+    .element(page.getByTestId("workbench-user-profile"))
+    .toHaveTextContent("wang@example.com");
+  await expect
+    .element(page.getByTestId("workbench-user-profile"))
+    .toHaveTextContent("研发部 / 应用团队");
+  expect(request).toHaveBeenCalledWith({ op: "profile", accountId: "account", userId: "person" });
+  expect(request).not.toHaveBeenCalledWith(expect.objectContaining({ op: "complete" }));
+  expect(document.querySelector('[data-testid="workbench-source-one"]')).toBeNull();
+  await expect
+    .poll(
+      () =>
+        document.getAnimations().filter((animation) => animation.playState === "running").length,
+    )
+    .toBe(0);
+  await page.screenshot({ path: "/tmp/paseo-lark-workbench-profile-wide-20261217.png" });
+  await page.getByRole("button", { name: "关闭用户资料", exact: true }).click();
+  await page.getByTestId("workbench-message-one").click();
+  await expect.element(page.getByTestId("workbench-source-one")).toHaveTextContent("小王");
+  await expect
+    .element(page.getByTestId("workbench-source-one").getByRole("img", { name: "小王的头像" }))
+    .toBeVisible();
+});
+
+test("资料读取失败可重试，缺失邮箱与部门明确显示不可用", async () => {
+  await page.viewport(1500, 950);
+  mountPeople();
+  request.mockImplementationOnce(async () => ({ requestId: "test", error: "个人资料读取失败" }));
+  await page.getByRole("button", { name: "查看小王的资料", exact: true }).first().click();
+  await expect
+    .element(page.getByTestId("workbench-user-profile"))
+    .toHaveTextContent("个人资料读取失败");
+  request.mockImplementation(async (action) => ({
+    requestId: "test",
+    error: null,
+    profile: {
+      accountId: action.accountId!,
+      userId: "person",
+      name: "小王",
+      departmentError: "当前身份无法读取部门",
+    },
+  }));
+  await page.getByRole("button", { name: "重新读取资料", exact: true }).click();
+  await expect
+    .element(page.getByTestId("workbench-user-profile"))
+    .toHaveTextContent("未提供或不可见");
+  await expect
+    .element(page.getByTestId("workbench-user-profile"))
+    .toHaveTextContent("当前身份无法读取部门");
+});
+
+test("资料在途切换账号时关闭并忽略旧结果，窄屏资料卡不横向溢出", async () => {
+  await page.viewport(390, 844);
+  mountPeople();
+  let finish: ((value: LarkWorkbenchResponse) => void) | undefined;
+  request.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  await page.getByRole("button", { name: "查看小王的资料", exact: true }).first().click();
+  await expect
+    .element(page.getByTestId("workbench-user-profile"))
+    .toHaveTextContent("正在读取资料");
+  mountPeople("second", "another");
+  finish?.({
+    requestId: "old",
+    error: null,
+    profile: {
+      accountId: "account",
+      userId: "person",
+      name: "旧账号用户",
+      email: "old@example.com",
+    },
+  });
+  await expect.element(page.getByTestId("workbench-user-profile")).not.toBeInTheDocument();
+  request.mockImplementation(async () => ({
+    requestId: "new",
+    error: null,
+    profile: {
+      accountId: "second",
+      userId: "another",
+      name: "小王",
+      email: "new@example.com",
+      departmentNames: ["产品部"],
+    },
+  }));
+  await page.getByRole("button", { name: "查看小王的资料", exact: true }).first().click();
+  await expect
+    .element(page.getByTestId("workbench-user-profile"))
+    .toHaveTextContent("new@example.com");
+  await expect
+    .element(page.getByTestId("workbench-user-profile"))
+    .not.toHaveTextContent("old@example.com");
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
+  await expect
+    .poll(
+      () =>
+        document.getAnimations().filter((animation) => animation.playState === "running").length,
+    )
+    .toBe(0);
+  await page.screenshot({ path: "/tmp/paseo-lark-workbench-profile-narrow-20261217.png" });
+});
+
+test("私聊本人发出的消息仍展示真实对方的头像名称，资料请求不指向本人", async () => {
+  await page.viewport(1500, 950);
+  mount();
+  flushSync(() =>
+    root?.render(
+      <WorkbenchInbox
+        serverId="host"
+        accountId="account"
+        config={{ accountId: "account", enabled: true }}
+        messages={[
+          {
+            ...message,
+            chatType: "private",
+            senderId: "owner",
+            senderName: "本人",
+            outbound: true,
+            categories: ["private"],
+          },
+        ]}
+        conversations={[
+          {
+            accountId: "account",
+            chatId: "chat",
+            chatType: "private",
+            name: "小陈",
+            counterpartId: "counterpart",
+            avatarUrl: avatar,
+          },
+        ]}
+        profiles={[
+          { accountId: "account", userId: "counterpart", name: "小陈", avatarUrl: avatar },
+          {
+            accountId: "other",
+            userId: "counterpart",
+            name: "其他账号姓名",
+            email: "private@example.com",
+          },
+        ]}
+        request={request}
+        onRefresh={vi.fn()}
+        onOpenAgent={vi.fn()}
+      />,
+    ),
+  );
+  request.mockImplementation(async () => ({
+    requestId: "test",
+    error: null,
+    profile: {
+      accountId: "account",
+      userId: "counterpart",
+      name: "小陈",
+      email: "chen@example.com",
+    },
+  }));
+  await expect.element(page.getByRole("img", { name: "小陈的头像" })).toBeVisible();
+  await page.getByRole("button", { name: "查看小陈的资料", exact: true }).click();
+  expect(request).toHaveBeenCalledWith({
+    op: "profile",
+    accountId: "account",
+    userId: "counterpart",
+  });
+  await expect
+    .element(page.getByTestId("workbench-user-profile"))
+    .toHaveTextContent("chen@example.com");
+  await expect
+    .element(page.getByTestId("workbench-user-profile"))
+    .not.toHaveTextContent("private@example.com");
+});
+
+test("资料响应目标不匹配时拒绝展示，关闭后打开另一用户不接收旧请求结果", async () => {
+  await page.viewport(1500, 950);
+  mountPeople();
+  request.mockImplementationOnce(async () => ({
+    requestId: "bad",
+    error: null,
+    profile: {
+      accountId: "other",
+      userId: "person",
+      name: "别人的资料",
+      email: "wrong@example.com",
+    },
+  }));
+  await page.getByRole("button", { name: "查看小王的资料", exact: true }).first().click();
+  await expect
+    .element(page.getByTestId("workbench-user-profile"))
+    .toHaveTextContent("未读取到当前用户的资料");
+  await expect
+    .element(page.getByTestId("workbench-user-profile"))
+    .not.toHaveTextContent("wrong@example.com");
+  let finish: ((value: LarkWorkbenchResponse) => void) | undefined;
+  request.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  await page.getByRole("button", { name: "重新读取资料", exact: true }).click();
+  await page.getByRole("button", { name: "关闭用户资料", exact: true }).click();
+  mountPeople("account", "another");
+  request.mockImplementation(async () => ({
+    requestId: "another",
+    error: null,
+    profile: {
+      accountId: "account",
+      userId: "another",
+      name: "小王",
+      email: "another@example.com",
+    },
+  }));
+  await page.getByRole("button", { name: "查看小王的资料", exact: true }).first().click();
+  await expect
+    .element(page.getByTestId("workbench-user-profile"))
+    .toHaveTextContent("another@example.com");
+  finish?.({
+    requestId: "old",
+    error: null,
+    profile: { accountId: "account", userId: "person", name: "旧用户", email: "old@example.com" },
+  });
+  await expect
+    .element(page.getByTestId("workbench-user-profile"))
+    .not.toHaveTextContent("old@example.com");
+});
+
+test("八类导航和关注列表可见，阅读不会完成，只有人工点击完成", async () => {
+  await page.viewport(1500, 950);
+  mount();
+  await expect.element(page.getByRole("button", { name: "会议事项", exact: true })).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "机器人私聊消息", exact: true }))
+    .toBeVisible();
+  await expect.element(page.getByTestId("workbench-followed")).toHaveTextContent("项目群");
+  await page.getByTestId("workbench-message-one").click();
+  await page.screenshot({ path: "/tmp/paseo-lark-workbench-wide-20261217.png" });
+  expect(request).not.toHaveBeenCalledWith(expect.objectContaining({ op: "complete" }));
+  await page.getByRole("button", { name: "标记已完成", exact: true }).click();
+  expect(request).toHaveBeenCalledWith({
+    op: "complete",
+    accountId: "account",
+    messageIds: ["source-one"],
+    completed: true,
+  });
+});
+
+test("账号切换保留各自草稿，窄屏切换原始消息与 AI", async () => {
+  await page.viewport(390, 844);
+  mount();
+  await page.getByTestId("workbench-message-one").click();
+  await page.getByRole("textbox", { name: "飞书消息" }).fill("账号一草稿");
+  mount("second");
+  await page.getByTestId("workbench-message-one").click();
+  await expect.element(page.getByRole("textbox", { name: "飞书消息" })).toHaveValue("");
+  mount();
+  await page.getByTestId("workbench-message-one").click();
+  await expect.element(page.getByRole("textbox", { name: "飞书消息" })).toHaveValue("账号一草稿");
+  await page.getByRole("button", { name: "AI 面板", exact: true }).click();
+  await expect.element(page.getByRole("textbox", { name: "AI 指令" })).toBeVisible();
+  await page.screenshot({ path: "/tmp/paseo-lark-workbench-narrow-20261217.png" });
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
+});
+
+test("按账号与原话题发送，失败保留草稿", async () => {
+  await page.viewport(1500, 950);
+  mount();
+  request.mockImplementation(async (action) => ({
+    requestId: "test",
+    error: action.op === "send" ? "发送失败" : null,
+  }));
+  await page.getByTestId("workbench-message-one").click();
+  await page.getByRole("textbox", { name: "飞书消息" }).fill("确认收到");
+  await page.getByRole("button", { name: "发送飞书消息", exact: true }).click();
+  expect(request).toHaveBeenCalledWith(
+    expect.objectContaining({ op: "send", accountId: "account", chatId: "chat", text: "确认收到" }),
+  );
+  await expect.element(page.getByRole("textbox", { name: "飞书消息" })).toHaveValue("确认收到");
+  await expect.element(page.getByText("发送失败", { exact: true })).toBeVisible();
+});
+
+test("明确选择当前消息后批量完成，关注规则严格小于真实人数阈值", async () => {
+  await page.viewport(1500, 950);
+  mount();
+  await page.getByRole("button", { name: "选择当前已加载消息", exact: true }).click();
+  await page.getByRole("button", { name: "完成所选事项", exact: true }).click();
+  expect(request).toHaveBeenCalledWith({
+    op: "complete",
+    accountId: "account",
+    messageIds: ["source-one"],
+    completed: true,
+  });
+  flushSync(() =>
+    root?.render(
+      <WorkbenchInbox
+        serverId="host"
+        accountId="rules"
+        config={{
+          accountId: "rules",
+          enabled: true,
+          watchedGroupRule: { userIds: ["123"], maxMemberCount: 10 },
+        }}
+        messages={[]}
+        conversations={[
+          {
+            accountId: "rules",
+            chatId: "small",
+            chatType: "group",
+            name: "小群",
+            membersComplete: true,
+            memberCount: 9,
+            memberIds: ["123"],
+          },
+          {
+            accountId: "rules",
+            chatId: "equal",
+            chatType: "group",
+            name: "边界群",
+            membersComplete: true,
+            memberCount: 10,
+            memberIds: ["123"],
+          },
+          {
+            accountId: "rules",
+            chatId: "unknown",
+            chatType: "group",
+            name: "未知群",
+            membersComplete: false,
+            memberIds: ["123"],
+          },
+        ]}
+        request={request}
+        onRefresh={vi.fn()}
+        onOpenAgent={vi.fn()}
+      />,
+    ),
+  );
+  await expect
+    .element(page.getByRole("button", { name: "关注群聊 小群", exact: true }))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "关注群聊 边界群", exact: true }))
+    .not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("button", { name: "关注群聊 未知群", exact: true }))
+    .not.toBeInTheDocument();
+});
+
+test("同会话切换消息保留草稿并刷新原始上下文", async () => {
+  await page.viewport(1500, 950);
+  mount();
+  await page.getByTestId("workbench-message-one").click();
+  await page.getByRole("textbox", { name: "飞书消息" }).fill("同会话草稿");
+  flushSync(() =>
+    root?.render(
+      <WorkbenchInbox
+        serverId="host"
+        accountId="account"
+        config={{ accountId: "account", enabled: true }}
+        messages={[{ ...message, content: "更新后的会议安排", edited: true }]}
+        conversations={[]}
+        request={request}
+        onRefresh={vi.fn()}
+        onOpenAgent={vi.fn()}
+      />,
+    ),
+  );
+  await expect
+    .element(page.getByTestId("workbench-source-one"))
+    .toHaveTextContent("更新后的会议安排");
+  await expect.element(page.getByRole("textbox", { name: "飞书消息" })).toHaveValue("同会话草稿");
+});
+
+test("发送结果未知后切换账号，返回仍使用相同发送事务核对", async () => {
+  await page.viewport(1500, 950);
+  mount("transaction");
+  request.mockImplementation(async (action) => ({
+    requestId: "test",
+    error: null,
+    ...(action.op === "send"
+      ? {
+          receipt: {
+            accountId: action.accountId,
+            chatId: action.chatId,
+            clientRequestId: action.clientRequestId,
+            state: "unknown" as const,
+          },
+        }
+      : {}),
+  }));
+  await page.getByTestId("workbench-message-one").click();
+  await page.getByRole("textbox", { name: "飞书消息" }).fill("待核对发送");
+  await page.getByRole("button", { name: "发送飞书消息", exact: true }).click();
+  const first = request.mock.calls.map(([action]) => action).find((action) => action.op === "send");
+  mount("another");
+  mount("transaction");
+  await page.getByTestId("workbench-message-one").click();
+  await page.getByRole("button", { name: "核对发送结果", exact: true }).click();
+  const sends = request.mock.calls
+    .map(([action]) => action)
+    .filter((action) => action.op === "send");
+  expect(sends).toEqual([first, first]);
+});
+
+test("窄屏切换保留 AI 输出关联，历史源引用可以定位原文", async () => {
+  const old = {
+    ...message,
+    accountId: "ai-state",
+    id: "old",
+    messageId: "old-source",
+    content: "历史来源原文",
+  };
+  request.mockImplementation(async (action) => ({
+    requestId: "test",
+    error: null,
+    ...(action.op === "messages" ? { messages: [old] } : {}),
+    ...(action.op === "ai"
+      ? {
+          agentId: "actual-agent",
+          summary: "已生成总结",
+          sourceScope: { accountId: "ai-state", chatId: "chat", messageIds: ["old-source"] },
+        }
+      : {}),
+  }));
+  await page.viewport(390, 844);
+  mount("ai-state", "project");
+  await page.getByTestId("workbench-message-one").click();
+  await page.getByRole("button", { name: "AI 面板", exact: true }).click();
+  await page.getByRole("textbox", { name: "AI 指令" }).fill("总结");
+  await page.getByRole("button", { name: "发送 AI 指令", exact: true }).click();
+  await expect.element(page.getByText("已生成总结", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "原始消息", exact: true }).click();
+  await page.getByRole("button", { name: "AI 面板", exact: true }).click();
+  await expect.element(page.getByText("已生成总结", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "查看源消息 old-source", exact: true }).click();
+  await expect.element(page.getByTestId("workbench-source-old")).toHaveTextContent("历史来源原文");
+});
+
+test("超过 500 条的明确选择按协议限制分批完成和恢复", async () => {
+  await page.viewport(1500, 950);
+  mount("batch");
+  flushSync(() =>
+    root?.render(
+      <WorkbenchInbox
+        serverId="host"
+        accountId="batch"
+        config={{ accountId: "batch", enabled: true }}
+        messages={Array.from({ length: 501 }, (_, index) => ({
+          ...message,
+          accountId: "batch",
+          id: `batch-${index}`,
+          messageId: `source-${index}`,
+        }))}
+        conversations={[]}
+        request={request}
+        onRefresh={vi.fn()}
+        onOpenAgent={vi.fn()}
+      />,
+    ),
+  );
+  await page.getByRole("button", { name: "选择当前已加载消息", exact: true }).click();
+  await page.getByRole("button", { name: "完成所选事项", exact: true }).click();
+  await page.getByRole("button", { name: "恢复所选事项", exact: true }).click();
+  const actions = request.mock.calls
+    .map(([action]) => action)
+    .filter((action) => action.op === "complete");
+  expect(actions.map((action) => [action.messageIds.length, action.completed])).toEqual([
+    [500, true],
+    [1, true],
+    [500, false],
+    [1, false],
+  ]);
+});
+
+test("历史事项导航仅列出已完成人工事项并可恢复", async () => {
+  await page.viewport(1500, 950);
+  mount();
+  const onQueryChange = vi.fn();
+  flushSync(() =>
+    root?.render(
+      <WorkbenchInbox
+        serverId="host"
+        accountId="account"
+        config={{ accountId: "account", enabled: true }}
+        messages={[
+          message,
+          {
+            ...message,
+            id: "done",
+            messageId: "done-source",
+            content: "已经处理的事项",
+            completed: true,
+          },
+          { ...message, id: "plain", completed: true, categories: [] },
+        ]}
+        conversations={[]}
+        request={request}
+        onRefresh={vi.fn()}
+        onOpenAgent={vi.fn()}
+        onQueryChange={onQueryChange}
+      />,
+    ),
+  );
+  await page.getByRole("button", { name: "历史事项", exact: true }).click();
+  await expect.element(page.getByTestId("workbench-message-done")).toBeVisible();
+  expect(document.querySelector('[data-testid="workbench-message-one"]')).toBeNull();
+  expect(document.querySelector('[data-testid="workbench-message-plain"]')).toBeNull();
+  expect(onQueryChange).toHaveBeenLastCalledWith({
+    filter: "all",
+    completed: true,
+    search: undefined,
+  });
+  await page.getByTestId("workbench-message-done").click();
+  await page.screenshot({ path: "/tmp/paseo-lark-workbench-history-wide-20261217.png" });
+  await page.getByRole("button", { name: "恢复为未完成", exact: true }).click();
+  expect(request).toHaveBeenCalledWith({
+    op: "complete",
+    accountId: "account",
+    messageIds: ["done-source"],
+    completed: false,
+  });
+});
+
+test("搜索事项和消息支持清除及当前分类查询", async () => {
+  await page.viewport(1500, 950);
+  mount();
+  const onQueryChange = vi.fn();
+  flushSync(() =>
+    root?.render(
+      <WorkbenchInbox
+        serverId="host"
+        accountId="account"
+        config={{ accountId: "account", enabled: true }}
+        messages={[
+          message,
+          { ...message, id: "plain", content: "普通消息关键词", categories: [] },
+          { ...message, id: "other", accountId: "other" },
+        ]}
+        conversations={[]}
+        request={request}
+        onRefresh={vi.fn()}
+        onOpenAgent={vi.fn()}
+        onQueryChange={onQueryChange}
+      />,
+    ),
+  );
+  await page.getByRole("button", { name: "全部消息", exact: true }).click();
+  await page.getByRole("textbox", { name: "搜索事项和消息", exact: true }).fill("  关键词  ");
+  await expect.element(page.getByTestId("workbench-message-plain")).toBeVisible();
+  expect(document.querySelector('[data-testid="workbench-message-one"]')).toBeNull();
+  expect(document.querySelector('[data-testid="workbench-message-other"]')).toBeNull();
+  expect(onQueryChange).toHaveBeenLastCalledWith({
+    filter: "messages",
+    completed: undefined,
+    search: "关键词",
+  });
+  await page.screenshot({ path: "/tmp/paseo-lark-workbench-search-wide-20261217.png" });
+  await page.getByRole("button", { name: "清除搜索", exact: true }).click();
+  await expect.element(page.getByTestId("workbench-message-one")).toBeVisible();
+  expect(onQueryChange).toHaveBeenLastCalledWith({
+    filter: "messages",
+    completed: undefined,
+    search: undefined,
+  });
+});
+
+test("窄屏可以进入历史事项并搜索会议标题", async () => {
+  await page.viewport(390, 844);
+  mount();
+  flushSync(() =>
+    root?.render(
+      <WorkbenchInbox
+        serverId="host"
+        accountId="account"
+        config={{ accountId: "account", enabled: true }}
+        messages={[
+          {
+            ...message,
+            id: "done",
+            completed: true,
+            meeting: { kind: "invite", title: "年度复盘" },
+          },
+        ]}
+        conversations={[]}
+        request={request}
+        onRefresh={vi.fn()}
+        onOpenAgent={vi.fn()}
+      />,
+    ),
+  );
+  await page.getByRole("button", { name: "历史事项", exact: true }).click();
+  await page.getByRole("textbox", { name: "搜索事项和消息", exact: true }).fill("年度复盘");
+  await expect.element(page.getByTestId("workbench-message-done")).toBeVisible();
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(391);
+  await page.screenshot({ path: "/tmp/paseo-lark-workbench-history-narrow-20261217.png" });
+});

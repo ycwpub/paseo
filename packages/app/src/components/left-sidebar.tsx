@@ -5,6 +5,7 @@ import {
   FolderPlus,
   GitBranch,
   History,
+  MessageSquare,
   Home,
   Plus,
   Server,
@@ -103,6 +104,10 @@ import {
 type SidebarTheme = ReturnType<typeof useUnistyles>["theme"];
 
 const DEV_BUILD_LABEL = process.env.EXPO_PUBLIC_PASEO_DEV_BUILD_LABEL?.trim() || null;
+function openLarkWorkbench() {
+  usePluginAppPanelStore.getState().close();
+  router.push("/lark-workbench");
+}
 
 interface SidebarSharedProps {
   theme: SidebarTheme;
@@ -744,6 +749,10 @@ function MobileSidebar({
   const pathname = usePathname();
   const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
   const isSessionsActive = pathname.includes("/sessions");
+  const openWorkbench = useCallback(() => {
+    closeSidebar();
+    openLarkWorkbench();
+  }, [closeSidebar]);
   const isSchedulesActive = pathname.includes("/schedules");
   const isWorkflowsActive = pathname.includes("/workflows");
   const { gesture: closeGesture, gestureRef: closeGestureRef } = useCloseAgentListGesture();
@@ -802,6 +811,14 @@ function MobileSidebar({
             variant="compact"
             shortcutKeys={newWorkspaceKeys}
             onBeforeNavigate={closeSidebar}
+          />
+          <SidebarHeaderRow
+            icon={MessageSquare}
+            label="飞书工作台"
+            onPress={openWorkbench}
+            isActive={pathname === "/lark-workbench"}
+            testID="sidebar-lark-workbench"
+            variant="compact"
           />
           <SidebarHeaderRow
             icon={History}
@@ -1049,6 +1066,14 @@ function DesktopSidebar({
               testID="sidebar-global-new-workspace"
               variant="compact"
               shortcutKeys={newWorkspaceKeys}
+            />
+            <SidebarHeaderRow
+              icon={MessageSquare}
+              label="飞书工作台"
+              onPress={openLarkWorkbench}
+              isActive={pathname === "/lark-workbench"}
+              testID="sidebar-lark-workbench"
+              variant="compact"
             />
             <SidebarHeaderRow
               icon={History}

@@ -11,10 +11,14 @@ import type {
 import { CookieJar } from "./auth.js";
 import { generateAccessKey, generateLongRequestId, generateRequestId } from "./ids.js";
 import {
+  decodeChatMembersResponse,
+  encodePullChatMembersRequest,
   decodeBatchCopyMessages,
   decodeChatOpenIdsResponse,
   decodeChatsResponse,
   decodeChattersResponse,
+  decodeUserProfileResponse,
+  encodeUserProfileRequest,
   decodeContactSearchResponse,
   decodeCompleteFileUploadResponse,
   decodeCreateFileUploadResponse,
@@ -56,6 +60,7 @@ import {
   type LarkChatInfo,
   type LarkChatterInfo,
   type LarkContactInfo,
+  type LarkUserProfileInfo,
   type LarkIncomingMessage,
 } from "./proto.js";
 import { getRegion } from "./region.js";
@@ -122,6 +127,10 @@ export interface LarkUploadedFile {
 }
 
 export interface LarkProtocolClientLike {
+  listChatMembers?(
+    chatId: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<{ memberIds: string[]; memberCount: number; complete: boolean }>;
   downloadResource?(input: PersonalResourceRequest): Promise<Readable>;
   start(handlers: LarkProtocolClientHandlers): void;
   stop(): void | Promise<void>;
@@ -173,6 +182,7 @@ export interface LarkProtocolClientLike {
   lookup?(chatIds: string[], userIds: string[], signal?: AbortSignal): Promise<LarkProtocolLookup>;
   resolveChatOpenId?(chatId: string, signal?: AbortSignal): Promise<string>;
   resolveUsers?(userIds: string[]): Promise<LarkChatterInfo[]>;
+  getUserProfile?(userId: string): Promise<LarkUserProfileInfo>;
   searchUsers?(query: string): Promise<LarkContactInfo[]>;
   searchGroups?(query: string): Promise<LarkUserChat[]>;
   messagesByIds?(messageIds: string[]): Promise<LarkIncomingMessage[]>;
@@ -572,6 +582,71 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
       encodePullChattersRequest(userIds),
     );
     return decodeChattersResponse(payload).filter((user) => userIds.includes(user.id));
+  }
+
+  async getUserProfile(userId: string): Promise<LarkUserProfileInfo> {
+    if (!/^\d{1,20}$/u.test(userId))
+      throw new LarkProtocolError("LARK_PROFILE_QUERY", "用户 ID 无效。");
+    const payload = await this.gatewayRequest(
+      5031,
+      encodeUserProfileRequest(userId),
+      undefined,
+      AbortSignal.timeout(30000),
+    );
+    return decodeUserProfileResponse(payload, userId);
+  }
+
+  /** Read-only contact search; independent of private message history and chat directories. */
+  async listChatMembers(chatId: string, options: { signal?: AbortSignal } = {}) {
+    if (!/^\d{1,20}$/u.test(chatId))
+      throw new LarkProtocolError("LARK_MEMBERS_QUERY", "群聊 ID 无效。");
+    const signal = AbortSignal.any([
+      AbortSignal.timeout(120000),
+      ...(options.signal ? [options.signal] : []),
+    ]);
+    const members = new Set<string>();
+    const seen = new Set<string>();
+    let cursor = "0",
+      offset = "",
+      orderCursor = "0";
+    for (let page = 0; page < 1000; page++) {
+      signal.throwIfAborted();
+      const payload = await this.gatewayRequest(
+        44,
+        encodePullChatMembersRequest(chatId, cursor, offset, orderCursor),
+        undefined,
+        signal,
+      );
+      if (!payload.length)
+        throw new LarkProtocolError(
+          "LARK_MEMBERS_INCOMPLETE",
+          "群成员返回空响应，不能确认完整名单。",
+        );
+      const result = decodeChatMembersResponse(payload);
+      if (result.degraded)
+        throw new LarkProtocolError(
+          "LARK_MEMBERS_INCOMPLETE",
+          "群成员响应已降级，不能确认完整名单。",
+        );
+      for (const id of result.memberIds) {
+        if (!/^\d{1,20}$/u.test(id))
+          throw new LarkProtocolError("LARK_MEMBERS_INCOMPLETE", "群成员包含无效身份 ID。");
+        members.add(id);
+      }
+      const key = JSON.stringify([result.cursor, result.offset, result.orderCursor]);
+      if (result.cursor === "0" && !result.offset && result.orderCursor === "0") {
+        if (!members.size)
+          throw new LarkProtocolError("LARK_MEMBERS_INCOMPLETE", "无法确认当前群成员，请重试。");
+        return { memberIds: [...members], memberCount: members.size, complete: true };
+      }
+      if (seen.has(key))
+        throw new LarkProtocolError("LARK_MEMBERS_INCOMPLETE", "群成员分页游标未推进，请重试。");
+      seen.add(key);
+      cursor = result.cursor;
+      offset = result.offset;
+      orderCursor = result.orderCursor;
+    }
+    throw new LarkProtocolError("LARK_MEMBERS_INCOMPLETE", "群成员分页超出安全读取范围，请重试。");
   }
 
   /** Read-only contact search; independent of private message history and chat directories. */

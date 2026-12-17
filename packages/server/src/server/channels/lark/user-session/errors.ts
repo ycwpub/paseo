@@ -1,5 +1,7 @@
 export class LarkUserError extends Error {}
 const messages: Record<string, string> = {
+  LARK_MEMBERS_QUERY: "群聊 ID 无效。",
+  LARK_MEMBERS_INCOMPLETE: "群成员未完整读取，成员规则未执行；请重试。",
   LARK_SESSION_MISSING: "Cookie 中缺少 session，请复制完整 Cookie。",
   LARK_TICKET_FAILED: "个人账号登录已失效，请重新扫码登录。",
   LARK_QR_INIT_FAILED: "获取个人账号登录二维码失败，请重试。",

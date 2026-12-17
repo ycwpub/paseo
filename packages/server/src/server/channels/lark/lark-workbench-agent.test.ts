@@ -1,0 +1,170 @@
+import { expect, it, vi } from "vitest";
+import pino from "pino";
+import type { AgentStorage } from "../../agent/agent-storage.js";
+import type { AgentManager } from "../../agent/agent-manager.js";
+import type { BoundCreateAgentCommand } from "../../agent/create-agent/create.js";
+import type { LarkCommandNativeTarget } from "./lark-command-native-runner.js";
+import { workbenchAgentRunner } from "./lark-workbench-agent.js";
+
+it("creates a real Project Agent and applies model changes on a same-scope linked Agent", async () => {
+  const scope = JSON.stringify(["account", "chat", "thread", "project"]);
+  const create = vi.fn(async () => ({ snapshot: { id: "agent" } }));
+  const runAgent = vi.fn(async () => {});
+  const setAgentModel = vi.fn(async () => {});
+  const manager = {
+    getAgent: () => ({
+      id: "agent",
+      workspaceId: "workspace",
+      provider: "claude",
+      config: { model: "old" },
+      labels: {
+        channel: "lark-workbench",
+        "lark.userAccountId": "account",
+        "lark.chatId": "chat",
+        "lark.workbenchScope": scope,
+      },
+    }),
+    runAgent,
+    setAgentModel,
+  } as unknown as AgentManager;
+  const runner = workbenchAgentRunner({
+    manager,
+    storage: { get: async () => manager.getAgent("agent") } as unknown as AgentStorage,
+    logger: pino({ level: "silent" }),
+    getWorkspace: async () => ({ projectId: "project" }),
+    onError: vi.fn(),
+    createAgent: create as unknown as BoundCreateAgentCommand,
+    target: async () => ({
+      kind: "workspace",
+      provider: "claude",
+      model: "new",
+      cwd: "/project",
+      workspaceId: "workspace",
+    }),
+    resolve: (_target, initialPrompt, labels) =>
+      ({
+        provider: "claude",
+        model: "new",
+        cwd: "/project",
+        initialPrompt,
+        labels,
+      }) as LarkCommandNativeTarget,
+  });
+  const onAgent = vi.fn(async () => {});
+  const input = {
+    accountId: "account",
+    chatId: "chat",
+    threadId: "thread",
+    projectId: "project",
+    messageIds: ["source"],
+    kind: "summary" as const,
+    prompt: "Summarize",
+    messages: [],
+    onAgent,
+  };
+  expect(await runner(input)).toEqual({ agentId: "agent" });
+  expect(create).toHaveBeenCalledWith(
+    expect.objectContaining({
+      kind: "mcp",
+      projectId: "project",
+      labels: expect.objectContaining({ "lark.workbenchScope": scope }),
+    }),
+  );
+  expect(runAgent).toHaveBeenCalledWith("agent", expect.stringContaining("source"));
+  await runner({ ...input, agentId: "agent" });
+  expect(setAgentModel).toHaveBeenCalledWith("agent", "new", { expectedProvider: "claude" });
+});
+
+function storedRunner() {
+  const record = {
+    id: "persisted",
+    workspaceId: "workspace",
+    provider: "claude",
+    config: {},
+    labels: {
+      channel: "lark-workbench",
+      "lark.userAccountId": "a",
+      "lark.chatId": "c",
+      "lark.workbenchScope": JSON.stringify(["a", "c", "", "project"]),
+    },
+  };
+  let live: typeof record | undefined;
+  const manager = {
+    getAgent: () => live,
+    getRegisteredProviderIds: () => ["claude"],
+    createAgentFromRecord: vi.fn(async () => (live = record)),
+    runAgent: vi.fn(async () => {}),
+    appendTimelineItem: vi.fn(async () => ({})),
+    closeAgent: vi.fn(async () => {}),
+  };
+  const storage = { get: vi.fn(async () => record as typeof record | null) };
+  const runner = workbenchAgentRunner({
+    manager: manager as unknown as AgentManager,
+    storage: storage as unknown as AgentStorage,
+    logger: pino({ level: "silent" }),
+    getWorkspace: async (id: string) => ({ projectId: id === "workspace" ? "project" : "other" }),
+    createAgent: vi.fn() as unknown as BoundCreateAgentCommand,
+    target: async () => ({
+      kind: "workspace",
+      provider: "claude",
+      cwd: "/project",
+      workspaceId: "workspace",
+    }),
+    resolve: (_target, initialPrompt) =>
+      ({ provider: "claude", cwd: "/project", initialPrompt }) as LarkCommandNativeTarget,
+    onError: vi.fn(),
+  });
+  const input = {
+    accountId: "a",
+    chatId: "c",
+    projectId: "project",
+    messageIds: [],
+    kind: "summary" as const,
+    prompt: "Summarize",
+    messages: [],
+    agentId: "persisted",
+    onAgent: vi.fn(async () => {}),
+  };
+  return { record, manager, storage, runner, input };
+}
+
+it("loads a persisted same-scope binding after daemon restart", async () => {
+  const s = storedRunner();
+  expect(await s.runner(s.input)).toEqual({ agentId: "persisted" });
+  expect(s.manager.createAgentFromRecord).toHaveBeenCalledWith("persisted");
+});
+
+it("rejects labels that match scope but conceal a different actual Project", async () => {
+  const s = storedRunner();
+  s.record.workspaceId = "other-workspace";
+  await s.manager.createAgentFromRecord();
+  s.manager.createAgentFromRecord.mockClear();
+  await expect(s.runner(s.input)).rejects.toThrow(/Project/);
+  expect(s.manager.createAgentFromRecord).not.toHaveBeenCalled();
+  expect(s.manager.runAgent).not.toHaveBeenCalled();
+});
+
+it("invalidates deleted bindings even while an Agent remains in memory", async () => {
+  const s = storedRunner();
+  await s.manager.createAgentFromRecord();
+  await s.runner(s.input);
+  s.storage.get.mockResolvedValue(null);
+  await expect(s.runner(s.input)).rejects.toThrow(/不可用|删除/);
+  expect(s.manager.runAgent).toHaveBeenCalledTimes(1);
+});
+
+it("persists admission failures in the linked Agent timeline", async () => {
+  const s = storedRunner();
+  await s.manager.createAgentFromRecord();
+  s.manager.runAgent.mockRejectedValue(new Error("admission rejected"));
+  expect(await s.runner(s.input)).toEqual({ agentId: "persisted" });
+  await vi.waitFor(() =>
+    expect(s.manager.appendTimelineItem).toHaveBeenCalledWith(
+      "persisted",
+      expect.objectContaining({
+        type: "assistant_message",
+        text: expect.stringContaining("admission rejected"),
+      }),
+    ),
+  );
+});

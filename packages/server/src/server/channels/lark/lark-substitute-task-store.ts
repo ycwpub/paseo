@@ -164,6 +164,10 @@ export class LarkSubstituteTaskStore {
     this.filePath = path.join(paseoHome, "channels", "lark-substitute-tasks.json");
   }
 
+  getFilePath(): string {
+    return this.filePath;
+  }
+
   list(): LarkSubstituteTask[] {
     this.ensureLoaded();
     return this.payload.tasks

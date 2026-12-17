@@ -31,6 +31,10 @@ import {
   LarkUserIdentityResponseSchema,
 } from "./channel/lark/user-identity.js";
 import {
+  LarkWorkbenchRequestSchema,
+  LarkWorkbenchResponseSchema,
+} from "./channel/lark/workbench.js";
+import {
   MiniappDirectoryRequestSchemas,
   MiniappDirectoryResponseSchemas,
 } from "./channel/miniapp/rpc-schemas.js";
@@ -502,6 +506,7 @@ export const ExtensionSessionInboundSchemas = [
   LarkSubstituteModeDeleteRequestSchema,
   LarkSubstituteReplyRequestSchema,
   LarkUserIdentityRequestSchema,
+  LarkWorkbenchRequestSchema,
   WecomChannelGetConfigRequestSchema,
   WecomChannelSetConfigRequestSchema,
   ...MiniappDirectoryRequestSchemas,
@@ -680,6 +685,7 @@ export const ExtensionSessionOutboundSchemas: readonly [
   typeof LarkSubstituteModeChangedMessageSchema,
   typeof LarkSubstituteReplyResponseSchema,
   typeof LarkUserIdentityResponseSchema,
+  typeof LarkWorkbenchResponseSchema,
   typeof WecomChannelGetConfigResponseSchema,
   typeof WecomChannelSetConfigResponseSchema,
   ...typeof MiniappDirectoryResponseSchemas,
@@ -859,6 +865,7 @@ export const ExtensionSessionOutboundSchemas: readonly [
   LarkSubstituteModeChangedMessageSchema,
   LarkSubstituteReplyResponseSchema,
   LarkUserIdentityResponseSchema,
+  LarkWorkbenchResponseSchema,
   WecomChannelGetConfigResponseSchema,
   WecomChannelSetConfigResponseSchema,
   ...MiniappDirectoryResponseSchemas,

@@ -1,0 +1,221 @@
+export type LarkWorkbenchCategory =
+  | "private"
+  | "mention"
+  | "meeting"
+  | "watched_group"
+  | "watched_user";
+
+export type LarkWorkbenchFilter = "all" | "messages" | "bot_private" | LarkWorkbenchCategory;
+
+export interface LarkWorkbenchConfig {
+  accountId: string;
+  enabled: boolean;
+  defaultProjectId?: string | null;
+  defaultProvider?: string | null;
+  defaultModel?: string | null;
+  defaultModelScenarioId?: string | null;
+  watchedChatIds?: string[];
+  excludedWatchedChatIds?: string[];
+  watchedUserIds?: string[];
+  watchedGroupRule?: { userIds: string[]; maxMemberCount: number | null };
+  mentionAllRule?: { senderIds: string[]; maxMemberCount: number | null };
+}
+
+export interface LarkWorkbenchConversationSettings {
+  projectId?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  modelScenarioId?: string | null;
+  substituteModeId?: string | null;
+  substitute?: {
+    enabled: boolean;
+    sendMode?: "review" | "auto";
+    customPrompt?: string;
+  };
+}
+
+export interface LarkWorkbenchConversation {
+  accountId: string;
+  chatId: string;
+  chatType: "private" | "group";
+  name: string;
+  avatarUrl?: string;
+  counterpartId?: string;
+  updatedAt?: number;
+  settings?: LarkWorkbenchConversationSettings;
+  memberCount?: number;
+  memberIds?: string[];
+  membersComplete?: boolean;
+  directoryError?: string | null;
+}
+
+export interface LarkWorkbenchMeeting {
+  kind: "invite" | "update" | "minutes";
+  meetingId?: string;
+  title?: string;
+  url?: string;
+  startTime?: number;
+  endTime?: number;
+  organizerId?: string;
+  cancelled?: boolean;
+  metadata?: Record<string, unknown>;
+}
+
+export interface LarkWorkbenchMessage {
+  id: string;
+  accountId: string;
+  accountVersion: number;
+  messageId: string;
+  chatId: string;
+  chatType: "private" | "group";
+  chatName?: string;
+  threadId?: string;
+  rootId?: string;
+  senderId: string;
+  senderName?: string;
+  senderAvatarUrl?: string;
+  senderType?: "human" | "bot" | "unknown";
+  content: string;
+  raw?: Record<string, unknown>;
+  createTime: number;
+  position?: number;
+  outbound: boolean;
+  source: "realtime" | "history" | "outbound";
+  categories: LarkWorkbenchCategory[];
+  meeting?: LarkWorkbenchMeeting;
+  completed: boolean;
+  completedAt?: string | null;
+  deleted?: boolean;
+  edited?: boolean;
+}
+
+/** Category counts refer to pending matters; messages includes all stored messages. */
+export type LarkWorkbenchCounts = Record<LarkWorkbenchFilter, number> & {
+  completed: number;
+};
+
+export interface LarkWorkbenchSourceScope {
+  accountId: string;
+  chatId: string;
+  threadId?: string;
+  messageIds: string[];
+}
+
+export interface LarkWorkbenchSyncStatus {
+  accountId: string;
+  chatId?: string;
+  threadId?: string;
+  state: "idle" | "syncing" | "partial" | "complete" | "error";
+  since?: number;
+  until?: number;
+  cursor?: string | null;
+  hasMore?: boolean;
+  coverage?: "cached" | "seven_days" | "range";
+  updatedAt?: string;
+  error?: string | null;
+}
+
+export interface LarkWorkbenchSendReceipt {
+  accountId: string;
+  chatId: string;
+  threadId?: string;
+  clientRequestId: string;
+  state: "sending" | "sent" | "failed" | "unknown";
+  messageId?: string | null;
+  error?: string | null;
+}
+
+export type LarkWorkbenchAction =
+  | { op: "list"; accountId?: string }
+  | { op: "profile"; accountId: string; userId: string }
+  | {
+      op: "configure";
+      accountId: string;
+      config: Partial<Omit<LarkWorkbenchConfig, "accountId">>;
+    }
+  | {
+      op: "messages";
+      accountId: string;
+      filter?: LarkWorkbenchFilter;
+      chatId?: string;
+      threadId?: string;
+      completed?: boolean;
+      search?: string;
+      cursor?: string;
+      limit?: number;
+    }
+  | {
+      op: "sync";
+      accountId: string;
+      chatId?: string;
+      threadId?: string;
+      cursor?: string;
+      before?: number;
+      limit?: number;
+    }
+  | { op: "complete"; accountId: string; messageIds: string[]; completed: boolean }
+  | {
+      op: "send";
+      accountId: string;
+      chatId: string;
+      threadId?: string;
+      text: string;
+      clientRequestId: string;
+    }
+  | {
+      op: "conversation";
+      accountId: string;
+      chatId: string;
+      settings: LarkWorkbenchConversationSettings;
+    }
+  | {
+      op: "ai";
+      accountId: string;
+      chatId: string;
+      threadId?: string;
+      prompt?: string;
+      kind: "summary" | "reply";
+      agentId?: string;
+    };
+
+export interface LarkWorkbenchResponse {
+  requestId: string;
+  configs?: LarkWorkbenchConfig[];
+  messages?: LarkWorkbenchMessage[];
+  counts?: LarkWorkbenchCounts;
+  conversations?: LarkWorkbenchConversation[];
+  profile?: LarkWorkbenchProfile;
+  profiles?: LarkWorkbenchProfile[];
+  sync?: LarkWorkbenchSyncStatus;
+  cursor?: string | null;
+  hasMore?: boolean;
+  agentId?: string;
+  summary?: string;
+  sourceScope?: LarkWorkbenchSourceScope;
+  receipt?: LarkWorkbenchSendReceipt;
+  tasks?: LarkWorkbenchTask[];
+  error: string | null;
+}
+
+export interface LarkWorkbenchProfile {
+  accountId: string;
+  userId: string;
+  name: string;
+  avatarUrl?: string;
+  email?: string;
+  departmentNames?: string[];
+  departmentError?: string | null;
+  error?: string | null;
+}
+
+export interface LarkWorkbenchTask {
+  id: string;
+  kind: "substitute" | "group";
+  accountId: string;
+  chatId: string;
+  messageId: string;
+  configurationId: string;
+  agentId?: string | null;
+  status: string;
+  error?: string | null;
+}

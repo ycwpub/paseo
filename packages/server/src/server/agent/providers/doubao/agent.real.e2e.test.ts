@@ -1,12 +1,95 @@
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import pino from "pino";
 import { describe, expect, it } from "vitest";
 import { DoubaoAgentClient } from "./agent.js";
 import type { AgentStreamEvent } from "../../agent-sdk-types.js";
 
 describe.skipIf(process.env.RUN_DOUBAO_REAL_E2E !== "1")("Doubao installed CLI", () => {
+  it("recognizes image blocks through native Read and cleans files before completion", async () => {
+    const root = await mkdtemp(join(tmpdir(), "paseo-doubao-image-real-"));
+    const client = new DoubaoAgentClient({
+      logger: pino({ level: "warn" }),
+      runtimeSettings: process.env.DOUBAO_REAL_COMMAND
+        ? { command: { mode: "replace", argv: [process.env.DOUBAO_REAL_COMMAND] } }
+        : undefined,
+    });
+    const prompt = "描述附件中的颜色及左右位置。请用中文简短回答。";
+    const data =
+      "iVBORw0KGgoAAAANSUhEUgAAAEAAAAAgCAIAAAAt/+nTAAAAOElEQVR4nO3PsQkAAAzDsPz/dHpFliLwbFCaTBvvu94DAAAAAAAAAAAAAAAAAAAAAAAAAAAAPAQcOkv4asq/aw0AAAAASUVORK5CYII=";
+    const images: { path: string; available: boolean }[] = [];
+    const frames: unknown[] = [];
+    const invoke = client.invoke.bind(client);
+    client.invoke = (input, context) => {
+      for (const match of (input.input ?? "").matchAll(/^Image \d+: (.+)$/gm)) {
+        const path: string = JSON.parse(match[1]!);
+        images.push({ path, available: existsSync(path) });
+      }
+      return invoke(
+        {
+          ...input,
+          onLine: (line) => {
+            frames.push(JSON.parse(line));
+            input.onLine?.(line);
+          },
+        },
+        context,
+      );
+    };
+    const session = await client.createSession({
+      provider: "doubao",
+      cwd: root,
+      model: process.env.DOUBAO_REAL_MODEL ?? "4",
+    });
+    const events: AgentStreamEvent[] = [];
+    let removedAtTerminal = false;
+    session.subscribe((event) => {
+      events.push(event);
+      if (event.type === "turn_completed") {
+        removedAtTerminal = images.length > 0;
+        for (const image of images) {
+          if (existsSync(dirname(image.path))) removedAtTerminal = false;
+        }
+      }
+    });
+    try {
+      const result = await session.run([
+        { type: "text", text: prompt },
+        { type: "image", data, mimeType: "image/png" },
+      ]);
+      expect(result.finalText).toMatch(/左[^。\n]*红|红[^。\n]*左/);
+      expect(result.finalText).toMatch(/右[^。\n]*蓝|蓝[^。\n]*右/);
+      expect(images).toHaveLength(1);
+      expect(images[0]?.available).toBe(true);
+      expect(removedAtTerminal).toBe(true);
+      expect(result.timeline[0]).toMatchObject({ type: "user_message", text: prompt });
+      expect(
+        events.some(
+          (event) =>
+            event.type === "timeline" &&
+            event.item.type === "tool_call" &&
+            event.item.status === "completed" &&
+            event.item.detail.type === "read" &&
+            event.item.detail.content?.includes("as image for upload"),
+        ),
+      ).toBe(true);
+      await writeFile(
+        join(root, "evidence.json"),
+        JSON.stringify({ result, images, removedAtTerminal, events, frames }, null, 2),
+      );
+      console.log(`Doubao image evidence: ${root}/evidence.json`);
+    } finally {
+      await writeFile(
+        join(root, "events.json"),
+        JSON.stringify({ images, removedAtTerminal, events, frames }, null, 2),
+      );
+      console.log(`Doubao image events: ${root}/events.json`);
+      await client.shutdown();
+    }
+  }, 240_000);
+
   it("streams tools, persists/resumes native context, imports history and interrupts", async () => {
     const root = await mkdtemp(join(tmpdir(), "paseo-doubao-real-"));
     const client = new DoubaoAgentClient({ logger: pino({ level: "warn" }) });

@@ -38,6 +38,7 @@ import {
   type DoubaoProcessResult,
 } from "./process.js";
 import { assertDoubaoAuditInactive } from "./audit-boundary.js";
+import { parseDoubaoPrompt, stageDoubaoPrompt, type DoubaoPrompt } from "./prompt.js";
 import {
   DoubaoStreamMapper,
   parseDoubaoHistory,
@@ -108,18 +109,6 @@ async function validateConfig(
 
 function nativeId(id: string): string {
   return z.string().regex(/^\d+$/, "Doubao requires a numeric native session ID").parse(id);
-}
-
-function promptText(prompt: AgentPromptInput): string {
-  if (typeof prompt === "string") return prompt;
-  return prompt
-    .map((block) => {
-      if (block.type !== "text") {
-        throw new Error("Doubao direct provider currently accepts text prompts only");
-      }
-      return block.text;
-    })
-    .join("\n");
 }
 
 function turnInput(config: AgentSessionConfig, sessionId: string | null, text: string) {
@@ -228,7 +217,7 @@ class DoubaoAgentSession implements AgentSession {
     ) {
       throw new Error("Doubao does not support output schemas, token budgets or per-turn resume");
     }
-    const text = promptText(prompt);
+    const parsed = parseDoubaoPrompt(prompt);
     const controller = new AbortController();
     const id = randomUUID();
     let finish!: () => void;
@@ -241,22 +230,28 @@ class DoubaoAgentSession implements AgentSession {
       type: "timeline",
       provider: this.provider,
       turnId: id,
-      item: { type: "user_message", text, clientMessageId: options?.clientMessageId },
+      item: { type: "user_message", text: parsed.text, clientMessageId: options?.clientMessageId },
     });
     // Reserve ownership before asynchronous launch resolution so immediate interrupt is safe.
-    void this.executeTurn({ id, controller, text }).finally(finish);
+    void this.executeTurn({ id, controller, prompt: parsed }).finally(finish);
     return { turnId: id };
   }
 
-  private async executeTurn(input: { id: string; controller: AbortController; text: string }) {
+  private async executeTurn(input: {
+    id: string;
+    controller: AbortController;
+    prompt: DoubaoPrompt;
+  }) {
     const mapper = new DoubaoStreamMapper();
     let terminal: DoubaoTerminal | undefined;
     let diagnostic: string | undefined;
+    let staged: Awaited<ReturnType<typeof stageDoubaoPrompt>> | undefined;
     try {
       await validateConfig(this.config, this.launchContext);
+      staged = await stageDoubaoPrompt(input.prompt, input.controller.signal);
       const result = await this.client.invoke(
         {
-          ...turnInput(this.config, this.sessionId, input.text),
+          ...turnInput(this.config, this.sessionId, staged.text),
           signal: input.controller.signal,
           timeoutMs: 15 * 60_000,
           onLine: (line) => {
@@ -282,6 +277,14 @@ class DoubaoAgentSession implements AgentSession {
       terminal = {
         status: "failed",
         error: error instanceof Error ? error.message : String(error),
+      };
+    }
+    try {
+      await staged?.cleanup();
+    } catch (error) {
+      terminal = {
+        status: "failed",
+        error: `Doubao image cleanup failed: ${error instanceof Error ? error.message : String(error)}`,
       };
     }
     this.finishTurn(input, mapper, terminal, diagnostic);

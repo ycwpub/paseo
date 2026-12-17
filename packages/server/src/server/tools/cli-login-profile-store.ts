@@ -4,14 +4,25 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
   CliLoginProfilesConfigSchema,
+  CliLoginProfileSchema,
+  CliLoginStateSchema,
   createBytedcliLoginProfile,
+  type CliLoginCommandResult,
   type CliLoginProfile,
+  type CliLoginProfileOperation,
 } from "@getpaseo/protocol/tools/cli-login-profiles";
+import { z } from "zod";
 import type { SessionInboundMessage, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { clearBytedcliLoginPending, runBytedcliLogin } from "./bytedcli-login-runner.js";
 
 const RUN_TIMEOUT_MS = 60_000;
 const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
+const ADAPTER_TIMEOUT_MS = 2_000;
+const ADAPTER_OUTPUT_BYTES = 64 * 1024;
+const AdapterResultSchema = z.object({
+  loginState: CliLoginStateSchema,
+  summary: z.string().max(16 * 1024),
+});
 
 interface CommandResult {
   exitCode: number | null;
@@ -102,6 +113,69 @@ function maskSecrets(value: string): string {
   });
 }
 
+function runCustomAdapter(
+  adapter: NonNullable<CliLoginProfile["customAdapter"]>,
+  operation: CliLoginProfileOperation,
+  result: CommandResult,
+): Promise<CliLoginCommandResult> {
+  // Raw CLI output and parser diagnostics stay on the Host, including failures.
+  const failure = (error: string): CliLoginCommandResult => ({
+    exitCode: result.exitCode,
+    stdout: "",
+    stderr: "",
+    error,
+  });
+  if (result.error) return Promise.resolve(failure("CLI 命令无法执行或超时，请检查命令后重试。"));
+  return new Promise((resolveResult) => {
+    const child = execFile(
+      process.execPath,
+      ["--input-type=module", "-e", adapter.code],
+      {
+        encoding: "utf8",
+        timeout: ADAPTER_TIMEOUT_MS,
+        killSignal: "SIGKILL",
+        maxBuffer: ADAPTER_OUTPUT_BYTES,
+      },
+      (error, stdout) => {
+        if (error) {
+          const message = error.killed
+            ? "自定义适配器执行超时（2 秒）或输出超过限制。"
+            : "自定义适配器执行失败或输出超过限制，请检查解析脚本。";
+          resolveResult(failure(message));
+          return;
+        }
+        try {
+          const parsed = AdapterResultSchema.safeParse(JSON.parse(stdout));
+          if (!parsed.success) {
+            resolveResult(failure("自定义适配器必须返回合法的 loginState 和 summary 字段。"));
+            return;
+          }
+          resolveResult({
+            exitCode: result.exitCode,
+            stdout: parsed.data.summary,
+            stderr: "",
+            error: null,
+            loginState: parsed.data.loginState,
+          });
+        } catch {
+          resolveResult(failure("自定义适配器输出不是合法 JSON，请检查解析脚本。"));
+        }
+      },
+    );
+    child.stdin?.on("error", () => {
+      /* Early script exit is handled by the callback. */
+    });
+    child.stdin?.end(
+      JSON.stringify({
+        operation,
+        exitCode: result.exitCode,
+        stdout: result.stdout,
+        stderr: result.stderr,
+      }),
+    );
+  });
+}
+
 async function findProfile(
   home: string,
   id: string,
@@ -112,6 +186,9 @@ async function findProfile(
   try {
     const config = await readConfig(home);
     const profile = config.parsed.profiles.find((entry) => entry.id === id);
+    if (profile?.adapter && profile.customAdapter) {
+      return { profile: null, error: "同一 CLI 配置只能选择一个适配器。" };
+    }
     return { profile: profile ?? null, error: profile ? null : `未知 CLI：${id}` };
   } catch (error) {
     return { profile: null, error: error instanceof Error ? error.message : String(error) };
@@ -137,6 +214,9 @@ export async function listCliLoginProfiles(home: string, requestId: string) {
 export function saveCliLoginProfile(home: string, profile: CliLoginProfile) {
   return serializeWrite(home, async () => {
     try {
+      profile = CliLoginProfileSchema.parse(profile);
+      if (profile.adapter && profile.customAdapter)
+        throw new Error("同一 CLI 配置只能选择一个适配器。");
       const config = await readConfig(home);
       const index = config.source.profiles.findIndex((entry) => entry.id === profile.id);
       const previous = config.source.profiles[index];
@@ -199,6 +279,14 @@ export async function runCliLoginProfile(
     return { id, operation, result: null, error: `CLI「${profile.name}」未配置该操作的命令` };
   }
   const result = await runCommand(profile.command, args);
+  if (profile.customAdapter) {
+    return {
+      id,
+      operation,
+      result: await runCustomAdapter(profile.customAdapter, operation, result),
+      error: null,
+    };
+  }
   if (operation === "credential") {
     result.stdout = maskSecrets(result.stdout);
     result.stderr = maskSecrets(result.stderr);

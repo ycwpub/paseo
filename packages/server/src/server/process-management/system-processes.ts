@@ -16,6 +16,36 @@ const options = {
   maxBuffer: 16 * 1024 * 1024,
   env: { ...process.env, LC_ALL: "C", LANG: "C" },
 };
+// Linux's -sTCP:LISTEN selection also excludes UDP; filter TCP states in the parser.
+const lsofArgs = ["-nP", "-i", "-FpcfPnT"];
+const ssArgs = ["-H", "-a", "-n", "-t", "-u", "-p"];
+const partialPortError = "部分端口信息无法读取，请确认主机读取权限";
+
+interface CommandFailure {
+  code: unknown;
+  stdout: string;
+  stderr: string;
+  killed: boolean;
+}
+
+function commandFailure(error: unknown): CommandFailure {
+  const failure = typeof error === "object" && error !== null ? error : {};
+  return {
+    code: "code" in failure ? failure.code : undefined,
+    stdout: "stdout" in failure && typeof failure.stdout === "string" ? failure.stdout : "",
+    stderr: "stderr" in failure && typeof failure.stderr === "string" ? failure.stderr : "",
+    killed: "killed" in failure && failure.killed === true,
+  };
+}
+
+interface SystemProcessesOptions {
+  platform?: NodeJS.Platform;
+  runCommand?: (
+    file: string,
+    args: string[],
+    commandOptions: typeof options,
+  ) => Promise<{ stdout: string; stderr: string }>;
+}
 
 export function parseProcesses(
   output: string,
@@ -85,8 +115,36 @@ export function parsePorts(output: string): SystemPort[] {
   return [...new Map(ports.map((port) => [JSON.stringify(port), port])).values()];
 }
 
+function parseSsPorts(output: string): SystemPort[] {
+  const ports: SystemPort[] = [];
+  for (const line of output.split("\n")) {
+    const row = line.match(/^\s*(tcp|udp)\s+(\S+)\s+\d+\s+\d+\s+(\S+)\s+\S+\s*(.*)$/);
+    if (!row) continue;
+    const [, transport, state, local, owners] = row;
+    if (transport === "tcp" && state !== "LISTEN") continue;
+    const endpoint = local!.match(/^(.*):(\d+)$/);
+    const port = Number(endpoint?.[2]);
+    if (!endpoint || port < 1 || port > 65535) continue;
+    const protocol = transport === "tcp" ? "TCP" : "UDP";
+    const address = endpoint[1]!.replace(/^\[|\]$/g, "");
+    for (const owner of owners!.matchAll(/"((?:\\.|[^"\\])*)",pid=(\d+),fd=\d+/g)) {
+      const pid = Number(owner[2]);
+      if (pid > 0) ports.push({ pid, application: owner[1]!, protocol, address, port });
+    }
+  }
+  return [...new Map(ports.map((port) => [JSON.stringify(port), port])).values()];
+}
+
 export class SystemProcesses {
   private readonly secret = randomBytes(32);
+  private readonly platform: NodeJS.Platform;
+  private readonly runCommand: NonNullable<SystemProcessesOptions["runCommand"]>;
+
+  constructor(runtime: SystemProcessesOptions = {}) {
+    this.platform = runtime.platform ?? process.platform;
+    this.runCommand = runtime.runCommand ?? exec;
+  }
+
   async manage(
     action: Extract<ProcessManagementAction, { type: "system-list" | "system-kill" }>,
   ): Promise<SystemInspection> {
@@ -111,9 +169,9 @@ export class SystemProcesses {
       .digest("hex");
   }
   private async processes(): Promise<SystemProcess[]> {
-    if (process.platform !== "darwin" && process.platform !== "linux")
+    if (this.platform !== "darwin" && this.platform !== "linux")
       throw new Error("当前平台不支持系统进程检查");
-    const { stdout } = await exec(
+    const { stdout } = await this.runCommand(
       "ps",
       ["-ww", "-axo", "pid=,ppid=,uid=,user=,pcpu=,rss=,stat=,lstart=,args="],
       options,
@@ -144,24 +202,48 @@ export class SystemProcesses {
     const processes = await this.processes();
     let ports: SystemPort[] = [],
       portError: string | null = null;
+    let output = "";
+    let command: "ss" | "lsof" = this.platform === "linux" ? "ss" : "lsof";
+    // Include connected UDP bindings; -l would omit them. TCP is filtered after parsing.
+    const args = command === "ss" ? ssArgs : lsofArgs;
     try {
-      const { stdout } = await exec(
-        "lsof",
-        ["-nP", "-iTCP", "-sTCP:LISTEN", "-iUDP", "-FpcfPnT"],
-        options,
-      );
-      const applications = new Map(processes.map((row) => [row.pid, row.application]));
-      ports = parsePorts(stdout).map((port) =>
-        Object.assign(port, {
-          application: applications.get(port.pid) ?? redact(port.application),
-        }),
-      );
+      const { stdout, stderr } = await this.runCommand(command, args, options).catch((error) => {
+        if (command !== "ss" || commandFailure(error).code !== "ENOENT") throw error;
+        command = "lsof";
+        return this.runCommand(command, lsofArgs, options);
+      });
+      output = stdout;
+      if (stderr.trim()) portError = partialPortError;
     } catch (error) {
-      const failure = error as { code?: number; stdout?: string; stderr?: string };
-      if (!(failure.code === 1 && !failure.stdout?.trim() && !failure.stderr?.trim()))
-        portError = "端口检查失败，请确认主机安装 lsof 且具有读取权限";
+      const failure = commandFailure(error);
+      // lsof exits 1 when any selection has no match, even if others returned sockets.
+      if (command === "lsof" && failure.code === 1 && !failure.killed) {
+        output = failure.stdout;
+        if (failure.stderr.trim()) portError = partialPortError;
+      } else portError = this.portFailureMessage(failure, command);
     }
+    const applications = new Map(processes.map((row) => [row.pid, row.application]));
+    const parsed = command === "ss" ? parseSsPorts(output) : parsePorts(output);
+    ports = parsed.map((port) =>
+      Object.assign(port, {
+        application: applications.get(port.pid) ?? redact(port.application),
+      }),
+    );
     return { processes, ports, portError, checkedAt: new Date().toISOString() };
+  }
+  private portFailureMessage(failure: CommandFailure, command: "ss" | "lsof"): string {
+    if (failure.code === "ENOENT") {
+      const tools = this.platform === "linux" ? "ss 或 lsof" : "lsof";
+      return `端口检查失败：主机未安装 ${tools}，请安装后重试`;
+    }
+    if (failure.code === "EACCES" || failure.code === "EPERM")
+      return "端口检查失败：没有读取权限，请检查主机用户权限";
+    if (failure.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER")
+      return "端口检查输出超过读取上限，请稍后重试";
+    if (failure.killed || failure.code === "ETIMEDOUT") return "端口检查超时（5 秒），请重试";
+    if (typeof failure.code === "number")
+      return `端口检查失败：${command} 返回退出码 ${failure.code}，请检查主机读取权限后重试`;
+    return `端口检查失败：${command} 执行失败，请重试`;
   }
   async kill(pid: number, identityToken: string, signal: "SIGTERM" | "SIGKILL") {
     if (!Number.isInteger(pid) || pid <= 1 || !["SIGTERM", "SIGKILL"].includes(signal))

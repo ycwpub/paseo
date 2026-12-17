@@ -7,6 +7,29 @@ import {
 } from "../messages.js";
 
 describe("native bytedcli login contract", () => {
+  it("round-trips optional custom adapters without changing the built-in adapter enum", () => {
+    const { adapter: _, ...generic } = createBytedcliLoginProfile();
+    const profile = { ...generic, customAdapter: { name: "公司 CLI", code: "console.log('{}')" } };
+    expect(CliLoginProfileSchema.parse(profile)).toEqual(profile);
+    expect(
+      SessionInboundMessageSchema.parse({
+        type: "daemon.cli_login_profile.save.request",
+        requestId: "custom",
+        profile,
+      }),
+    ).toMatchObject({ profile });
+    expect(
+      ServerInfoStatusPayloadSchema.parse({
+        status: "server_info",
+        serverId: "s",
+        features: { cliLoginCustomAdapters: true },
+      }).features,
+    ).toMatchObject({ cliLoginCustomAdapters: true });
+    expect(
+      CliLoginProfileSchema.safeParse({ ...profile, customAdapter: { name: "", code: "" } })
+        .success,
+    ).toBe(false);
+  });
   it("keeps generic profiles compatible and opts into native parsing explicitly", () => {
     const native = createBytedcliLoginProfile();
     expect(native).toMatchObject({

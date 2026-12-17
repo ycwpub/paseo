@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -7,6 +8,13 @@ import { DoubaoAgentClient } from "./agent.js";
 import type { AgentSession, AgentStreamEvent } from "../../agent-sdk-types.js";
 import { createProjectToolAuditLaunchContext } from "../../../project-call-permissions/project-tool-audit-bridge.js";
 import { resolveGlobalProjectConfigPath } from "../../../project/project-config-storage.js";
+import { MAX_IMAGES_PER_PROMPT, MAX_SOURCE_BYTES } from "../../preprocess-image.js";
+
+const image = {
+  type: "image" as const,
+  mimeType: "image/png",
+  data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+};
 
 describe.skipIf(process.platform === "win32")("Doubao agent", () => {
   let root: string;
@@ -28,6 +36,12 @@ else if(args.includes('--list')) emit({result:{sessions:[{session_id:'123',cwd:$
 else {
 let prompt='';process.stdin.setEncoding('utf8');process.stdin.on('data',s=>prompt+=s);
 process.stdin.on('end',()=>{
+const images=[...prompt.matchAll(/^Image \\d+: (.+)$/gm)].map(match=>{
+const path=JSON.parse(match[1]);
+return {path,data:fs.readFileSync(path).toString('base64'),mode:fs.statSync(path).mode&0o777,directoryMode:fs.statSync(require('node:path').dirname(path)).mode&0o777};
+});
+fs.appendFileSync(${JSON.stringify(join(root, "image-attempts.jsonl"))},JSON.stringify(images)+'\\n');
+fs.writeFileSync(${JSON.stringify(join(root, "launch.json"))},JSON.stringify({args,prompt,images,env:process.env.DOUBAO_TEST_ENV}));
 if(prompt.includes('pre-session-error')) {
 emit({type:'result',is_error:true,error:{code:'interaction_required'},errors:['native approval unavailable']});
 process.exit(1);
@@ -41,7 +55,6 @@ if(count===1 || prompt.includes('always')) {
 console.error('service_unavailable:连接共享服务超时');process.exit(1);
 }
 }
-fs.writeFileSync(${JSON.stringify(join(root, "launch.json"))},JSON.stringify({args,prompt,env:process.env.DOUBAO_TEST_ENV}));
 emit({type:'system',session_id:'123'});
 if(prompt.includes('hang')) {setInterval(()=>{},1000);return;}
 if(prompt.includes('missing-result')) return;
@@ -61,6 +74,25 @@ emit({type:'result',is_error:prompt.includes('approval'),error:{code:'interactio
   afterEach(async () => {
     await session?.close();
     await rm(root, { recursive: true, force: true });
+  });
+
+  it("transports image bytes privately and removes them before the terminal event", async () => {
+    session = await client.createSession({ provider: "doubao", cwd: root });
+    let filesAtTerminal: boolean[] | undefined;
+    session.subscribe((event) => {
+      if (event.type === "turn_completed") {
+        const launch = JSON.parse(readFileSync(join(root, "launch.json"), "utf8"));
+        filesAtTerminal = [];
+        for (const entry of launch.images) filesAtTerminal.push(existsSync(dirname(entry.path)));
+      }
+    });
+    const result = await session.run([{ type: "text", text: "describe this" }, image]);
+    expect(result.finalText).toBe("hello");
+    expect(result.timeline[0]).toMatchObject({ type: "user_message", text: "describe this" });
+    const launch = JSON.parse(await readFile(join(root, "launch.json"), "utf8"));
+    expect(launch.prompt).toContain("Read");
+    expect(launch.images).toMatchObject([{ data: image.data, mode: 0o600, directoryMode: 0o700 }]);
+    expect(filesAtTerminal).toEqual([false]);
   });
 
   it("runs, resumes with native ID, and keeps instructions out of persisted user echoes", async () => {
@@ -109,6 +141,102 @@ emit({type:'result',is_error:prompt.includes('approval'),error:{code:'interactio
     expect(launch.prompt).toContain("instructions");
     expect(launch.env).toBe("session");
   });
+
+  it.each([1, 2])("accepts image-only prompts with %i ordered images", async (count) => {
+    session = await client.createSession({ provider: "doubao", cwd: root });
+    const result = await session.run(Array.from({ length: count }, () => image));
+    expect(result.timeline[0]).toMatchObject({ type: "user_message", text: "" });
+    const launch = JSON.parse(await readFile(join(root, "launch.json"), "utf8"));
+    expect(launch.images).toHaveLength(count);
+    expect(new Set(launch.images.map((entry: { path: string }) => entry.path)).size).toBe(count);
+    for (const entry of launch.images) {
+      expect(entry.data).toBe(image.data);
+      expect(existsSync(dirname(entry.path))).toBe(false);
+    }
+  });
+
+  it.each([
+    { name: "malformed base64", block: { ...image, data: "%%%" }, error: /base64/i },
+    { name: "empty bytes", block: { ...image, data: "" }, error: /base64/i },
+    { name: "invalid padding", block: { ...image, data: `${image.data}=` }, error: /base64/i },
+    { name: "MIME mismatch", block: { ...image, mimeType: "image/jpeg" }, error: /MIME/i },
+    { name: "unsupported raster", block: { ...image, mimeType: "image/svg+xml" }, error: /MIME/i },
+    {
+      name: "non-image bytes",
+      block: { ...image, data: Buffer.from("text").toString("base64") },
+      error: /MIME/i,
+    },
+  ])("rejects $name before launch and allows a fresh turn", async ({ block, error }) => {
+    session = await client.createSession({ provider: "doubao", cwd: root });
+    await expect(session.run([block])).rejects.toThrow(error);
+    expect(existsSync(join(root, "launch.json"))).toBe(false);
+    expect((await session.run("hi")).finalText).toBe("hello");
+  });
+
+  it("bounds image count and aggregate encoded bytes before launch", async () => {
+    session = await client.createSession({ provider: "doubao", cwd: root });
+    await expect(
+      session.run(Array.from({ length: MAX_IMAGES_PER_PROMPT + 1 }, () => image)),
+    ).rejects.toThrow(/100 images/i);
+    await expect(
+      session.run([{ ...image, data: "A".repeat(MAX_SOURCE_BYTES) }, image]),
+    ).rejects.toThrow(/bytes/i);
+    expect(existsSync(join(root, "launch.json"))).toBe(false);
+  });
+
+  it.each(["approval", "missing-result", "pre-session-error"])(
+    "cleans images after native %s",
+    async (text) => {
+      session = await client.createSession({ provider: "doubao", cwd: root });
+      await expect(session.run([{ type: "text", text }, image])).rejects.toThrow();
+      const launch = JSON.parse(await readFile(join(root, "launch.json"), "utf8"));
+      expect(launch.images).toHaveLength(1);
+      expect(existsSync(dirname(launch.images[0].path))).toBe(false);
+    },
+  );
+
+  it("keeps identical image files available through a startup retry", async () => {
+    session = await client.createSession({ provider: "doubao", cwd: root });
+    expect((await session.run([{ type: "text", text: "startup-failure" }, image])).finalText).toBe(
+      "hello",
+    );
+    const attempts = (await readFile(join(root, "image-attempts.jsonl"), "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(attempts).toHaveLength(2);
+    expect(attempts[0]).toEqual(attempts[1]);
+    expect(attempts[0][0].data).toBe(image.data);
+    expect(existsSync(dirname(attempts[0][0].path))).toBe(false);
+  });
+
+  it("cancels image staging immediately without launching", async () => {
+    session = await client.createSession({ provider: "doubao", cwd: root });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    await session.startTurn([image]);
+    await session.interrupt();
+    expect(events.filter((event) => event.type === "turn_canceled")).toHaveLength(1);
+    expect(existsSync(join(root, "launch.json"))).toBe(false);
+    expect((await session.run("hi")).finalText).toBe("hello");
+  });
+
+  it("cleans live image files on interruption before releasing turn ownership", async () => {
+    session = await client.createSession({ provider: "doubao", cwd: root });
+    const started = new Promise<void>((resolveStarted) => {
+      session!.subscribe((event) => {
+        if (event.type === "thread_started") resolveStarted();
+      });
+    });
+    await session.startTurn([{ type: "text", text: "hang" }, image]);
+    await started;
+    const launch = JSON.parse(await readFile(join(root, "launch.json"), "utf8"));
+    expect(existsSync(launch.images[0].path)).toBe(true);
+    await session.interrupt();
+    expect(existsSync(dirname(launch.images[0].path))).toBe(false);
+    expect((await session.run("hi")).finalText).toBe("hello");
+  });
+
   it("discovers catalog and imports native exported history", async () => {
     expect((await client.fetchCatalog({ scope: "global", force: true })).models[0].id).toBe("m");
     const listed = await client.listImportableSessions({ cwd: root });

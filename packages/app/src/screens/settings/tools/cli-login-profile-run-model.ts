@@ -28,6 +28,7 @@ function commandsKey(profile: CliLoginProfile) {
     profile.id,
     profile.command,
     profile.adapter,
+    profile.customAdapter,
     profile.statusArgs,
     profile.loginArgs,
     profile.refreshArgs,

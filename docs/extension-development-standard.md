@@ -193,6 +193,15 @@ Owned: `lark-personal-agent-history.ts`、`lark-personal-task-history.ts`；扩�
 发送与断点续跑均经过身份传输入口，保持原生提及及发送回执。验收使用隔离 home
 和本地 Chromium，不向真实飞书发送消息。冻结上限保持 492，禁止 overlay。
 
+## 2026-12-17 doubao-image-read
+
+豆包支持 PNG、JPEG、GIF、WebP、多图与纯图片输入，通过每轮独立的临时文件和
+原生 Read 读取图片。输入校验数量、总大小、base64 与 MIME；目录 0700、文件
+0600，启动重试复用文件，成功、失败与取消均在终态事件前清理，用户回显保留原文。
+归属 `server/agent/providers/doubao/prompt.ts`，既有 agent 只接解析、暂存和清理。
+41 项定向回归及 Doubao CLI 2.37.2 原生图片 E2E 通过；识别依赖所选模型的视觉
+和 Read 能力。详见 [豆包 Provider](doubao-provider.md)。预算保持 492，无源码 overlay。
+
 ## 2026-12-15 provider-model-management
 
 方舟连接支持独立 Provider 名称和多个稳定 ID 模型；普通 Provider 支持模型名称、
@@ -222,6 +231,16 @@ API 模型列表同时展示 Endpoint、API 返回模型名称及展示名，缺
 冻结上限仍为 492，最终目标及历史预算条款不变，禁止 overlay 或修改分类器。
 本地协议/进程夹具与 Chromium 验收不代表真实厂商或方舟服务验收。详见
 [Provider 与模型管理](product-extensions/provider-model-management.md)。
+
+## 2026-12-17 linux-process-management
+
+Linux 系统端口检查优先使用 iproute2 的 `ss`，缺失时回退 `lsof`；macOS 保留
+`lsof`。解析 TCP、UDP、IPv4、IPv6 与多 PID，保留部分结果并区分缺失工具、
+权限不足和超时；系统 PID 保护及身份复核继续适用，配置服务核验仍需 `lsof`。
+归属 `server/process-management/system-processes.ts` 及定向测试与隔离 RPC 验收。
+27 项回归、真实 Linux TCP/UDP 与 lsof 回退、SIGTERM/SIGKILL 和隔离 daemon
+RPC 已通过；未控制用户现有服务。详见 [进程管理](product-extensions/process-management.md)。
+预算保持 492，无源码 overlay。
 
 ## 2026-12-15 process-management
 
@@ -1853,18 +1872,28 @@ model adherence.
 
 ### CLI tool catalog and Git maintenance
 
-CLI login profiles are created manually from a blank form, with no built-in CLI presets or
-automatic command filling. The executable and all arguments remain editable and save as entered.
-Existing profiles retain their explicit `bytedcli` adapter only while the executable and operation
-arguments are unchanged; editing those commands saves a generic profile. `cliLoginBytedcli` gates
-unchanged adapter save/run on older Hosts. Generic profiles keep their existing argv behavior. Optional `loginState`
+CLI login profiles start with a blank form in Generic mode. Create and edit explicitly select
+Generic (raw output), built-in bytedcli, or a custom adapter. Generic and custom modes keep
+user-entered commands; bytedcli displays its canonical arguments read-only and allows executable
+path edits without dropping the selected adapter. Switching away from bytedcli restores the
+manual argument draft. `cliLoginBytedcli` gates built-in save/run on older Hosts;
+`cliLoginCustomAdapters` separately gates custom save/run and offers an upgrade or Generic mode.
+Existing profiles never infer an adapter from their name. Generic profiles keep their existing argv behavior. Optional `loginState`
 updates badges after status, login and refresh operations using authentication truth
 rather than the CLI's exit code. Native credentials display only account and expiry summaries.
 The row displays one latest summary after successful login or refresh, retaining authorization
 links and failed-operation output when action is needed. Native summaries show one login validity,
 preferring the refresh-credential expiry over short-lived access-token expiry, in the Host's local
-timezone. Existing wrapper-script profiles are corrected explicitly to native bytedcli argv;
-creation remains a blank manual form and never automatically fills commands.
+timezone. Existing wrapper-script or generic profiles are corrected explicitly by selecting
+the built-in adapter in the editor.
+Custom adapters persist as optional `{name, code}` alongside the profile, mutually exclusive with
+the existing `adapter: "bytedcli"` field. Their JavaScript runs as an independent Node.js process
+on the selected Host: stdin JSON `{operation, exitCode, stdout, stderr}` becomes stdout JSON
+`{loginState, summary}`. Execution is limited to 2 seconds, parser output to 64 KiB and summary
+to 16,384 characters. CLI spawn failures, parser failures, invalid JSON/state and exceeded limits return
+explicit errors with no raw CLI or parser diagnostics; the last known login state remains visible.
+The editor provides an example script. This is user-authored Host code, with the Host process's
+permissions, rather than a sandbox or a separate adapter registry.
 The list exposes only login and refresh-credential actions. Initial connection, command changes,
 reconnection, list refresh and completed actions automatically inspect status and configured credentials.
 The feature-owned run model stores status, operation output and credential output separately;
@@ -1873,12 +1902,13 @@ are skipped; missing refresh commands disable that action with an edit hint. Ret
 changed commands and closed rows cannot publish late results or continue the old query sequence.
 Owned implementation lives in protocol `tools/cli-login-profiles.ts`, server
 `tools/bytedcli-login-{runner,pending}.ts` and App `screens/settings/tools/cli-login-profile*`.
-The profile store and server-info payload only wire the native adapter. Two-step completion
+The profile store and server-info payload wire both adapter modes. Two-step completion
 tokens stay in the Host's private `cli-login-pending` directory (0700/files 0600), expire locally,
 survive network failures and are cleared on success, terminal failure, profile deletion or
 executable change. Per-profile serialization and a shared 50-second execution budget bound RPCs.
-Verification includes JSON fixtures, real generic/native child processes, form model tests,
-Chromium manual-create/edit/two-action/automatic-status/upgrade/badge regressions, run model
+Verification includes compatible optional wire fields, JSON fixtures, real generic/native/custom
+child processes and parser limits, form mode/draft/capability tests,
+Chromium create/edit/mode/example/save-retry/narrow-layout/two-action/automatic-status/upgrade/badge regressions, run model
 lifecycle tests and isolated-daemon status/credential queries.
 
 Custom Bash/Python tools extend the same Host `tools.json` registry. Settings → Host → Tools

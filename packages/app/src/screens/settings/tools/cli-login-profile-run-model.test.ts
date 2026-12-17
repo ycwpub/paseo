@@ -32,6 +32,46 @@ function deferred<T>() {
   return { promise, resolve };
 }
 describe("CLI login automatic checks", () => {
+  it("retains custom authentication truth on parser failure and rechecks after a script edit", async () => {
+    const customAdapter = { name: "公司 CLI", code: "original parser" };
+    const { model, run, runtime } = setup({ customAdapter, credentialArgs: [] });
+    run.mockResolvedValueOnce({
+      id: profile.id,
+      operation: "status",
+      error: null,
+      result: { ...ok, loginState: "authenticated", stdout: "已登录" },
+    });
+    await model.start();
+    run.mockImplementation(async (id, operation) => ({
+      id,
+      operation,
+      error: null,
+      result: { ...ok, error: "自定义适配器输出不是合法 JSON" },
+    }));
+    expect(await model.run("refresh")).toBe(false);
+    expect(model.getState()).toMatchObject({
+      statusKey: "statusOk",
+      error: "自定义适配器输出不是合法 JSON",
+    });
+    run.mockImplementation(async (id, operation) => ({
+      id,
+      operation,
+      error: null,
+      result: { ...ok, loginState: "unauthenticated", stdout: "未登录" },
+    }));
+    model.applyRuntime({
+      ...runtime,
+      profile: { ...runtime.profile, customAdapter: { ...customAdapter, code: "new parser" } },
+    });
+    await vi.waitFor(() =>
+      expect(model.getState()).toMatchObject({
+        busy: null,
+        statusKey: "statusLoggedOut",
+        error: null,
+      }),
+    );
+    expect(run).toHaveBeenCalledTimes(4);
+  });
   it("checks status and credentials once at startup without running login or refresh", async () => {
     const { model, run } = setup();
     await model.start();

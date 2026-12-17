@@ -21,18 +21,29 @@ try {
       process.execPath,
       [
         "-e",
-        "require('net').createServer().listen(0,'127.0.0.1',function(){console.log(this.address().port)})",
+        "const tcp=require('net').createServer();tcp.listen(0,'127.0.0.1',()=>{const udp=require('dgram').createSocket('udp4');udp.bind(0,'127.0.0.1',()=>udp.connect(9,'127.0.0.1',()=>console.log([tcp.address().port,udp.address().port].join(','))))})",
       ],
       { stdio: ["ignore", "pipe", "pipe"] },
     );
     children.push(child);
     const [chunk] = await once(child.stdout!, "data");
-    const port = Number(String(chunk).trim());
+    const [port, udpPort] = String(chunk).trim().split(",").map(Number);
     const result = await manageProcess(client, { type: "system-list" });
     assert.equal(result.capabilities.systemProcesses, true);
+    assert.equal(result.system?.portError, null);
     const row = result.system?.processes.find((item) => item.pid === child.pid);
     assert.ok(row?.canKill);
-    assert.ok(result.system?.ports.some((item) => item.pid === child.pid && item.port === port));
+    assert.ok(
+      result.system?.ports.some(
+        (item) => item.pid === child.pid && item.port === port && item.protocol === "TCP",
+      ),
+    );
+    assert.ok(
+      result.system?.ports.some(
+        (item) => item.pid === child.pid && item.port === udpPort && item.protocol === "UDP",
+      ),
+    );
+    console.log(`PASS system RPC TCP and connected UDP pid=${child.pid}`);
     await assert.rejects(
       manageProcess(client, {
         type: "system-kill",

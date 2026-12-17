@@ -12,5 +12,6 @@ it("inspects and kills disposable processes through real isolated daemon RPC", a
   });
   expect(result.stdout).toContain("PASS system RPC SIGTERM");
   expect(result.stdout).toContain("PASS system RPC SIGKILL");
+  expect(result.stdout).toContain("PASS system RPC TCP and connected UDP");
   expect(result.stdout).toContain("PASS isolated system daemon");
 }, 40000);

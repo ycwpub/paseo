@@ -8,6 +8,17 @@ export const CliLoginProfileSchema = z.object({
   command: z.string().trim().min(1, "可执行命令不能为空"),
   // COMPAT(cliLoginBytedcli): added in v0.19.2, remove gate after 2027-06-16.
   adapter: z.literal("bytedcli").optional(),
+  // COMPAT(cliLoginCustomAdapters): added in v0.19.2, remove gate after 2027-06-17.
+  customAdapter: z
+    .object({
+      name: z.string().trim().min(1, "适配器名称不能为空").max(100),
+      code: z
+        .string()
+        .trim()
+        .min(1, "解析脚本不能为空")
+        .max(64 * 1024),
+    })
+    .optional(),
   statusArgs: z.array(z.string().min(1, "参数不能为空")).min(1, "查询登录态的命令参数不能为空"),
   loginArgs: z.array(z.string().min(1, "参数不能为空")).min(1, "登录命令参数不能为空"),
   refreshArgs: z.array(z.string().min(1, "参数不能为空")).default([]),

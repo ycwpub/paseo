@@ -19,6 +19,8 @@ export function arkContextWindow(connection: ArkConnection): number {
 export function buildArkCodexCatalog(connection: ArkConnection) {
   const window = arkContextWindow(connection);
   const efforts = arkReasoningEfforts(connection);
+  const instructions =
+    "You are a coding agent. Follow the user's instructions and use the available tools to complete the task accurately.";
   return {
     models: [
       {
@@ -36,9 +38,12 @@ export function buildArkCodexCatalog(connection: ArkConnection) {
         service_tiers: [],
         availability_nux: null,
         upgrade: null,
+        // Codex requires these fields even when model_messages provides a template.
+        base_instructions: instructions,
+        supports_reasoning_summaries: true,
+        supports_parallel_tool_calls: true,
         model_messages: {
-          instructions_template:
-            "You are a coding agent. Follow the user's instructions and use the available tools to complete the task accurately.",
+          instructions_template: instructions,
         },
         include_skills_usage_instructions: false,
         include_plugin_usage_instructions: false,
@@ -119,14 +124,6 @@ export function buildArkNativeLaunch(
     };
     const catalogPath = path.join(runtime.home, "models.json");
     const catalog = buildArkCodexCatalog(connection);
-    if (agent === "traecli") {
-      // TRAE requires parallel-tool metadata and only publishes ACP thought-level
-      // selection when the custom model's native catalog advertises its efforts.
-      Object.assign(catalog.models[0]!, {
-        supports_parallel_tool_calls: true,
-        supports_reasoning_summaries: true,
-      });
-    }
     files[catalogPath] = JSON.stringify(catalog);
     overrides.model_catalog_json = catalogPath;
     if (agent === "codex") {

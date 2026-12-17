@@ -39,6 +39,7 @@ const ExecutionFileSchema = z.object({
   executions: z.array(LarkCommandExecutionSchema),
   sources: z.array(z.string()).optional(),
 });
+const LegacyBotSourceKeySchema = z.tuple([z.string().startsWith("bot:"), z.string(), z.string()]);
 
 export interface ListLarkCommandExecutionsInput {
   configId?: string;
@@ -127,6 +128,13 @@ export class LarkCommandStore {
         );
         this.executions = file.executions;
         this.sources = new Set(file.sources ?? []);
+        // COMPAT(lark-bot-command-source): added in v0.19.2, remove after 2027-06-17.
+        // Deleted records leave only the identity/config/message claim from prior releases.
+        for (const source of file.sources ?? []) {
+          const legacy = LegacyBotSourceKeySchema.safeParse(JSON.parse(source));
+          if (legacy.success)
+            this.sources.add(JSON.stringify([legacy.data[0].slice(4), legacy.data[2]]));
+        }
         const ids = new Set<string>();
         for (const execution of this.executions) {
           if (ids.has(execution.id))
@@ -296,13 +304,10 @@ export class LarkCommandStore {
         if (previous) return structuredClone(previous);
         throw new LarkCommandStoreError("config_not_found", parsed.configId);
       }
-      const existing = this.executions.find(
-        (entry) =>
-          commandIdentityKey(entry.configurationSnapshot) === commandIdentityKey(config) &&
-          entry.configId === config.id &&
-          entry.messageId === parsed.messageId,
-      );
       const source = commandSourceKey(config, parsed.messageId);
+      const existing = this.executions.find(
+        (entry) => commandSourceKey(entry.configurationSnapshot, entry.messageId) === source,
+      );
       if (claimSource && (existing || this.sources.has(source))) return null;
       if (existing) return structuredClone(existing);
       const execution = LarkCommandExecutionSchema.parse({

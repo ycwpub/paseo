@@ -1,4 +1,4 @@
-import React, { act } from "react";
+import React, { act, useEffect, useState } from "react";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SafeAreaProvider } from "react-native-safe-area-context";
@@ -7,6 +7,8 @@ import { page } from "vitest/browser";
 import type { ArkConnection } from "@getpaseo/protocol/ark-models";
 import { i18n } from "@/i18n/i18next";
 import { ArkConnections } from "./ark-connections";
+import { ArkProviderPage } from "./ark-provider-page";
+import { buildArkPageRoute, parseArkPageParams } from "./ark-page-route";
 import { ArkModelSheet } from "./ark-model-sheet";
 import { ManagedProviderModels as ProviderModels } from "./managed-provider-models";
 import type { ProviderEntry } from "./provider-config";
@@ -36,6 +38,19 @@ const state = vi.hoisted(() => ({
       }
     >,
     arkConnections: {} as Record<string, ArkConnection>,
+  },
+}));
+const navigation = vi.hoisted(() => ({
+  push: vi.fn(),
+  replace: vi.fn(),
+  dismissTo: vi.fn(),
+  navigate: undefined as ((route: string) => void) | undefined,
+}));
+vi.mock("expo-router", () => ({
+  router: {
+    push: navigation.push,
+    replace: navigation.replace,
+    dismissTo: navigation.dismissTo,
   },
 }));
 vi.mock("@/runtime/host-features", async (original) => ({
@@ -129,6 +144,37 @@ function pickerItem() {
 function pickerActions(onSelect: (provider: string, model: string) => void) {
   return { onSelect, isRetryingProvider: false };
 }
+// Only the router boundary is simulated; navigation renders the actual independent page.
+function ArkNavigationHarness() {
+  const [route, setRoute] = useState<string>();
+  useEffect(() => {
+    navigation.navigate = setRoute;
+    return () => {
+      navigation.navigate = undefined;
+    };
+  }, []);
+  if (!route) return <ArkConnections serverId="test" />;
+  const url = new URL(route, "http://localhost");
+  const provider = decodeURIComponent(url.pathname.split("/")[5]);
+  const apiPage = parseArkPageParams({
+    apiPage: url.searchParams.get("apiPage") ?? undefined,
+    modelId: url.searchParams.get("modelId") ?? undefined,
+    agent: url.searchParams.get("agent") ?? undefined,
+    create: url.searchParams.get("create") ?? undefined,
+  });
+  return <ArkProviderPage serverId="test" provider={provider} apiPage={apiPage} />;
+}
+async function openArkProviderPage() {
+  mount(<ArkNavigationHarness />);
+  await act(async () => {
+    await page.getByTestId("edit-provider-ark-stable").click();
+  });
+  expect(navigation.push).toHaveBeenCalledExactlyOnceWith(buildArkPageRoute("test", connection.id));
+  expect(screen.queryByTestId("ark-connections")).toBeNull();
+  expect(screen.getByTestId("ark-provider-page")).toBeTruthy();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(state.manage).not.toHaveBeenCalled();
+}
 function mount(element: React.ReactNode) {
   const client = new QueryClient();
   const tree = (content: React.ReactNode) => (
@@ -144,6 +190,8 @@ beforeEach(async () => {
   await page.viewport(1200, 1800);
   await i18n.changeLanguage("en");
   vi.clearAllMocks();
+  for (const navigate of [navigation.push, navigation.replace, navigation.dismissTo])
+    navigate.mockImplementation((route: string) => navigation.navigate?.(route));
   state.supported = true;
   state.entries = [];
   state.config = { providers: {}, arkConnections: { [connection.id]: connection } };
@@ -339,9 +387,6 @@ it("preserves the provider on deletion failure and localizes the checkbox and er
   state.manage.mockRejectedValue(new Error("Unsupported ark_connection_request"));
   mount(<ArkConnections serverId="test" />);
   await act(async () => {
-    await page.getByTestId("ark-details-ark-stable").click();
-  });
-  await act(async () => {
     await page.getByTestId("delete-provider-ark-stable").click();
   });
   expect(screen.getByText("同时删除 Agent 配置")).toBeTruthy();
@@ -350,6 +395,14 @@ it("preserves the provider on deletion failure and localizes the checkbox and er
   });
   await waitFor(() => expect(screen.getByText(/更新主机/)).toBeTruthy());
   expect(screen.getByTestId("management-delete-confirm")).toBeTruthy();
+  expect(screen.getByTestId("ark-row-ark-stable")).toBeTruthy();
+  expect(state.config.arkConnections[connection.id]).toEqual(connection);
+  expect(state.manage).toHaveBeenCalledExactlyOnceWith({
+    action: "remove",
+    connectionId: connection.id,
+    scope: "paseo",
+  });
+  expect(navigation.push).not.toHaveBeenCalled();
   expect(state.refresh).not.toHaveBeenCalled();
 });
 
@@ -430,53 +483,87 @@ it("suppresses late deletion callbacks after cancelling an in-flight provider re
   expect(state.refresh).toHaveBeenCalledOnce();
 });
 
-it("opens two models under one provider, with independent original IDs and rename commands", async () => {
-  mount(<ArkConnections serverId="test" />);
-  expect(screen.getByTestId("ark-details-ark-stable")).toBeTruthy();
-  await act(async () => {
-    await page.getByTestId("ark-details-ark-stable").click();
+it("opens two models on the provider page and preserves their IDs when saving provider and model names", async () => {
+  state.manage.mockImplementation(async (operation) => {
+    state.config = {
+      ...state.config,
+      arkConnections: { ...state.config.arkConnections, [connection.id]: operation.connection },
+    };
+    return {
+      saved: true,
+      connections: state.config.arkConnections,
+      connectionId: connection.id,
+      providerIds: ["ark-stable-codex"],
+    };
   });
-  expect(screen.getByText("local-one")).toBeTruthy();
-  expect(screen.getByText("ep-two")).toBeTruthy();
+  await openArkProviderPage();
+  expect(screen.getByTestId("ark-model-identity-local-one").textContent).toContain("ep-one");
+  expect(screen.getByTestId("ark-model-identity-local-two").textContent).toContain("ep-two");
+  expect(screen.getByTestId("ark-save").textContent).toBe("Save");
   await act(async () => {
-    await page
-      .getByTestId("ark-provider-detail-ark-stable")
-      .getByTestId("rename-provider-ark-stable")
-      .click();
-  });
-  expect(screen.getByTestId("management-name-save").textContent).toBe("Save");
-  expect(screen.getByText("Cancel")).toBeTruthy();
-  await act(async () => {
-    await page.getByTestId("management-name").fill("Provider renamed");
-  });
-  await act(async () => {
-    await page.getByTestId("management-name-save").click();
-  });
-  await waitFor(() =>
-    expect(state.manage).toHaveBeenCalledWith({
-      action: "rename-provider",
-      connectionId: "ark-stable",
-      name: "Provider renamed",
-    }),
-  );
-  await waitFor(() => expect(screen.queryByTestId("management-name")).toBeNull());
-  await act(async () => {
-    await page.getByTestId("rename-model-local-two").click();
+    await page.getByTestId("ark-providerName").fill("Provider renamed");
   });
   await act(async () => {
-    await page.getByTestId("management-name").fill("Model renamed");
-  });
-  await act(async () => {
-    await page.getByTestId("management-name-save").click();
+    await page.getByTestId("ark-save").click();
   });
   await waitFor(() =>
-    expect(state.manage).toHaveBeenCalledWith({
-      action: "rename-model",
-      connectionId: "ark-stable",
-      modelId: "local-two",
-      name: "Model renamed",
-    }),
+    expect(state.manage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "save",
+        target: "provider",
+        expectedConnection: connection,
+        connection: expect.objectContaining({
+          id: connection.id,
+          providerName: "Provider renamed",
+        }),
+      }),
+    ),
   );
+  const savedModels = state.manage.mock.calls[0][0].connection.models;
+  expect(Object.keys(savedModels)).toEqual(["local-one", "local-two"]);
+  for (const id of ["local-one", "local-two"])
+    expect(savedModels[id]).toEqual(expect.objectContaining(connection.models![id]));
+  await waitFor(() =>
+    expect(navigation.replace).toHaveBeenCalledExactlyOnceWith(
+      buildArkPageRoute("test", connection.id),
+    ),
+  );
+  await act(async () => {
+    await page.getByTestId("edit-model-local-two").click();
+  });
+  expect(navigation.push).toHaveBeenLastCalledWith(
+    buildArkPageRoute("test", connection.id, { kind: "model", modelId: "local-two" }),
+  );
+  expect((screen.getByTestId("ark-endpoint") as HTMLInputElement).value).toBe("ep-two");
+  expect((screen.getByTestId("ark-name") as HTMLInputElement).value).toBe("Second model");
+  await act(async () => {
+    await page.getByTestId("ark-name").fill("Model renamed");
+  });
+  await act(async () => {
+    await page.getByTestId("ark-save").click();
+  });
+  await waitFor(() =>
+    expect(state.manage).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        action: "save",
+        target: "model",
+        modelId: "local-two",
+        expectedConnection: state.manage.mock.calls[0][0].connection,
+        connection: expect.objectContaining({
+          id: connection.id,
+          providerName: "Provider renamed",
+          models: expect.objectContaining({
+            "local-two": expect.objectContaining({ name: "Model renamed", endpoint: "ep-two" }),
+          }),
+        }),
+      }),
+    ),
+  );
+  const modelSave = state.manage.mock.calls[1][0].connection;
+  expect(Object.keys(modelSave.models)).toEqual(["local-one", "local-two"]);
+  expect(modelSave.models["local-one"]).toEqual(savedModels["local-one"]);
+  expect(state.manage).toHaveBeenCalledTimes(2);
   expect(state.manage.mock.calls.every(([op]) => !["check", "test"].includes(op.action))).toBe(
     true,
   );
@@ -484,10 +571,7 @@ it("opens two models under one provider, with independent original IDs and renam
 });
 
 it("defaults deletion to Paseo, cancels without writes, and sends one selected Agent with model scope", async () => {
-  mount(<ArkConnections serverId="test" />);
-  await act(async () => {
-    await page.getByTestId("ark-details-ark-stable").click();
-  });
+  await openArkProviderPage();
   await act(async () => {
     await page.getByTestId("delete-model-local-one").click();
   });
@@ -497,6 +581,7 @@ it("defaults deletion to Paseo, cancels without writes, and sends one selected A
     await page.getByTestId("management-delete-cancel").click();
   });
   expect(state.manage).not.toHaveBeenCalled();
+  expect(state.refresh).not.toHaveBeenCalled();
   await act(async () => {
     await page.getByTestId("delete-model-local-one").click();
   });
@@ -524,13 +609,11 @@ it("removes the provider using default Paseo scope and displays every affected m
   state.manage.mockResolvedValue({ saved: true, connections: {}, providerIds: [] });
   mount(<ArkConnections serverId="test" />);
   await act(async () => {
-    await page.getByTestId("ark-details-ark-stable").click();
-  });
-  await act(async () => {
     await page.getByTestId("delete-provider-ark-stable").click();
   });
   expect(screen.getByTestId("management-delete-summary").textContent).toContain("ep-two");
   expect(screen.getByTestId("management-delete-summary").textContent).toContain("claude");
+  expect(screen.getByTestId("management-delete-agent").getAttribute("aria-checked")).toBe("false");
   await act(async () => {
     await page.getByTestId("management-delete-confirm").click();
   });
@@ -541,6 +624,8 @@ it("removes the provider using default Paseo scope and displays every affected m
       scope: "paseo",
     }),
   );
+  expect(state.manage).toHaveBeenCalledOnce();
+  expect(navigation.push).not.toHaveBeenCalled();
 });
 
 it.each(["local-one", "local-two"])(
@@ -628,18 +713,29 @@ it("keeps an empty provider editable without an invalid model select", async () 
     models: {},
     defaultModelId: undefined,
   };
-  mount(<ArkConnections serverId="test" />);
+  await openArkProviderPage();
+  expect(screen.getByText("暂无模型")).toBeTruthy();
+  expect(screen.queryByTestId("ark-model-sheet")).toBeNull();
+  expect((screen.getByTestId("ark-providerName") as HTMLInputElement).value).toBe("My provider");
   await act(async () => {
-    await page.getByTestId("ark-details-ark-stable").click();
+    await page.getByTestId("ark-providerName").fill("Empty provider renamed");
   });
-  expect(screen.getByText("No models yet")).toBeTruthy();
   await act(async () => {
-    await page
-      .getByTestId("ark-provider-detail-ark-stable")
-      .getByTestId("rename-provider-ark-stable")
-      .click();
+    await page.getByTestId("ark-save").click();
   });
-  expect(screen.getByTestId("management-name")).toBeTruthy();
+  await waitFor(() =>
+    expect(state.manage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        action: "save",
+        target: "provider",
+        connection: expect.objectContaining({
+          id: connection.id,
+          providerName: "Empty provider renamed",
+          models: {},
+        }),
+      }),
+    ),
+  );
 });
 
 it("shows an upgrade message and sends no mutation to an older host", async () => {

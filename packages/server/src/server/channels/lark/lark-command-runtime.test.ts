@@ -501,7 +501,7 @@ test.each(["before", "after"] as const)(
     await next.execute(h.config, event("crash"));
     expect(writes).toHaveLength(1);
     expect(writes[0]).toMatchObject({
-      sources: [JSON.stringify(["bot:bot", h.config.id, "crash"])],
+      sources: [JSON.stringify(["bot", "crash"])],
       executions: [expect.objectContaining({ status: "pending", messageId: "crash" })],
     });
     expect(next.store.listExecutions()).toHaveLength(1);

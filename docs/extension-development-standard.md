@@ -330,6 +330,9 @@ native runner 和渠道 service 仅接线；本地 CLI 使用只读账号加载�
 飞书机器人与用户身份指令共用纯结构协议、私有原子 JSON 存储和管理界面。
 指令名按身份唯一，不同身份可注册同名指令；删除配置保留执行历史。资源契约使用
 `channel.lark.command.*`，配置变更推送完整权威列表；客户端提供强类型资源方法。
+机器人来源按机器人与消息去重，同一消息跨指令任务只能认领一次；个人账号仍按
+账号、任务与消息隔离。Store 与 runtime 共用来源标识，删除记录后保留原子认领；
+加载时兼容旧机器人身份/任务/消息认领，删除任务和重启均不自动重放。
 独立模块位于 `protocol/channel/lark/command-*`、server `lark-command-*` 和
 `client/lark-command-rpc-client.ts`。独立 Session handler 接入配置和记录 RPC；
 机器人新指令默认持续沿用关联机器人的执行配置，旧未标记模式的指令保留自定义目标。

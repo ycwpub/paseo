@@ -47,7 +47,12 @@ export function commandIdentityKey(
 }
 
 export function commandSourceKey(config: LarkCommandConfig, messageId: string): string {
-  return JSON.stringify([commandIdentityKey(config), config.id, messageId]);
+  const identity = commandIdentity(config);
+  return JSON.stringify(
+    identity.type === "bot"
+      ? [identity.botId, messageId]
+      : [larkTaskIdentityKey(identity), config.id, messageId],
+  );
 }
 
 export function effectiveLarkCommandConfig<T extends LarkCommandConfigCreateInput>(

@@ -22,6 +22,7 @@ import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
 import { ARK_AGENT_LABELS, arkProviderId } from "./ark-native-config.js";
 import { ARK_AGENT_MARKER, ARK_CONNECTION_MARKER, arkLaunchCommand } from "./ark-launch-command.js";
 import { arkThinkingModelFields } from "./ark-thinking-options.js";
+import { withArkThinkingOptions } from "./ark-provider-thinking.js";
 
 export function ownsArkProvider(
   config: MutableDaemonConfig,
@@ -447,6 +448,10 @@ export function arkConfigPatch(
 }
 
 export function arkPersistedGuard(current: MutableDaemonConfig, patch: MutableDaemonConfigPatch) {
+  const providerIds = [
+    ...new Set([...Object.keys(patch.providers ?? {}), ...(patch.removeProviders ?? [])]),
+  ];
+  const currentProviders = withArkThinkingOptions(current.providers, current.arkConnections);
   return (persisted: PersistedConfig) => {
     for (const id of new Set([
       ...Object.keys(current.arkConnections),
@@ -455,11 +460,21 @@ export function arkPersistedGuard(current: MutableDaemonConfig, patch: MutableDa
       if (!isDeepStrictEqual(persisted.daemon?.arkConnections?.[id], current.arkConnections[id]))
         throw new Error("Ark connection changed on disk; reload and retry");
     }
-    for (const id of new Set([
-      ...Object.keys(patch.providers ?? {}),
-      ...(patch.removeProviders ?? []),
-    ])) {
-      if (!isDeepStrictEqual(persisted.agents?.providers?.[id], current.providers[id]))
+    // Startup fills missing thinking capabilities without writing them to disk. Compare the
+    // same effective provider configuration while retaining explicit disk overrides.
+    const persistedProviders = withArkThinkingOptions(
+      Object.fromEntries(
+        providerIds.flatMap((id) => {
+          const provider = persisted.agents?.providers?.[id];
+          return provider === undefined
+            ? []
+            : [[id, ProviderOverrideSchema.passthrough().parse(provider)]];
+        }),
+      ),
+      persisted.daemon?.arkConnections ?? {},
+    );
+    for (const id of providerIds) {
+      if (!isDeepStrictEqual(persistedProviders?.[id], currentProviders?.[id]))
         throw new Error(`Provider ${id} changed on disk; reload and retry`);
     }
     if (

@@ -543,6 +543,47 @@ it("removes the provider using default Paseo scope and displays every affected m
   );
 });
 
+it.each(["local-one", "local-two"])(
+  "retains the edited context window after saving and reopening %s",
+  async (modelId) => {
+    await i18n.changeLanguage("zh-CN");
+    const saved = vi.fn();
+    state.manage.mockImplementation(async (operation) => ({
+      saved: true,
+      connections: { [connection.id]: operation.connection },
+      providerIds: [],
+      connectionId: connection.id,
+    }));
+    const editor = (current: ArkConnection, visible = true) => (
+      <ArkModelSheet
+        serverId="test"
+        visible={visible}
+        connection={current}
+        modelId={modelId}
+        onClose={vi.fn()}
+        onSaved={saved}
+      />
+    );
+    const view = mount(editor(connection));
+    await act(async () => {
+      await page.getByTestId("ark-contextWindow").fill("256000");
+    });
+    await act(async () => {
+      await page.getByTestId("ark-save").click();
+    });
+    await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+    const operation = state.manage.mock.calls[0][0];
+    expect(operation.connection.models[modelId].contextWindow).toBe(256000);
+    const current = saved.mock.calls[0][0].connections[connection.id];
+    view.rerender(editor(current, false));
+    view.rerender(editor(current));
+    expect((screen.getByTestId("ark-contextWindow") as HTMLInputElement).value).toBe("256000");
+    await page.getByTestId("ark-model-sheet").screenshot({
+      path: `../../../.vitest-screenshots/ark-context-window-${modelId}.png`,
+    });
+  },
+);
+
 it("adds to an existing provider without replacing its models or provider name", async () => {
   mount(
     <ArkModelSheet

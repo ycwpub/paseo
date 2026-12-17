@@ -29,6 +29,21 @@ test("Codex uses endpoint metadata and its own budget without a profile flag", (
     input_modalities: ["text"],
   });
 });
+test.each(["codex", "traecli"] as const)(
+  "%s serializes the required native model catalog fields",
+  (agent) => {
+    const launch = buildArkNativeLaunch(connection, agent, runtime);
+    const model = JSON.parse(launch.files["/tmp/ark-home/models.json"]!).models[0];
+    // Codex 0.144.4 rejects the entire catalog if any of these fields is absent.
+    expect(model).toMatchObject({
+      base_instructions: expect.any(String),
+      supports_reasoning_summaries: true,
+      supports_parallel_tool_calls: true,
+    });
+    expect(model.base_instructions).toBe(model.model_messages.instructions_template);
+    expect(model.base_instructions.length).toBeGreaterThan(0);
+  },
+);
 test("Claude has one local authentication channel and all model slots use the endpoint", () => {
   const launch = buildArkNativeLaunch(connection, "claude", runtime);
   expect(launch.env.ANTHROPIC_AUTH_TOKEN).toBe("local-token");

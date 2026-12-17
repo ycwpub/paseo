@@ -12,7 +12,13 @@ const legacyConfigSchema = z.object({
         api_base: z.string().min(1),
         api_key: z.string().optional(),
       }),
-      model_info: z.object({ mode: z.string().optional() }).optional(),
+      model_info: z
+        .object({
+          mode: z.string().optional(),
+          supports_vision: z.boolean().optional(),
+          supports_reasoning: z.boolean().optional(),
+        })
+        .optional(),
     }),
   ),
 });
@@ -37,6 +43,8 @@ export interface GatewayRoute {
   baseUrl: string;
   wireApi: "responses" | "messages" | "chat_completions";
   apiKey: string;
+  supportsVision?: boolean;
+  supportsReasoning?: boolean;
 }
 async function readOptional(directory: string, name: string) {
   try {
@@ -68,7 +76,16 @@ export async function readGatewayRoutes(directory: string): Promise<GatewayRoute
     const keyName = entry.litellm_params.api_key?.replace(/^os\.environ\//, "");
     const apiKey = keyName && secrets?.env?.[keyName];
     if (!apiKey) throw new Error("原有模型代理凭据快照不完整，请检查独立目录。");
-    return Object.assign(legacyModel(entry), { id: "legacy:" + entry.model_name, apiKey });
+    return Object.assign(legacyModel(entry), {
+      id: "legacy:" + entry.model_name,
+      apiKey,
+      ...(entry.model_info?.supports_vision !== undefined
+        ? { supportsVision: entry.model_info.supports_vision }
+        : {}),
+      ...(entry.model_info?.supports_reasoning !== undefined
+        ? { supportsReasoning: entry.model_info.supports_reasoning }
+        : {}),
+    });
   });
 }
 export function mergeGatewayRoutes(previous: GatewayRoute[], updates: GatewayRoute[]) {

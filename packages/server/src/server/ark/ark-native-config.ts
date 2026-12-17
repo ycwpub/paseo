@@ -54,7 +54,10 @@ export function buildArkCodexCatalog(connection: ArkConnection) {
         max_context_window: window,
         effective_context_window_percent: 95,
         experimental_supported_tools: [],
-        input_modalities: ["text"],
+        input_modalities: [
+          "text",
+          ...(connection.metadata?.inputModalities?.includes("image") ? ["image"] : []),
+        ],
         supports_search_tool: false,
         supports_experimental_context: false,
         use_responses_lite: false,
@@ -190,6 +193,11 @@ export function buildArkNativeLaunch(
               {
                 id: connection.endpoint,
                 name: connection.name ?? connection.endpoint,
+                attachment: connection.metadata?.inputModalities?.includes("image") ?? false,
+                modalities: {
+                  input: [...new Set(["text", ...(connection.metadata?.inputModalities ?? [])])],
+                  output: ["text"],
+                },
                 limit: {
                   context: arkContextWindow(connection),
                   output: Math.min(8192, arkContextWindow(connection)),

@@ -7,6 +7,7 @@ import type { GatewayRoute } from "../model-gateway/routes.js";
 import type { ModelGatewayService } from "../model-gateway/service.js";
 import { writeGatewayProfile } from "../model-gateway/profile.js";
 import { connectionRoute } from "../model-gateway/transport.js";
+import { arkReasoningEfforts } from "./ark-thinking-options.js";
 
 export function selectedArkGatewayConnection(
   connection: ArkConnection,
@@ -43,14 +44,21 @@ export async function arkGatewayRoutes(
   if (!models.length) throw new Error("请先添加模型。");
   const key = await credential(connection.api_key);
   if (!key.value) throw new Error(`找不到提供方 API Key 环境变量：${connection.api_key}`);
-  return models.map(({ id, model }) => ({
-    id: `ark:${connection.id}:${id}`,
-    alias: gatewayAlias(connection.id, model.endpoint),
-    model: model.endpoint,
-    baseUrl: connection.base_url,
-    wireApi: connection.wire_api,
-    apiKey: key.value!,
-  }));
+  return models.map(({ id, model }) => {
+    const route: GatewayRoute = {
+      id: `ark:${connection.id}:${id}`,
+      alias: gatewayAlias(connection.id, model.endpoint),
+      model: model.endpoint,
+      baseUrl: connection.base_url,
+      wireApi: connection.wire_api,
+      apiKey: key.value!,
+    };
+    if (model.metadata?.inputModalities !== undefined)
+      route.supportsVision = model.metadata.inputModalities.includes("image");
+    if (arkReasoningEfforts(model).length) route.supportsReasoning = true;
+    else if (model.metadata?.reasoningEfforts !== undefined) route.supportsReasoning = false;
+    return route;
+  });
 }
 export async function prepareArkGateway(
   connection: ArkConnection,

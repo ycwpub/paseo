@@ -100,7 +100,7 @@ test("Agent test and save register only the selected local model before verifica
       connection,
       expectedConnection: before,
     });
-    expect(registered).toHaveBeenCalledTimes(2);
+    expect(registered).toHaveBeenCalledTimes(4);
     expect(
       store.get().arkConnections[before.id]!.models!.second.agentSettings!.codex!.proxy!.mode,
     ).toBe("local");
@@ -140,6 +140,7 @@ test("local Agent verification saves upstream identity and retains it after relo
     model: alias,
     source: "response",
     reasoningEfforts: ["low", "high"],
+    inputModalities: ["text", "image"],
   };
   await store.patch({ arkConnections: { [id]: legacy } });
   const before = structuredClone(store.get().arkConnections[id]!);
@@ -176,6 +177,7 @@ test("local Agent verification saves upstream identity and retains it after relo
       model: "deepseek-v4-1-flash-260910",
       source: "response",
       reasoningEfforts: ["low", "high"],
+      inputModalities: ["text", "image"],
     });
     expect(store.get().arkConnections[id]).toEqual(before);
     const saved = await realManager.manage({ ...operation, action: "save", connection: before });
@@ -185,8 +187,12 @@ test("local Agent verification saves upstream identity and retains it after relo
     const reopened = loadPersistedConfig(home).daemon!.arkConnections![id]!;
     expect(reopened.models!.stable.metadata).toEqual(tested.diagnostic!.model);
     expect(reopened.metadata?.model).toBe("deepseek-v4-1-flash-260910");
-    expect(fetchMock).toHaveBeenCalledTimes(4);
-    expect(registered).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+    expect(registered).toHaveBeenCalledTimes(4);
+    expect(registered.mock.calls.at(-1)![0][0]).toMatchObject({
+      supportsVision: true,
+      supportsReasoning: true,
+    });
     expect(transport).toHaveBeenCalledWith(
       expect.objectContaining({ proxy: { mode: "local" }, agents: ["claude"] }),
       "claude",

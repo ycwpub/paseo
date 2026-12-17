@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ArkAgent, ArkConnection } from "@getpaseo/protocol/ark-models";
 import { resolveModelTransport } from "./transport.js";
 import { verifyModelConnection } from "./verification.js";
+import sharp from "sharp";
 
 vi.mock("./transport.js", async (original) => ({
   ...(await original<typeof import("./transport.js")>()),
@@ -41,7 +42,10 @@ describe("local proxy model identity", () => {
     ["traecli", "responses"],
     ["opencode", "chat/completions"],
   ])("verifies %s transport but returns the upstream model name", async (agent, route) => {
-    fetchMock.mockResolvedValueOnce(response(alias)).mockResolvedValueOnce(response(model));
+    fetchMock
+      .mockResolvedValueOnce(response(alias))
+      .mockResolvedValueOnce(response(model))
+      .mockResolvedValueOnce(response(model, 400));
     const proxied = { ...connection, agents: [agent], proxy: { mode: "local" as const } };
     await expect(verifyModelConnection(proxied, "upstream-secret")).resolves.toEqual({
       model,
@@ -49,7 +53,7 @@ describe("local proxy model identity", () => {
       inputModalities: ["text"],
     });
     expect(resolveModelTransport).toHaveBeenCalledWith(proxied, agent);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     const [proxyUrl, proxyRequest] = fetchMock.mock.calls[0];
     expect(proxyUrl).toBe("http://127.0.0.1:4000/v1/" + route);
     expect(JSON.parse(proxyRequest!.body as string)).toMatchObject({ model: alias });
@@ -83,12 +87,12 @@ it.each<[ArkConnection["wire_api"], string]>([
   ["responses", "responses"],
   ["messages", "messages"],
   ["chat_completions", "chat/completions"],
-])("reads direct %s identity with one upstream request", async (wire, route) => {
-  fetchMock.mockResolvedValueOnce(response(model));
+])("reads direct %s identity and probes images on the same upstream", async (wire, route) => {
+  fetchMock.mockResolvedValueOnce(response(model)).mockResolvedValueOnce(response(model, 400));
   await expect(
     verifyModelConnection({ ...connection, wire_api: wire }, "upstream-secret"),
   ).resolves.toMatchObject({ model, source: "response" });
-  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(fetchMock).toHaveBeenCalledTimes(2);
   expect(fetchMock.mock.calls[0][0]).toBe("https://upstream.example/api/v3/" + route);
   expect(resolveModelTransport).not.toHaveBeenCalled();
 });
@@ -99,7 +103,9 @@ it("keeps external proxy verification on the configured transport", async () => 
     token: "external-secret",
     endpoint: "external-model",
   });
-  fetchMock.mockResolvedValueOnce(response("external-api-model"));
+  fetchMock
+    .mockResolvedValueOnce(response("external-api-model"))
+    .mockResolvedValueOnce(response(model, 400));
   await expect(
     verifyModelConnection(
       {
@@ -109,6 +115,126 @@ it("keeps external proxy verification on the configured transport", async () => 
       "upstream-secret",
     ),
   ).resolves.toMatchObject({ model: "external-api-model" });
-  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(fetchMock).toHaveBeenCalledTimes(2);
   expect(fetchMock.mock.calls[0][0]).toBe("https://proxy.example/v1/messages");
 });
+
+// Decode the actual request image; the expected answer must not be present in the text prompt.
+async function imageAnswer(init?: RequestInit) {
+  const body = JSON.parse(init!.body as string);
+  const content = body.input?.[0]?.content ?? body.messages?.[0]?.content;
+  const image = content.find(
+    (part: { type: string }) => part.type !== "text" && part.type !== "input_text",
+  );
+  const base64 = image.source?.data ?? (image.image_url?.url ?? image.image_url).split(",")[1];
+  const { data, info } = await sharp(Buffer.from(base64, "base64"))
+    .removeAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  const colors: Record<string, string> = {
+    "255,0,0": "red",
+    "0,0,255": "blue",
+    "0,128,0": "green",
+    "255,255,0": "yellow",
+    "255,165,0": "orange",
+    "128,0,128": "purple",
+    "0,0,0": "black",
+    "255,255,255": "white",
+  };
+  const names = [0, 1, 2, 3].map((index) => {
+    const offset =
+      (Math.floor(info.height / 2) * info.width + Math.floor(((index + 0.5) * info.width) / 4)) *
+      info.channels;
+    return colors[Array.from(data.subarray(offset, offset + 3)).join(",")];
+  });
+  expect(new Set(names).size).toBe(4);
+  expect(names).not.toContain(undefined);
+  const text = content.find(
+    (part: { type: string }) => part.type === "text" || part.type === "input_text",
+  );
+  expect(text.text.toLowerCase()).not.toContain(names.join(" "));
+  return names.join(" ");
+}
+
+it.each(["responses", "chat_completions", "messages"] as const)(
+  "detects image understanding through %s using the image rather than a capability guess",
+  async (wire) => {
+    fetchMock.mockResolvedValueOnce(response(model)).mockImplementationOnce(async (_url, init) => {
+      const text = await imageAnswer(init);
+      if (wire === "responses")
+        return Response.json({
+          output: [{ type: "message", content: [{ type: "output_text", text }] }],
+        });
+      if (wire === "messages") return Response.json({ content: [{ type: "text", text }] });
+      return Response.json({ choices: [{ message: { content: text } }] });
+    });
+    await expect(
+      verifyModelConnection({ ...connection, wire_api: wire }, "upstream-secret"),
+    ).resolves.toMatchObject({ model, inputModalities: ["text", "image"] });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][0]).toBe(fetchMock.mock.calls[0][0]);
+  },
+);
+
+it.each(["codex", "traecli", "claude", "opencode"] as const)(
+  "detects images on %s local transport while retaining upstream identity",
+  async (agent) => {
+    fetchMock
+      .mockResolvedValueOnce(response(alias))
+      .mockResolvedValueOnce(response(model))
+      .mockImplementationOnce(async (_url, init) => response(alias, 200, await imageAnswer(init)));
+    await expect(
+      verifyModelConnection(
+        { ...connection, agents: [agent], proxy: { mode: "local" } },
+        "upstream-secret",
+      ),
+    ).resolves.toMatchObject({ model, inputModalities: ["text", "image"] });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls[2][0]).toBe(fetchMock.mock.calls[0][0]);
+    expect(fetchMock.mock.calls[2][1]!.headers).toMatchObject({
+      authorization: "Bearer proxy-secret",
+    });
+  },
+);
+
+it("does not advertise image support for a text-only model that ignores the image", async () => {
+  fetchMock.mockResolvedValue(response(model));
+  await expect(verifyModelConnection(connection, "upstream-secret")).resolves.toMatchObject({
+    inputModalities: ["text"],
+  });
+});
+it("leaves enough output budget for reasoning before the visible image answer", async () => {
+  fetchMock.mockResolvedValueOnce(response(model)).mockImplementationOnce(async (_url, init) => {
+    const budget = JSON.parse(init!.body as string).max_output_tokens;
+    return budget >= 1024
+      ? response(model, 200, await imageAnswer(init))
+      : Response.json({ status: "incomplete", output: [{ type: "reasoning" }] });
+  });
+  await expect(verifyModelConnection(connection, "upstream-secret")).resolves.toMatchObject({
+    inputModalities: ["text", "image"],
+  });
+});
+it("does not accept a hidden reasoning summary as a visible image answer", async () => {
+  fetchMock.mockResolvedValueOnce(response(model)).mockImplementationOnce(async (_url, init) =>
+    Response.json({
+      output: [{ type: "reasoning", summary: [{ text: await imageAnswer(init) }] }],
+    }),
+  );
+  await expect(verifyModelConnection(connection, "upstream-secret")).resolves.toMatchObject({
+    inputModalities: ["text"],
+  });
+});
+it.each(["http", "network", "wrong-answer"])(
+  "preserves existing modalities when an optional image probe fails with %s",
+  async (failure) => {
+    fetchMock.mockResolvedValueOnce(response(model));
+    if (failure === "network") fetchMock.mockRejectedValueOnce(new Error("upstream-secret"));
+    else fetchMock.mockResolvedValueOnce(response(model, failure === "http" ? 400 : 200));
+    await expect(
+      verifyModelConnection(
+        { ...connection, metadata: { inputModalities: ["text", "image", "audio"] } },
+        "upstream-secret",
+      ),
+    ).resolves.toMatchObject({ inputModalities: ["text", "image", "audio"] });
+  },
+);

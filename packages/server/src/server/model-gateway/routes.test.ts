@@ -37,6 +37,26 @@ it("writes a usable empty service configuration without any provider credentials
   expect((await json("credentials.json")).gatewayToken).toMatch(/^sk-/);
   expect((await stat(path.join(directory, "credentials.json"))).mode & 0o777).toBe(0o600);
 });
+it("registers verified model capabilities for native image requests with reasoning parameters", async () => {
+  await writeGatewayConfiguration(directory, 4600, [
+    { ...route("visual"), supportsVision: true, supportsReasoning: true },
+    { ...route("text"), supportsVision: false, supportsReasoning: false },
+    route("unknown"),
+  ]);
+  const config = await json("config.yaml");
+  expect(config.model_list[0].model_info).toEqual({
+    mode: "responses",
+    supports_vision: true,
+    supports_reasoning: true,
+  });
+  expect(config.model_list[1].model_info).toEqual({
+    mode: "responses",
+    supports_vision: false,
+    supports_reasoning: false,
+  });
+  expect(config.model_list[2].model_info).toEqual({ mode: "responses" });
+  expect(config.litellm_settings.drop_params).toBe(false);
+});
 it("updates one model without losing another model or the permanent gateway token", async () => {
   await writeGatewayConfiguration(directory, 4600, []);
   const token = (await json("credentials.json")).gatewayToken;

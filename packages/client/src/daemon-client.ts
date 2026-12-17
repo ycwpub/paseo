@@ -477,6 +477,12 @@ export class DaemonClient extends DaemonClientCore {
   ) {
     return this.resourceRpc.manageLarkUserIdentity(action, options);
   }
+  manageLarkWorkbench(
+    action: import("@getpaseo/protocol/channel/lark/workbench-types").LarkWorkbenchAction,
+    options?: import("./lark-workbench-rpc-client.js").LarkWorkbenchRequestOptions,
+  ) {
+    return this.resourceRpc.manageLarkWorkbench(action, options);
+  }
   reviewLarkSubstituteTask(
     modeId: string,
     taskId: string,

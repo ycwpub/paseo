@@ -1,4 +1,5 @@
 import { workspaceLabelKey } from "@getpaseo/protocol/workspace-labels";
+export type { LarkWorkbenchRequestOptions } from "./lark-workbench-rpc-client.js";
 export { manageProcess, type ProcessManagementClient } from "./process-management-client.js";
 import type { ArkConnectionOperation, ArkConnectionResult } from "@getpaseo/protocol/ark-models";
 export type {

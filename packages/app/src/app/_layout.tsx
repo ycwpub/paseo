@@ -802,6 +802,7 @@ function AppWithSidebar({ children }: { children: ReactNode }) {
     (pathname === "/open-project" ||
       pathname === "/new" ||
       pathname === "/sessions" ||
+      pathname === "/lark-workbench" ||
       pathname === "/schedules" ||
       pathname === "/workflows" ||
       routeHasKnownHost);
@@ -840,6 +841,7 @@ function RootStack() {
         <Stack.Screen name="new" />
         <Stack.Screen name="open-project" />
         <Stack.Screen name="sessions" />
+        <Stack.Screen name="lark-workbench" />
         <Stack.Screen name="schedules" />
         <Stack.Screen name="workflows" />
         <Stack.Screen name="pair-scan" />

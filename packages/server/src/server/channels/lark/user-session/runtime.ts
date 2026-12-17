@@ -111,6 +111,10 @@ export class LarkUserRuntime {
     >
   >();
   private observer?: (input: PersonalMessageObservation) => Promise<boolean>;
+  private workbenchObserver?: (input: PersonalMessageObservation) => Promise<void>;
+  observeWorkbench(observer: (input: PersonalMessageObservation) => Promise<void>) {
+    this.workbenchObserver = observer;
+  }
   private migrated: (modeId: string) => boolean = () => false;
   constructor(
     private readonly options: {
@@ -515,6 +519,7 @@ export class LarkUserRuntime {
       !this.store.credentials(accountId)
     )
       return false;
+    await this.workbenchObserver?.({ accountId, version, message: input, source });
     if (
       ![2, 4, 14].includes(input.type) ||
       this.isUnavailableSource(input) ||

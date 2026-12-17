@@ -1,0 +1,267 @@
+import { z } from "zod";
+import type {
+  LarkWorkbenchAction,
+  LarkWorkbenchConfig,
+  LarkWorkbenchConversation,
+  LarkWorkbenchConversationSettings,
+  LarkWorkbenchMessage,
+  LarkWorkbenchProfile,
+  LarkWorkbenchResponse,
+} from "./workbench-types.js";
+
+const id = z.string().min(1);
+const optionalId = id.nullable().optional();
+const category = z.enum(["private", "mention", "meeting", "watched_group", "watched_user"]);
+const filter = z.enum([
+  "all",
+  "messages",
+  "private",
+  "bot_private",
+  "mention",
+  "meeting",
+  "watched_group",
+  "watched_user",
+]);
+const page = { cursor: z.string().optional(), limit: z.number().int().min(1).max(500).optional() };
+const configFields = {
+  enabled: z.boolean(),
+  defaultProjectId: optionalId,
+  defaultProvider: optionalId,
+  defaultModel: optionalId,
+  defaultModelScenarioId: optionalId,
+  watchedChatIds: z.array(id).max(1000).optional(),
+  watchedUserIds: z.array(id).max(1000).optional(),
+  excludedWatchedChatIds: z.array(id).max(1000).optional(),
+  watchedGroupRule: z
+    .object({
+      userIds: z.array(id).max(200),
+      maxMemberCount: z.number().int().positive().nullable(),
+    })
+    .optional(),
+  mentionAllRule: z
+    .object({
+      senderIds: z.array(id).max(200),
+      maxMemberCount: z.number().int().positive().nullable(),
+    })
+    .optional(),
+};
+export const LarkWorkbenchConfigSchema: z.ZodType<LarkWorkbenchConfig> = z.object({
+  accountId: id,
+  ...configFields,
+});
+export const LarkWorkbenchConversationSettingsSchema: z.ZodType<LarkWorkbenchConversationSettings> =
+  z.object({
+    projectId: optionalId,
+    provider: optionalId,
+    model: optionalId,
+    modelScenarioId: optionalId,
+    substituteModeId: optionalId,
+    substitute: z
+      .object({
+        enabled: z.boolean(),
+        sendMode: z.enum(["review", "auto"]).optional(),
+        customPrompt: z.string().max(10000).optional(),
+      })
+      .optional(),
+  });
+export const LarkWorkbenchConversationSchema: z.ZodType<LarkWorkbenchConversation> = z.object({
+  accountId: id,
+  chatId: id,
+  chatType: z.enum(["private", "group"]),
+  name: z.string(),
+  avatarUrl: z.string().optional(),
+  counterpartId: id.optional(),
+  updatedAt: z.number().optional(),
+  settings: LarkWorkbenchConversationSettingsSchema.optional(),
+  memberCount: z.number().int().nonnegative().optional(),
+  memberIds: z.array(id).optional(),
+  membersComplete: z.boolean().optional(),
+  directoryError: z.string().nullable().optional(),
+});
+export const LarkWorkbenchMessageSchema: z.ZodType<LarkWorkbenchMessage> = z.object({
+  id,
+  accountId: id,
+  accountVersion: z.number().int().positive(),
+  messageId: id,
+  chatId: id,
+  chatType: z.enum(["private", "group"]),
+  chatName: z.string().optional(),
+  threadId: id.optional(),
+  rootId: id.optional(),
+  senderId: z.string(),
+  senderName: z.string().optional(),
+  senderAvatarUrl: z.string().optional(),
+  content: z.string(),
+  raw: z.record(z.string(), z.unknown()).optional(),
+  senderType: z.enum(["human", "bot", "unknown"]).optional(),
+  createTime: z.number(),
+  position: z.number().optional(),
+  outbound: z.boolean(),
+  source: z.enum(["realtime", "history", "outbound"]),
+  categories: z.array(category),
+  completed: z.boolean(),
+  completedAt: z.string().nullable().optional(),
+  deleted: z.boolean().optional(),
+  edited: z.boolean().optional(),
+  meeting: z
+    .object({
+      kind: z.enum(["invite", "update", "minutes"]),
+      meetingId: id.optional(),
+      title: z.string().optional(),
+      url: z.string().optional(),
+      startTime: z.number().optional(),
+      endTime: z.number().optional(),
+      organizerId: id.optional(),
+      cancelled: z.boolean().optional(),
+      metadata: z.record(z.string(), z.unknown()).optional(),
+    })
+    .optional(),
+});
+export const LarkWorkbenchActionSchema: z.ZodType<LarkWorkbenchAction> = z.discriminatedUnion(
+  "op",
+  [
+    z.object({ op: z.literal("list"), accountId: id.optional() }),
+    z.object({ op: z.literal("profile"), accountId: id, userId: id }),
+    z.object({
+      op: z.literal("configure"),
+      accountId: id,
+      config: z.object(configFields).partial(),
+    }),
+    z.object({
+      op: z.literal("messages"),
+      accountId: id,
+      filter: filter.optional(),
+      chatId: id.optional(),
+      threadId: id.optional(),
+      completed: z.boolean().optional(),
+      search: z.string().max(1000).optional(),
+      ...page,
+    }),
+    z.object({
+      op: z.literal("sync"),
+      accountId: id,
+      chatId: id.optional(),
+      threadId: id.optional(),
+      before: z.number().optional(),
+      ...page,
+    }),
+    z.object({
+      op: z.literal("complete"),
+      accountId: id,
+      messageIds: z.array(id).min(1).max(500),
+      completed: z.boolean(),
+    }),
+    z.object({
+      op: z.literal("send"),
+      accountId: id,
+      chatId: id,
+      threadId: id.optional(),
+      text: z.string().min(1).max(64000),
+      clientRequestId: id,
+    }),
+    z.object({
+      op: z.literal("conversation"),
+      accountId: id,
+      chatId: id,
+      settings: LarkWorkbenchConversationSettingsSchema,
+    }),
+    z.object({
+      op: z.literal("ai"),
+      accountId: id,
+      chatId: id,
+      threadId: id.optional(),
+      prompt: z.string().max(64000).optional(),
+      kind: z.enum(["summary", "reply"]),
+      agentId: id.optional(),
+    }),
+  ],
+);
+export const LarkWorkbenchRequestSchema = z.object({
+  type: z.literal("channel.lark.workbench.manage.request"),
+  requestId: id,
+  action: LarkWorkbenchActionSchema,
+});
+export const LarkWorkbenchProfileSchema: z.ZodType<LarkWorkbenchProfile> = z.object({
+  accountId: id,
+  userId: id,
+  name: z.string(),
+  avatarUrl: z.string().optional(),
+  email: z.string().optional(),
+  departmentNames: z.array(z.string()).optional(),
+  departmentError: z.string().nullable().optional(),
+  error: z.string().nullable().optional(),
+});
+export const LarkWorkbenchResponsePayloadSchema: z.ZodType<LarkWorkbenchResponse> = z.object({
+  requestId: z.string(),
+  error: z.string().nullable(),
+  configs: z.array(LarkWorkbenchConfigSchema).optional(),
+  messages: z.array(LarkWorkbenchMessageSchema).optional(),
+  conversations: z.array(LarkWorkbenchConversationSchema).optional(),
+  profile: LarkWorkbenchProfileSchema.optional(),
+  profiles: z.array(LarkWorkbenchProfileSchema).optional(),
+  counts: z
+    .object({
+      all: z.number(),
+      messages: z.number(),
+      private: z.number(),
+      bot_private: z.number(),
+      mention: z.number(),
+      meeting: z.number(),
+      watched_group: z.number(),
+      watched_user: z.number(),
+      completed: z.number(),
+    })
+    .optional(),
+  sync: z
+    .object({
+      accountId: id,
+      chatId: id.optional(),
+      threadId: id.optional(),
+      state: z.enum(["idle", "syncing", "partial", "complete", "error"]),
+      since: z.number().optional(),
+      until: z.number().optional(),
+      cursor: z.string().nullable().optional(),
+      hasMore: z.boolean().optional(),
+      coverage: z.enum(["cached", "seven_days", "range"]).optional(),
+      updatedAt: z.string().optional(),
+      error: z.string().nullable().optional(),
+    })
+    .optional(),
+  cursor: z.string().nullable().optional(),
+  hasMore: z.boolean().optional(),
+  agentId: id.optional(),
+  summary: z.string().optional(),
+  sourceScope: z
+    .object({ accountId: id, chatId: id, threadId: id.optional(), messageIds: z.array(id) })
+    .optional(),
+  receipt: z
+    .object({
+      accountId: id,
+      chatId: id,
+      threadId: id.optional(),
+      clientRequestId: id,
+      state: z.enum(["sending", "sent", "failed", "unknown"]),
+      messageId: z.string().nullable().optional(),
+      error: z.string().nullable().optional(),
+    })
+    .optional(),
+  tasks: z
+    .array(
+      z.object({
+        id,
+        kind: z.enum(["substitute", "group"]),
+        accountId: id,
+        chatId: id,
+        messageId: id,
+        configurationId: id,
+        agentId: z.string().nullable().optional(),
+        status: z.string(),
+        error: z.string().nullable().optional(),
+      }),
+    )
+    .optional(),
+});
+export const LarkWorkbenchResponseSchema = z.object({
+  type: z.literal("channel.lark.workbench.manage.response"),
+  payload: LarkWorkbenchResponsePayloadSchema,
+});

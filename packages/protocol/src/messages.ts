@@ -5322,6 +5322,7 @@ export const ServerInfoStatusPayloadSchema = z
         larkSubstituteModes: z.boolean().optional(),
         // Personal login is separate from application user OAuth.
         larkUserIdentity: z.boolean().optional(),
+        larkWorkbench: z.boolean().optional(),
         // Group-only personal directories skip optional private-contact history reads.
         larkPersonalGroupDirectory: z.boolean().optional(),
         larkPersonalGroupSearch: z.boolean().optional(),

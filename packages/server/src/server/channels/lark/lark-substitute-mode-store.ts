@@ -18,6 +18,7 @@ import type { StoredLarkChannelBot } from "./lark-channel-store.js";
 import type { LarkUserMode } from "@getpaseo/protocol/channel/lark/user-identity";
 import type { LarkRuleTree } from "@getpaseo/protocol/channel/lark/rule-tree";
 import { migrateLarkTriggerRules } from "@getpaseo/protocol/channel/lark/trigger-rules";
+import { isWorkbenchConversationMode } from "./lark-workbench-mode-key.js";
 
 const LARK_SUBSTITUTE_MODE_STORE_VERSION = 4;
 const LarkSubstituteModeStorePayloadSchema = z.object({
@@ -255,6 +256,42 @@ export class LarkSubstituteModeStore {
     return await this.operations.run(async () => {
       const current = this.get(id);
       return current ? await this.update(id, { ...current, enabled }, now) : null;
+    });
+  }
+
+  async upsertWorkbenchMode(
+    accountId: string,
+    chatId: string,
+    input: LarkSubstituteModeCreateInput | null,
+    now: string,
+  ): Promise<LarkSubstituteMode | null> {
+    return this.operations.run(async () => {
+      this.ensureLoaded();
+      const matches = (mode: LarkSubstituteMode) =>
+        isWorkbenchConversationMode(mode, accountId, chatId);
+      const current = this.payload.modes.find(matches);
+      if (!input && !current) return null;
+      const parsed = input ? LarkSubstituteModeCreateInputSchema.parse(input) : null;
+      const mode = parsed
+        ? migrateLarkTriggerRules(
+            LarkSubstituteModeSchema.parse({
+              ...parsed,
+              replyMentionSender: parsed.replyMentionSender !== false,
+              voiceMessageEnabled: parsed.voiceMessageEnabled === true,
+              id: current?.id ?? randomUUID(),
+              createdAt: current?.createdAt ?? now,
+              updatedAt: now,
+            }),
+          )
+        : null;
+      // Collapse legacy duplicates in the same write that creates, updates or disables the binding.
+      const modes = this.payload.modes.map((entry) => {
+        if (!matches(entry)) return entry;
+        return mode?.id === entry.id ? mode : { ...entry, enabled: false, updatedAt: now };
+      });
+      if (mode && !current) modes.push(mode);
+      await this.persist({ ...this.payload, modes });
+      return cloneMode(mode ?? modes.find((entry) => entry.id === current!.id)!);
     });
   }
 

@@ -1,0 +1,450 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import type {
+  LarkWorkbenchAction,
+  LarkWorkbenchConfig,
+  LarkWorkbenchConversation,
+  LarkWorkbenchCounts,
+  LarkWorkbenchMessage,
+  LarkWorkbenchMeeting,
+  LarkWorkbenchProfile,
+  LarkWorkbenchSendReceipt,
+  LarkWorkbenchSyncStatus,
+} from "@getpaseo/protocol/channel/lark/workbench-types";
+import {
+  LarkWorkbenchConfigSchema,
+  LarkWorkbenchConversationSchema,
+  LarkWorkbenchMessageSchema,
+  LarkWorkbenchProfileSchema,
+} from "@getpaseo/protocol/channel/lark/workbench";
+import type { LarkIncomingMessage } from "./user-session/protocol/proto.js";
+import { writePrivateFileAtomic } from "../../private-files.js";
+import { evaluateWorkbenchGroupRules, workbenchSenderType } from "./lark-workbench-rules.js";
+
+interface Snapshot {
+  configs: LarkWorkbenchConfig[];
+  messages: LarkWorkbenchMessage[];
+  conversations: LarkWorkbenchConversation[];
+  sync: LarkWorkbenchSyncStatus[];
+  receipts: Array<LarkWorkbenchSendReceipt & { text: string }>;
+  bindings: Record<string, string>;
+  profiles: StoredWorkbenchProfile[];
+}
+export interface StoredWorkbenchProfile {
+  profile: LarkWorkbenchProfile;
+  accountVersion: number;
+  expires: number;
+  detailExpires?: number;
+  chatterType?: number;
+}
+export function mergeWorkbenchProfileBasics(
+  previous: LarkWorkbenchProfile | undefined,
+  profile: LarkWorkbenchProfile,
+): LarkWorkbenchProfile {
+  return {
+    ...profile,
+    name: profile.name.trim() ? profile.name : (previous?.name ?? ""),
+    avatarUrl: profile.avatarUrl?.trim() ? profile.avatarUrl : previous?.avatarUrl,
+    email: profile.email?.trim() ? profile.email : previous?.email,
+  };
+}
+const empty = (): Snapshot => ({
+  configs: [],
+  messages: [],
+  conversations: [],
+  sync: [],
+  receipts: [],
+  bindings: {},
+  profiles: [],
+});
+const millis = (n: number) => (n > 0 && n < 1e12 ? n * 1000 : n);
+
+function meeting(raw: Record<string, unknown>): LarkWorkbenchMeeting | undefined {
+  const structured = raw.meeting ?? raw.meetingInfo ?? raw.meeting_info;
+  if (structured && typeof structured === "object") {
+    const value = structured as Record<string, unknown>;
+    const kind = value.kind ?? value.action;
+    if (kind === "invite" || kind === "update" || kind === "minutes")
+      return {
+        kind,
+        meetingId: typeof value.meetingId === "string" ? value.meetingId : undefined,
+        title: typeof value.title === "string" ? value.title : undefined,
+        url: typeof value.url === "string" ? value.url : undefined,
+        startTime: typeof value.startTime === "number" ? millis(value.startTime) : undefined,
+        endTime: typeof value.endTime === "number" ? millis(value.endTime) : undefined,
+        cancelled: value.cancelled === true,
+        metadata: value,
+      };
+  }
+  // Only platform meeting/minutes URLs count; arbitrary meeting vocabulary never does.
+  const encoded = JSON.stringify(raw);
+  const match = encoded.match(
+    /https:\/\/(?:[a-z0-9-]+\.)?(?:feishu\.cn|larksuite\.com)\/(?:minutes|vc\/meeting)\/[a-zA-Z0-9_-]+/u,
+  );
+  if (match) return { kind: match[0].includes("/minutes/") ? "minutes" : "invite", url: match[0] };
+  return undefined;
+}
+
+export class LarkWorkbenchStore {
+  readonly filePath: string;
+  private state = empty();
+  private tail: Promise<unknown> = Promise.resolve();
+  constructor(home: string) {
+    this.filePath = path.join(home, "channels", "lark-workbench.json");
+  }
+  async initialize() {
+    try {
+      const value = JSON.parse(await readFile(this.filePath, "utf8"));
+      const validated = z
+        .object({
+          configs: z.array(LarkWorkbenchConfigSchema),
+          messages: z.array(LarkWorkbenchMessageSchema),
+          conversations: z.array(LarkWorkbenchConversationSchema),
+          profiles: z
+            .array(
+              z.object({
+                profile: LarkWorkbenchProfileSchema,
+                accountVersion: z.number().int().positive(),
+                expires: z.number(),
+                detailExpires: z.number().optional(),
+                chatterType: z.number().int().optional(),
+              }),
+            )
+            .default([]),
+        })
+        .parse(value);
+      this.state = { ...empty(), ...value, ...validated };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    // Interrupted sends have unknown results and must never be automatically replayed.
+    await this.mutate((state) => {
+      for (const receipt of state.receipts)
+        if (receipt.state === "sending") {
+          receipt.state = "unknown";
+          receipt.error = "发送已中断、结果未知，请先在飞书核对，不会自动重发。";
+        }
+    });
+  }
+  private async mutate<T>(fn: (state: Snapshot) => T): Promise<T> {
+    const task = this.tail.then(async () => {
+      const next = structuredClone(this.state);
+      // oxlint-disable-next-line promise/no-callback-in-promise -- This synchronous transaction callback runs inside the serialized write queue.
+      const result = fn(next);
+      // oxlint-disable-next-line promise/no-callback-in-promise -- The atomic write returns a Promise; it is not a callback API.
+      await writePrivateFileAtomic(this.filePath, JSON.stringify(next));
+      this.state = next;
+      return structuredClone(result);
+    });
+    this.tail = task.catch(() => undefined);
+    return task;
+  }
+  config(accountId: string) {
+    return structuredClone(
+      this.state.configs.find((c) => c.accountId === accountId) ?? { accountId, enabled: false },
+    );
+  }
+  configs(accountId?: string) {
+    return structuredClone(
+      this.state.configs.filter((c) => !accountId || c.accountId === accountId),
+    );
+  }
+  async configure(config: Pick<LarkWorkbenchConfig, "accountId"> & Partial<LarkWorkbenchConfig>) {
+    return this.mutate((state) => {
+      const old = state.configs.find((c) => c.accountId === config.accountId);
+      const next = { enabled: false, ...old, ...config };
+      state.configs = [...state.configs.filter((c) => c.accountId !== config.accountId), next];
+      return next;
+    });
+  }
+  profile(accountId: string, accountVersion: number, userId: string) {
+    return structuredClone(
+      this.state.profiles.find(
+        (entry) =>
+          entry.profile.accountId === accountId &&
+          entry.accountVersion === accountVersion &&
+          entry.profile.userId === userId,
+      ),
+    );
+  }
+  async saveProfiles(entries: StoredWorkbenchProfile[], validate?: () => void) {
+    return this.mutate((state) => {
+      validate?.();
+      for (const entry of entries) {
+        let profile = LarkWorkbenchProfileSchema.parse(entry.profile);
+        const matches = (value: StoredWorkbenchProfile) =>
+          value.profile.accountId === profile.accountId && value.profile.userId === profile.userId;
+        if (
+          state.profiles.some(
+            (value) => matches(value) && value.accountVersion > entry.accountVersion,
+          )
+        )
+          continue;
+        const previous = state.profiles.find(
+          (value) => matches(value) && value.accountVersion === entry.accountVersion,
+        );
+        profile = mergeWorkbenchProfileBasics(previous?.profile, profile);
+        // A delayed preview refresh must not erase a separately fetched detail result.
+        if (entry.detailExpires === undefined && previous?.detailExpires !== undefined)
+          profile = {
+            ...profile,
+            departmentNames: previous.profile.departmentNames,
+            departmentError: previous.profile.departmentError,
+          };
+        state.profiles = [
+          ...state.profiles.filter((value) => !matches(value)),
+          {
+            profile,
+            accountVersion: entry.accountVersion,
+            expires: entry.expires,
+            detailExpires: entry.detailExpires ?? previous?.detailExpires,
+            chatterType: entry.chatterType ?? previous?.chatterType,
+          },
+        ];
+      }
+      state.profiles = state.profiles.slice(-10000);
+    });
+  }
+  conversations(accountId?: string) {
+    return structuredClone(
+      this.state.conversations.filter((c) => !accountId || c.accountId === accountId),
+    );
+  }
+  async conversation(value: LarkWorkbenchConversation) {
+    return this.mutate((state) => {
+      const old = state.conversations.find(
+        (c) => c.accountId === value.accountId && c.chatId === value.chatId,
+      );
+      const next = { ...old, ...value, settings: value.settings ?? old?.settings };
+      state.conversations = [
+        ...state.conversations.filter(
+          (c) => c.accountId !== value.accountId || c.chatId !== value.chatId,
+        ),
+        next,
+      ];
+      return next;
+    });
+  }
+  async ingest(input: {
+    accountId: string;
+    accountVersion: number;
+    userId: string;
+    message: LarkIncomingMessage;
+    source: LarkWorkbenchMessage["source"];
+  }) {
+    // oxlint-disable-next-line complexity -- Preserve source fields, categories and manual completion in one atomic snapshot mutation.
+    return this.mutate((state) => {
+      const config = state.configs.find((c) => c.accountId === input.accountId);
+      if (!config?.enabled) return undefined;
+      const m = input.message;
+      const old = state.messages.find(
+        (v) => v.accountId === input.accountId && v.messageId === m.messageId,
+      );
+      if (old && old.accountVersion > input.accountVersion)
+        throw new Error("Stale account credential version");
+      const outbound = m.fromId === input.userId || input.source === "outbound";
+      const senderType = workbenchSenderType(m.raw);
+      const conversation = state.conversations.find(
+        (c) => c.accountId === input.accountId && c.chatId === m.chatId,
+      );
+      const groupRules = evaluateWorkbenchGroupRules(config, m, conversation);
+      const info = meeting(m.raw);
+      const categories: LarkWorkbenchMessage["categories"] = old?.categories.slice() ?? [];
+      if (!outbound && !old) {
+        if (m.chatType === 1 && senderType === "human" && !categories.includes("private"))
+          categories.push("private");
+        if (
+          m.chatType !== 1 &&
+          (m.atUserIds.includes(input.userId) || groupRules.mentionAll) &&
+          !categories.includes("mention")
+        )
+          categories.push("mention");
+        if (info && !categories.includes("meeting")) categories.push("meeting");
+        if (groupRules.watched && !categories.includes("watched_group") && m.chatType !== 1)
+          categories.push("watched_group");
+        if (config.watchedUserIds?.includes(m.fromId) && !categories.includes("watched_user"))
+          categories.push("watched_user");
+      }
+      const value: LarkWorkbenchMessage = {
+        id:
+          old?.id ??
+          createHash("sha256")
+            .update(JSON.stringify([input.accountId, m.messageId]))
+            .digest("hex"),
+        accountId: input.accountId,
+        accountVersion: input.accountVersion,
+        messageId: m.messageId,
+        chatId: old?.chatId ?? m.chatId,
+        chatType: m.chatType === 1 ? "private" : "group",
+        threadId: old?.threadId ?? (m.threadId || m.rootId || undefined),
+        rootId: old?.rootId ?? (m.rootId || undefined),
+        senderId: old?.senderId ?? m.fromId,
+        senderType,
+        senderName: typeof m.raw.senderName === "string" ? m.raw.senderName : old?.senderName,
+        senderAvatarUrl:
+          typeof m.raw.senderAvatarUrl === "string" && m.raw.senderAvatarUrl
+            ? m.raw.senderAvatarUrl
+            : old?.senderAvatarUrl,
+        chatName: conversation?.name,
+        content: m.content,
+        raw: m.raw,
+        createTime: old?.createTime ?? millis(m.createTime),
+        position: m.position,
+        outbound,
+        source: old?.source ?? input.source,
+        categories: outbound ? [] : categories,
+        meeting: info ?? old?.meeting,
+        completed: old?.completed ?? false,
+        completedAt: old?.completedAt,
+        deleted: m.raw.status === 2 || m.raw.isDeleted === true || old?.deleted,
+        edited: old?.edited || Boolean(old && old.content !== m.content),
+      };
+      state.messages = [
+        ...state.messages.filter(
+          (v) => v.accountId !== input.accountId || v.messageId !== m.messageId,
+        ),
+        value,
+      ];
+      if (
+        !state.conversations.some((c) => c.accountId === input.accountId && c.chatId === m.chatId)
+      )
+        state.conversations.push({
+          accountId: input.accountId,
+          chatId: m.chatId,
+          chatType: value.chatType,
+          name: m.chatId,
+        });
+      return value;
+    });
+  }
+  messages(action: Extract<LarkWorkbenchAction, { op: "messages" }>) {
+    const all = this.state.messages.filter((m) => m.accountId === action.accountId);
+    const counts: LarkWorkbenchCounts = {
+      all: 0,
+      messages: all.length,
+      private: 0,
+      bot_private: all.filter(
+        (m) => !m.outbound && m.chatType === "private" && m.senderType === "bot",
+      ).length,
+      mention: 0,
+      meeting: 0,
+      watched_group: 0,
+      watched_user: 0,
+      completed: 0,
+    };
+    for (const m of all) {
+      if (m.completed) {
+        counts.completed++;
+        continue;
+      }
+      if (m.categories.length) counts.all++;
+      for (const c of m.categories) counts[c]++;
+    }
+    const filter = action.filter ?? "all";
+    const search = action.search?.trim().toLocaleLowerCase();
+    const chats = new Map(
+      this.state.conversations
+        .filter((c) => c.accountId === action.accountId)
+        .map((c) => [c.chatId, c]),
+    );
+    const names = new Map(
+      this.state.profiles
+        .filter((p) => p.profile.accountId === action.accountId)
+        .map((p) => [JSON.stringify([p.accountVersion, p.profile.userId]), p.profile.name]),
+    );
+    const matchesSearch = (m: LarkWorkbenchMessage) => {
+      if (!search) return true;
+      const chat = chats.get(m.chatId);
+      const sender = names.get(JSON.stringify([m.accountVersion, m.senderId]));
+      const counterpart =
+        chat?.chatType === "private" && chat.counterpartId
+          ? names.get(JSON.stringify([m.accountVersion, chat.counterpartId]))
+          : undefined;
+      return [
+        m.content,
+        m.senderName,
+        m.chatName,
+        m.meeting?.title,
+        sender,
+        chat?.name,
+        counterpart,
+      ].some((text) => text?.toLocaleLowerCase().includes(search));
+    };
+    const matchesCategory = (m: LarkWorkbenchMessage) => {
+      if (filter === "messages") return true;
+      if (filter === "all") return m.categories.length > 0;
+      if (filter === "bot_private")
+        return !m.outbound && m.chatType === "private" && m.senderType === "bot";
+      return m.categories.includes(filter);
+    };
+    const sorted = all
+      .filter(
+        (m) =>
+          matchesCategory(m) &&
+          matchesSearch(m) &&
+          (!action.chatId || m.chatId === action.chatId) &&
+          (!action.threadId ||
+            m.threadId === action.threadId ||
+            m.rootId === action.threadId ||
+            m.messageId === action.threadId) &&
+          (action.completed === undefined || m.completed === action.completed),
+      )
+      .sort((a, b) => b.createTime - a.createTime || b.id.localeCompare(a.id));
+    const offset = action.cursor ? sorted.findIndex((m) => m.id === action.cursor) + 1 : 0;
+    const messages = sorted.slice(offset, offset + (action.limit ?? 100));
+    const hasMore = offset + messages.length < sorted.length;
+    return structuredClone({
+      messages,
+      counts,
+      hasMore,
+      cursor: hasMore ? messages.at(-1)!.id : null,
+    });
+  }
+  complete(accountId: string, messageIds: string[], completed: boolean) {
+    return this.mutate((state) => {
+      for (const m of state.messages)
+        if (
+          m.accountId === accountId &&
+          (messageIds.includes(m.messageId) || messageIds.includes(m.id))
+        ) {
+          m.completed = completed;
+          m.completedAt = completed ? new Date().toISOString() : null;
+        }
+    });
+  }
+  syncStatus(accountId: string) {
+    return structuredClone(this.state.sync.find((s) => s.accountId === accountId));
+  }
+  setSync(value: LarkWorkbenchSyncStatus) {
+    return this.mutate((state) => {
+      state.sync = [...state.sync.filter((s) => s.accountId !== value.accountId), value];
+    });
+  }
+  receipt(accountId: string, clientRequestId: string) {
+    return structuredClone(
+      this.state.receipts.find(
+        (r) => r.accountId === accountId && r.clientRequestId === clientRequestId,
+      ),
+    );
+  }
+  putReceipt(value: LarkWorkbenchSendReceipt & { text: string }) {
+    return this.mutate((state) => {
+      state.receipts = [
+        ...state.receipts.filter(
+          (r) => r.accountId !== value.accountId || r.clientRequestId !== value.clientRequestId,
+        ),
+        value,
+      ];
+    });
+  }
+  binding(key: string) {
+    return this.state.bindings[key];
+  }
+  bind(key: string, agentId: string) {
+    return this.mutate((state) => {
+      state.bindings[key] = agentId;
+    });
+  }
+}

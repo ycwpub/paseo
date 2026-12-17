@@ -1,0 +1,377 @@
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import type { LarkIncomingMessage } from "./user-session/protocol/proto.js";
+import { LarkWorkbenchStore } from "./lark-workbench-store.js";
+
+const homes: string[] = [];
+afterEach(async () => {
+  await Promise.all(homes.splice(0).map((home) => rm(home, { recursive: true, force: true })));
+});
+
+async function setup() {
+  const home = await mkdtemp(path.join(os.tmpdir(), "paseo-lark-workbench-"));
+  homes.push(home);
+  const store = new LarkWorkbenchStore(home);
+  await store.initialize();
+  await store.configure({
+    accountId: "account-a",
+    enabled: true,
+    watchedChatIds: ["100"],
+    watchedUserIds: ["200"],
+  });
+  return { home, store };
+}
+
+function message(overrides: Partial<LarkIncomingMessage> = {}): LarkIncomingMessage {
+  return {
+    messageId: "300",
+    type: 2,
+    fromId: "200",
+    chatId: "100",
+    chatType: 2,
+    createTime: 1760000000000,
+    content: "Original message",
+    rootId: "",
+    parentId: "",
+    threadId: "",
+    position: 1,
+    cid: "",
+    atUserIds: ["400"],
+    atMe: true,
+    raw: { type: 2, fromType: 1, content: { text: "Original message" } },
+    ...overrides,
+  };
+}
+
+function ingest(store: LarkWorkbenchStore, input = message(), accountId = "account-a") {
+  return store.ingest({
+    accountId,
+    accountVersion: 1,
+    userId: "400",
+    message: input,
+    source: "realtime",
+  });
+}
+
+describe("private Lark workbench inbox persistence", () => {
+  it("searches cached messages before pagination and keeps the source unchanged", async () => {
+    const { store } = await setup();
+    await ingest(
+      store,
+      message({ messageId: "old-one", content: "Old NEEDLE original", createTime: 1700000000000 }),
+    );
+    await ingest(
+      store,
+      message({
+        messageId: "old-two",
+        content: "Second needle original",
+        createTime: 1700000000001,
+      }),
+    );
+    for (let index = 0; index < 105; index++) {
+      await ingest(
+        store,
+        message({
+          messageId: `recent-${index}`,
+          content: "Unrelated recent message",
+          createTime: 1760000000000 + index,
+        }),
+      );
+    }
+    const first = store.messages({
+      op: "messages",
+      accountId: "account-a",
+      filter: "messages",
+      search: "  NeEdLe  ",
+      limit: 1,
+    });
+    expect(first.messages.map((m) => m.messageId)).toEqual(["old-two"]);
+    expect(first.hasMore).toBe(true);
+    const second = store.messages({
+      op: "messages",
+      accountId: "account-a",
+      filter: "messages",
+      search: "needle",
+      limit: 1,
+      cursor: first.cursor!,
+    });
+    expect(second.messages.map((m) => m.content)).toEqual(["Old NEEDLE original"]);
+    expect(second.hasMore).toBe(false);
+  });
+  it("searches historical matters and uncategorized messages within one account", async () => {
+    const { store } = await setup();
+    await ingest(store, message({ messageId: "done", content: "查找历史事项" }));
+    await store.complete("account-a", ["done"], true);
+    await ingest(
+      store,
+      message({
+        messageId: "plain",
+        content: "查找普通消息",
+        chatId: "101",
+        fromId: "201",
+        atUserIds: [],
+        atMe: false,
+      }),
+    );
+    await ingest(
+      store,
+      message({ messageId: "foreign", content: "查找其他账号", chatType: 1 }),
+      "account-b",
+    );
+    const history = store.messages({
+      op: "messages",
+      accountId: "account-a",
+      filter: "all",
+      completed: true,
+      search: "查找",
+    });
+    expect(history.messages.map((m) => m.messageId)).toEqual(["done"]);
+    const messages = store.messages({
+      op: "messages",
+      accountId: "account-a",
+      filter: "messages",
+      search: "普通",
+    });
+    expect(messages.messages.map((m) => m.messageId)).toEqual(["plain"]);
+    expect(messages.messages[0].categories).toEqual([]);
+    expect(
+      store.messages({
+        op: "messages",
+        accountId: "account-a",
+        filter: "messages",
+        search: "其他账号",
+      }).messages,
+    ).toEqual([]);
+    expect(
+      store.messages({ op: "messages", accountId: "account-a", filter: "all", search: "   " })
+        .messages,
+    ).toHaveLength(1);
+  });
+  it("searches displayed sender, conversation and structured meeting names", async () => {
+    const { store } = await setup();
+    await store.conversation({
+      accountId: "account-a",
+      chatId: "100",
+      chatType: "group",
+      name: "研发项目群",
+    });
+    await ingest(
+      store,
+      message({
+        content: "没有搜索词的正文",
+        raw: { senderName: "小王", meeting: { kind: "invite", title: "年度复盘" } },
+      }),
+    );
+    for (const search of ["小王", "项目群", "年度复盘"]) {
+      expect(
+        store
+          .messages({ op: "messages", accountId: "account-a", filter: "messages", search })
+          .messages.map((m) => m.messageId),
+      ).toEqual(["300"]);
+    }
+    expect(
+      store.messages({
+        op: "messages",
+        accountId: "account-a",
+        filter: "messages",
+        search: "完全不匹配",
+      }).messages,
+    ).toEqual([]);
+  });
+  it("filters bot private as messages rather than human matters", async () => {
+    const { store } = await setup();
+    await ingest(
+      store,
+      message({ chatId: "101", chatType: 1, fromId: "201", raw: { senderChatterType: 2 } }),
+    );
+    expect(
+      store.messages({ op: "messages", accountId: "account-a", filter: "private" }).messages,
+    ).toHaveLength(0);
+    expect(
+      store.messages({ op: "messages", accountId: "account-a", filter: "all" }).messages,
+    ).toHaveLength(0);
+    const result = store.messages({
+      op: "messages",
+      accountId: "account-a",
+      filter: "bot_private",
+    });
+    expect(result.messages).toEqual([expect.objectContaining({ senderType: "bot" })]);
+    expect(result.counts.bot_private).toBe(1);
+  });
+  it("requires known membership plus strictly small group, union explicit groups", async () => {
+    const { store } = await setup();
+    await store.configure({
+      accountId: "account-a",
+      enabled: true,
+      watchedGroupRule: { userIds: ["500"], maxMemberCount: 5 },
+    });
+    await store.conversation({
+      accountId: "account-a",
+      chatId: "101",
+      chatType: "group",
+      name: "Known",
+      memberCount: 4,
+      memberIds: ["500"],
+      membersComplete: true,
+    });
+    await ingest(store, message({ chatId: "101", atUserIds: [], atMe: false }));
+    await ingest(store, message({ messageId: "301", chatId: "102", atUserIds: [], atMe: false }));
+    expect(
+      store
+        .messages({ op: "messages", accountId: "account-a", filter: "watched_group" })
+        .messages.map((m) => m.messageId),
+    ).toEqual(["300"]);
+    await store.conversation({
+      accountId: "account-a",
+      chatId: "101",
+      chatType: "group",
+      name: "Known",
+      memberCount: 5,
+      memberIds: ["500"],
+      membersComplete: true,
+    });
+    await ingest(store, message({ messageId: "302", chatId: "101", atUserIds: [], atMe: false }));
+    expect(
+      store
+        .messages({ op: "messages", accountId: "account-a", filter: "watched_group" })
+        .messages.map((m) => m.messageId),
+    ).toEqual(["300"]);
+  });
+  it("includes configured @all sender or small group without guessing unknown metadata", async () => {
+    const { store } = await setup();
+    await store.configure({
+      accountId: "account-a",
+      enabled: true,
+      mentionAllRule: { senderIds: ["200"], maxMemberCount: 5 },
+    });
+    await ingest(store, message({ atUserIds: ["all"], atMe: false }));
+    await ingest(
+      store,
+      message({ messageId: "301", fromId: "201", atUserIds: ["all"], atMe: false }),
+    );
+    await store.conversation({
+      accountId: "account-a",
+      chatId: "101",
+      chatType: "group",
+      name: "Small",
+      memberCount: 4,
+      memberIds: ["200", "201", "202", "203"],
+      membersComplete: true,
+    });
+    await ingest(
+      store,
+      message({ messageId: "302", chatId: "101", fromId: "201", atUserIds: ["all"], atMe: false }),
+    );
+    expect(
+      store
+        .messages({ op: "messages", accountId: "account-a", filter: "mention" })
+        .messages.map((m) => m.messageId)
+        .sort(),
+    ).toEqual(["300", "302"]);
+  });
+  it("deduplicates overlapping categories into one matter with original content", async () => {
+    const { store } = await setup();
+    await ingest(store);
+    await ingest(store);
+    const result = store.messages({ op: "messages", accountId: "account-a", filter: "all" });
+    expect(result.messages).toHaveLength(1);
+    expect(result.messages[0]).toMatchObject({
+      accountId: "account-a",
+      messageId: "300",
+      content: "Original message",
+      raw: { content: { text: "Original message" } },
+      categories: ["mention", "watched_group", "watched_user"],
+      completed: false,
+    });
+    expect(result.counts).toMatchObject({ all: 1, mention: 1, watched_group: 1, watched_user: 1 });
+  });
+
+  it("keeps own outbound and uncategorized messages out of matters", async () => {
+    const { store } = await setup();
+    await ingest(store, message({ fromId: "400", chatType: 1 }));
+    await ingest(
+      store,
+      message({ messageId: "301", chatId: "101", fromId: "201", atMe: false, atUserIds: [] }),
+    );
+    expect(
+      store.messages({ op: "messages", accountId: "account-a", filter: "all" }).messages,
+    ).toHaveLength(0);
+    const result = store.messages({ op: "messages", accountId: "account-a", filter: "messages" });
+    expect(result.messages).toHaveLength(2);
+    expect(result.messages.find((entry) => entry.messageId === "300")).toMatchObject({
+      outbound: true,
+      categories: [],
+    });
+  });
+
+  it("preserves explicit completion across edits, replay, and process restart", async () => {
+    const { home, store } = await setup();
+    await ingest(store);
+    await store.complete("account-a", ["300"], true);
+    await ingest(store, message({ content: "Edited source" }));
+    const reopened = new LarkWorkbenchStore(home);
+    await reopened.initialize();
+    await ingest(reopened, message({ content: "Edited source" }));
+    await ingest(reopened, message({ messageId: "301" }));
+    const result = reopened.messages({
+      op: "messages",
+      accountId: "account-a",
+      filter: "messages",
+    });
+    expect(result.messages.find((entry) => entry.messageId === "300")).toMatchObject({
+      content: "Edited source",
+      completed: true,
+    });
+    expect(result.messages.find((entry) => entry.messageId === "301")?.completed).toBe(false);
+    expect(result.counts.all).toBe(1);
+  });
+
+  it("isolates identical source message IDs and completion by account", async () => {
+    const { store } = await setup();
+    await store.configure({ accountId: "account-b", enabled: true });
+    await ingest(store);
+    await ingest(store, message({ chatType: 1 }), "account-b");
+    await store.complete("account-a", ["300"], true);
+    const result = store.messages({ op: "messages", accountId: "account-b", filter: "all" });
+    expect(result.messages).toHaveLength(1);
+    expect(result.messages[0]).toMatchObject({ accountId: "account-b", completed: false });
+  });
+
+  it("recognizes structured meeting sources but not generic meeting words", async () => {
+    const { store } = await setup();
+    await ingest(store, message({ content: "We should schedule a meeting about the minutes." }));
+    expect(
+      store.messages({ op: "messages", accountId: "account-a", filter: "meeting" }).messages,
+    ).toHaveLength(0);
+    await ingest(
+      store,
+      message({
+        messageId: "301",
+        type: 14,
+        raw: {
+          meeting: { kind: "invite", meetingId: "500", title: "Review", startTime: 1760000000000 },
+        },
+      }),
+    );
+    expect(
+      store.messages({ op: "messages", accountId: "account-a", filter: "meeting" }).messages,
+    ).toEqual([
+      expect.objectContaining({
+        messageId: "301",
+        meeting: expect.objectContaining({ meetingId: "500" }),
+      }),
+    ]);
+  });
+
+  it("persists private atomic snapshots without account credentials", async () => {
+    const { store } = await setup();
+    await Promise.all([ingest(store), ingest(store, message({ messageId: "301" }))]);
+    const snapshot = JSON.parse(await readFile(store.filePath, "utf8"));
+    expect(snapshot.messages).toHaveLength(2);
+    expect(snapshot).not.toHaveProperty("credentials");
+    expect((await stat(store.filePath)).mode & 0o777).toBe(0o600);
+    expect((await stat(path.dirname(store.filePath))).mode & 0o777).toBe(0o700);
+  });
+});

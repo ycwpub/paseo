@@ -30,6 +30,28 @@ const message = (id: string, chatId = "10", fromId = "2"): LarkIncomingMessage =
   threadId: "",
   raw: {},
 });
+it("workbench observes original attachments, outbound and deleted messages before task filters", async () => {
+  const s = await setup();
+  const observed: string[] = [];
+  s.runtime.observeWorkbench(async (input) => {
+    observed.push(input.message.messageId);
+  });
+  await s.runtime.receive(
+    s.account.id,
+    s.account.version,
+    { ...message("101"), type: 5 },
+    "realtime",
+  );
+  await s.runtime.receive(
+    s.account.id,
+    s.account.version,
+    { ...message("102", "10", "1"), raw: { status: 2 } },
+    "realtime",
+  );
+  await s.runtime.receive(s.account.id, s.account.version + 1, message("103"), "realtime");
+  expect(observed).toEqual(["101", "102"]);
+  expect(s.run).not.toHaveBeenCalled();
+});
 it("direct group searches share concurrent requests, cache empty results and never read the feed", async () => {
   const s = await setup();
   const groups = [{ id: "10", name: "袁的群", type: "group" as const, memberCount: 0 }];

@@ -85,6 +85,16 @@ message improto {
 }
 
 message chats {
+  // Read-only membership, command44; fields verified against Lark147 pb_server.desc.
+  message PullChatChattersRequest {
+    string chat_id = 1; bool need_chatters = 2; int64 cursor = 3;
+    string offset = 4; int32 limit = 5; int64 order_cursor = 6; bool allow_chatter_degrade = 7;
+  }
+  message PullChatChattersResponse {
+    map<string, entities.Chatter> chatters = 1;
+    int64 next_cursor = 5; string next_offset = 9; int64 next_order_cursor = 11;
+    bool chatter_pack_degraded = 13;
+  }
   message PullChatsByIdsRequest { repeated string chatIds = 1; }
   message PullChatOpenIDByIdsRequest { repeated int64 chatIdList = 1; }
   message PullChatOpenIDByIdsResponse {
@@ -104,6 +114,27 @@ message chatters {
   message PullChattersByIdsResponse {
     map<string, entities.Chatter> chatters = 1;
     int64 maxAge = 2;
+  }
+}
+
+// Read-only PULL_USER_PROFILE_V2=5031, verified against Lark147 pb_server.desc.
+message users {
+  message PullUserProfileV2Request { int32 scene = 1; string user_id = 2; int32 source = 5; }
+  message PullUserProfileV2Response {
+    Profile profile = 1; entities.Chatter chatter = 2; Permission permission = 4;
+    message Permission { bool can_find_me = 1; bool can_find = 2; bool can_not_find = 3; }
+  }
+  message I18nVal { string default_val = 1; map<string, string> i18n_vals = 2; }
+  message Profile {
+    repeated Field fields = 3;
+    message Field { string key = 1; bool visible = 3; int32 field_value_type = 5; bytes field_val = 6; string str_field_val = 7; }
+    message Department {
+      repeated DepartmentPath department_paths = 1;
+      message DepartmentPath {
+        repeated DepartmentNode department_nodes = 1; bool accessible = 2; I18nVal no_access_description = 4;
+        message DepartmentNode { I18nVal department_name = 1; string department_id = 2; }
+      }
+    }
   }
 }
 

@@ -106,6 +106,10 @@ export interface LarkContactInfo {
   name: string;
   email: string;
 }
+export interface LarkUserProfileInfo extends LarkChatterInfo {
+  departmentNames?: string[];
+  departmentError?: string | null;
+}
 // usearch.SearchEntityType; Chat.type and legacy searches.EntityType use different values.
 export const LarkSearchEntityType = { USER: 1, BOT: 2, GROUP_CHAT: 3 } as const;
 export const encodeContactSearchRequest = (
@@ -287,6 +291,39 @@ export const decodePullSidsResponse = (payload: Buffer): LarkPacket[] => {
 export const encodePullChatsRequest = (chatIds: string[]): Buffer =>
   encodeObject("chats.PullChatsByIdsRequest", { chatIds });
 
+export const encodePullChatMembersRequest = (
+  chatId: string,
+  cursor: string,
+  offset: string,
+  orderCursor: string,
+): Buffer =>
+  encodeObject("chats.PullChatChattersRequest", {
+    chat_id: chatId,
+    need_chatters: true,
+    cursor,
+    offset,
+    limit: 100,
+    order_cursor: orderCursor,
+    allow_chatter_degrade: false,
+  });
+
+export const decodeChatMembersResponse = (payload: Buffer) => {
+  const response = decodeObject<{
+    chatters?: Record<string, { id?: string }>;
+    next_cursor?: string;
+    next_offset?: string;
+    next_order_cursor?: string;
+    chatter_pack_degraded?: boolean;
+  }>("chats.PullChatChattersResponse", payload);
+  return {
+    memberIds: Object.entries(response.chatters ?? {}).map(([key, value]) => value.id ?? key),
+    cursor: response.next_cursor ?? "0",
+    offset: response.next_offset ?? "",
+    orderCursor: response.next_order_cursor ?? "0",
+    degraded: response.chatter_pack_degraded === true,
+  };
+};
+
 export const encodePullChatOpenIdsRequest = (chatIds: string[]): Buffer =>
   encodeObject("chats.PullChatOpenIDByIdsRequest", { chatIdList: chatIds });
 
@@ -325,18 +362,90 @@ export const decodeChattersResponse = (payload: Buffer): LarkChatterInfo[] => {
     "chatters.PullChattersByIdsResponse",
     payload,
   );
-  return Object.values(response.chatters ?? {}).map((chatter) => {
-    const info: LarkChatterInfo = {
-      id: String(chatter.id ?? ""),
-      name: String(chatter.name ?? chatter.enUsName ?? ""),
-      avatarUrl:
-        normalizeAvatarUrl(String(chatter.avatarUrl ?? "")) || imageUrl(chatter.avatarImage),
-      email: String(chatter.email || chatter.enterpriseEmail || ""),
-    };
-    if (typeof chatter.type === "number") info.type = chatter.type;
-    return info;
-  });
+  return Object.values(response.chatters ?? {}).map(chatterInfo);
 };
+
+function chatterInfo(chatter: Record<string, unknown>): LarkChatterInfo {
+  const info: LarkChatterInfo = {
+    id: String(chatter.id ?? ""),
+    name: String(chatter.name ?? chatter.enUsName ?? ""),
+    avatarUrl: normalizeAvatarUrl(String(chatter.avatarUrl ?? "")) || imageUrl(chatter.avatarImage),
+    email: String(chatter.email || chatter.enterpriseEmail || ""),
+  };
+  if (typeof chatter.type === "number") info.type = chatter.type;
+  return info;
+}
+
+export const encodeUserProfileRequest = (userId: string): Buffer =>
+  encodeObject("users.PullUserProfileV2Request", { scene: 1, user_id: userId, source: 1 });
+
+interface ProfileI18n {
+  default_val?: string;
+  i18n_vals?: Record<string, string>;
+}
+const profileLabel = (value?: ProfileI18n) =>
+  (
+    value?.i18n_vals?.zh_cn ||
+    value?.i18n_vals?.zh_CN ||
+    value?.default_val ||
+    value?.i18n_vals?.en_us ||
+    value?.i18n_vals?.en_US ||
+    ""
+  ).trim();
+
+export function decodeUserProfileResponse(payload: Buffer, userId: string): LarkUserProfileInfo {
+  const response = decodeObject<{
+    chatter?: Record<string, unknown>;
+    permission?: { can_not_find?: boolean };
+    profile?: {
+      fields?: Array<{ visible?: boolean; field_value_type?: number; field_val?: Buffer }>;
+    };
+  }>("users.PullUserProfileV2Response", payload);
+  if (response.permission?.can_not_find || response.chatter?.id !== userId)
+    throw new Error("个人资料未返回匹配用户或无读取权限，请重试。");
+  const user = chatterInfo(response.chatter);
+  const fields = response.profile?.fields?.filter((field) => field.field_value_type === 100) ?? [];
+  if (!fields.length)
+    return { ...user, departmentError: "个人协议未返回部门字段，可能未配置或无权限。" };
+  const names: string[] = [];
+  for (const field of fields) {
+    if (field.visible !== true)
+      return { ...user, departmentError: "部门字段不可见或未返回可见权限。" };
+    const department = decodeProfileDepartment(field.field_val);
+    if (department.departmentError) return { ...user, departmentError: department.departmentError };
+    names.push(...department.departmentNames!);
+  }
+  return { ...user, departmentNames: [...new Set(names)], departmentError: null };
+}
+
+function decodeProfileDepartment(
+  payload?: Buffer,
+): Pick<LarkUserProfileInfo, "departmentNames" | "departmentError"> {
+  try {
+    if (!payload?.length) throw new Error("empty");
+    const department = decodeObject<{
+      department_paths?: Array<{
+        accessible?: boolean;
+        no_access_description?: ProfileI18n;
+        department_nodes?: Array<{ department_name?: ProfileI18n }>;
+      }>;
+    }>("users.Profile.Department", payload);
+    if (!department.department_paths?.length) throw new Error("empty");
+    const names: string[] = [];
+    for (const entry of department.department_paths) {
+      if (entry.accessible !== true)
+        return {
+          departmentError: profileLabel(entry.no_access_description) || "部门路径无读取权限。",
+        };
+      const nodes = entry.department_nodes?.map((node) => profileLabel(node.department_name));
+      if (!nodes?.length || nodes.some((name) => !name)) throw new Error("incomplete");
+      names.push(nodes.join(" / "));
+    }
+    return { departmentNames: names, departmentError: null };
+  } catch {
+    return { departmentError: "部门数据缺失或不完整，请重试。" };
+  }
+}
 
 export const encodePullFeedCardsRequest = (cursor?: number): Buffer =>
   encodeObject("feed.PullFeedCardsRequest", {

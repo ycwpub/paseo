@@ -1,4 +1,6 @@
 import { LarkReplyModeField } from "./lark-reply-mode-field";
+import { WorkbenchSettings } from "@/lark-workbench/settings";
+import { useWorkbench } from "@/lark-workbench/use-workbench";
 import { SingleModelFields } from "@/model-scenarios/single-model-fields";
 import { useLocalSearchParams } from "expo-router";
 import {
@@ -231,6 +233,7 @@ interface BotListCardProps {
 
 type LarkChannelPage =
   | "overview"
+  | "workbench"
   | "bot"
   | "personal-account-add"
   | "user-substitute-tasks"
@@ -255,6 +258,7 @@ export interface LarkChannelDetailNavigation {
 }
 
 const LARK_CHANNEL_PAGE_TITLES: Record<Exclude<LarkChannelPage, "overview">, string> = {
+  workbench: "飞书工作台配置",
   bot: "编辑飞书机器人",
   "personal-account-add": "添加个人账号",
   "user-substitute-tasks": "替身任务",
@@ -1786,6 +1790,8 @@ function LarkChannelLoadedContent({
   const [isSaving, setIsSaving] = useState(false);
   const [formRevision, setFormRevision] = useState(0);
   const [page, setPage] = useState<LarkChannelPage>("overview");
+  const workbench = useWorkbench(serverId);
+  const openWorkbenchSettings = useCallback(() => setPage("workbench"), []);
   const [selectedCommand, setSelectedCommand] = useState<LarkCommandConfig | null>(null);
   const [initialCommandIdentity, setInitialCommandIdentity] = useState<
     LarkTaskIdentity | undefined
@@ -2536,8 +2542,23 @@ function LarkChannelLoadedContent({
   );
 
   const pages: Record<LarkChannelPage, ReactElement> = {
+    workbench: <WorkbenchSettings serverId={serverId} />,
     overview: (
       <View testID="host-page-channels">
+        <SettingsSection title="飞书工作台">
+          <View style={settingsStyles.card}>
+            <Text style={settingsStyles.rowHint}>
+              已开启 {workbench.configs.filter((config) => config.enabled).length} 个用户工作台
+            </Text>
+            <Button
+              variant="outline"
+              testID="host-page-lark-workbench-configure"
+              onPress={openWorkbenchSettings}
+            >
+              配置飞书工作台
+            </Button>
+          </View>
+        </SettingsSection>
         <BotApplicationCard channel={channel} />
         <BotListCard
           serverId={serverId}

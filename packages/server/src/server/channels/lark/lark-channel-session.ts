@@ -235,6 +235,13 @@ export class LarkChannelSession {
   }
 
   async handleRequest(message: LarkChannelSessionRequest): Promise<void> {
+    if (message.type === "channel.lark.workbench.manage.request") {
+      this.host.emit({
+        type: "channel.lark.workbench.manage.response",
+        payload: await this.service.workbench.manage(message.requestId, message.action),
+      });
+      return;
+    }
     if (message.type === "channel.lark.user_identity.manage.request") {
       this.host.emit({
         type: "channel.lark.user_identity.manage.response",

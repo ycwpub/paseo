@@ -115,6 +115,11 @@ import {
   type MiniappContactRequestOptions,
 } from "./miniapp-contact-rpc-client.js";
 import type { CliLoginProfile } from "@getpaseo/protocol/tools/cli-login-profiles";
+import {
+  manageLarkWorkbench,
+  type LarkWorkbenchRequestOptions,
+} from "./lark-workbench-rpc-client.js";
+import type { LarkWorkbenchAction } from "@getpaseo/protocol/channel/lark/workbench-types";
 
 type ResponsePayload<TType extends SessionOutboundMessage["type"]> =
   Extract<SessionOutboundMessage, { type: TType }> extends { payload: infer TPayload }
@@ -135,6 +140,9 @@ export type FeatureRpcRequest = (params: {
 
 export class DaemonResourceRpcClient {
   constructor(private readonly sendRequest: FeatureRpcRequest) {}
+  manageLarkWorkbench(action: LarkWorkbenchAction, options?: LarkWorkbenchRequestOptions) {
+    return manageLarkWorkbench(this.sendRequest, action, options);
+  }
   reviewLarkSubstituteTask(
     modeId: string,
     taskId: string,

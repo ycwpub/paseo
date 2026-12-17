@@ -1,0 +1,100 @@
+import { describe, expect, it } from "vitest";
+import { findStrictObjectPaths } from "../../validation/wire-schema-audit.js";
+import { SessionInboundMessageSchema, SessionOutboundMessageSchema } from "../../messages.js";
+import { LarkWorkbenchRequestSchema, LarkWorkbenchResponseSchema } from "./workbench.js";
+
+describe("Lark workbench wire contract", () => {
+  it("preserves bounded matter and message search on the wire", () => {
+    const action = {
+      op: "messages",
+      accountId: "a",
+      filter: "all",
+      completed: true,
+      search: "历史会议",
+    };
+    const envelope = { type: "channel.lark.workbench.manage.request", requestId: "search" };
+    expect(LarkWorkbenchRequestSchema.parse({ ...envelope, action }).action).toEqual(action);
+    expect(
+      LarkWorkbenchRequestSchema.safeParse({
+        ...envelope,
+        action: { ...action, search: "x".repeat(1001) },
+      }).success,
+    ).toBe(false);
+  });
+  it("registers a correlated manage request and optional result payload", () => {
+    const request = {
+      type: "channel.lark.workbench.manage.request",
+      requestId: "list-1",
+      action: { op: "list" },
+    };
+    const response = {
+      type: "channel.lark.workbench.manage.response",
+      payload: { requestId: "list-1", error: null },
+    };
+    expect(SessionInboundMessageSchema.parse(request)).toEqual(request);
+    expect(SessionOutboundMessageSchema.parse(response)).toEqual(response);
+  });
+
+  it.each([
+    { op: "configure", accountId: "a", config: { enabled: true, defaultProjectId: "p" } },
+    { op: "messages", accountId: "a", filter: "meeting", cursor: "opaque" },
+    { op: "sync", accountId: "a", chatId: "123", threadId: "456", cursor: "older" },
+    { op: "complete", accountId: "a", messageIds: ["789"], completed: true },
+    { op: "send", accountId: "a", chatId: "123", text: "hello", clientRequestId: "send-1" },
+    { op: "conversation", accountId: "a", chatId: "123", settings: { projectId: "p" } },
+    { op: "ai", accountId: "a", chatId: "123", kind: "summary" },
+  ])("preserves the $op action without normalization on the wire", (action) => {
+    expect(
+      LarkWorkbenchRequestSchema.parse({
+        type: "channel.lark.workbench.manage.request",
+        requestId: "r",
+        action,
+      }).action,
+    ).toEqual(action);
+  });
+
+  it("rejects sends without an idempotency key and unbounded message pages", () => {
+    const envelope = { type: "channel.lark.workbench.manage.request", requestId: "r" };
+    expect(
+      LarkWorkbenchRequestSchema.safeParse({
+        ...envelope,
+        action: { op: "send", accountId: "a", chatId: "123", text: "hello" },
+      }).success,
+    ).toBe(false);
+    expect(
+      LarkWorkbenchRequestSchema.safeParse({
+        ...envelope,
+        action: { op: "messages", accountId: "a", limit: 501 },
+      }).success,
+    ).toBe(false);
+  });
+  it("accepts empty rules for clearing and group exclusions", () => {
+    const action = {
+      op: "configure",
+      accountId: "a",
+      config: {
+        watchedGroupRule: { userIds: [], maxMemberCount: null },
+        excludedWatchedChatIds: ["123"],
+      },
+    };
+    expect(
+      LarkWorkbenchRequestSchema.parse({
+        type: "channel.lark.workbench.manage.request",
+        requestId: "r",
+        action,
+      }).action,
+    ).toEqual(action);
+  });
+
+  it("accepts unknown object fields for protocol evolution", () => {
+    expect(
+      LarkWorkbenchResponseSchema.parse({
+        type: "channel.lark.workbench.manage.response",
+        futureEnvelopeField: true,
+        payload: { requestId: "r", error: null, futurePayloadField: true },
+      }).payload,
+    ).toEqual({ requestId: "r", error: null });
+    expect(findStrictObjectPaths(LarkWorkbenchRequestSchema)).toEqual([]);
+    expect(findStrictObjectPaths(LarkWorkbenchResponseSchema)).toEqual([]);
+  });
+});

@@ -1,4 +1,15 @@
 import path from "node:path";
+import { LarkTaskTopicClaims, type LarkTopicOwner } from "./lark-task-topic-claims.js";
+import { LarkWorkbenchService, type WorkbenchAIInput } from "./lark-workbench-service.js";
+import { workbenchAgentRunner } from "./lark-workbench-agent.js";
+import {
+  bindWorkbenchConversation,
+  disableWorkbenchConversation,
+} from "./lark-workbench-bindings.js";
+import { isWorkbenchConversationMode, workbenchModeChatId } from "./lark-workbench-mode-key.js";
+import { effectiveWorkbenchModel } from "./lark-workbench-model.js";
+import { resolveManagedProjectStorageRoot } from "../../project/project-storage-paths.js";
+import { LarkUserError } from "./user-session/errors.js";
 import { readFile } from "node:fs/promises";
 import { confirmLarkScheduledNotification } from "./lark-scheduled-notification.js";
 import { writeJsonFileAtomic } from "../../atomic-file.js";
@@ -870,6 +881,7 @@ export class LarkChannelService {
       this.store.initialize(),
       this.commandTasks.initialize(),
       this.userIdentity.initialize(),
+      this.workbench.initialize(),
       this.assistantStore.initialize(),
       this.teamStore.initialize(),
       this.reminderService?.initialize(),
@@ -882,6 +894,7 @@ export class LarkChannelService {
       this.substitutePrivatePoller?.initialize(),
       this.substituteUserMentionPoller?.initialize(),
     ]);
+    await this.initializeTaskTopicClaims();
     await this.substituteModeStore.migratePersonalModes(this.userIdentity.store.snapshot().modes);
     this.userIdentity.runtime.observeMessages(
       (input) => this.observePersonalTaskMessage(input),
@@ -899,6 +912,7 @@ export class LarkChannelService {
   }
 
   private readonly paseoHome: string;
+  private topicClaims?: LarkTaskTopicClaims;
   readonly commandTasks: LarkCommandRuntime;
   private readonly personalQuestions: LarkPersonalQuestionService;
   private readonly commandRecoveredDelivery: LarkCommandRecoveredDelivery;
@@ -911,6 +925,7 @@ export class LarkChannelService {
     return this.initialized && !!this.host.getCommandProject && !!this.host.validateCommandAgent;
   }
   readonly userIdentity: LarkUserIdentityService;
+  readonly workbench: LarkWorkbenchService;
   private readonly store: LarkChannelStore;
   private readonly getModelScenarios: () => readonly ModelScenario[];
   private readonly modelRouting: LarkModelRouting;
@@ -1124,6 +1139,110 @@ export class LarkChannelService {
     this.teamStore = options.teamStore;
     this.logger = options.logger.child({ module: "lark-channel-service" });
     this.host = options.host;
+    this.workbench = new LarkWorkbenchService(this.paseoHome, {
+      identity: this.userIdentity,
+      tasks: (accountId) => {
+        const tasks = [
+          ...this.substituteTaskStore.list(),
+          ...this.groupMessageProcessorTaskStore.list(),
+        ];
+        return tasks.flatMap((task) => {
+          if (
+            task.identity?.read.type !== "user" ||
+            (accountId && task.identity.read.accountId !== accountId)
+          )
+            return [];
+          return [
+            {
+              id: task.id,
+              kind: "modeId" in task ? ("substitute" as const) : ("group" as const),
+              accountId: task.identity.read.accountId,
+              chatId: task.chatId,
+              messageId: task.messageId,
+              configurationId: "modeId" in task ? task.modeId : task.processorId,
+              agentId: task.agentId,
+              status: task.identityDelivery?.status ?? task.status,
+              error: task.error,
+            },
+          ];
+        });
+      },
+      runAI: workbenchAgentRunner({
+        createAgent: this.createAgent,
+        manager: this.agentManager,
+        storage: this.agentStorage,
+        logger: this.logger,
+        getWorkspace: (id) => this.host.getCommandWorkspace?.(id) ?? Promise.resolve(null),
+        onError: (agentId, error) =>
+          this.logger.error(
+            { err: error, agentId },
+            "工作台 AI 执行失败，可在关联 Agent 查看错误。",
+          ),
+        target: (input) => this.workbenchTarget(input),
+        resolve: (target, prompt, labels) =>
+          this.resolveTarget(
+            {
+              enabled: true,
+              appId: null,
+              appSecret: null,
+              encryptKey: null,
+              verificationToken: null,
+              domain: "feishu",
+              substitute: { enabled: false, openId: null, name: null },
+              target,
+            },
+            {
+              eventId: "",
+              messageId: "",
+              chatId: "",
+              openId: null,
+              unionId: null,
+              displayName: "",
+              topicName: "",
+              text: prompt,
+              threadId: null,
+              rootMessageId: null,
+              createTime: null,
+            },
+            prompt,
+            labels,
+          ),
+      }),
+      bindConversation: async (accountId, chatId, settings) => {
+        const config = this.workbench.store.config(accountId);
+        const projectId = settings.projectId ?? config.defaultProjectId;
+        if (!config.enabled || !settings.substitute?.enabled) {
+          const bound = await disableWorkbenchConversation({
+            accountId,
+            chatId,
+            settings,
+            modes: this.substituteModeStore,
+          });
+          for (const mode of this.substituteModeStore
+            .list()
+            .filter((m) => isWorkbenchConversationMode(m, accountId, chatId)))
+            await this.substituteTaskStore.pausePendingForMode(mode.id, new Date().toISOString());
+          this.host.emitSubstituteModesChanged?.(this.substituteModeStore.list());
+          this.syncPersonalSubstitutePolling();
+          return bound;
+        }
+        if (!projectId) throw new LarkUserError("请为当前替身会话选择 Project。");
+        const target = await this.workbenchTarget({
+          projectId,
+          ...effectiveWorkbenchModel(config, settings),
+        });
+        const bound = await bindWorkbenchConversation({
+          accountId,
+          chatId,
+          settings,
+          modes: this.substituteModeStore,
+          target,
+        });
+        this.host.emitSubstituteModesChanged?.(this.substituteModeStore.list());
+        this.syncPersonalSubstitutePolling();
+        return bound;
+      },
+    });
     const commandTransport = (botId: string, messageId: string) => {
       const pinned = this.commandTransports.get(JSON.stringify([botId, messageId]));
       const current = this.store.getBot(botId)?.config;
@@ -3239,6 +3358,7 @@ export class LarkChannelService {
     await this.initialize();
     this.reminderService?.setUserRuntime(this.userIdentity.runtime);
     await this.userIdentity.start();
+    this.workbench.start();
     this.reminderService?.start();
     this.syncPersonalSubstitutePolling();
     this.reconnectEventCutoff ??= Date.now() - RECONNECT_EVENT_GRACE_MS;
@@ -3267,6 +3387,7 @@ export class LarkChannelService {
   }
 
   async stop(): Promise<void> {
+    this.workbench.stop();
     this.modelRouting.stop();
     await this.commandTasks.stop();
     this.substituteScanJobs.stop();
@@ -4184,6 +4305,7 @@ export class LarkChannelService {
       : null;
   }
 
+  // oxlint-disable-next-line complexity -- Retain legacy source refresh and enqueue fencing alongside workbench admission.
   private async admitIdentitySubstitute(
     mode: LarkSubstituteMode,
     event: NormalizedLarkMessageEvent,
@@ -4192,6 +4314,8 @@ export class LarkChannelService {
   ): Promise<boolean> {
     mode = taskAuthorityConfig(mode);
     if (this.ignoresIdentitySubstituteSource(mode, event)) return false;
+    if (!this.workbenchAllowsMode(mode) || (source === "scan" && this.isWorkbenchManagedMode(mode)))
+      return false;
     const identity = this.captureTaskIdentity(mode);
     const read = identity.read;
     const refreshSource = read.type === "user" && event.messageType === "interactive";
@@ -4263,6 +4387,7 @@ export class LarkChannelService {
       },
       now.toISOString(),
     );
+    if (!(await this.claimPersonalTaskTopic("substitute", task))) return false;
     if (!this.shouldScheduleIdentitySubstitute(task, previous, event)) return true;
     if (read.type === "bot" && bot.config.appId)
       await this.substituteTaskStore.bindDeliveryAuthority(task.id, event.messageId, {
@@ -4360,11 +4485,13 @@ export class LarkChannelService {
       !mode ||
       !task.identity ||
       !this.substituteModeStore.get(mode.id)?.enabled ||
+      !this.workbenchAllowsMode(mode) ||
       !this.substituteTaskStore.isCurrentSource(task) ||
       this.substituteTaskStore.get(task.id)?.status !== "pending"
     )
       return;
     this.requireTaskIdentity(task.identity);
+    if (!(await this.claimPersonalTaskTopic("substitute", task))) return;
     const bot = this.identityReadBot(task.identity.read);
     const matched =
       admitted ??
@@ -4713,6 +4840,162 @@ export class LarkChannelService {
     if (sending && store.get(task.id)?.identityDelivery?.status !== "sending")
       throw new Error("任务已取消");
     this.requireTaskIdentity(task.identity);
+    if (kind === "substitute" && !this.workbenchAllowsMode(config as LarkSubstituteMode))
+      throw new Error("工作台已停用，禁止发送替身消息。");
+    const owner = this.personalTaskTopicOwner(kind, task);
+    if (owner && !this.topicClaims?.owns(owner)) throw new Error("话题已由其他任务占用，禁止发送");
+  }
+
+  private personalTaskTopicOwner(
+    kind: "substitute" | "group",
+    task: LarkSubstituteTask | LarkGroupMessageProcessorTask,
+  ): LarkTopicOwner | null {
+    const raw =
+      task.rawMessage && typeof task.rawMessage === "object"
+        ? (task.rawMessage as Record<string, unknown>)
+        : {};
+    return {
+      kind,
+      taskId: task.id,
+      accountId:
+        task.identity?.read.type === "user"
+          ? task.identity.read.accountId
+          : `bot:${(task.identity?.read.type === "bot" ? this.store?.getBot(task.identity.read.botId)?.config.appId : null) ?? this.store?.getBot(task.botId)?.config.appId ?? task.botId}`,
+      chatId: task.chatId,
+      rootId: String(
+        raw.rootId ||
+          raw.root_id ||
+          raw.rootMessageId ||
+          raw.threadId ||
+          raw.thread_id ||
+          raw.threadIdStr ||
+          task.messageId,
+      ),
+      messageId: task.messageId,
+    };
+  }
+
+  private isWorkbenchManagedMode(mode: LarkSubstituteMode): boolean {
+    if (mode.readIdentity?.type !== "user") return false;
+    return (
+      workbenchModeChatId(mode) !== undefined ||
+      this.workbench?.store
+        .conversations(mode.readIdentity.accountId)
+        .some((c) => c.settings?.substituteModeId === mode.id) === true
+    );
+  }
+
+  private workbenchAllowsMode(mode: LarkSubstituteMode): boolean {
+    if (!this.isWorkbenchManagedMode(mode)) return true;
+    if (
+      mode.readIdentity?.type !== "user" ||
+      !this.workbench?.allowsProcessing(mode.readIdentity.accountId)
+    )
+      return false;
+    const chatId = workbenchModeChatId(mode);
+    return this.workbench.store
+      .conversations(mode.readIdentity.accountId)
+      .some(
+        (conversation) =>
+          (!chatId || conversation.chatId === chatId) &&
+          conversation.settings?.substitute?.enabled === true &&
+          conversation.settings.substituteModeId === mode.id,
+      );
+  }
+
+  private async claimPersonalTaskTopic(
+    kind: "substitute" | "group",
+    task: LarkSubstituteTask | LarkGroupMessageProcessorTask,
+  ): Promise<boolean> {
+    const owner = this.personalTaskTopicOwner(kind, task);
+    if (!owner) return true;
+    this.topicClaims ??= new LarkTaskTopicClaims(
+      this.paseoHome ?? path.dirname(path.dirname(this.substituteTaskStore.getFilePath())),
+    );
+    const currentTask = (winner: LarkTopicOwner) => {
+      const store =
+        winner.kind === "substitute"
+          ? this.substituteTaskStore
+          : this.groupMessageProcessorTaskStore;
+      return store.get(winner.taskId);
+    };
+    const decision = await this.topicClaims.claim(
+      owner,
+      (winner) => this.taskOccupiesTopic(currentTask(winner)),
+      (winner) => {
+        const current = currentTask(winner);
+        return Boolean(
+          current &&
+          (this.taskOccupiesTopic(current) ||
+            (!["completed", "skipped"].includes(current.status) &&
+              !["sent", "discarded"].includes(current.identityDelivery?.status ?? ""))),
+        );
+      },
+    );
+    if (decision.allowed) return true;
+    const winner = decision.winner;
+    const reason = decision.conflict
+      ? `旧任务话题占用冲突，禁止执行或发送，请人工核对：${decision.conflict.map((item) => `paseo://lark/task/${item.kind}/${item.taskId}`).join(", ")}`
+      : `话题由 ${winner.kind} 任务 ${winner.taskId} 胜出；paseo://lark/task/${winner.kind}/${winner.taskId}`;
+    if (decision.conflict) throw new LarkUserError(reason);
+    if (kind === "substitute")
+      await this.substituteTaskStore.markCompleted(
+        task.id,
+        "skipped",
+        new Date().toISOString(),
+        reason,
+        null,
+        task as LarkSubstituteTask,
+      );
+    else
+      await this.groupMessageProcessorTaskStore.markCompleted(
+        task.id,
+        "skipped",
+        new Date().toISOString(),
+        reason,
+      );
+    return false;
+  }
+
+  private taskOccupiesTopic(
+    task: LarkSubstituteTask | LarkGroupMessageProcessorTask | null | undefined,
+  ) {
+    return Boolean(
+      task &&
+      (["pending", "running", "review", "sending", "unknown"].includes(task.status) ||
+        ["review", "sending", "unknown"].includes(task.identityDelivery?.status ?? "")),
+    );
+  }
+
+  private async initializeTaskTopicClaims() {
+    const interrupted = (task: LarkSubstituteTask | LarkGroupMessageProcessorTask) =>
+      task.status === "failed" &&
+      task.failureStage === "processing" &&
+      task.error === "Paseo daemon 重启前任务未完成";
+    this.topicClaims ??= new LarkTaskTopicClaims(
+      this.paseoHome,
+      () => [
+        ...this.substituteTaskStore
+          .list()
+          .filter((task) => this.taskOccupiesTopic(task))
+          .map((task) => this.personalTaskTopicOwner("substitute", task)!),
+        ...this.groupMessageProcessorTaskStore
+          .list()
+          .filter((task) => this.taskOccupiesTopic(task))
+          .map((task) => this.personalTaskTopicOwner("group", task)!),
+      ],
+      () => [
+        ...this.substituteTaskStore
+          .list()
+          .filter(interrupted)
+          .map((task) => this.personalTaskTopicOwner("substitute", task)!),
+        ...this.groupMessageProcessorTaskStore
+          .list()
+          .filter(interrupted)
+          .map((task) => this.personalTaskTopicOwner("group", task)!),
+      ],
+    );
+    await this.topicClaims.initialize();
   }
 
   private async personalIdentityReplyTarget(
@@ -4947,6 +5230,7 @@ export class LarkChannelService {
     const task = store.get(taskId);
     if (!task?.identity || !task.configurationSnapshot) throw new Error("任务缺少身份快照");
     if (expectedSource && !this.substituteTaskStore.isCurrentSource(expectedSource)) return;
+    if (!(await this.claimPersonalTaskTopic(kind, task))) return;
     this.assertIdentityTaskDelivery(kind, task);
     const inFlightBot = this.isInFlightIdentityBotDelivery(task);
     if (task.identityDelivery && task.identityDelivery.status !== "review" && !inFlightBot) return;
@@ -5188,7 +5472,9 @@ export class LarkChannelService {
     const store =
       kind === "substitute" ? this.substituteTaskStore : this.groupMessageProcessorTaskStore;
     const task = store.get(taskId);
-    if (!task?.identity) return undefined;
+    if (!task) return undefined;
+    if (!(await this.claimPersonalTaskTopic(kind, task))) return null;
+    if (!task.identity) return undefined;
     const config = task.configurationSnapshot!;
     const assertCurrent = () => {
       const latest =
@@ -5198,6 +5484,7 @@ export class LarkChannelService {
       if (!latest?.enabled || this.voiceStopped)
         throw new Error("任务配置已停用、删除或渠道已停止");
       this.requireTaskIdentity(task.identity!);
+      if (task.identity?.read.type === "user") this.assertIdentityTaskDelivery(kind, task);
     };
     assertCurrent();
     if (task.identityDelivery?.status === "sending") {
@@ -5271,13 +5558,15 @@ export class LarkChannelService {
     const command = this.commandDeliveryBindings.canDeliver(context);
     if (command !== undefined) return command;
     const binding = this.identityTransportTask(context);
-    if (!binding?.task.identity) return true;
+    if (!binding) return true;
     if (
       binding.kind === "substitute" &&
-      binding.task.identity.read.type === "user" &&
+      binding.task.identity?.read.type === "user" &&
       binding.task.agentId !== context.agentId
     )
       return false;
+    if (!(await this.claimPersonalTaskTopic(binding.kind, binding.task))) return false;
+    if (!binding.task.identity) return true;
     this.assertIdentityTaskDelivery(binding.kind, binding.task);
     if (binding.task.identityDelivery)
       return (
@@ -6680,6 +6969,8 @@ export class LarkChannelService {
     taskId: string,
     appId: string | null,
   ): Promise<boolean> {
+    const task = this.substituteTaskStore.get(taskId);
+    if (!task || !(await this.claimPersonalTaskTopic("substitute", task))) return false;
     const claim = this.botLoopGuard.claimBotReply(input.event, Date.now(), {
       botId: this.substituteTaskBotAppId(taskId, input.botAppId ?? appId) ?? input.botId,
       maxReplies: input.matchedMode.mode.maxBotDialogueRounds,
@@ -7048,6 +7339,7 @@ export class LarkChannelService {
         reason ?? undefined,
       );
       if (reason) continue;
+      if (!(await this.claimPersonalTaskTopic("group", task))) continue;
       if (delayMs > 0) {
         this.scheduleGroupMessageProcessorTask(task, processor, event, delayMs);
       } else {
@@ -7209,6 +7501,7 @@ export class LarkChannelService {
     processor: LarkGroupMessageProcessor,
     event: NormalizedLarkMessageEvent,
   ): Promise<void> {
+    if (!(await this.claimPersonalTaskTopic("group", task))) return;
     const isSnapshotCurrent = () => {
       const current = this.groupMessageProcessorStore.get(processor.id);
       // Compare the same stored task configuration on both sides.
@@ -8086,6 +8379,7 @@ export class LarkChannelService {
             config.appId,
           )
         : null);
+    if (!(await this.claimSubstituteTopic(substituteTaskId))) return null;
     if (
       this.scheduleSubstituteModeReply(
         botId,
@@ -8125,9 +8419,16 @@ export class LarkChannelService {
     };
   }
 
+  private async claimSubstituteTopic(taskId: string | null): Promise<boolean> {
+    if (!taskId) return true;
+    const task = this.substituteTaskStore.get(taskId);
+    return Boolean(task && (await this.claimPersonalTaskTopic("substitute", task)));
+  }
+
   private async claimSubstituteTaskForExecution(taskId: string): Promise<boolean> {
     const task = this.substituteTaskStore.get(taskId);
     if (!task || task.status === "paused" || task.status === "skipped") return false;
+    if (!(await this.claimPersonalTaskTopic("substitute", task))) return false;
     const claimed = await this.substituteTaskStore.markRunning(taskId, new Date().toISOString(), {
       onlyIfPending: task.status === "pending",
       expectedSource: task,
@@ -8704,6 +9005,7 @@ export class LarkChannelService {
         chatType: event.chatType?.toLowerCase() === "p2p" ? "p2p" : "group",
         fingerprint: this.taskReplyFingerprint(matchedMode.mode.id, botId),
       });
+    await this.claimPersonalTaskTopic("substitute", task);
     return task.id;
   }
 
@@ -9741,6 +10043,53 @@ export class LarkChannelService {
         }),
       },
     });
+  }
+
+  private async workbenchTarget(
+    input: Pick<WorkbenchAIInput, "projectId" | "provider" | "model" | "modelScenarioId">,
+  ): Promise<StoredLarkChannelConfig["target"]> {
+    const project = await this.host.getCommandProject?.(input.projectId);
+    if (!project || project.archivedAt)
+      throw new LarkUserError("工作台 Project 已删除、归档或不可用。");
+    const cwd =
+      project.rootPath ?? resolveManagedProjectStorageRoot(this.paseoHome, input.projectId);
+    let target: Extract<StoredLarkChannelConfig["target"], { kind: "workspace" }> =
+      resolveModelScenarioTarget(
+        {
+          kind: "workspace",
+          cwd,
+          workspaceId: null,
+          projectId: input.projectId,
+          provider: input.provider,
+          model: input.model,
+          modelScenarioId: input.modelScenarioId,
+        },
+        this.getModelScenarios(),
+      );
+    if (!target.provider) throw new LarkUserError("请为 Project 选择可用的 Provider 或模型场景。");
+    if (!this.host.getCommandProvider || !this.host.validateCommandAgent)
+      throw new LarkUserError("工作台模型校验暂不可用。");
+    const provider = await this.host.getCommandProvider({
+      provider: target.provider,
+      cwd,
+      wait: true,
+    });
+    if (!provider.enabled || provider.status !== "ready")
+      throw new LarkUserError("工作台 Provider 尚未就绪或已停用。");
+    target = {
+      ...target,
+      model: target.model ?? provider.models?.find((m) => m.isDefault)?.id ?? null,
+      modeId: target.modeId ?? provider.defaultModeId ?? null,
+    };
+    const validation = await this.host.validateCommandAgent({
+      provider: target.provider!,
+      cwd,
+      model: target.model ?? undefined,
+      modeId: target.modeId ?? undefined,
+      thinkingOptionId: target.thinkingOptionId ?? undefined,
+    });
+    if (validation.length) throw new LarkUserError("工作台模型配置无效。");
+    return target;
   }
 
   private resolveWorkspaceTarget(

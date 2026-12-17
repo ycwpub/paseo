@@ -1,5 +1,17 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-17 lark-workbench
+
+飞书工作台提供按个人账号隔离的消息收件箱、人工事项、会议与机器人私聊导航、
+关注名单及群成员/@全体规则、直接回复、Project/模型路由和替身配置入口。
+历史事项独立展示已完成人工事项，搜索在当前账号全部缓存匹配后分页；私聊、群聊与
+关注名单展示名称头像，用户资料卡读取可见邮箱和部门，保留失败重试与账号隔离。
+归属：`protocol/src/channel/lark/workbench*`、`client/src/lark-workbench-rpc-client.ts`、
+`server/src/server/channels/lark/lark-workbench-*`、`lark-task-topic-claims.ts`、
+`app/src/lark-workbench/` 与全局工作台路由。共享侧栏、渠道二级页面、个人协议、
+runtime/session、权限与 WebSocket 只接入口、消息观察和公共任务竞争。
+使用与真实账号验收边界：[飞书工作台](lark-workbench.md)。
+
 ## 2026-12-17 schedule-result-notifications
 
 定时任务可选择飞书用户、飞书机器人或企业微信机器人结果通知，旧任务默认不通知。

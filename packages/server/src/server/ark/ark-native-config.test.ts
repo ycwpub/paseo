@@ -44,6 +44,46 @@ test("TRAE and OpenCode use managed native configuration and local proxy credent
   expect(config.provider["paseo-ark"].options.baseURL).toBe(runtime.baseUrl);
   expect(config.provider["paseo-ark"].options.apiKey).toBe("local-token");
 });
+test.each(["codex", "traecli", "opencode"] as const)(
+  "%s advertises image input only for the selected visual model",
+  (agent) => {
+    const multi: ArkConnection = {
+      ...connection,
+      metadata: { inputModalities: ["text", "image"] },
+      defaultModelId: "visual",
+      models: {
+        visual: { endpoint: "ep-visual", metadata: { inputModalities: ["text", "image"] } },
+        text: { endpoint: "ep-text", metadata: { inputModalities: ["text"] } },
+        unknown: { endpoint: "ep-unknown" },
+      },
+    };
+    for (const modelId of ["visual", "text", "unknown"]) {
+      const launch = buildArkNativeLaunch(multi, agent, { ...runtime, modelId });
+      const input = modelId === "visual" ? ["text", "image"] : ["text"];
+      if (agent === "opencode") {
+        const config = JSON.parse(launch.env.OPENCODE_CONFIG_CONTENT!);
+        for (const model of Object.values(config.provider["paseo-ark"].models)) {
+          expect(model).toMatchObject({
+            attachment: modelId === "visual",
+            modalities: { input, output: ["text"] },
+          });
+        }
+      } else {
+        expect(JSON.parse(launch.files["/tmp/ark-home/models.json"]!).models[0]).toMatchObject({
+          input_modalities: input,
+        });
+      }
+    }
+  },
+);
+test("Codex image capability does not depend on a model display name", () => {
+  expect(
+    buildArkCodexCatalog({
+      ...connection,
+      metadata: { inputModalities: ["image", "text", "image"] },
+    }).models[0]!.input_modalities,
+  ).toEqual(["text", "image"]);
+});
 test.each(["codex", "claude", "traecli", "opencode"] as const)(
   "%s native configuration projects the selected model and its budget",
   (agent) => {

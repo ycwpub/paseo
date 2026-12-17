@@ -52,3 +52,25 @@ it("rejects removed models and bindings rather than silently selecting the defau
     arkGatewayRoutes(connection, ["missing"], async () => ({ status: "found", value: "key" })),
   ).rejects.toThrow("模型已删除");
 });
+it("passes only the selected model's vision and reasoning capabilities to LiteLLM", async () => {
+  const visual = {
+    ...connection,
+    models: {
+      ...connection.models,
+      second: {
+        ...connection.models!.second!,
+        metadata: {
+          model: "deepseek-v4-1-flash-260910",
+          inputModalities: ["text", "image"] as const,
+        },
+      },
+    },
+  };
+  const routes = await arkGatewayRoutes(ArkConnectionSchema.parse(visual), undefined, async () => ({
+    status: "found",
+    value: "private-key",
+  }));
+  expect(routes[1]).toMatchObject({ supportsVision: true, supportsReasoning: true });
+  expect(routes[0]).not.toHaveProperty("supportsVision");
+  expect(routes[0]).not.toHaveProperty("supportsReasoning");
+});

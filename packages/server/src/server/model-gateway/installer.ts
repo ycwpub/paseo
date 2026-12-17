@@ -346,7 +346,13 @@ export async function writeGatewayConfiguration(
         api_key: "os.environ/" + envKey,
         ...(route.wireApi === "chat_completions" ? { use_chat_completions_api: true } : {}),
       },
-      model_info: { mode: route.wireApi === "responses" ? "responses" : "chat" },
+      model_info: {
+        mode: route.wireApi === "responses" ? "responses" : "chat",
+        ...(route.supportsVision !== undefined ? { supports_vision: route.supportsVision } : {}),
+        ...(route.supportsReasoning !== undefined
+          ? { supports_reasoning: route.supportsReasoning }
+          : {}),
+      },
     });
   }
   // Empty model_list is intentional: service lifecycle is independent of model registration.

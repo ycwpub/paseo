@@ -303,8 +303,19 @@ export class ArkConnectionManager {
         getModelGatewayService(this.home),
         this.dependencies.credential,
       );
-    if (operation.action !== "check")
+    if (operation.action !== "check") {
       await verifyConnection(this.dependencies, connection, credential, diagnostic, operation);
+      // The probe discovers capabilities after initial route preparation. Refresh the
+      // selected route so native Agent reasoning/image requests use the same metadata.
+      if (operation.target === "agent")
+        await prepareArkGateway(
+          connection,
+          operation.modelId!,
+          operation.agent!,
+          getModelGatewayService(this.home),
+          this.dependencies.credential,
+        );
+    }
     if (operation.action === "save") {
       let guard: (persisted: PersistedConfig) => void = () => {};
       let savedId = connection.id;

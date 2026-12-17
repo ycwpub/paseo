@@ -1,6 +1,11 @@
 import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import { changeRequestStatusSchema } from "../../../services/change-request-source.js";
 import { registerPluginTools } from "./plugin-tools.js";
+import {
+  personalToolManifest,
+  personalToolSchemas,
+} from "../../channels/lark/personal-tools/schemas.js";
+import type { LarkPersonalTools } from "../../channels/lark/personal-tools/service.js";
 import type { FinishSubscriptions, FinishRegistration } from "../finish-subscriptions/index.js";
 import type { AgentMessageDelivery } from "../agent-messages/index.js";
 import type { AgentMessageReceipt } from "../agent-messages/delivery.js";
@@ -162,6 +167,7 @@ import { isPaseoToolEnabled } from "../paseo-tool-policy.js";
 import { createAgentCallerPolicy } from "../agent-caller-policy.js";
 
 export interface PaseoToolHostDependencies {
+  larkPersonalTools?: Pick<LarkPersonalTools, "call">;
   resolveTargetUsageReports?: (
     targets: { provider: string; model?: string }[],
   ) => Promise<TargetUsageReport[][]>;
@@ -4314,6 +4320,40 @@ function createToolCatalog(
       };
     },
   );
+
+  if (options.larkPersonalTools && !options.voiceOnly) {
+    for (const [method, schema] of Object.entries(personalToolSchemas)) {
+      const name = `lark_personal_${method}` as BuiltInToolName;
+      registerTool(
+        name,
+        {
+          description: personalToolManifest.find((tool) => tool.name === name)!.description,
+          inputSchema: schema,
+        },
+        async (input, context) => {
+          context.signal?.throwIfAborted();
+          const caller = callerAgentId
+            ? `agent:${callerAgentId}`
+            : `daemon:${options.serverId ?? "local"}`;
+          const result = await options.larkPersonalTools!.call(
+            caller,
+            method,
+            input as Record<string, unknown>,
+          );
+          const failed =
+            typeof result === "object" &&
+            result !== null &&
+            "status" in result &&
+            ["failed", "unknown"].includes(String(result.status));
+          return {
+            content: [{ type: "text", text: JSON.stringify(result) }],
+            structuredContent: result,
+            ...(failed ? { isError: true } : {}),
+          };
+        },
+      );
+    }
+  }
 
   registerPluginTools({
     agentManager,

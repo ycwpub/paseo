@@ -28,6 +28,13 @@ export const BUILTIN_TOOL_METADATA = {
   // Voice (internal session-attached)
   speak: { group: "voice", scope: "agent", permission: "workspace.write" },
 
+  lark_personal_accounts: { group: "orchestration", scope: "both", permission: "workspace.read" },
+  lark_personal_chats: { group: "orchestration", scope: "both", permission: "workspace.read" },
+  lark_personal_contacts: { group: "orchestration", scope: "both", permission: "workspace.read" },
+  lark_personal_send: { group: "orchestration", scope: "both", permission: "workspace.write" },
+  lark_personal_reply: { group: "orchestration", scope: "both", permission: "workspace.write" },
+  lark_personal_receipt: { group: "orchestration", scope: "both", permission: "workspace.read" },
+
   // Browser automation (opt-in group, bound to agent workspace)
   browser_list_hosts: { group: "browser", scope: "agent", permission: "workspace.read" },
   browser_list_tabs: { group: "browser", scope: "agent", permission: "workspace.read" },

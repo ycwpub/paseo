@@ -33,14 +33,15 @@ export function useModelScenarioReferences(serverId: string) {
     refetchInterval: 5000,
     queryFn: async () => {
       if (!client) throw new Error("主机未连接");
-      const [channel, commands, modes, processors, personal] = await Promise.all([
+      const [channel, commands, modes, processors, personal, schedules] = await Promise.all([
         client.getLarkChannelStatus(),
         client.listLarkCommands(),
         client.listLarkSubstituteModes(),
         client.listLarkGroupMessageProcessors(),
         personalSupported ? client.manageLarkUserIdentity({ op: "list" }) : null,
+        client.scheduleList(),
       ]);
-      for (const result of [channel, commands, modes, processors])
+      for (const result of [channel, commands, modes, processors, schedules])
         if (result.error) throw new Error(result.error);
       if (personal?.error) throw new Error(personal.error);
       if (!channel.status) throw new Error("飞书配置不可用");
@@ -54,6 +55,15 @@ export function useModelScenarioReferences(serverId: string) {
         ],
         processors: processors.processors,
         scenarios: config?.modelScenarios,
+        schedules: schedules.schedules.map(({ id, name, status, target }) => ({
+          id,
+          name,
+          status,
+          target:
+            target.type === "new-agent"
+              ? { type: target.type, config: { modelScenarioId: target.config.modelScenarioId } }
+              : { type: target.type },
+        })),
       });
     },
   });

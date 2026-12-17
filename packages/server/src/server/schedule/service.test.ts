@@ -39,6 +39,7 @@ import {
   type ScheduleServiceOptions,
 } from "./service.js";
 import { ScheduleStore } from "./store.js";
+import { LarkModelRouting } from "../model-scenarios/lark-routing.js";
 import { ForegroundPromptStart } from "../agent/agent-run-state.js";
 import type {
   CreateScheduleInput,
@@ -888,6 +889,64 @@ describe("ScheduleService", () => {
     expect(inspected.runs[0]?.agentId).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
     );
+  });
+
+  test("resolves the current model scenario on each scheduled run and preserves override inheritance", async () => {
+    const logger = createTestLogger();
+    const manager = new AgentManager({
+      logger,
+      clients: createTestAgentClients(),
+      registry: agentStorage,
+    });
+    const scenarios = [
+      { id: "daily", name: "每日", provider: "claude", model: "haiku", thinkingOptionId: "high" },
+    ];
+    const routing = new LarkModelRouting(manager, () => scenarios, { probe: async () => {} });
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger,
+      agentManager: manager,
+      agentStorage,
+      modelRouting: routing,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+    });
+    try {
+      const created = await service.create({
+        prompt: "Respond hello",
+        cadence: { type: "every", everyMs: 60_000 },
+        target: {
+          type: "new-agent",
+          config: {
+            provider: "claude",
+            model: "stale",
+            modelScenarioId: "daily",
+            cwd: tempDir,
+            archiveOnFinish: false,
+          },
+        },
+      });
+      await service.runOnce(created.id);
+      const first = (await service.inspect(created.id)).runs[0]!;
+      expect(first.status).toBe("succeeded");
+      expect(manager.getAgent(first.agentId!)?.config).toMatchObject({
+        model: "haiku",
+        thinkingOptionId: "high",
+      });
+      scenarios[0] = { ...scenarios[0]!, model: "sonnet", thinkingOptionId: "low" };
+      await service.runOnce(created.id);
+      const second = (await service.inspect(created.id)).runs.find((run) => run.id !== first.id)!;
+      expect(second.status).toBe("succeeded");
+      expect(manager.getAgent(second.agentId!)?.config).toMatchObject({
+        model: "sonnet",
+        thinkingOptionId: "low",
+      });
+      expect(await service.getModelScenarioReferences()).toMatchObject([
+        { id: created.id, scenarioId: "daily", kind: "schedule" },
+      ]);
+    } finally {
+      await service.stop();
+    }
   });
 
   test("delivers agent-target schedules through the steer-or-interrupt path", async () => {

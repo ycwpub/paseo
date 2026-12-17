@@ -1077,3 +1077,183 @@ describe("LarkAnswerEvaluationCards", () => {
     expect(h.publishVoice).not.toHaveBeenCalled();
   });
 });
+
+describe("Scheduled result notification cards", () => {
+  const botConfig = {
+    enabled: true,
+    appId: "app",
+    appSecret: "s",
+    encryptKey: null,
+    verificationToken: null,
+    domain: "feishu" as const,
+    target: {
+      kind: "workspace" as const,
+      provider: null,
+      model: null,
+      cwd: null,
+      workspaceId: null,
+    },
+    substitute: { enabled: false, openId: null, name: null },
+  };
+  function scheduledTarget(overrides: Record<string, unknown> = {}) {
+    return {
+      scheduleId: "s1",
+      runId: "r1",
+      agentId: "agent-1" as string | null,
+      botId: "bot",
+      appId: "app",
+      chatId: "chat",
+      text: "定时结果：巡检完成",
+      actions: [
+        { id: "ok", type: "rating" as const, rating: "positive" as const, label: "满意" },
+        { id: "docs", type: "link" as const, label: "查看文档", url: "https://example.com/docs" },
+        {
+          id: "voice",
+          type: "voice" as const,
+          operation: "generate" as const,
+          label: "生成朗读摘要",
+        },
+      ],
+      config: botConfig,
+      ...overrides,
+    };
+  }
+  function callbackValue(card: Record<string, unknown>) {
+    const found: { kind?: string; nonce?: string; carrierId?: string } = {};
+    const walk = (value: unknown) => {
+      if (!value || typeof value !== "object") return;
+      if (
+        "kind" in value &&
+        (value as { kind?: string }).kind === "paseo_answer" &&
+        "nonce" in value
+      ) {
+        Object.assign(found, value);
+        return;
+      }
+      for (const child of Object.values(value)) walk(child);
+    };
+    walk(card);
+    return found;
+  }
+  it("binds rating and snapshot to schedule/run without requiring an initiating user", async () => {
+    const h = harness();
+    const sent: Record<string, unknown>[] = [];
+    const sendCard = vi.fn(async (card: Record<string, unknown>) => {
+      sent.push(card);
+      return { messageId: "sched-msg", threadId: null };
+    });
+    await expect(h.cards.publishScheduled(scheduledTarget(), sendCard)).resolves.toEqual({
+      messageId: "sched-msg",
+    });
+    expect(sendCard).toHaveBeenCalledTimes(1);
+    const json = JSON.stringify(sent[0]);
+    expect(json).toContain("定时结果：巡检完成");
+    expect(json).toContain("[查看文档](https://example.com/docs)");
+    expect(json).not.toContain("paseo_voice");
+    expect(json).not.toContain("只有发起人");
+    const value = callbackValue(sent[0]!);
+    expect(value.carrierId).toBe("schedule:s1:r1");
+    // 目标会话不匹配时拒绝。
+    expect(
+      await h.cards.handleAction(
+        "bot",
+        cardAction({
+          chatId: "other",
+          messageId: "sched-msg",
+          value: { ...value, kind: "paseo_answer", rating: "positive" },
+        }),
+      ),
+    ).toMatchObject({ toast: { type: "error" } });
+    // 定时通知没有发起人，允许目标会话内的其他操作者评价，并记录官方身份。
+    expect(
+      await h.cards.handleAction(
+        "bot",
+        cardAction({
+          userOpenId: "ou-other",
+          messageId: "sched-msg",
+          value: { ...value, kind: "paseo_answer", rating: "positive" },
+        }),
+      ),
+    ).toMatchObject({ toast: { type: "success" } });
+    expect(h.evaluationService.get("schedule:s1:r1")).toMatchObject({
+      agentId: "agent-1",
+      schedule: { scheduleId: "s1", runId: "r1", agentId: "agent-1" },
+      source: { botId: "bot", appId: "app", chatId: "chat", messageId: "" },
+      rating: "positive",
+      operatorId: "ou-other",
+    });
+    // 重复回调保持一次性。
+    expect(
+      await h.cards.handleAction(
+        "bot",
+        cardAction({
+          userOpenId: "ou-other",
+          messageId: "sched-msg",
+          value: { ...value, kind: "paseo_answer", rating: "positive" },
+        }),
+      ),
+    ).toMatchObject({ toast: { type: "error" } });
+  });
+
+  it("keeps run snapshots isolated and refuses to resend an unknown scheduled card", async () => {
+    const h = harness();
+    const first: Record<string, unknown>[] = [];
+    await h.cards.publishScheduled(scheduledTarget({ runId: "r1" }), async (card) => {
+      first.push(card);
+      return { messageId: "msg-1", threadId: null };
+    });
+    const second: Record<string, unknown>[] = [];
+    await h.cards.publishScheduled(
+      scheduledTarget({
+        runId: "r2",
+        agentId: null,
+        actions: [
+          { id: "bad", type: "rating" as const, rating: "negative" as const, label: "不满意" },
+        ],
+      }),
+      async (card) => {
+        second.push(card);
+        return { messageId: "msg-2", threadId: null };
+      },
+    );
+    const firstValue = callbackValue(first[0]!);
+    // 后续运行修改按钮不影响旧卡片：旧卡片只有满意按钮，新卡片不提供满意按钮。
+    expect(
+      await h.cards.handleAction(
+        "bot",
+        cardAction({
+          messageId: "msg-1",
+          value: { ...firstValue, kind: "paseo_answer", rating: "negative" },
+        }),
+      ),
+    ).toMatchObject({ toast: { type: "error" } });
+    const secondValue = callbackValue(second[0]!);
+    expect(
+      await h.cards.handleAction(
+        "bot",
+        cardAction({
+          messageId: "msg-1",
+          value: { ...secondValue, kind: "paseo_answer", rating: "negative" },
+        }),
+      ),
+    ).toMatchObject({ toast: { type: "error" } });
+    expect(h.evaluationService.get("schedule:s1:r2")?.schedule).toMatchObject({
+      scheduleId: "s1",
+      runId: "r2",
+      agentId: null,
+    });
+
+    const sendAttempt = vi.fn(async () => {
+      throw new Error("socket hang up");
+    });
+    await expect(
+      h.cards.publishScheduled(scheduledTarget({ runId: "r3" }), sendAttempt),
+    ).rejects.toThrow("socket hang up");
+    const retry = vi.fn(async () => ({ messageId: "msg-3", threadId: null }));
+    await expect(h.cards.publishScheduled(scheduledTarget({ runId: "r3" }), retry)).rejects.toThrow(
+      "unknown",
+    );
+    expect(sendAttempt).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+  });
+});

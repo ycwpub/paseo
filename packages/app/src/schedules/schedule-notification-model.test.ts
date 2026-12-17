@@ -83,3 +83,40 @@ it("schedule form invalidates notification identity on host change and clears va
   expect(form.getState().notificationError).toBeNull();
   form.close();
 });
+
+it("round-trips bot card policy and omits it for other identities while keeping draft fields", () => {
+  const actions = [
+    { id: "ok", type: "rating" as const, rating: "positive" as const, label: "满意" },
+    { id: "docs", type: "link" as const, label: "文档", url: "https://example.com" },
+  ];
+  const draft = {
+    ...scheduleNotificationDraft(),
+    channel: "lark-bot" as const,
+    identityId: "bot",
+    chatId: "oc_chat",
+    answerEvaluationEnabled: true,
+    answerCardActions: actions,
+  };
+  expect(buildScheduleNotification(draft)).toMatchObject({
+    answerEvaluationEnabled: true,
+    answerCardActions: actions,
+  });
+  expect(buildScheduleNotification({ ...draft, answerCardActions: [] })).toMatchObject({
+    answerCardActions: [],
+  });
+  expect(scheduleNotificationDraft(buildScheduleNotification(draft))).toMatchObject({
+    answerEvaluationEnabled: true,
+    answerCardActions: actions,
+  });
+  const userDraft = {
+    ...draft,
+    channel: "lark-user" as const,
+    identityId: "user",
+    chatId: "123",
+  };
+  const userConfig = buildScheduleNotification(userDraft);
+  expect(userConfig).not.toHaveProperty("answerEvaluationEnabled");
+  expect(userConfig).not.toHaveProperty("answerCardActions");
+  expect(userDraft.answerEvaluationEnabled).toBe(true);
+  expect(userDraft.answerCardActions).toEqual(actions);
+});

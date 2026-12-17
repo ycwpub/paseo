@@ -78,6 +78,9 @@ export const ScheduleRunOnceRequestSchema = z.object({
 });
 
 const ScheduleUpdateNewAgentConfigSchema = z.object({
+  modelScenarioId: z.string().trim().min(1).max(200).nullable().optional(),
+  speed: z.string().trim().min(1).max(200).nullable().optional(),
+  planMode: z.boolean().nullable().optional(),
   provider: z.string().trim().min(1).optional(),
   model: z.string().trim().min(1).nullable().optional(),
   modeId: z.string().trim().min(1).nullable().optional(),

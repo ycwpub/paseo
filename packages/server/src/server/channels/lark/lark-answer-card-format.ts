@@ -8,6 +8,7 @@ export interface LarkAnswerCardFormatEntry {
   cardText: string;
   actions: LarkAnswerCardAction[];
   voiceStatus?: string;
+  evaluationPrompt?: string;
 }
 
 function isRating(value: unknown): value is LarkAnswerRating {
@@ -99,7 +100,8 @@ export function answerCard(
             tag: "markdown",
             content: submitted
               ? `已选择：${ratingAction?.label ?? state}，感谢你的反馈。`
-              : "这个回答对你有帮助吗？只有发起人可以评价；卡片发送后 10 分钟内有效。",
+              : (entry.evaluationPrompt ??
+                "这个回答对你有帮助吗？只有发起人可以评价；卡片发送后 10 分钟内有效。"),
           },
         ]
       : []),

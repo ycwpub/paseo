@@ -36,6 +36,10 @@ export function createScheduleCommand(runList: typeof runLsCommand = runLsComman
         "Provider-specific mode (e.g. claude bypassPermissions, opencode build)",
       )
       .option("--thinking <id>", "Thinking option ID for new-agent runs")
+      .option("--model-scenario <id>", "Resolve this model scenario for every new-agent run")
+      .option("--speed <id>", "Override model scenario speed")
+      .option("--plan-mode", "Enable plan mode")
+      .option("--no-plan-mode", "Disable plan mode")
       .option("--assistant <id>", "Assistant ID for new-agent schedules")
       .option("--cwd <path>", "Working directory (default: current; required with --host)")
       .option("--shell <path>", "Shell for bash schedules (default: /bin/bash)")
@@ -104,6 +108,11 @@ export function createScheduleCommand(runList: typeof runLsCommand = runLsComman
         "New agent provider, or provider/model (only for new-agent target)",
       )
       .option("--model <model>", "New agent model (only for new-agent target)")
+      .option("--model-scenario <id>", "Model scenario for later new-agent runs")
+      .option("--no-model-scenario", "Clear the model scenario")
+      .option("--speed <id>", "Override model scenario speed")
+      .option("--plan-mode", "Enable plan mode")
+      .option("--no-plan-mode", "Disable plan mode")
       .option("--mode <mode>", "New agent provider mode (only for new-agent target)")
       .option("--assistant <id>", "Assistant ID for new-agent schedules")
       .option("--no-assistant", "Clear the assistant for a new-agent schedule")

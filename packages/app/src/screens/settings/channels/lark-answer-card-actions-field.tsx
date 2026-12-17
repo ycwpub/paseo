@@ -61,17 +61,23 @@ export function LarkAnswerCardActionsField({
   onChange,
   supported,
   disabled = false,
+  allowVoice = true,
 }: {
   value: LarkAnswerCardAction[];
   onChange: (actions: LarkAnswerCardAction[]) => void;
   supported: boolean;
   disabled?: boolean;
+  allowVoice?: boolean;
 }) {
   const locked = disabled || !supported;
+  const visibleOptions = allowVoice
+    ? options
+    : options.filter((option) => !option.value.startsWith("voice-"));
   const [resetRevision, setResetRevision] = useState(0);
   const restore = () => {
     setResetRevision((revision) => revision + 1);
-    onChange(resolveLarkAnswerCardActions());
+    const defaults = resolveLarkAnswerCardActions();
+    onChange(allowVoice ? defaults : defaults.filter((action) => action.type !== "voice"));
   };
   const errors = answerCardActionErrors(value);
   const update = (index: number, action: LarkAnswerCardAction) =>
@@ -106,7 +112,7 @@ export function LarkAnswerCardActionsField({
           </Field>
           <Text style={settingsStyles.rowHint}>动作</Text>
           <View style={styles.actions}>
-            {options.map((option) => {
+            {visibleOptions.map((option) => {
               const selected = optionValueFor(action);
               return (
                 <Button
@@ -122,6 +128,11 @@ export function LarkAnswerCardActionsField({
               );
             })}
           </View>
+          {!allowVoice && action.type === "voice" ? (
+            <Text style={settingsStyles.rowHint}>
+              定时通知不支持语音按钮，请改为其他动作或删除。
+            </Text>
+          ) : null}
           {action.type === "link" ? (
             <Field label={`按钮 ${index + 1} 链接`}>
               <FormTextInput
@@ -187,16 +198,18 @@ export function LarkAnswerCardActionsField({
         >
           添加外部链接
         </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={
-            locked || value.length >= 12 || value.filter((a) => a.type === "voice").length === 3
-          }
-          onPress={() => add("voice")}
-        >
-          添加语音
-        </Button>
+        {allowVoice ? (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={
+              locked || value.length >= 12 || value.filter((a) => a.type === "voice").length === 3
+            }
+            onPress={() => add("voice")}
+          >
+            添加语音
+          </Button>
+        ) : null}
         <Button size="sm" variant="ghost" disabled={locked} onPress={restore}>
           恢复默认
         </Button>

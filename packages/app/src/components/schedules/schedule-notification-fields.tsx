@@ -14,12 +14,23 @@ import {
 } from "@/schedules/schedule-notification-model";
 import type { DaemonClient } from "@getpaseo/client";
 import type { ScheduleNotificationEvaluation } from "@getpaseo/protocol/schedule/result-notifications";
+import type { LarkUserIdentityAction } from "@getpaseo/protocol/channel/lark/user-identity";
+import type { LarkAnswerCardAction } from "@getpaseo/protocol/channel/lark/answer-card-actions";
+import { LarkTaskAnswerEvaluationField } from "@/screens/settings/channels/lark-task-answer-evaluation-field";
+import { LarkTaskAnswerCardActionsField } from "@/screens/settings/channels/lark-task-answer-card-actions-field";
+import { useLarkChatDirectory } from "@/screens/settings/channels/use-lark-chat-directory";
+import { larkChatDirectoryProgressLabel } from "@/screens/settings/channels/lark-user-chat-directory";
+import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+
+const directoryLoaded = () => {};
 
 interface Option {
   id: string;
   label: string;
   channel?: ScheduleNotificationDraft["channel"];
   appId?: string;
+  answerEvaluationEnabled?: boolean;
+  answerCardActions?: LarkAnswerCardAction[];
 }
 interface FieldsProps {
   serverId: string;
@@ -240,20 +251,83 @@ function NotificationRules({
     </>
   );
 }
+function ScheduleBotCardFields({
+  identities,
+  draft,
+  onChange,
+  supported,
+}: {
+  identities: Option[];
+  draft: ScheduleNotificationDraft;
+  onChange: (value: ScheduleNotificationDraft) => void;
+  supported: boolean;
+}) {
+  const selectedBot = useMemo(
+    () =>
+      identities.find(
+        (identity) => identity.channel === "lark-bot" && identity.id === draft.identityId,
+      ),
+    [identities, draft.identityId],
+  );
+  const effectiveEvaluationEnabled =
+    draft.answerEvaluationEnabled ?? selectedBot?.answerEvaluationEnabled === true;
+  const toggleEvaluation = useCallback(() => {
+    onChange({ ...draft, answerEvaluationEnabled: !effectiveEvaluationEnabled });
+  }, [draft, effectiveEvaluationEnabled, onChange]);
+  const changeAnswerCardActions = useCallback(
+    (answerCardActions: LarkAnswerCardAction[] | null) => onChange({ ...draft, answerCardActions }),
+    [draft, onChange],
+  );
+  return (
+    <>
+      <LarkTaskAnswerEvaluationField
+        checked={effectiveEvaluationEnabled}
+        onToggle={toggleEvaluation}
+        supported={supported}
+        isSaving={false}
+        hint={
+          draft.answerEvaluationEnabled === null
+            ? "未单独设置时沿用发送机器人的评价设置；关闭后本次通知使用普通消息。"
+            : "仅对此定时任务的结果通知生效；开启后结果与评价按钮合在同一卡片。"
+        }
+      />
+      <LarkTaskAnswerCardActionsField
+        value={draft.answerCardActions}
+        sendingBot={selectedBot}
+        onChange={changeAnswerCardActions}
+        supported={supported}
+        evaluationEnabled={effectiveEvaluationEnabled}
+        allowVoice={false}
+      />
+    </>
+  );
+}
 export function ScheduleNotificationFields(props: FieldsProps) {
   const { serverId, draft, onChange, size } = props;
   const client = useSessionStore((state) => state.sessions[serverId]?.client);
+  const connected = useHostRuntimeIsConnected(serverId);
   const supported = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.scheduleResultNotifications === true,
   );
   const [identities, setIdentities] = useState<Option[]>([]);
   const [botChats, setBotChats] = useState<(Option & { appId: string })[]>([]);
-  const [userChats, setUserChats] = useState<Option[]>([]);
   const [loadErrors, setLoadErrors] = useState<Record<string, string>>({});
   const [query, setQuery] = useState("");
-  const [directoryError, setDirectoryError] = useState<string | null>(null);
-  const [findingChats, setFindingChats] = useState(false);
-  const chatGeneration = useRef(0);
+  const requestDirectory = useCallback(
+    async (action: LarkUserIdentityAction) => {
+      if (!client || !connected) throw new Error("主机未连接");
+      return client.manageLarkUserIdentity(action);
+    },
+    [client, connected],
+  );
+  const directory = useLarkChatDirectory({
+    accountId: draft.channel === "lark-user" ? draft.identityId : "",
+    connected,
+    start: "",
+    end: "",
+    request: requestDirectory,
+    onLoaded: directoryLoaded,
+  });
   const recipientInput = useRef<EditingTextInputHandle>(null);
   const change = useCallback(
     (patch: Partial<ScheduleNotificationDraft>) => onChange({ ...draft, ...patch }),
@@ -298,7 +372,15 @@ export function ScheduleNotificationFields(props: FieldsProps) {
   );
   const chatOptions = useMemo(() => {
     let chats: Option[] = [];
-    if (draft.channel === "lark-user") chats = userChats;
+    if (draft.channel === "lark-user") {
+      const term = query.trim().toLocaleLowerCase();
+      chats = directory.loadedChats
+        .filter(
+          (chat) =>
+            !term || chat.id.includes(term) || chat.name?.toLocaleLowerCase().includes(term),
+        )
+        .map((chat) => ({ id: chat.id, label: chat.name || chat.id }));
+    }
     if (draft.channel === "lark-bot") {
       const identity = identities.find(
         (option) => option.channel === draft.channel && option.id === draft.identityId,
@@ -306,21 +388,14 @@ export function ScheduleNotificationFields(props: FieldsProps) {
       chats = botChats.filter((chat) => chat.appId === identity?.appId);
     }
     return chats.map((chat) => ({ id: chat.id, value: chat.id, label: chat.label }));
-  }, [userChats, botChats, identities, draft.channel, draft.identityId]);
+  }, [directory.loadedChats, query, botChats, identities, draft.channel, draft.identityId]);
   const chatDisplay = useMemo(
     () => (draft.chatId ? { label: draft.label || draft.chatId } : null),
     [draft.chatId, draft.label],
   );
   useEffect(() => {
-    chatGeneration.current += 1;
-    setUserChats([]);
-    setFindingChats(false);
-    setDirectoryError(null);
     setQuery("");
-    return () => {
-      chatGeneration.current += 1;
-    };
-  }, [serverId, draft.identityId, draft.channel]);
+  }, [client, serverId, draft.identityId, draft.channel]);
   useEffect(() => {
     let alive = true;
     setIdentities([]);
@@ -358,6 +433,8 @@ export function ScheduleNotificationFields(props: FieldsProps) {
             appId: bot.appId ?? "",
             label: (bot.name || bot.id) + (bot.enabled ? "" : " · 已停用"),
             channel: "lark-bot" as const,
+            answerEvaluationEnabled: bot.answerEvaluationEnabled,
+            answerCardActions: bot.answerCardActions,
           })),
         );
         setBotChats(
@@ -391,31 +468,9 @@ export function ScheduleNotificationFields(props: FieldsProps) {
       alive = false;
     };
   }, [client, serverId, supported]);
-  const findChats = useCallback(async () => {
-    if (!client || !draft.identityId) return;
-    const current = ++chatGeneration.current;
-    setFindingChats(true);
-    setDirectoryError(null);
-    try {
-      const response = await client.manageLarkUserIdentity({
-        op: "chats",
-        accountId: draft.identityId,
-        query,
-      });
-      if (current !== chatGeneration.current) return;
-      if (response.error) throw new Error(response.error);
-      setUserChats(
-        (response.chats ?? []).map((chat) => ({ id: chat.id, label: chat.name || chat.id })),
-      );
-    } catch (failure) {
-      if (current === chatGeneration.current) setDirectoryError(String(failure));
-    } finally {
-      if (current === chatGeneration.current) setFindingChats(false);
-    }
-  }, [client, draft.identityId, query]);
   const runFindChats = useCallback(() => {
-    void findChats();
-  }, [findChats]);
+    if (!directory.result) void directory.load();
+  }, [directory]);
   if (!supported)
     return (
       <Field label="结果通知" hint="请更新主机以使用飞书或企业微信结果通知">
@@ -448,7 +503,10 @@ export function ScheduleNotificationFields(props: FieldsProps) {
             <Text style={styles.error}>{loadErrors[draft.channel]}</Text>
           ) : null}
           {draft.channel === "lark-user" ? (
-            <Field label="查找接收会话" hint="在所选用户账号的会话目录中查找">
+            <Field
+              label="查找接收会话"
+              hint="读取所选账号的私聊和群聊，按名称或 ID 筛选；再次查找复用完整目录。"
+            >
               <FormTextInput
                 size={size}
                 initialValue={query}
@@ -458,14 +516,33 @@ export function ScheduleNotificationFields(props: FieldsProps) {
               />
               <Button
                 variant="secondary"
-                disabled={!draft.identityId || findingChats}
+                disabled={!draft.identityId || !connected || directory.loading}
                 onPress={runFindChats}
               >
                 查找会话
               </Button>
+              {directory.loading ? (
+                <>
+                  <Text style={styles.hint}>
+                    {larkChatDirectoryProgressLabel(directory.progress)}
+                  </Text>
+                  <Button variant="secondary" onPress={directory.cancel}>
+                    取消读取
+                  </Button>
+                </>
+              ) : null}
+              {directory.notice ? <Text style={styles.hint}>{directory.notice}</Text> : null}
+              {directory.result && !chatOptions.length ? (
+                <Text style={styles.hint}>没有匹配的会话，可修改关键词。</Text>
+              ) : null}
+              {directory.hasUnresolvedNames ? (
+                <Text style={styles.hint}>部分私聊未读取到姓名，可使用会话 ID。</Text>
+              ) : null}
             </Field>
           ) : null}
-          {directoryError ? <Text style={styles.error}>{directoryError}</Text> : null}
+          {draft.channel === "lark-user" && directory.error ? (
+            <Text style={styles.error}>{directory.error}</Text>
+          ) : null}
           {chatOptions.length ? (
             <SelectField
               label="接收会话"
@@ -490,6 +567,14 @@ export function ScheduleNotificationFields(props: FieldsProps) {
               testID="schedule-notification-recipient"
             />
           </Field>
+          {draft.channel === "lark-bot" ? (
+            <ScheduleBotCardFields
+              identities={identities}
+              draft={draft}
+              onChange={onChange}
+              supported={supported}
+            />
+          ) : null}
           <NotificationRules {...props} client={client} />
         </>
       ) : null}

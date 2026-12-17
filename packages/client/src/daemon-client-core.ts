@@ -1317,6 +1317,9 @@ export interface InspectScheduleOptions {
   requestId?: string;
 }
 export interface UpdateScheduleNewAgentConfig {
+  modelScenarioId?: string | null;
+  speed?: string | null;
+  planMode?: boolean | null;
   provider?: string;
   model?: string | null;
   modeId?: string | null;

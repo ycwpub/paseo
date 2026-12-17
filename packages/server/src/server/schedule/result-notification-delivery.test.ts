@@ -143,3 +143,17 @@ it("recovers in-flight receipts as unknown without resending", async () => {
   expect(sender).not.toHaveBeenCalled();
   expect((await store.get(schedule.id))?.runs[0].notification?.status).toBe("unknown");
 });
+
+it("passes schedule/run ownership and the frozen notification snapshot to the sender", async () => {
+  const schedule = await fixture();
+  const sender = vi.fn(async () => ({ messageId: "m" }));
+  await deliverScheduleResultNotification(store, schedule.id, "run", sender, now);
+  expect(sender).toHaveBeenCalledWith(
+    expect.objectContaining({
+      scheduleId: schedule.id,
+      runId: "run",
+      agentId: null,
+      notification: config,
+    }),
+  );
+});

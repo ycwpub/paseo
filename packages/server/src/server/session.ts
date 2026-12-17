@@ -1143,6 +1143,7 @@ export class Session {
   private readonly checkoutSession: CheckoutSession;
   private readonly diffSession: DiffSession;
   private readonly scheduleSession: ScheduleSession;
+  private readonly scheduleService: ScheduleService;
   private readonly bashScheduleUpdateSession: BashScheduleUpdateSession;
   private readonly workflowSession: WorkflowSession;
   private readonly loopSession: LoopSession | null;
@@ -1529,6 +1530,7 @@ export class Session {
       onBranchChanged,
       logger: this.sessionLogger,
     });
+    this.scheduleService = scheduleService;
     this.scheduleSession = new ScheduleSession({
       host: { emit: (msg) => this.emit(msg) },
       scheduleService,
@@ -4210,16 +4212,25 @@ export class Session {
               }),
           );
       case "set_daemon_config_request":
-        return this.daemonConfigStore
-          .patch((current) => {
-            if (msg.config.modelScenarios !== undefined)
-              assertModelScenarioRemoval(
-                current.modelScenarios ?? [],
-                msg.config.modelScenarios,
-                this.larkChannelService?.getModelScenarioReferences() ?? [],
-              );
-            return msg.config;
-          })
+        return (
+          msg.config.modelScenarios !== undefined
+            ? this.scheduleService.getModelScenarioReferences()
+            : Promise.resolve([])
+        )
+          .then((scheduleReferences) =>
+            this.daemonConfigStore.patch((current) => {
+              if (msg.config.modelScenarios !== undefined)
+                assertModelScenarioRemoval(
+                  current.modelScenarios ?? [],
+                  msg.config.modelScenarios,
+                  [
+                    ...(this.larkChannelService?.getModelScenarioReferences() ?? []),
+                    ...scheduleReferences,
+                  ],
+                );
+              return msg.config;
+            }),
+          )
           .then((config) => {
             return this.emit({
               type: "set_daemon_config_response",

@@ -8,6 +8,13 @@ export function openModelScenario(serverId: string, scenarioId = "new") {
 }
 export function openModelScenarioReference(serverId: string, reference: ModelScenarioReference) {
   if (reference.kind === "scenario") return openModelScenario(serverId, reference.id);
+  if (reference.kind === "schedule") {
+    router.push({
+      pathname: "/schedules",
+      params: { scheduleServerId: serverId, scheduleId: reference.id },
+    });
+    return;
+  }
   router.push({
     pathname: "/settings/hosts/[serverId]/channels",
     params: { serverId, scenarioReferenceKind: reference.kind, scenarioReferenceId: reference.id },
@@ -19,4 +26,5 @@ export const MODEL_SCENARIO_REFERENCE_LABELS = {
   processor: "群消息处理",
   mode: "替身任务",
   scenario: "模型场景",
+  schedule: "定时任务",
 };

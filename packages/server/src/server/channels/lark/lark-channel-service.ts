@@ -14,6 +14,10 @@ import { readFile } from "node:fs/promises";
 import { confirmLarkScheduledNotification } from "./lark-scheduled-notification.js";
 import { writeJsonFileAtomic } from "../../atomic-file.js";
 import { LarkModelRouting } from "../../model-scenarios/lark-routing.js";
+import {
+  resolveLarkAnswerCardActions,
+  type LarkAnswerCardAction,
+} from "@getpaseo/protocol/channel/lark/answer-card-actions";
 import { LarkCommandStore } from "./lark-command-store.js";
 import {
   readFirstBotGroupMessageText,
@@ -5156,6 +5160,58 @@ export class LarkChannelService {
     );
   }
 
+  async sendScheduledNotification(input: {
+    identity: { type: "user"; accountId: string } | { type: "bot"; botId: string };
+    chatId: string;
+    text: string;
+    requestId: string;
+    scheduleId?: string;
+    runId?: string;
+    agentId?: string | null;
+    answerEvaluationEnabled?: boolean | null;
+    answerCardActions?: LarkAnswerCardAction[] | null;
+  }): Promise<{ messageId: string }> {
+    const { identity, chatId, text, requestId } = input;
+    if (identity.type === "user") return this.sendScheduledText(input);
+    const bot = this.requireStoredBot(identity.botId);
+    if (!bot.config.enabled) throw new Error("飞书机器人未启用");
+    if (!chatId.startsWith("oc_")) throw new Error("请填写飞书机器人可访问的 chat_id（oc_ 开头）");
+    if (!this.adapter.sendMessage) throw new Error("机器人发送接口不可用");
+    const sendText = () =>
+      this.adapter.sendMessage!(bot.config, {
+        chatId,
+        uuid: requestId,
+        msgType: "text",
+        content: JSON.stringify({ text }),
+      });
+    const evaluationEnabled =
+      input.answerEvaluationEnabled ?? bot.config.answerEvaluationEnabled === true;
+    const configuredActions = input.answerCardActions ?? bot.config.answerCardActions;
+    const actions = evaluationEnabled
+      ? resolveLarkAnswerCardActions(configuredActions ?? undefined).filter(
+          (action) => action.type !== "voice",
+        )
+      : [];
+    if (!evaluationEnabled || actions.length === 0 || !input.scheduleId || !input.runId) {
+      return confirmLarkScheduledNotification(sendText, Boolean);
+    }
+    const appId = bot.config.appId;
+    if (!appId) throw new Error("飞书机器人配置缺少 app_id");
+    return confirmLarkScheduledNotification(async () => {
+      const sent = await this.transport.sendScheduledNotificationCard({
+        scheduleId: input.scheduleId!,
+        runId: input.runId!,
+        agentId: input.agentId ?? null,
+        botId: identity.botId,
+        appId,
+        chatId,
+        text,
+        actions,
+        requestId,
+      });
+      return sent ?? sendText();
+    }, Boolean);
+  }
   private async sendIdentityTaskText(
     task: LarkSubstituteTask | LarkGroupMessageProcessorTask,
     delivery: { chatId: string; body: string; requestId: string },

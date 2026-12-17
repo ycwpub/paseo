@@ -1,4 +1,9 @@
 import { randomUUID } from "node:crypto";
+import {
+  collectModelScenarioReferences,
+  modelScenarioProviderOptions,
+} from "@getpaseo/protocol/model-scenarios";
+import type { LarkModelRouting } from "../model-scenarios/lark-routing.js";
 import { spawn } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -184,6 +189,16 @@ function applyBashConfig(
   return { ...target, config };
 }
 
+function applyNewAgentScenarioPatch(
+  config: Extract<ScheduleTarget, { type: "new-agent" }>["config"],
+  patch: UpdateScheduleNewAgentConfig,
+): void {
+  for (const key of ["modelScenarioId", "speed", "planMode"] as const) {
+    if (patch[key] === undefined) continue;
+    if (patch[key] == null) delete config[key];
+    else Object.assign(config, { [key]: patch[key] });
+  }
+}
 export function applyNewAgentConfig(
   target: Extract<ScheduleTarget, { type: "new-agent" }>,
   patch: UpdateScheduleNewAgentConfig,
@@ -196,6 +211,7 @@ export function applyNewAgentConfig(
     }
     config.provider = trimmed;
   }
+  applyNewAgentScenarioPatch(config, patch);
   if (patch.cwd !== undefined) {
     const trimmed = patch.cwd.trim();
     if (!trimmed) {
@@ -406,6 +422,7 @@ interface ScheduleWorkspaceCreateInput {
 }
 
 export interface ScheduleServiceOptions {
+  modelRouting?: LarkModelRouting;
   paseoHome: string;
   logger: Logger;
   agentManager: ScheduleAgentManager;
@@ -439,6 +456,7 @@ export interface ScheduleServiceOptions {
 }
 
 export class ScheduleService {
+  private readonly modelRouting: LarkModelRouting | undefined;
   private readonly paseoHome: string;
   private readonly store: ScheduleStore;
   private readonly logger: Logger;
@@ -468,14 +486,15 @@ export class ScheduleService {
   constructor(options: ScheduleServiceOptions) {
     this.paseoHome = options.paseoHome;
     this.logger = options.logger.child({ module: "schedule-service" });
-    this.agentManager = options.agentManager;
+    this.modelRouting = options.modelRouting;
+    this.agentManager = options.modelRouting?.manager ?? options.agentManager;
     this.store = new ScheduleStore(
       join(options.paseoHome, "schedules"),
       this.logger,
       (schedule, change) => this.syncHeartbeat(schedule, change),
     );
     this.agentStorage = options.agentStorage;
-    this.createAgent = options.createAgent;
+    this.createAgent = options.modelRouting?.wrapCreate(options.createAgent) ?? options.createAgent;
     this.createDirectoryWorkspace = options.createDirectoryWorkspace;
     this.createPaseoWorktreeWorkspace = options.createPaseoWorktreeWorkspace;
     this.archiveWorkspace = options.archiveWorkspace;
@@ -511,6 +530,7 @@ export class ScheduleService {
   }
 
   async stop(): Promise<void> {
+    this.modelRouting?.stop();
     if (this.tickTimer) {
       clearInterval(this.tickTimer);
       this.tickTimer = null;
@@ -524,6 +544,25 @@ export class ScheduleService {
       name: trimOptionalName(input.name),
       prompt,
       target: input.target,
+    });
+  }
+
+  async getModelScenarioReferences() {
+    const schedules = (await this.store.list()).map(({ id, name, status, target }) => ({
+      id,
+      name,
+      status,
+      target:
+        target.type === "new-agent"
+          ? { type: target.type, config: { modelScenarioId: target.config.modelScenarioId } }
+          : { type: target.type },
+    }));
+    return collectModelScenarioReferences({
+      bots: [],
+      commands: [],
+      modes: [],
+      processors: [],
+      schedules,
     });
   }
 
@@ -1291,10 +1330,11 @@ export class ScheduleService {
         labels: {
           "paseo.schedule-id": schedule.id,
           "paseo.schedule-run": runId,
+          ...this.modelRouting?.routeLabels(runConfig),
           ...assistantContext.labels,
         },
-        mode: config.modeId,
-        thinking: config.thinkingOptionId,
+        mode: config.modelScenarioId ? undefined : config.modeId,
+        thinking: config.modelScenarioId ? undefined : config.thinkingOptionId,
         features: config.featureValues,
         unattended: true,
         promptFailure: "return-error",
@@ -1538,7 +1578,10 @@ function buildScheduleAgentConfig(
     model: config.model,
     thinkingOptionId: config.thinkingOptionId,
     title: config.title,
-    providerOptions: foldFeatureValues(config).providerOptions,
+    providerOptions: {
+      ...foldFeatureValues(config).providerOptions,
+      ...modelScenarioProviderOptions(config),
+    },
     featureValues: config.featureValues,
     systemPrompt: config.systemPrompt,
     mcpServers: config.mcpServers as AgentSessionConfig["mcpServers"],

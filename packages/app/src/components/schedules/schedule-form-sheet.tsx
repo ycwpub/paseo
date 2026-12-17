@@ -60,6 +60,15 @@ import { validateCron } from "@/utils/schedule-format";
 import { toErrorMessage } from "@/utils/error-messages";
 import { getDeviceTimeZone } from "@/utils/device-timezone";
 import { ScheduleNotificationFields } from "./schedule-notification-fields";
+import {
+  ModelScenarioField,
+  useModelScenarioParameters,
+} from "@/model-scenarios/model-scenario-field";
+import { ModelParameterFields } from "@/model-scenarios/model-parameter-fields";
+import type {
+  ModelScenario,
+  ModelScenarioExecutionParameters,
+} from "@getpaseo/protocol/model-scenarios";
 import { buildScheduleNotification } from "@/schedules/schedule-notification-model";
 
 export interface ScheduleFormSheetProps {
@@ -191,6 +200,9 @@ function buildUpdateNewAgentConfig(input: {
   return {
     provider,
     model: state.selectedModel || null,
+    modelScenarioId: state.modelScenarioId,
+    speed: state.speed,
+    planMode: state.planMode,
     modeId: state.selectedMode || null,
     thinkingOptionId: state.selectedThinkingOptionId || null,
     assistantId: state.selectedAssistantId || null,
@@ -212,6 +224,9 @@ function buildCreateNewAgentConfig(input: {
     provider,
     cwd,
     model: state.selectedModel || undefined,
+    modelScenarioId: state.modelScenarioId,
+    speed: state.speed,
+    planMode: state.planMode,
     modeId: state.selectedMode || undefined,
     thinkingOptionId: state.selectedThinkingOptionId || undefined,
     assistantId: state.selectedAssistantId || undefined,
@@ -754,35 +769,36 @@ interface ScheduleTargetFieldsProps {
   mutationServerId: string;
 }
 
-function ScheduleTargetFields({
+function ScheduleModelFields({
   model,
   state,
   providerSnapshot,
-  agentTargetLabel,
   controlSize,
   mutationServerId,
-}: ScheduleTargetFieldsProps): ReactElement {
-  const hostOptions = useMemo<SelectFieldOption<string>[]>(
-    () =>
-      state.hosts.map((host) => ({
-        id: host.serverId,
-        value: host.serverId,
-        label: host.label,
-        testID: buildScheduleHostOptionTestId(host.serverId),
-      })),
-    [state.hosts],
+}: {
+  model: ScheduleFormModel;
+  state: ScheduleFormState;
+  providerSnapshot: ReturnType<typeof useScheduleFormProviderSnapshot>;
+  controlSize: ControlSize;
+  mutationServerId: string;
+}) {
+  const sceneParameters = useModelScenarioParameters(mutationServerId, {
+    provider: state.selectedProvider,
+    model: state.selectedModel,
+    modelScenarioId: state.modelScenarioId,
+  });
+  const selectScene = useCallback(
+    (scene: ModelScenario | null) => model.setModelScenario(scene),
+    [model],
   );
-  const selectedHost = state.hosts.find((host) => host.serverId === state.selectedServerId) ?? null;
-  const selectedHostDisplay = useMemo<SelectFieldDisplay | null>(() => {
-    if (selectedHost) {
-      return { label: selectedHost.label };
-    }
-    if (state.selectedServerId) {
-      return { label: state.selectedServerId };
-    }
-    return null;
-  }, [selectedHost, state.selectedServerId]);
-  const projectOptions = state.projectOptions;
+  const changeParameters = useCallback(
+    (value: ModelScenarioExecutionParameters) => model.setExecutionParameters(value),
+    [model],
+  );
+  const executionParameters = useMemo(
+    () => ({ speed: state.speed, planMode: state.planMode }),
+    [state.speed, state.planMode],
+  );
   const modeOptions = useMemo<SelectFieldOption<string>[]>(
     () =>
       state.modeOptions.map((option) => ({
@@ -793,36 +809,22 @@ function ScheduleTargetFields({
     [state.modeOptions],
   );
   const thinkingOptions = useMemo<SelectFieldOption<string>[]>(
-    () =>
-      state.availableThinkingOptions.map((option) => ({
+    () => [
+      ...(state.modelScenarioId
+        ? [{ id: "", value: "", label: "继承场景", testID: "schedule-thinking-inherit" }]
+        : []),
+      ...state.availableThinkingOptions.map((option) => ({
         id: option.id,
         value: option.id,
         label: formatThinkingOptionLabel(option),
         testID: buildThinkingOptionTestId(option.id),
       })),
-    [state.availableThinkingOptions],
-  );
-  const handleSelectHost = useCallback(
-    (nextServerId: string) => {
-      model.setHost(nextServerId);
-    },
-    [model],
-  );
-  const handleSelectProject = useCallback(
-    (optionId: string, display: ScheduleFormDisplay) => {
-      model.setProject(optionId, display);
-    },
-    [model],
+    ],
+    [state.availableThinkingOptions, state.modelScenarioId],
   );
   const handleSelectModel = useCallback(
     (provider: AgentProvider, modelId: string) => {
       model.setModel(provider, modelId);
-    },
-    [model],
-  );
-  const handleSelectAssistant = useCallback(
-    (assistantId: string | null) => {
-      model.setAssistant(assistantId);
     },
     [model],
   );
@@ -846,14 +848,6 @@ function ScheduleTargetFields({
       void providerSnapshot.refresh([provider]);
     },
     [providerSnapshot],
-  );
-  const renderHostOption = useCallback(
-    (input: SelectFieldRenderOptionInput<string>) => <HostOptionItem {...input} />,
-    [],
-  );
-  const renderProjectOption = useCallback(
-    (input: SelectFieldRenderOptionInput<string>) => <ProjectOptionItem {...input} />,
-    [],
   );
   const renderThinkingOption = useCallback(
     (input: SelectFieldRenderOptionInput<string>) => <ThinkingOptionItem {...input} />,
@@ -894,7 +888,137 @@ function ScheduleTargetFields({
     },
     [controlSize, modelTriggerLeading, state.selectedModel, state.selectedModelDisplay],
   );
+  return (
+    <>
+      {state.disclosure.showModelField && state.selectedServerId ? (
+        <ModelScenarioField
+          serverId={state.selectedServerId}
+          value={state.modelScenarioId}
+          onChange={selectScene}
+        />
+      ) : null}
+      {state.disclosure.showModelField && !state.modelScenarioId ? (
+        <Field label="模型">
+          <CombinedModelSelector
+            providers={state.modelSelectorProviders}
+            selectedProvider={state.selectedProvider ?? ""}
+            selectedModel={state.selectedModel}
+            onSelect={handleSelectModel}
+            isLoading={providerSnapshot.isLoading || providerSnapshot.isFetching}
+            renderTrigger={renderModelTrigger}
+            triggerFill
+            serverId={mutationServerId}
+            disabled={!state.selectedServerId}
+            onOpen={handleModelOpen}
+            onRetryProvider={handleRetryProvider}
+            isRetryingProvider={providerSnapshot.isRefreshing}
+          />
+        </Field>
+      ) : null}
+      {state.disclosure.showThinkingField ? (
+        <SelectField
+          label="思考强度"
+          value={state.selectedThinkingOptionId || null}
+          selectedDisplay={state.selectedThinkingDisplay}
+          options={thinkingOptions}
+          onChange={handleSelectThinking}
+          placeholder={state.modelScenarioId ? "继承场景" : "选择思考模式"}
+          emptyText="没有可用思考模式"
+          searchable={thinkingOptions.length > 6}
+          title="选择思考强度"
+          size={controlSize}
+          triggerTestID="schedule-thinking-trigger"
+          renderOption={renderThinkingOption}
+        />
+      ) : null}
+      {state.disclosure.showModelField && state.selectedServerId ? (
+        <ModelParameterFields
+          serverId={state.selectedServerId}
+          provider={sceneParameters.provider ?? state.selectedProvider}
+          model={sceneParameters.model ?? state.selectedModel}
+          cwd={state.workingDir}
+          scenarioId={state.modelScenarioId}
+          value={executionParameters}
+          onChange={changeParameters}
+          hideUnsupported
+        />
+      ) : null}
+      {state.disclosure.showModeField && !state.modelScenarioId ? (
+        <SelectField
+          label="模式"
+          value={state.selectedMode || null}
+          selectedDisplay={state.selectedModeDisplay}
+          options={modeOptions}
+          onChange={handleSelectMode}
+          placeholder="默认模式"
+          emptyText="没有可用模式"
+          disabled={modeOptions.length === 0}
+          hint={modeOptions.length === 0 ? "此模型没有可用模式。" : undefined}
+          searchable={modeOptions.length > 6}
+          title="选择模式"
+          size={controlSize}
+          triggerTestID="schedule-mode-trigger"
+        />
+      ) : null}
+    </>
+  );
+}
 
+function ScheduleTargetFields({
+  model,
+  state,
+  providerSnapshot,
+  agentTargetLabel,
+  controlSize,
+  mutationServerId,
+}: ScheduleTargetFieldsProps): ReactElement {
+  const hostOptions = useMemo<SelectFieldOption<string>[]>(
+    () =>
+      state.hosts.map((host) => ({
+        id: host.serverId,
+        value: host.serverId,
+        label: host.label,
+        testID: buildScheduleHostOptionTestId(host.serverId),
+      })),
+    [state.hosts],
+  );
+  const selectedHost = state.hosts.find((host) => host.serverId === state.selectedServerId) ?? null;
+  const selectedHostDisplay = useMemo<SelectFieldDisplay | null>(() => {
+    if (selectedHost) {
+      return { label: selectedHost.label };
+    }
+    if (state.selectedServerId) {
+      return { label: state.selectedServerId };
+    }
+    return null;
+  }, [selectedHost, state.selectedServerId]);
+  const projectOptions = state.projectOptions;
+  const handleSelectHost = useCallback(
+    (nextServerId: string) => {
+      model.setHost(nextServerId);
+    },
+    [model],
+  );
+  const handleSelectProject = useCallback(
+    (optionId: string, display: ScheduleFormDisplay) => {
+      model.setProject(optionId, display);
+    },
+    [model],
+  );
+  const handleSelectAssistant = useCallback(
+    (assistantId: string | null) => {
+      model.setAssistant(assistantId);
+    },
+    [model],
+  );
+  const renderHostOption = useCallback(
+    (input: SelectFieldRenderOptionInput<string>) => <HostOptionItem {...input} />,
+    [],
+  );
+  const renderProjectOption = useCallback(
+    (input: SelectFieldRenderOptionInput<string>) => <ProjectOptionItem {...input} />,
+    [],
+  );
   if (state.targetKind === "agent") {
     return <ScheduleAgentTargetField label={agentTargetLabel} size={controlSize} />;
   }
@@ -952,59 +1076,13 @@ function ScheduleTargetFields({
         </Field>
       ) : null}
 
-      {state.disclosure.showModelField ? (
-        <Field label="模型">
-          <CombinedModelSelector
-            providers={state.modelSelectorProviders}
-            selectedProvider={state.selectedProvider ?? ""}
-            selectedModel={state.selectedModel}
-            onSelect={handleSelectModel}
-            isLoading={providerSnapshot.isLoading || providerSnapshot.isFetching}
-            renderTrigger={renderModelTrigger}
-            triggerFill
-            serverId={mutationServerId}
-            disabled={!state.selectedServerId}
-            onOpen={handleModelOpen}
-            onRetryProvider={handleRetryProvider}
-            isRetryingProvider={providerSnapshot.isRefreshing}
-          />
-        </Field>
-      ) : null}
-
-      {state.disclosure.showThinkingField ? (
-        <SelectField
-          label="思考强度"
-          value={state.selectedThinkingOptionId || null}
-          selectedDisplay={state.selectedThinkingDisplay}
-          options={thinkingOptions}
-          onChange={handleSelectThinking}
-          placeholder="选择思考模式"
-          emptyText="没有可用思考模式"
-          searchable={thinkingOptions.length > 6}
-          title="选择思考强度"
-          size={controlSize}
-          triggerTestID="schedule-thinking-trigger"
-          renderOption={renderThinkingOption}
-        />
-      ) : null}
-
-      {state.disclosure.showModeField ? (
-        <SelectField
-          label="模式"
-          value={state.selectedMode || null}
-          selectedDisplay={state.selectedModeDisplay}
-          options={modeOptions}
-          onChange={handleSelectMode}
-          placeholder="默认模式"
-          emptyText="没有可用模式"
-          disabled={modeOptions.length === 0}
-          hint={modeOptions.length === 0 ? "此模型没有可用模式。" : undefined}
-          searchable={modeOptions.length > 6}
-          title="选择模式"
-          size={controlSize}
-          triggerTestID="schedule-mode-trigger"
-        />
-      ) : null}
+      <ScheduleModelFields
+        model={model}
+        state={state}
+        providerSnapshot={providerSnapshot}
+        controlSize={controlSize}
+        mutationServerId={mutationServerId}
+      />
 
       {state.disclosure.showIsolationField ? (
         <ScheduleIsolationField model={model} state={state} size={controlSize} />

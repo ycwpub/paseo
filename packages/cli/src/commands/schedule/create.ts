@@ -22,6 +22,9 @@ export interface ScheduleCreateOptions extends ScheduleCommandOptions {
   provider?: string;
   mode?: string;
   thinking?: string;
+  modelScenario?: string;
+  speed?: string;
+  planMode?: boolean;
   assistant?: string;
   archiveOnFinish?: boolean;
   cwd?: string;
@@ -52,6 +55,9 @@ export async function runCreateCommand(
     provider: options.provider,
     mode: options.mode,
     thinking: options.thinking,
+    modelScenario: options.modelScenario,
+    speed: options.speed,
+    planMode: command.getOptionValueSource("planMode") === "cli" ? options.planMode : undefined,
     assistant: options.assistant,
     archiveOnFinish,
     cwd: options.cwd,

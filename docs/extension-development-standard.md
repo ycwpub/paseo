@@ -1,5 +1,15 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-17 schedule-upgrades
+
+定时任务表单的飞书用户会话查找改为读取账号后台完整目录（含私聊与群聊），完成后按名称/ID 本地筛选并复用缓存，不再把姓名传给仅群聊的 `chats.query`；切换账号、主机或关闭表单会取消旧查询并隔离迟到响应。
+
+新建 Agent 定时任务接入现有模型场景：协议保存可选的 `modelScenarioId`、`speed`、`planMode`，表单选择场景后隐藏自定义模型并支持参数继承/覆盖，CLI 增加 `--model-scenario`、`--speed` 与 `--plan-mode`。执行时复用 `LarkModelRouting` 每轮读取最新场景、候选优先级与同 Agent 失败切换；场景引用统计包含启用和停用定时任务，阻止删除被引用场景；已有 Agent/Bash/Workflow 任务保持各自执行配置。
+
+飞书机器人结果通知增加评价开关与任务按钮编辑器（仅机器人身份生效，其他身份保留草稿但不用）：通知字段 `answerEvaluationEnabled`、`answerCardActions` 缺省/null 继承发送机器人，非空覆盖，空数组禁用；评价关闭或有效按钮为空时退回文本。每轮冻结通知快照，卡片、评价账本与按钮策略归属 `scheduleId`/`runId`/真实 `agentId`，不伪造用户入站消息；回调校验机器人、App、目标会话、消息 ID 和动作快照，支持评价与外部链接，忽略不适用于主动通知的语音按钮；重复回调幂等、旧卡片不受编辑影响，未知发送不重跑、不自动重发。动态卡片复用现有回答评价服务，留痕属于 `lark-answer-evaluation-service` / `lark-answer-evaluation-cards`，渠道层缺少卡片运行时退回普通文本。
+
+归属：`app/src/components/schedules/schedule-notification-fields.tsx`、`app/src/schedules/schedule-notification-model.ts`、`protocol/src/schedule/*`、`server/src/server/schedule/*`、`server/src/server/channels/lark/lark-*`、`packages/cli/src/commands/schedule/*`。使用说明：[定时任务结果通知](./product-extensions/schedule-result-notifications.md)。
+
 ## 2026-12-17 lark-personal-agent-tools
 
 普通 Agent 与外部 MCP/CLI 可通过既有飞书网页版个人身份发送文本、提及和话题回复。

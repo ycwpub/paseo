@@ -4,6 +4,7 @@ import {
   ScheduleBashTargetConfigSchema,
   ScheduleCadenceSchema,
   ScheduleNewAgentTargetConfigSchema,
+  ScheduleModelScenarioParametersSchema,
 } from "./types.js";
 
 export {
@@ -58,6 +59,7 @@ export const ScheduleCreateRequestSchema = z.object({
 });
 
 const ExtendedScheduleUpdateNewAgentConfigSchema = z.object({
+  ...ScheduleModelScenarioParametersSchema.shape,
   provider: z.string().trim().min(1).optional(),
   model: z.string().trim().min(1).nullable().optional(),
   modeId: z.string().trim().min(1).nullable().optional(),

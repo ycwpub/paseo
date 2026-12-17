@@ -22,6 +22,29 @@ const baseCron = {
   provider: "claude",
 };
 
+test("retains schedule model scenarios in CLI create/update and rejects bash or existing-agent targets", () => {
+  expect(
+    parseScheduleCreateInput({
+      ...baseOptions,
+      modelScenario: " daily ",
+      speed: "fast",
+      planMode: false,
+    }).target,
+  ).toMatchObject({ config: { modelScenarioId: "daily", speed: "fast", planMode: false } });
+  expect(
+    parseScheduleUpdateInput({ id: "s", modelScenario: false, planMode: false }),
+  ).toMatchObject({ newAgentConfig: { modelScenarioId: null, planMode: false } });
+  expect(() =>
+    parseScheduleCreateInput({ ...baseOptions, type: "bash", modelScenario: "daily" }),
+  ).toThrow();
+  expect(() =>
+    parseScheduleUpdateInput({ id: "s", type: "bash", modelScenario: "daily" }),
+  ).toThrow();
+  expect(() =>
+    parseScheduleCreateInput({ ...baseOptions, target: "agent-id", modelScenario: "daily" }),
+  ).toThrow();
+});
+
 describe("parseScheduleCreateInput cwd/host validation", () => {
   test("no host, no cwd → defaults to process.cwd()", () => {
     const input = parseScheduleCreateInput(baseOptions);

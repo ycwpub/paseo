@@ -9296,4 +9296,110 @@ describe("LarkChannelService", () => {
     );
     expect(harness.createAgent).toHaveBeenCalled();
   });
+  test("scheduled notifications carry frozen card policy and callbacks stay run-scoped", async () => {
+    const h = await createHarness({ withVoice: true });
+    const transport = enableTransport(h);
+    await h.service.start();
+    try {
+      const appId = h.store.getBot(h.botId)!.config.appId!;
+      const actions = [
+        { id: "ok", type: "rating" as const, rating: "positive" as const, label: "满意" },
+        { id: "docs", type: "link" as const, label: "查看文档", url: "https://example.com/docs" },
+      ];
+      const first = await h.service.sendScheduledNotification({
+        identity: { type: "bot", botId: h.botId },
+        chatId: "oc_sched",
+        text: "巡检完成",
+        requestId: "run-1",
+        scheduleId: "schedule-1",
+        runId: "run-1",
+        agentId: "agent-1",
+        answerEvaluationEnabled: true,
+        answerCardActions: actions,
+      });
+      expect(first.messageId).toMatch(/^om-card-/);
+      const firstInput = transport.sent.at(-1)!;
+      expect(firstInput).toMatchObject({
+        chatId: "oc_sched",
+        msgType: "interactive",
+        uuid: "run-1",
+      });
+      const content = firstInput.content;
+      expect(content).toContain("巡检完成");
+      expect(content).toContain("[查看文档](https://example.com/docs)");
+      expect(content).not.toContain("生成朗读摘要");
+      const nonce = /"nonce":"([^"]+)"/u.exec(content)![1];
+      expect(
+        await transport.cards().onCardAction({
+          appId,
+          chatId: "oc_sched",
+          userOpenId: "ou_group_member",
+          messageId: first.messageId,
+          value: {
+            kind: "paseo_answer",
+            nonce,
+            carrierId: "schedule:schedule-1:run-1",
+            rating: "positive",
+          },
+          formValue: {},
+        }),
+      ).toMatchObject({ toast: { type: "success" } });
+      const second = await h.service.sendScheduledNotification({
+        identity: { type: "bot", botId: h.botId },
+        chatId: "oc_sched",
+        text: "普通通知",
+        requestId: "run-2",
+        scheduleId: "schedule-1",
+        runId: "run-2",
+        agentId: null,
+        answerEvaluationEnabled: true,
+        answerCardActions: [],
+      });
+      expect(second.messageId).toMatch(/^om-card-/);
+      expect(transport.sent.at(-1)).toMatchObject({
+        chatId: "oc_sched",
+        msgType: "text",
+        uuid: "run-2",
+      });
+      // 未配置卡片字段时继承发送机器人的评价和按钮；显式关闭则退回文本。
+      await h.store.configure({
+        botId: h.botId,
+        answerEvaluationEnabled: true,
+        answerCardActions: actions,
+      });
+      const inherited = await h.service.sendScheduledNotification({
+        identity: { type: "bot", botId: h.botId },
+        chatId: "oc_sched",
+        text: "继承机器人卡片",
+        requestId: "run-3",
+        scheduleId: "schedule-1",
+        runId: "run-3",
+        agentId: "agent-1",
+      });
+      expect(inherited.messageId).toMatch(/^om-card-/);
+      expect(transport.sent.at(-1)).toMatchObject({
+        chatId: "oc_sched",
+        msgType: "interactive",
+        uuid: "run-3",
+      });
+      const disabled = await h.service.sendScheduledNotification({
+        identity: { type: "bot", botId: h.botId },
+        chatId: "oc_sched",
+        text: "关闭卡片",
+        requestId: "run-4",
+        scheduleId: "schedule-1",
+        runId: "run-4",
+        agentId: "agent-1",
+        answerEvaluationEnabled: false,
+      });
+      expect(disabled.messageId).toMatch(/^om-card-/);
+      expect(transport.sent.at(-1)).toMatchObject({
+        chatId: "oc_sched",
+        msgType: "text",
+        uuid: "run-4",
+      });
+    } finally {
+      await h.service.stop();
+    }
+  });
 });

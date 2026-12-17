@@ -1,6 +1,7 @@
 import type {
   ScheduleNotificationDestination,
   ScheduleNotificationReceipt,
+  ScheduleResultNotification,
 } from "@getpaseo/protocol/schedule/result-notifications";
 import type { ScheduleStore } from "./store.js";
 import { evaluateScheduleNotification } from "./result-notification-rules.js";
@@ -9,6 +10,11 @@ export type ScheduleNotificationSender = (input: {
   destination: ScheduleNotificationDestination;
   text: string;
   requestId: string;
+  scheduleId?: string;
+  runId?: string;
+  agentId?: string | null;
+  /** Frozen per-run notification snapshot, including bot card policy. */
+  notification?: ScheduleResultNotification;
 }) => Promise<{ messageId: string | null }>;
 
 export class ScheduleNotificationUnknownError extends Error {}
@@ -80,7 +86,15 @@ export async function deliverScheduleResultNotification(
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const sent = await Promise.race([
-        sender({ destination: config.destination, text: evaluation.text, requestId: runId }),
+        sender({
+          destination: config.destination,
+          text: evaluation.text,
+          requestId: runId,
+          scheduleId,
+          runId,
+          agentId: run.agentId ?? null,
+          notification: config,
+        }),
         new Promise<never>((_, reject) => {
           timer = setTimeout(
             () =>

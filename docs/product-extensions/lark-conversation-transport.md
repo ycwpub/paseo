@@ -36,7 +36,10 @@ human mention prefix, thread bookkeeping, local substitute relay, and task compl
 Incomplete routing markers and policy-skip markers never enter published answers. All assistant
 drafts remain local until completion and policy acceptance. With answer evaluation enabled, the bot
 sends the complete Markdown answer and configured buttons in the same JSON 2.0 card. The sending
-bot owns the button list; task-specific switches still control whether to use it. Freeze the list
+bot supplies the inherited button list. Substitute, group-processor and command tasks may override
+it with their own `answerCardActions`: absent/null inherits, `[]` explicitly disables buttons,
+and a nonempty list overrides without editing the bot. Task-specific switches still control card use.
+Command button overrides are independent of target inheritance. Freeze the effective list
 in the first answer policy snapshot, and validate rating callbacks against that list. HTTP/HTTPS
 links use `open_url` without a rating callback. Link-only cards do not wait for evaluation.
 Ratings and voice actions update that card while retaining its body and external links. Oversized answers use ordered answer cards; only
@@ -51,6 +54,13 @@ mentions. Image references remain links, and code examples keep mention syntax l
 answers only register the neutral answer ledger for voice. The first receipt registers existing
 thread routing. Reviewed replies and tasks answering as the bot use the same final delivery path.
 Personal-account replies retain their ordinary-message transport.
+
+The three editors share `LarkTaskAnswerCardActionsField` behind `larkTaskAnswerCardActions`.
+First customization copies the effective bot list; returning to inheritance saves null, while
+restoring defaults saves the standard list. Identity/AI-Bash changes retain button drafts.
+Personal replies cannot use bot cards; Bash output remains in logs. Automatic delivery,
+reviewed delivery and recovered task delivery use the captured task configuration. Already
+published answers keep their first policy snapshot for rating and voice callbacks.
 
 Personal-read, bot-reply tasks keep replies inside an existing source topic. The native numeric
 root ID is resolved to the bot's `om_` ID only after confirming the original group, root message

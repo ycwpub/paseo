@@ -1,5 +1,8 @@
 import path from "node:path";
-import { resolveLarkAnswerCardActions } from "@getpaseo/protocol/channel/lark/answer-card-actions";
+import {
+  resolveLarkAnswerCardActions,
+  type LarkAnswerCardAction,
+} from "@getpaseo/protocol/channel/lark/answer-card-actions";
 import { larkUsageAttribution } from "./lark-usage-attribution.js";
 import type { LarkReplyMode } from "@getpaseo/protocol/channel/lark/reply-mode";
 import { effectiveLarkReplyMode } from "./lark-reply-mode.js";
@@ -516,6 +519,7 @@ export class LarkChannelTransport {
     answerEvaluationEnabled = true,
     voiceMessageEnabled?: boolean,
     deliveryObserver?: LarkCommandDeliveryObserver,
+    answerCardActions?: LarkAnswerCardAction[] | null,
   ): Promise<{ messageId: string | null; threadId: string | null } | null | undefined> {
     const reply = this.invocations.get(agentId);
     if (reply?.stagedEvents) return null;
@@ -542,7 +546,7 @@ export class LarkChannelTransport {
     return this.completeFinal(
       reply,
       text,
-      config,
+      this.finalAnswerConfig(config, answerCardActions),
       answerEvaluationEnabled,
       voiceMessageEnabled === true,
     );
@@ -580,6 +584,15 @@ export class LarkChannelTransport {
     if (!this.isLive(reply)) return false;
     const prepared = (await this.options.prepareDelivery?.(reply.context, body)) ?? true;
     return prepared && this.isLive(reply);
+  }
+
+  private finalAnswerConfig(
+    config: StoredLarkChannelConfig,
+    actions?: LarkAnswerCardAction[] | null,
+  ) {
+    return actions == null
+      ? config
+      : { ...config, answerCardActions: resolveLarkAnswerCardActions(actions) };
   }
 
   private async deliverFinal(
@@ -851,16 +864,18 @@ export class LarkChannelTransport {
     chatId: string;
     replyMessageId: string;
     replyMode: LarkReplyMode;
+    replyInThread?: boolean;
     text: string;
     answerEvaluationEnabled: boolean;
     voiceMessageEnabled?: boolean;
+    answerCardActions?: LarkAnswerCardAction[] | null;
   }) {
     const reply: InvocationReply = {
       context: input.invocation,
       turnId: input.turnId,
       deliveryChatId: input.chatId,
       replyMessageId: input.replyMode !== "direct" ? input.replyMessageId : undefined,
-      replyInThread: resolveReplyInThread(input.replyMode),
+      replyInThread: resolveReplyInThread(input.replyMode, input.replyInThread),
       replyMode: input.replyMode,
       owner: "oauth",
       deliveries: [],
@@ -877,7 +892,7 @@ export class LarkChannelTransport {
     return this.deliverFinal(
       reply,
       input.text,
-      config,
+      this.finalAnswerConfig(config, input.answerCardActions),
       input.answerEvaluationEnabled,
       input.voiceMessageEnabled === true,
     );

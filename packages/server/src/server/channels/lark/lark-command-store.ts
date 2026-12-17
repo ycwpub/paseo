@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { parseLarkAnswerCardActions } from "@getpaseo/protocol/channel/lark/answer-card-actions";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
@@ -155,6 +156,7 @@ export class LarkCommandStore {
     return this.operations.run(async () => {
       this.ensureLoaded();
       const parsed = LarkCommandConfigCreateInputSchema.parse(input);
+      if (parsed.answerCardActions != null) parseLarkAnswerCardActions(parsed.answerCardActions);
       const command = normalizeCommand(parsed.command);
       this.assertUnique({ ...parsed, command });
       const config = LarkCommandConfigSchema.parse({
@@ -201,6 +203,7 @@ export class LarkCommandStore {
       const current = this.get(id);
       if (!current) return null;
       const parsed = LarkCommandConfigUpdateInputSchema.parse(input);
+      if (parsed.answerCardActions != null) parseLarkAnswerCardActions(parsed.answerCardActions);
       const updated = LarkCommandConfigSchema.parse({
         ...mergeLarkCommandConfigUpdate(current, parsed),
         id,

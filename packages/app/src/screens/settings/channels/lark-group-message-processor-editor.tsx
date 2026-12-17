@@ -15,6 +15,8 @@ import { HostTextAssistScope } from "@/plugins/text-assist";
 import { SelectField, type SelectFieldOption } from "@/components/ui/select-field";
 import { Switch } from "@/components/ui/switch";
 import { LarkTaskResponseFields } from "./lark-task-response-fields";
+import { LarkTaskAnswerCardActionsField } from "./lark-task-answer-card-actions-field";
+import { taskAnswerCardBot } from "./lark-task-answer-card-actions-model";
 import { useAssistants } from "@/hooks/use-assistants";
 import { registerProjectDescriptor } from "@/hooks/open-project";
 import { useProjects } from "@/hooks/use-projects";
@@ -275,6 +277,7 @@ export function LarkGroupMessageProcessorEditor({
   const supportsRuleTrees = useHostFeature(serverId, "larkRuleTrees");
   const supportsReplyMode = useHostFeature(serverId, "larkReplyMode");
   const supportsTaskAnswerEvaluations = useHostFeature(serverId, "larkTaskAnswerEvaluations");
+  const supportsTaskAnswerCardActions = useHostFeature(serverId, "larkTaskAnswerCardActions");
   const supportsVoiceMessageToggle = useHostFeature(serverId, "larkVoiceMessageToggle");
   const supportsReplyMentionSender = useHostFeature(serverId, "larkReplyMentionSender");
   const supportsTaskListScope = useHostFeature(serverId, "larkTaskListScope");
@@ -315,6 +318,11 @@ export function LarkGroupMessageProcessorEditor({
     onChange: changeExecution,
   });
   const identities = taskFormIdentities(form);
+  const changeAnswerCardActions = useCallback(
+    (actions: ProcessorForm["answerCardActions"]) =>
+      setForm((current) => ({ ...current, answerCardActions: actions })),
+    [],
+  );
   const taskDirectory = useLarkTaskDirectory({
     serverId,
     supported: supportsTaskIdentities,
@@ -543,6 +551,7 @@ export function LarkGroupMessageProcessorEditor({
         supportsRuleTrees,
         supportsReplyMode,
         supportsTaskAnswerEvaluations,
+        supportsTaskAnswerCardActions,
         supportsVoiceMessageToggle,
         supportsReplyMentionSender,
         supportsTaskIdentities,
@@ -584,6 +593,7 @@ export function LarkGroupMessageProcessorEditor({
     supportsRuleTrees,
     supportsReplyMode,
     supportsTaskAnswerEvaluations,
+    supportsTaskAnswerCardActions,
     supportsVoiceMessageToggle,
     supportsReplyMentionSender,
     supportsTaskListScope,
@@ -671,6 +681,16 @@ export function LarkGroupMessageProcessorEditor({
             voiceEnabled={form.voiceMessageEnabled}
             onVoiceToggle={toggleVoiceMessage}
             voiceSupported={supportsVoiceMessageToggle}
+          />
+          <LarkTaskAnswerCardActionsField
+            value={form.answerCardActions}
+            sendingBot={taskAnswerCardBot(bots, identities.reply)}
+            onChange={changeAnswerCardActions}
+            supported={supportsTaskAnswerCardActions}
+            disabled={isSaving}
+            personal={identities.reply.type === "user"}
+            bash={form.processingType === "bash"}
+            evaluationEnabled={form.answerEvaluationEnabled}
           />
           {!hasCustomModelCandidates(form.modelScenarioId, form.models) ? (
             <>

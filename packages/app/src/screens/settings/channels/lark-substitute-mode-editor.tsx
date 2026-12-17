@@ -21,6 +21,8 @@ import {
 } from "@/components/ui/select-field";
 import { Switch } from "@/components/ui/switch";
 import { LarkTaskResponseFields } from "./lark-task-response-fields";
+import { LarkTaskAnswerCardActionsField } from "./lark-task-answer-card-actions-field";
+import { taskAnswerCardBot } from "./lark-task-answer-card-actions-model";
 import { useAssistants } from "@/hooks/use-assistants";
 import { registerProjectDescriptor } from "@/hooks/open-project";
 import { useProjects } from "@/hooks/use-projects";
@@ -661,6 +663,7 @@ export function LarkSubstituteModeEditor({
   const supportsReplyMode = useHostFeature(serverId, "larkReplyMode");
   const supportsUnifiedTasks = useHostFeature(serverId, "larkUnifiedTasks");
   const supportsTaskAnswerEvaluations = useHostFeature(serverId, "larkTaskAnswerEvaluations");
+  const supportsTaskAnswerCardActions = useHostFeature(serverId, "larkTaskAnswerCardActions");
   const supportsVoiceMessageToggle = useHostFeature(serverId, "larkVoiceMessageToggle");
   const supportsReplyMentionSender = useHostFeature(serverId, "larkReplyMentionSender");
   const supportsTaskListScope = useHostFeature(serverId, "larkTaskListScope");
@@ -670,6 +673,11 @@ export function LarkSubstituteModeEditor({
   const providers = useProvidersSnapshot(serverId);
   const { projects } = useProjects();
   const controller = useSubstituteModeForm(mode, bots);
+  const changeAnswerCardActions = useCallback(
+    (actions: LarkSubstituteModeFormState["answerCardActions"]) =>
+      controller.setForm((current) => ({ ...current, answerCardActions: actions })),
+    [controller],
+  );
   const { form, setCwd } = controller;
   const identities = taskFormIdentities(form, true);
   const taskDirectory = useLarkTaskDirectory({
@@ -779,6 +787,7 @@ export function LarkSubstituteModeEditor({
         supportsReplyMode,
         supportsUnifiedTasks,
         supportsTaskAnswerEvaluations,
+        supportsTaskAnswerCardActions,
         supportsVoiceMessageToggle,
         supportsReplyMentionSender,
         supportsTaskIdentities,
@@ -853,6 +862,7 @@ export function LarkSubstituteModeEditor({
     supportsReplyMode,
     supportsUnifiedTasks,
     supportsTaskAnswerEvaluations,
+    supportsTaskAnswerCardActions,
     supportsVoiceMessageToggle,
     supportsReplyMentionSender,
     supportsTaskListScope,
@@ -989,6 +999,15 @@ export function LarkSubstituteModeEditor({
             voiceEnabled={form.voiceMessageEnabled}
             onVoiceToggle={controller.toggleVoiceMessage}
             voiceSupported={supportsVoiceMessageToggle}
+          />
+          <LarkTaskAnswerCardActionsField
+            value={form.answerCardActions}
+            sendingBot={taskAnswerCardBot(bots, identities.reply)}
+            onChange={changeAnswerCardActions}
+            supported={supportsTaskAnswerCardActions}
+            disabled={isSaving}
+            personal={identities.reply.type === "user"}
+            evaluationEnabled={form.answerEvaluationEnabled}
           />
           <SubstituteModeScanFields controller={controller} />
           <View style={styles.switchRow}>

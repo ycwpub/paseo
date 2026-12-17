@@ -3190,6 +3190,7 @@ export class VoiceAssistantWebSocketServer {
         larkReplyMentionSender: true,
         larkBotAnswerEvaluations: true,
         larkAnswerCardActions: true,
+        larkTaskAnswerCardActions: true,
         larkReplyMode: true,
         larkBotRetention: true,
         larkPromptSettings: true,

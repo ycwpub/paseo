@@ -1,5 +1,6 @@
 import { StoreOperations, pathExists } from "../async-storage.js";
 import { randomUUID } from "node:crypto";
+import { parseLarkAnswerCardActions } from "@getpaseo/protocol/channel/lark/answer-card-actions";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
@@ -209,6 +210,7 @@ export class LarkSubstituteModeStore {
     return await this.operations.run(async () => {
       this.ensureLoaded();
       const parsed = LarkSubstituteModeCreateInputSchema.parse(input);
+      if (parsed.answerCardActions != null) parseLarkAnswerCardActions(parsed.answerCardActions);
       const mode = migrateLarkTriggerRules(
         LarkSubstituteModeSchema.parse({
           ...parsed,
@@ -232,6 +234,7 @@ export class LarkSubstituteModeStore {
     return await this.operations.run(async () => {
       this.ensureLoaded();
       const parsed = LarkSubstituteModeUpdateInputSchema.parse(input);
+      if (parsed.answerCardActions != null) parseLarkAnswerCardActions(parsed.answerCardActions);
       const index = this.payload.modes.findIndex((entry) => entry.id === id);
       if (index < 0) return null;
       const current = this.payload.modes[index]!;
@@ -239,6 +242,10 @@ export class LarkSubstituteModeStore {
         LarkSubstituteModeSchema.parse({
           ...parsed,
           replyMentionSender: parsed.replyMentionSender ?? current.replyMentionSender ?? true,
+          answerCardActions:
+            parsed.answerCardActions === undefined
+              ? current.answerCardActions
+              : parsed.answerCardActions,
           id,
           createdAt: current.createdAt,
           updatedAt: now,

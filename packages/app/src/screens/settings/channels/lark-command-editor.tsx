@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { LarkTaskAnswerCardActionsField } from "./lark-task-answer-card-actions-field";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { LarkChannelBotStatus } from "@getpaseo/protocol/messages";
 import type { LarkCommandConfig } from "@getpaseo/protocol/channel/lark/command-types";
+import type { LarkCommandForm } from "./lark-command-form";
 import {
   larkTaskIdentityKey,
   type LarkTaskIdentity,
@@ -90,6 +92,7 @@ function LoadedCommandEditor({
   const supportsDirectorylessProjects = useHostFeature(serverId, "projectCreateDirectoryless");
   const supportsBash = useHostFeature(serverId, "larkCommandBash");
   const supportsPromptSettings = useHostFeature(serverId, "larkActiveTaskPromptSettings");
+  const supportsTaskAnswerCardActions = useHostFeature(serverId, "larkTaskAnswerCardActions");
   const { projects } = useProjects();
   const { assistants } = useAssistants(serverId);
   const { teams } = useTeams(serverId);
@@ -218,6 +221,10 @@ function LoadedCommandEditor({
   const bot = bots.find(
     (entry) => form.identity.type === "bot" && entry.id === form.identity.botId,
   );
+  const changeAnswerCardActions = useCallback(
+    (actions: LarkCommandForm["answerCardActions"]) => model.setField("answerCardActions", actions),
+    [model],
+  );
   const identityStatus = resolveLarkCommandIdentityStatus(
     form.identity,
     bots,
@@ -276,6 +283,7 @@ function LoadedCommandEditor({
           projectId: resolveLarkProjectId(projects, serverId, form.cwd, form.target),
           client,
           supportsDirectorylessProjects,
+          supportsTaskAnswerCardActions,
           registerProject: (project) =>
             registerProjectDescriptor({
               serverId,
@@ -311,6 +319,7 @@ function LoadedCommandEditor({
     client,
     supportsDirectorylessProjects,
     upsertProject,
+    supportsTaskAnswerCardActions,
     setHasHydratedWorkspaces,
     removeProject,
     onSaved,
@@ -423,6 +432,16 @@ function LoadedCommandEditor({
           supported={commands.supported}
           fields={fields}
           toggleReplyMention={toggleReplyMention}
+        />
+        <LarkTaskAnswerCardActionsField
+          value={form.answerCardActions}
+          sendingBot={bot}
+          onChange={changeAnswerCardActions}
+          supported={supportsTaskAnswerCardActions}
+          disabled={disabled}
+          personal={form.identity.type === "user"}
+          bash={form.processingType === "bash"}
+          evaluationPolicy={effective}
         />
         {form.targetMode === "custom" ? (
           <LarkCommandTargetFields

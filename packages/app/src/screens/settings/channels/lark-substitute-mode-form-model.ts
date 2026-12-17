@@ -1,4 +1,5 @@
 import { migrateLarkTriggerRules } from "@getpaseo/protocol/channel/lark/trigger-rules";
+import { taskAnswerCardActionsInput } from "./lark-task-answer-card-actions-model";
 import type { ModelScenarioExecutionParameters } from "@getpaseo/protocol/model-scenarios";
 import type {
   LarkChannelBotStatus,
@@ -64,6 +65,7 @@ export interface LarkSubstituteModeFormState
   replyMode: "thread" | "direct" | "quote";
   sendMode: "auto" | "review";
   answerEvaluationEnabled: boolean;
+  answerCardActions?: LarkSubstituteModeCreateInput["answerCardActions"];
   replyMentionSender: boolean;
   voiceMessageEnabled: boolean;
   disclosurePrompt: string;
@@ -170,6 +172,7 @@ function createDefaultFormState(
     replyMode: "thread",
     sendMode: "auto",
     answerEvaluationEnabled: false,
+    answerCardActions: null,
     replyMentionSender: true,
     voiceMessageEnabled: false,
     disclosurePrompt: "【机器人代答】",
@@ -231,6 +234,7 @@ function createModeBehaviorFields(
   | "replyMode"
   | "sendMode"
   | "answerEvaluationEnabled"
+  | "answerCardActions"
   | "replyMentionSender"
   | "voiceMessageEnabled"
   | "disclosurePrompt"
@@ -269,6 +273,7 @@ function createModeBehaviorFields(
     replyMode: mode.replyMode ?? "thread",
     sendMode: mode.sendMode ?? "auto",
     answerEvaluationEnabled: mode.answerEvaluationEnabled === true,
+    answerCardActions: mode.answerCardActions ?? null,
     replyMentionSender: mode.replyMentionSender !== false,
     voiceMessageEnabled: mode.voiceMessageEnabled === true,
     disclosurePrompt: mode.disclosure.prompt,
@@ -453,6 +458,7 @@ export function buildSubstituteModeInput(input: {
   supportsReplyMode?: boolean;
   supportsUnifiedTasks?: boolean;
   supportsTaskAnswerEvaluations?: boolean;
+  supportsTaskAnswerCardActions?: boolean;
   supportsVoiceMessageToggle?: boolean;
   supportsReplyMentionSender?: boolean;
   supportsTaskIdentities?: boolean;
@@ -503,6 +509,7 @@ export function buildSubstituteModeInput(input: {
   }
   return {
     ...(input.supportsReplyMode !== false ? { replyMode: form.replyMode } : {}),
+    ...taskAnswerCardActionsInput(form.answerCardActions, input.supportsTaskAnswerCardActions),
     ...(input.supportsReplyMentionSender !== false
       ? { replyMentionSender: form.replyMentionSender }
       : {}),

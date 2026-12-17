@@ -21,6 +21,36 @@ function valid() {
   };
 }
 
+it("roundtrips task buttons independently of target inheritance and retains identity/Bash drafts", () => {
+  const bot = { id: "bot", target: valid().target };
+  const model = openLarkCommandForm({ config: null, botId: "bot", bots: [bot] });
+  const link = { id: "docs", type: "link" as const, label: "任务文档", url: "https://example.com" };
+  for (const actions of [null, [], [link]]) {
+    const input = buildLarkCommandInput(
+      { ...valid(), targetMode: "inherit", answerCardActions: actions },
+      null,
+    );
+    expect(input.answerCardActions).toEqual(actions);
+    expect(
+      createLarkCommandForm({ ...input, id: "saved", createdAt: "now", updatedAt: "now" }, "bot")
+        .answerCardActions,
+    ).toEqual(actions);
+  }
+  model.setField("answerCardActions", [link]);
+  model.setField("processingType", "bash");
+  model.setIdentity({ type: "user", accountId: "user" }, { label: "用户" });
+  model.setIdentity({ type: "bot", botId: "bot" }, { label: "机器人" });
+  model.setField("processingType", "ai");
+  expect(model.getState().form.answerCardActions).toEqual([link]);
+  expect(() =>
+    buildLarkCommandInput({ ...valid(), answerCardActions: [link, link] }, "project"),
+  ).toThrow("ID");
+  expect(() =>
+    buildLarkCommandInput({ ...valid(), answerCardActions: [] }, "project", false),
+  ).toThrow("更新主机");
+  expect(buildLarkCommandInput(valid(), "project", false)).not.toHaveProperty("answerCardActions");
+});
+
 it("saves Bash without requiring a Provider and preserves both processing drafts", () => {
   const form = {
     ...valid(),

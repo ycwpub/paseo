@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LarkAnswerCardActionsSchema } from "./answer-card-actions.js";
 import { LarkReplyModeSchema } from "./reply-mode.js";
 import { LarkSubstituteMessageRuleSchema } from "./message-rule-types.js";
 export {
@@ -212,6 +213,8 @@ const LarkSubstituteModeObjectSchema = z.object({
   sendMode: z.enum(["auto", "review"]).optional(),
   // Omitted on legacy tasks; runtime enables evaluation cards only for explicit true.
   answerEvaluationEnabled: z.boolean().optional(),
+  // COMPAT(larkTaskAnswerCardActions): added in v0.19.2; missing/null inherits the bot.
+  answerCardActions: LarkAnswerCardActionsSchema.nullable().optional(),
   // COMPAT(larkVoiceMessageToggle): added in v0.19.2; omitted means off, retain optional on wire.
   voiceMessageEnabled: z.boolean().optional(),
   // COMPAT(larkTaskListScope): added in v0.19.2, remove fallback after 2027-12-09.

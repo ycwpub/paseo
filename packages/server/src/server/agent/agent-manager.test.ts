@@ -10828,3 +10828,91 @@ test("Ark overload auto-continue defaults to 60 seconds and cancels on stop", as
     rmSync(workdir, { recursive: true, force: true });
   }
 });
+
+test("Ark overload auto-continue stops after five automatic attempts and surfaces the final error", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-ark-overload-limit-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  let session: AlwaysOverloadSession | undefined;
+
+  class AlwaysOverloadSession extends TestAgentSession {
+    readonly prompts: AgentPromptInput[] = [];
+    override async startTurn(prompt: AgentPromptInput): Promise<{ turnId: string }> {
+      this.prompts.push(prompt);
+      const turnId = `overload-limit-${this.prompts.length}`;
+      setTimeout(() => {
+        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "turn_failed",
+          provider: this.provider,
+          turnId,
+          error: "当前模型访问量过大，请稍后重试 (3004)",
+          code: "3004",
+        });
+      }, 0);
+      return { turnId };
+    }
+  }
+
+  class AlwaysOverloadClient implements AgentClient {
+    readonly provider = "codex" as const;
+    readonly capabilities = TEST_CAPABILITIES;
+    async isAvailable(): Promise<boolean> {
+      return true;
+    }
+    async fetchCatalog() {
+      return { models: [], modes: [] };
+    }
+    async createSession(config: AgentSessionConfig, context?: AgentLaunchContext) {
+      context?.finalizeEnv?.(context.env ?? {});
+      session = new AlwaysOverloadSession(config);
+      return session;
+    }
+    async resumeSession(config?: Partial<AgentSessionConfig>) {
+      return new AlwaysOverloadSession({
+        provider: "codex",
+        cwd: config?.cwd ?? process.cwd(),
+      });
+    }
+  }
+
+  const manager = new AgentManager({
+    clients: { codex: new AlwaysOverloadClient() },
+    registry: storage,
+    logger,
+    projectToolAuditLaunchContextFactory: async () => ({
+      env: {
+        PASEO_ARK_AGENT_MODEL: JSON.stringify({
+          modelId: "ark-model",
+          endpoint: "ep-ark",
+          connectionId: "ark-conn",
+        }),
+      },
+    }),
+    resolveArkOverloadAutoContinueMs: () => 5,
+  });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {});
+    await expect(manager.runAgent(agent.id, "hello")).rejects.toThrow("3004");
+    await vi.waitFor(
+      () => {
+        expect(session?.prompts).toHaveLength(6);
+      },
+      { timeout: 3_000 },
+    );
+    expect(session?.prompts.slice(1)).toEqual(Array.from({ length: 5 }, () => "继续"));
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(session?.prompts).toHaveLength(6);
+    await vi.waitFor(() => {
+      expect(manager.getAgent(agent.id)?.lifecycle).toBe("error");
+    });
+    const timeline = await manager.getTimeline(agent.id);
+    expect(
+      timeline.some(
+        (item) => item.type === "assistant_message" && item.text.includes("[System Error]"),
+      ),
+    ).toBe(true);
+  } finally {
+    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});

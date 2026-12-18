@@ -23,7 +23,7 @@
 `lark-private-substitute-answer.ts`、`protocol/src/ark-models.ts`、
 `ark-model-normalization.ts`、`app/src/provider-settings/internal/ark-*-form.ts`、
 `ark-provider-sheet.tsx`、`app/src/i18n/resources/ark-connections.ts`。
-验证：新增过载识别 11 项与 AgentManager 自动继续/默认 60 秒取消 2 项定向测试；相关协议
+验证：新增过载识别 11 项与 AgentManager 自动继续/默认 60 秒取消/5 次上限 3 项定向测试；相关协议
 99 项、方舟网关/模型 21 项、表单 7 项、等待态与飞书私聊替身 22 项通过，服务端/应用/协议
 类型检查、lint、格式检查通过。未新增上游冲突路径，冻结上限保持 492；未重启共享 daemon，
 未做真实飞书投递验收。

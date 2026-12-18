@@ -65,6 +65,7 @@ import { randomUUID } from "node:crypto";
 import { arkAgentModel } from "../ark/ark-agent-model.js";
 import {
   ARK_OVERLOAD_AUTO_CONTINUE_MAX_ATTEMPTS,
+  ARK_OVERLOAD_AUTO_CONTINUE_MESSAGE_PREFIX,
   ARK_OVERLOAD_AUTO_CONTINUE_PROMPT,
   formatArkOverloadWaitDetail,
   isArkOverloadError,
@@ -7173,7 +7174,7 @@ export class AgentManager {
 
     const agent = existingAgent;
     const isReplacement = agent.pendingReplacement;
-    this.clearArkOverloadWait(agentId, true);
+    this.beginRunArkOverload(agentId, options);
     agent.lastError = undefined;
     agent.historySaveError = undefined;
 
@@ -7328,7 +7329,7 @@ export class AgentManager {
     const agent = existingAgent;
     const session = agent.session;
     const isReplacement = agent.pendingReplacement;
-    this.clearArkOverloadWait(agentId, true);
+    this.beginRunArkOverload(agentId, options);
     agent.lastError = undefined;
 
     const pendingRun = this.runs.createPendingRun(agentId, {
@@ -9874,7 +9875,9 @@ export class AgentManager {
     );
     try {
       await startAgentRun(this, agentId, ARK_OVERLOAD_AUTO_CONTINUE_PROMPT, this.logger, {
-        runOptions: { clientMessageId: `ark-overload-continue-${randomUUID()}` },
+        runOptions: {
+          clientMessageId: `${ARK_OVERLOAD_AUTO_CONTINUE_MESSAGE_PREFIX}${randomUUID()}`,
+        },
       });
     } catch (error) {
       this.logger.warn({ err: error, agentId }, "Ark automatic continuation failed to start");
@@ -9882,6 +9885,13 @@ export class AgentManager {
       const live = this.agents.get(agentId);
       if (live) this.emitState(live, { persist: false });
     }
+  }
+
+  private beginRunArkOverload(agentId: string, options?: AgentRunOptions): void {
+    const isAutomaticContinuation =
+      options?.clientMessageId?.startsWith(ARK_OVERLOAD_AUTO_CONTINUE_MESSAGE_PREFIX) ?? false;
+    // The continuation run itself must not reset the consecutive-failure budget.
+    this.clearArkOverloadWait(agentId, !isAutomaticContinuation);
   }
 
   private clearArkOverloadWait(agentId: string, resetAttempts: boolean): boolean {

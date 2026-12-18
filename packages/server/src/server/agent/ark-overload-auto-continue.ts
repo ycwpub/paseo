@@ -1,6 +1,7 @@
 import type { AgentStreamEvent } from "./agent-sdk-types.js";
 
 export const ARK_OVERLOAD_AUTO_CONTINUE_PROMPT = "继续";
+export const ARK_OVERLOAD_AUTO_CONTINUE_MESSAGE_PREFIX = "ark-overload-continue-";
 export const ARK_OVERLOAD_AUTO_CONTINUE_MAX_ATTEMPTS = 5;
 
 const OVERLOAD_PATTERNS = [

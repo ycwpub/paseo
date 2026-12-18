@@ -41,6 +41,33 @@ oxlint、oxfmt 通过；未修改协议 schema，未向真实飞书发送验收�
 其他兼容服务保留各自 `base_url` 与标准后缀。验收覆盖协议、服务端验证与路由、
 项目授权及界面默认值测试，并完成真实方舟接口与 Claude CLI 直连验证。
 
+## 2026-12-18 lark-model-config-box
+
+飞书机器人配置、替身任务（机器人/用户身份）、群消息处理任务、指令任务和 Paseo 定时任务统一使用
+带边框的「模型配置」框：框内为模型数组，支持添加、编辑、删除，沿用空数组、旧单模型与旧顶层
+`modelScenarioId` 读取兼容。添加模型先选模型场景（自定义模型或已保存场景），再选模型参数；
+自定义模型选择提供方、模型、智能等级、速度、计划模式和优先级，场景条目锁定当前场景主模型并
+显示摘要，仅允许覆盖智能等级、速度、计划模式和优先级。场景实时更新优先于旧快照；优先级
+数值越大越优先，同优先级按数组顺序；最多 20 条，拒绝重复模型/场景与非法优先级。用户身份
+替身保留默认模型和自定义模型 ID 输入。保存时生成统一 patch：空数组清空全部模型字段，单条
+仅提供方走旧字段兼容，其余写入 `models` 并把最高优先级候选同步为顶层 provider/model；修改
+提供方时清空安全模式。定时任务协议、RPC、服务与表单扩展 `models` 数组，执行时与顶层
+`modelScenarioId` 一样启用模型路由并忽略旧 mode/thinking，场景引用统计覆盖定时任务模型数组，
+删除被引用场景仍被阻止；空数组在服务端归一为未配置。
+
+Owned：`app/src/model-scenarios/model-config-box.tsx`、`model-config-value.ts` 及对应单测/
+组件测试；`schedules/schedule-form-model.ts`、`components/schedules/schedule-form-sheet.tsx`；
+`protocol/src/model-scenarios.ts`、`protocol/src/schedule/{types,rpc-schemas}.ts`；
+`server/src/server/schedule/service.ts`、`channels/lark/lark-command-native-runner.ts` 及协议/
+服务端定向测试。共享接线：渠道各编辑页、`use-model-scenario-references.ts`、定时任务表单与
+`use-model-scenario-references` 调用方仅接入统一模型配置值/回调和场景引用。
+
+验收：模型值/配置盒与定时任务表单 41 项单元/组件测试、协议 4 项、服务端 3 项定向测试通过；
+飞书通道、模型场景、任务身份/展示/回答编辑器与定时任务集成相关 Chromium/jsdom 回归通过；
+App/协议/服务端类型检查、lint、格式检查通过。未调用真实飞书、未修改共享配置、未重启 6767
+daemon；合入时新增 `packages/protocol/src/schedule/rpc-schemas.ts` 一条上游协议接线，经 owner
+2026-12-18 授权冻结上限由 492 上调至 493，不使用源码 overlay。
+
 ## 2026-12-17 schedule-upgrades
 
 定时任务表单的飞书用户会话查找改为读取账号后台完整目录（含私聊与群聊），完成后按名称/ID 本地筛选并复用缓存，不再把姓名传给仅群聊的 `chats.query`；切换账号、主机或关闭表单会取消旧查询并隔离迟到响应。
@@ -1048,7 +1075,16 @@ upstream-owned paths are:
 This exception admits exactly the recorded ordering debt. Preserve all checks, keep the 100-file
 target, and repay these paths through future extraction or restoration.
 
-The checker uses 492 as the temporary hard non-growth ceiling while continuing to report the
+On 2026-12-18, the owner explicitly approved raising the frozen ceiling from 492 to 493 when the
+unified model configuration box (`lark-model-config-box`) was integrated together with the
+bound-topic `/ai` continuation and Ark endpoint-prefix work. The single additional upstream-owned
+path is `packages/protocol/src/schedule/rpc-schemas.ts`: six additive lines register the shared
+`models`/`speed`/`planMode` fields on the schedule update request schema. It extends an existing
+shared RPC schema rather than mounting a new feature-owned module, so the one-to-four-line thin
+integration exemption does not apply. This exception admits only that recorded path; it must be
+repaid through future extraction or restoration.
+
+The checker uses 493 as the temporary hard non-growth ceiling while continuing to report the
 100-file target. This exception admits only the recorded debt; further upstream-owned paths must
 be offset by extraction or restoration. Reduce the ceiling toward 384, 381, 360, 358, 273, then 100,
 as that debt is repaid. Remove the temporary ceiling once the branch reaches the 100-file target.

@@ -5,7 +5,12 @@ import type {
   ProviderSnapshotEntry,
 } from "@getpaseo/protocol/agent-types";
 import type { ScheduleCadence, ScheduleSummary } from "@getpaseo/protocol/schedule/types";
-import { orderedModelCandidates, type ModelScenario } from "@getpaseo/protocol/model-scenarios";
+import {
+  orderedModelCandidates,
+  type ModelCandidate,
+  type ModelScenario,
+} from "@getpaseo/protocol/model-scenarios";
+import type { ModelConfigPatch } from "@/model-scenarios/model-config-value";
 import type { FormPreferences } from "@/create-agent-preferences/preferences";
 import { formatThinkingOptionLabel } from "@/agent-controls/labels";
 import {
@@ -104,6 +109,7 @@ export interface ScheduleFormState {
   selectedProvider: AgentProvider | null;
   selectedModel: string;
   modelScenarioId: string | null;
+  models: ModelCandidate[] | null;
   speed: string | null;
   planMode: boolean | null;
   selectedMode: string;
@@ -145,6 +151,7 @@ export interface ScheduleFormModel {
   setProject: (optionId: string, display: ScheduleFormDisplay) => void;
   setModel: (provider: AgentProvider, modelId: string) => void;
   setModelScenario: (scenario: ModelScenario | null) => void;
+  setModelConfig: (patch: ModelConfigPatch) => void;
   setExecutionParameters: (value: { speed?: string | null; planMode?: boolean | null }) => void;
   setAssistant: (assistantId: string | null) => void;
   setThinking: (thinkingOptionId: string) => void;
@@ -616,7 +623,7 @@ function resolveCanSubmit(state: ScheduleFormState): boolean {
   if (state.targetKind === "bash") {
     return true;
   }
-  if (state.modelScenarioId) return Boolean(state.selectedProvider);
+  if (state.modelScenarioId || state.models?.length) return Boolean(state.selectedProvider);
   return isSelectedModelValidForProviders({
     providers: state.modelSelectorProviders,
     selectedProvider: state.selectedProvider,
@@ -731,6 +738,7 @@ function buildInitialTargetSelections(config: ReturnType<typeof newAgentConfig>)
     selectedProvider: config?.provider ?? null,
     selectedModel: config?.model ?? "",
     modelScenarioId: config?.modelScenarioId ?? null,
+    models: config?.models ?? null,
     speed: config?.speed ?? null,
     planMode: config?.planMode ?? null,
     selectedMode: config?.modeId ?? "",
@@ -749,6 +757,7 @@ function buildInitialState(snapshot: ScheduleFormSnapshot): ScheduleFormState {
     selectedProvider: initialProvider,
     selectedModel: initialModel,
     modelScenarioId: initialModelScenarioId,
+    models: initialModels,
     speed: initialSpeed,
     planMode: initialPlanMode,
     selectedMode: initialMode,
@@ -771,6 +780,7 @@ function buildInitialState(snapshot: ScheduleFormSnapshot): ScheduleFormState {
     selectedProvider: initialProvider,
     selectedModel: initialModel,
     modelScenarioId: initialModelScenarioId,
+    models: initialModels ?? null,
     speed: initialSpeed,
     planMode: initialPlanMode,
     selectedMode: initialMode,
@@ -1013,6 +1023,7 @@ export function openScheduleForm(snapshot: ScheduleFormSnapshot): ScheduleFormMo
       selectedProvider: null,
       selectedModel: "",
       modelScenarioId: null,
+      models: null,
       speed: null,
       planMode: null,
       selectedMode: "",
@@ -1040,7 +1051,8 @@ export function openScheduleForm(snapshot: ScheduleFormSnapshot): ScheduleFormMo
     if (
       providerEntries.length === 0 ||
       resolved.targetKind !== "new-agent" ||
-      resolved.modelScenarioId
+      resolved.modelScenarioId ||
+      resolved.models?.length
     ) {
       return resolved;
     }
@@ -1100,7 +1112,7 @@ export function openScheduleForm(snapshot: ScheduleFormSnapshot): ScheduleFormMo
       canonicalizeThinkingDrafts(thinkingDrafts, providerEntries);
       const isPendingResolution = state.providerSnapshotRequest?.serverId === serverId;
       const resolved =
-        state.targetKind === "new-agent" && !state.modelScenarioId
+        state.targetKind === "new-agent" && !state.modelScenarioId && !state.models?.length
           ? resolveSnapshotSelection({
               state,
               snapshot,
@@ -1237,6 +1249,39 @@ export function openScheduleForm(snapshot: ScheduleFormSnapshot): ScheduleFormMo
         selectedMode: "",
         speed: null,
         planMode: null,
+      });
+    },
+    setModelConfig(patch) {
+      if (closed) {
+        return;
+      }
+      const nextProvider = (patch.provider ?? null) as AgentProvider | null;
+      const providerChanged = nextProvider !== state.selectedProvider;
+      let selectedMode = state.selectedMode;
+      if (providerChanged) {
+        selectedMode = nextProvider
+          ? pickModeForProvider({
+              entries: providerEntries,
+              provider: nextProvider,
+              currentProvider: state.selectedProvider,
+              currentMode: state.selectedMode,
+            })
+          : "";
+      }
+      userModified = {
+        ...userModified,
+        ...(patch.provider !== null && providerChanged ? { provider: true, model: true } : {}),
+      };
+      publish({
+        ...state,
+        selectedProvider: nextProvider,
+        selectedModel: patch.model ?? "",
+        modelScenarioId: patch.modelScenarioId,
+        models: patch.models,
+        speed: patch.speed,
+        planMode: patch.planMode,
+        selectedThinkingOptionId: patch.thinkingOptionId ?? "",
+        selectedMode,
       });
     },
     setExecutionParameters(value) {

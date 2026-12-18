@@ -391,7 +391,19 @@ const d41: DefaultsNode = {
   k: "o",
   p: { payload: { k: "o", p: { entries: d40, compactSnapshot: { k: "o", p: { entries: d40 } } } } },
 };
-const d42: DefaultsNode = {
+const d42: DefaultsNode = { k: "o", p: { models: d33 } };
+const d43: DefaultsNode = {
+  k: "m",
+  b: [{ m: { type: "new-agent" }, n: { k: "o", p: { config: d42 } } }],
+};
+const d44: DefaultsNode = { k: "o", p: { target: d43 } };
+const d45: DefaultsNode = { k: "o", p: { payload: { k: "o", p: { schedule: d44 } } } };
+const d46: DefaultsNode = { k: "a", e: { k: "o", p: { configSnapshot: d44 } } };
+const d47: DefaultsNode = {
+  k: "o",
+  p: { payload: { k: "o", p: { schedule: { k: "o", p: { target: d43, runs: d46 } } } } },
+};
+const d48: DefaultsNode = {
   k: "o",
   p: {
     payload: {
@@ -402,7 +414,7 @@ const d42: DefaultsNode = {
     },
   },
 };
-const d43: DefaultsNode = {
+const d49: DefaultsNode = {
   k: "d",
   v: { mode: "all-enabled", selectedMcpServerIds: [], selectedSkillIds: [] },
   i: {
@@ -414,7 +426,7 @@ const d43: DefaultsNode = {
     },
   },
 };
-const d44: DefaultsNode = {
+const d50: DefaultsNode = {
   k: "o",
   p: {
     name: { k: "d", v: "" },
@@ -438,15 +450,15 @@ const d44: DefaultsNode = {
         },
       },
     },
-    resourceSelection: d43,
+    resourceSelection: d49,
   },
 };
-const d45: DefaultsNode = {
+const d51: DefaultsNode = {
   k: "o",
-  p: { payload: { k: "o", p: { assistants: { k: "a", e: d44 } } } },
+  p: { payload: { k: "o", p: { assistants: { k: "a", e: d50 } } } },
 };
-const d46: DefaultsNode = { k: "o", p: { payload: { k: "o", p: { assistant: d44 } } } };
-const d47: DefaultsNode = {
+const d52: DefaultsNode = { k: "o", p: { payload: { k: "o", p: { assistant: d50 } } } };
+const d53: DefaultsNode = {
   k: "o",
   p: {
     regexRules: {
@@ -573,17 +585,16 @@ const d47: DefaultsNode = {
     },
   },
 };
-const d48: DefaultsNode = { k: "o", p: { models: d33 } };
-const d49: DefaultsNode = {
+const d54: DefaultsNode = {
   k: "m",
   b: [
-    { m: { kind: "workspace" }, n: d48 },
-    { m: { kind: "assistant" }, n: d48 },
-    { m: { kind: "team" }, n: d48 },
+    { m: { kind: "workspace" }, n: d42 },
+    { m: { kind: "assistant" }, n: d42 },
+    { m: { kind: "team" }, n: d42 },
   ],
 };
-const d50: DefaultsNode = { k: "d", v: { enabled: false, openId: null, name: null } };
-const d51: DefaultsNode = {
+const d55: DefaultsNode = { k: "d", v: { enabled: false, openId: null, name: null } };
+const d56: DefaultsNode = {
   k: "o",
   p: {
     payload: {
@@ -592,14 +603,14 @@ const d51: DefaultsNode = {
         status: {
           k: "o",
           p: {
-            agentDock: d47,
-            target: d49,
-            substitute: d50,
+            agentDock: d53,
+            target: d54,
+            substitute: d55,
             activeBotId: { k: "d", v: null },
             bots: {
               k: "d",
               v: [],
-              i: { k: "a", e: { k: "o", p: { agentDock: d47, target: d49, substitute: d50 } } },
+              i: { k: "a", e: { k: "o", p: { agentDock: d53, target: d54, substitute: d55 } } },
             },
           },
         },
@@ -607,20 +618,20 @@ const d51: DefaultsNode = {
     },
   },
 };
-const d52: DefaultsNode = { k: "o", p: { target: d49 } };
-const d53: DefaultsNode = { k: "a", e: d52 };
-const d54: DefaultsNode = { k: "o", p: { payload: { k: "o", p: { configs: d53 } } } };
-const d55: DefaultsNode = { k: "o", p: { payload: { k: "o", p: { configs: d53, config: d52 } } } };
-const d56: DefaultsNode = {
+const d57: DefaultsNode = { k: "o", p: { target: d54 } };
+const d58: DefaultsNode = { k: "a", e: d57 };
+const d59: DefaultsNode = { k: "o", p: { payload: { k: "o", p: { configs: d58 } } } };
+const d60: DefaultsNode = { k: "o", p: { payload: { k: "o", p: { configs: d58, config: d57 } } } };
+const d61: DefaultsNode = {
   k: "o",
   p: {
     payload: {
       k: "o",
-      p: { executions: { k: "a", e: { k: "o", p: { configurationSnapshot: d52 } } } },
+      p: { executions: { k: "a", e: { k: "o", p: { configurationSnapshot: d57 } } } },
     },
   },
 };
-const d57: DefaultsNode = {
+const d62: DefaultsNode = {
   k: "a",
   e: {
     k: "o",
@@ -632,7 +643,7 @@ const d57: DefaultsNode = {
     },
   },
 };
-const d58: DefaultsNode = {
+const d63: DefaultsNode = {
   k: "o",
   p: {
     enabled: { k: "d", v: true },
@@ -641,20 +652,20 @@ const d58: DefaultsNode = {
     excludeRecentMinutes: { k: "d", v: 10 },
   },
 };
-const d59: DefaultsNode = {
+const d64: DefaultsNode = {
   k: "d",
   v: { enabled: true, intervalMinutes: 30, lookbackMinutes: 60, excludeRecentMinutes: 10 },
-  i: d58,
+  i: d63,
 };
-const d60: DefaultsNode = {
+const d65: DefaultsNode = {
   k: "o",
   p: { enabled: { k: "d", v: true }, prompt: { k: "d", v: "【机器人代答】" } },
 };
-const d61: DefaultsNode = {
+const d66: DefaultsNode = {
   k: "d",
   v: "仅回答工作相关问题；禁止泄露隐私信息；禁止代替用户做承诺。",
 };
-const d62: DefaultsNode = {
+const d67: DefaultsNode = {
   k: "o",
   p: {
     privatePreviousMessageCount: { k: "d", v: 10 },
@@ -662,16 +673,16 @@ const d62: DefaultsNode = {
     groupFollowingMessageCount: { k: "d", v: 10 },
   },
 };
-const d63: DefaultsNode = {
+const d68: DefaultsNode = {
   k: "a",
   e: { k: "o", p: { timezone: { k: "d", v: "Asia/Shanghai" } } },
 };
-const d64: DefaultsNode = { k: "d", v: [], i: d63 };
-const d65: DefaultsNode = {
+const d69: DefaultsNode = { k: "d", v: [], i: d68 };
+const d70: DefaultsNode = {
   k: "o",
   p: { groupId: { k: "d", v: null }, name: { k: "d", v: null } },
 };
-const d66: DefaultsNode = {
+const d71: DefaultsNode = {
   k: "a",
   e: {
     k: "m",
@@ -683,16 +694,16 @@ const d66: DefaultsNode = {
           p: { openId: { k: "d", v: null }, name: { k: "d", v: null }, email: { k: "d", v: null } },
         },
       },
-      { m: { type: "group" }, n: d65 },
+      { m: { type: "group" }, n: d70 },
     ],
   },
 };
-const d67: DefaultsNode = {
+const d72: DefaultsNode = {
   k: "a",
   e: {
     k: "o",
     p: {
-      conversationRules: { k: "a", e: { k: "m", b: [{ m: { type: "group" }, n: d65 }] } },
+      conversationRules: { k: "a", e: { k: "m", b: [{ m: { type: "group" }, n: d70 }] } },
       userRules: {
         k: "a",
         e: {
@@ -716,37 +727,37 @@ const d67: DefaultsNode = {
     },
   },
 };
-const d68: DefaultsNode = { k: "d", v: [], i: d66 };
-const d69: DefaultsNode = {
+const d73: DefaultsNode = { k: "d", v: [], i: d71 };
+const d74: DefaultsNode = {
   k: "o",
   p: {
     audienceAllowTree: { k: "o", p: {} },
     audienceDenyTree: { k: "o", p: {} },
     messageAllowTree: { k: "o", p: {} },
     messageDenyTree: { k: "o", p: {} },
-    identityBindings: d57,
-    privateScan: d59,
-    groupScan: d58,
-    disclosure: d60,
-    customPrompt: d61,
+    identityBindings: d62,
+    privateScan: d64,
+    groupScan: d63,
+    disclosure: d65,
+    customPrompt: d66,
     delaySeconds: { k: "d", v: 600 },
-    messageContext: d62,
+    messageContext: d67,
     autoArchiveAgent: { k: "d", v: false },
     groupCategoryAutoArchiveAgent: { k: "d", v: false },
-    activeTimeRanges: d64,
-    audienceAllowlist: d66,
-    audienceDenylist: d66,
-    audienceAllowRuleGroups: d67,
-    audienceDenyRuleGroups: d67,
-    allowlist: d68,
-    denylist: d68,
-    target: d49,
+    activeTimeRanges: d69,
+    audienceAllowlist: d71,
+    audienceDenylist: d71,
+    audienceAllowRuleGroups: d72,
+    audienceDenyRuleGroups: d72,
+    allowlist: d73,
+    denylist: d73,
+    target: d54,
   },
 };
-const d70: DefaultsNode = { k: "a", e: d69 };
-const d71: DefaultsNode = { k: "o", p: { payload: { k: "o", p: { modes: d70 } } } };
-const d72: DefaultsNode = { k: "o", p: { payload: { k: "o", p: { mode: d69, modes: d70 } } } };
-const d73: DefaultsNode = {
+const d75: DefaultsNode = { k: "a", e: d74 };
+const d76: DefaultsNode = { k: "o", p: { payload: { k: "o", p: { modes: d75 } } } };
+const d77: DefaultsNode = { k: "o", p: { payload: { k: "o", p: { mode: d74, modes: d75 } } } };
+const d78: DefaultsNode = {
   k: "o",
   p: {
     audienceAllowTree: { k: "o", p: {} },
@@ -762,19 +773,19 @@ const d73: DefaultsNode = {
     replyMode: { k: "d", v: "thread" },
     replyInTopic: { k: "d", v: true },
     replySignature: { k: "d", v: "AI 替身自动回复，最终结论请以本人确认为准" },
-    customPrompt: d61,
-    activeTimeRanges: d64,
+    customPrompt: d66,
+    activeTimeRanges: d69,
     taskListScope: { k: "d", v: "processed" },
-    target: d49,
+    target: d54,
     autoArchiveAgent: { k: "d", v: false },
     autoDeleteAgent: { k: "d", v: false },
   },
 };
-const d74: DefaultsNode = {
+const d79: DefaultsNode = {
   k: "o",
   p: { whitelist: { k: "o", p: {} }, blacklist: { k: "o", p: {} } },
 };
-const d75: DefaultsNode = {
+const d80: DefaultsNode = {
   k: "o",
   p: {
     payload: {
@@ -782,26 +793,26 @@ const d75: DefaultsNode = {
       p: {
         tasks: {
           k: "a",
-          e: { k: "o", p: { configurationSnapshot: d69, failureStage: { k: "d", v: null } } },
+          e: { k: "o", p: { configurationSnapshot: d74, failureStage: { k: "d", v: null } } },
         },
       },
     },
   },
 };
-const d76: DefaultsNode = {
+const d81: DefaultsNode = {
   k: "o",
   p: {
     audienceAllowTree: { k: "o", p: {} },
     audienceDenyTree: { k: "o", p: {} },
     messageAllowTree: { k: "o", p: {} },
     messageDenyTree: { k: "o", p: {} },
-    identityBindings: d57,
+    identityBindings: d62,
     realtime: {
       k: "d",
       v: { enabled: true, delaySeconds: 60 },
       i: { k: "o", p: { enabled: { k: "d", v: true }, delaySeconds: { k: "d", v: 60 } } },
     },
-    scan: d59,
+    scan: d64,
     context: {
       k: "d",
       v: { previousMessageCount: 10, followingMessageCount: 10 },
@@ -810,24 +821,24 @@ const d76: DefaultsNode = {
         p: { previousMessageCount: { k: "d", v: 10 }, followingMessageCount: { k: "d", v: 10 } },
       },
     },
-    audienceAllowRuleGroups: d67,
-    audienceDenyRuleGroups: d67,
-    activeTimeRanges: d63,
+    audienceAllowRuleGroups: d72,
+    audienceDenyRuleGroups: d72,
+    activeTimeRanges: d68,
     replyPrompt: {
       k: "d",
       v: "结合群聊上下文，直接回答当前工作问题。仅回答工作相关问题；禁止泄露隐私信息；禁止代替用户做承诺。",
     },
     autoArchiveAgent: { k: "d", v: false },
-    target: d49,
+    target: d54,
   },
 };
-const d77: DefaultsNode = { k: "a", e: d76 };
-const d78: DefaultsNode = { k: "o", p: { payload: { k: "o", p: { processors: d77 } } } };
-const d79: DefaultsNode = {
+const d82: DefaultsNode = { k: "a", e: d81 };
+const d83: DefaultsNode = { k: "o", p: { payload: { k: "o", p: { processors: d82 } } } };
+const d84: DefaultsNode = {
   k: "o",
-  p: { payload: { k: "o", p: { processor: d76, processors: d77 } } },
+  p: { payload: { k: "o", p: { processor: d81, processors: d82 } } },
 };
-const d80: DefaultsNode = {
+const d85: DefaultsNode = {
   k: "o",
   p: {
     payload: {
@@ -838,7 +849,7 @@ const d80: DefaultsNode = {
           e: {
             k: "o",
             p: {
-              configurationSnapshot: d76,
+              configurationSnapshot: d81,
               senderKind: { k: "d", v: null },
               senderAppId: { k: "d", v: null },
               senderUnionId: { k: "d", v: null },
@@ -849,7 +860,7 @@ const d80: DefaultsNode = {
     },
   },
 };
-const d81: DefaultsNode = {
+const d86: DefaultsNode = {
   k: "o",
   p: {
     clientHostname: { k: "d", v: null },
@@ -858,8 +869,8 @@ const d81: DefaultsNode = {
     lastConnectedAt: { k: "d", v: null },
   },
 };
-const d82: DefaultsNode = { k: "o", p: { payload: { k: "o", p: { client: d81 } } } };
-const d83: DefaultsNode = {
+const d87: DefaultsNode = { k: "o", p: { payload: { k: "o", p: { client: d86 } } } };
+const d88: DefaultsNode = {
   k: "o",
   p: {
     targetNodeId: { k: "d", v: null },
@@ -887,8 +898,8 @@ const d83: DefaultsNode = {
     },
   },
 };
-const d84: DefaultsNode = { k: "o", p: { payload: { k: "o", p: { run: d83 } } } };
-const d85: DefaultsNode = {
+const d89: DefaultsNode = { k: "o", p: { payload: { k: "o", p: { run: d88 } } } };
+const d90: DefaultsNode = {
   k: "o",
   p: {
     apps: {
@@ -914,15 +925,15 @@ const d85: DefaultsNode = {
     },
   },
 };
-const d86: DefaultsNode = { k: "o", p: { plugins: { k: "a", e: d85 } } };
-const d87: DefaultsNode = { k: "o", p: { payload: d86 } };
-const d88: DefaultsNode = { k: "o", p: { payload: { k: "o", p: { plugin: d85, state: d86 } } } };
-const d89: DefaultsNode = {
+const d91: DefaultsNode = { k: "o", p: { plugins: { k: "a", e: d90 } } };
+const d92: DefaultsNode = { k: "o", p: { payload: d91 } };
+const d93: DefaultsNode = { k: "o", p: { payload: { k: "o", p: { plugin: d90, state: d91 } } } };
+const d94: DefaultsNode = {
   k: "o",
   p: { defaultAgent: { k: "d", v: null }, knowledge: { k: "d", v: "" }, data: { k: "d", v: {} } },
 };
-const d90: DefaultsNode = { k: "o", p: { payload: { k: "o", p: { app: d89 } } } };
-const d91: DefaultsNode = {
+const d95: DefaultsNode = { k: "o", p: { payload: { k: "o", p: { app: d94 } } } };
+const d96: DefaultsNode = {
   k: "o",
   p: {
     payload: {
@@ -931,11 +942,11 @@ const d91: DefaultsNode = {
     },
   },
 };
-const d92: DefaultsNode = {
+const d97: DefaultsNode = {
   k: "o",
   p: { inputVariable: { k: "d", v: "input" }, outputVariable: { k: "d", v: "output" } },
 };
-const d93: DefaultsNode = {
+const d98: DefaultsNode = {
   k: "m",
   b: [
     {
@@ -946,8 +957,8 @@ const d93: DefaultsNode = {
           step: {
             k: "m",
             b: [
-              { m: { type: "bash" }, n: d92 },
-              { m: { type: "python" }, n: d92 },
+              { m: { type: "bash" }, n: d97 },
+              { m: { type: "python" }, n: d97 },
               {
                 m: { type: "agent" },
                 n: {
@@ -956,6 +967,7 @@ const d93: DefaultsNode = {
                     lifecycle: { k: "d", v: "single" },
                     subsequentPromptMode: { k: "d", v: "reuse_initial" },
                     outputMode: { k: "d", v: "normal" },
+                    config: d42,
                   },
                 },
               },
@@ -982,7 +994,7 @@ const d93: DefaultsNode = {
     },
   ],
 };
-const d94: DefaultsNode = {
+const d99: DefaultsNode = {
   k: "o",
   p: {
     config: {
@@ -1002,7 +1014,7 @@ const d94: DefaultsNode = {
                   submitPath: { k: "d", v: "/jobs" },
                   queryPath: { k: "d", v: "/jobs" },
                   deletePath: { k: "d", v: "/jobs" },
-                  handler: d93,
+                  handler: d98,
                   requestTemplate: { k: "d", v: "" },
                   responseTemplate: { k: "d", v: "" },
                 },
@@ -1019,7 +1031,7 @@ const d94: DefaultsNode = {
                       method: { k: "d", v: "POST" },
                       requestTemplate: { k: "d", v: "" },
                       responseTemplate: { k: "d", v: "" },
-                      handler: d93,
+                      handler: d98,
                       maxBodyBytes: { k: "d", v: 1048576 },
                     },
                   },
@@ -1048,17 +1060,17 @@ const d94: DefaultsNode = {
     },
   },
 };
-const d95: DefaultsNode = { k: "o", p: { payload: d94 } };
-const d96: DefaultsNode = {
+const d100: DefaultsNode = { k: "o", p: { payload: d99 } };
+const d101: DefaultsNode = {
   k: "o",
   p: { tool: { k: "o", p: { description: { k: "d", v: "" } } } },
 };
-const d97: DefaultsNode = { k: "o", p: { payload: d96 } };
-const d98: DefaultsNode = { k: "o", p: { profile: d0 } };
-const d99: DefaultsNode = { k: "o", p: { attachments: d21, labels: { k: "d", v: {} } } };
-const d100: DefaultsNode = { k: "o", p: { assistant: { k: "o", p: { resourceSelection: d43 } } } };
-const d101: DefaultsNode = { k: "o", p: { config: d52 } };
-const d102: DefaultsNode = {
+const d102: DefaultsNode = { k: "o", p: { payload: d101 } };
+const d103: DefaultsNode = { k: "o", p: { profile: d0 } };
+const d104: DefaultsNode = { k: "o", p: { attachments: d21, labels: { k: "d", v: {} } } };
+const d105: DefaultsNode = { k: "o", p: { assistant: { k: "o", p: { resourceSelection: d49 } } } };
+const d106: DefaultsNode = { k: "o", p: { config: d57 } };
+const d107: DefaultsNode = {
   k: "o",
   p: {
     mode: {
@@ -1068,27 +1080,27 @@ const d102: DefaultsNode = {
         audienceDenyTree: { k: "o", p: {} },
         messageAllowTree: { k: "o", p: {} },
         messageDenyTree: { k: "o", p: {} },
-        identityBindings: d57,
-        privateScan: d59,
-        groupScan: d58,
-        disclosure: d60,
-        customPrompt: d61,
+        identityBindings: d62,
+        privateScan: d64,
+        groupScan: d63,
+        disclosure: d65,
+        customPrompt: d66,
         delaySeconds: { k: "d", v: 600 },
-        messageContext: d62,
+        messageContext: d67,
         groupCategoryAutoArchiveAgent: { k: "d", v: false },
-        activeTimeRanges: d64,
-        audienceAllowlist: d66,
-        audienceDenylist: d66,
-        audienceAllowRuleGroups: d67,
-        audienceDenyRuleGroups: d67,
-        allowlist: d68,
-        denylist: d68,
-        target: d49,
+        activeTimeRanges: d69,
+        audienceAllowlist: d71,
+        audienceDenylist: d71,
+        audienceAllowRuleGroups: d72,
+        audienceDenyRuleGroups: d72,
+        allowlist: d73,
+        denylist: d73,
+        target: d54,
       },
     },
   },
 };
-const d103: DefaultsNode = { k: "o", p: { processor: d76 } };
+const d108: DefaultsNode = { k: "o", p: { processor: d81 } };
 
 export const AGENT_SNAPSHOT_DEFAULTS: DefaultsNode | null = d3;
 
@@ -1310,79 +1322,90 @@ export const SESSION_OUTBOUND_DEFAULTS: Readonly<Record<string, DefaultsNode>> =
   create_paseo_worktree_response: d17,
   get_providers_snapshot_response: d41,
   providers_snapshot_update: d41,
-  "loop/run/response": d42,
-  "loop/inspect/response": d42,
-  "loop/logs/response": d42,
-  "loop/stop/response": d42,
-  "assistant.list.response": d45,
-  "assistant.create.response": d46,
-  "assistant.update.response": d46,
-  "assistant.changed": d45,
-  "channel.lark.get_status.response": d51,
-  "channel.lark.queue.mutate.response": d51,
-  "channel.lark.configure.response": d51,
-  "channel.lark.delete_bot.response": d51,
-  "channel.lark.test_connection.response": d51,
-  "channel.lark.set_enabled.response": d51,
-  "channel.lark.approve_pairing.response": d51,
-  "channel.lark.reject_pairing.response": d51,
-  "channel.lark.revoke_user.response": d51,
-  "channel.lark.status_changed": d51,
-  "channel.lark.directory.resolve_user.response": d51,
-  "channel.lark.directory.resolve_users.response": d51,
-  "channel.lark.directory.resolve_chats.response": d51,
-  "channel.lark.directory.create_user.response": d51,
-  "channel.lark.directory.delete_users.response": d51,
-  "channel.lark.directory.update_user.response": d51,
-  "channel.lark.directory.clear_first_messages.response": d51,
-  "channel.lark.directory.add_private_user.response": d51,
-  "channel.lark.directory.scan_group_users.response": d51,
-  "channel.lark.command.list.response": d54,
-  "channel.lark.command.create.response": d55,
-  "channel.lark.command.update.response": d55,
-  "channel.lark.command.delete.response": d54,
-  "channel.lark.command.changed": d54,
-  "channel.lark.command.execution.list.response": d56,
-  "channel.lark.command.execution.pause.response": d56,
-  "channel.lark.command.execution.delete.response": d56,
-  "channel.lark.substitute.list.response": d71,
-  "channel.lark.substitute.create.response": d72,
-  "channel.lark.substitute.update.response": d72,
-  "channel.lark.substitute.set_enabled.response": d72,
-  "channel.lark.substitute.delete.response": d71,
-  "channel.lark.substitute.changed": d71,
+  "schedule/create/response": d45,
+  "schedule/list/response": {
+    k: "o",
+    p: { payload: { k: "o", p: { schedules: { k: "a", e: d44 } } } },
+  },
+  "schedule/inspect/response": d47,
+  "schedule/logs/response": { k: "o", p: { payload: { k: "o", p: { runs: d46 } } } },
+  "schedule/pause/response": d45,
+  "schedule/resume/response": d45,
+  "schedule/run-once/response": d47,
+  "schedule/update/response": d47,
+  "loop/run/response": d48,
+  "loop/inspect/response": d48,
+  "loop/logs/response": d48,
+  "loop/stop/response": d48,
+  "assistant.list.response": d51,
+  "assistant.create.response": d52,
+  "assistant.update.response": d52,
+  "assistant.changed": d51,
+  "channel.lark.get_status.response": d56,
+  "channel.lark.queue.mutate.response": d56,
+  "channel.lark.configure.response": d56,
+  "channel.lark.delete_bot.response": d56,
+  "channel.lark.test_connection.response": d56,
+  "channel.lark.set_enabled.response": d56,
+  "channel.lark.approve_pairing.response": d56,
+  "channel.lark.reject_pairing.response": d56,
+  "channel.lark.revoke_user.response": d56,
+  "channel.lark.status_changed": d56,
+  "channel.lark.directory.resolve_user.response": d56,
+  "channel.lark.directory.resolve_users.response": d56,
+  "channel.lark.directory.resolve_chats.response": d56,
+  "channel.lark.directory.create_user.response": d56,
+  "channel.lark.directory.delete_users.response": d56,
+  "channel.lark.directory.update_user.response": d56,
+  "channel.lark.directory.clear_first_messages.response": d56,
+  "channel.lark.directory.add_private_user.response": d56,
+  "channel.lark.directory.scan_group_users.response": d56,
+  "channel.lark.command.list.response": d59,
+  "channel.lark.command.create.response": d60,
+  "channel.lark.command.update.response": d60,
+  "channel.lark.command.delete.response": d59,
+  "channel.lark.command.changed": d59,
+  "channel.lark.command.execution.list.response": d61,
+  "channel.lark.command.execution.pause.response": d61,
+  "channel.lark.command.execution.delete.response": d61,
+  "channel.lark.substitute.list.response": d76,
+  "channel.lark.substitute.create.response": d77,
+  "channel.lark.substitute.update.response": d77,
+  "channel.lark.substitute.set_enabled.response": d77,
+  "channel.lark.substitute.delete.response": d76,
+  "channel.lark.substitute.changed": d76,
   "channel.lark.user_identity.manage.response": {
     k: "o",
-    p: { payload: { k: "o", p: { modes: { k: "a", e: d73 } } } },
+    p: { payload: { k: "o", p: { modes: { k: "a", e: d78 } } } },
   },
   "channel.wecom.manage.response": {
     k: "o",
-    p: { payload: { k: "o", p: { tasks: { k: "a", e: d74 } } } },
+    p: { payload: { k: "o", p: { tasks: { k: "a", e: d79 } } } },
   },
-  "channel.lark.substitute_task.list.response": d75,
-  "channel.lark.substitute_task.review.response": d75,
-  "channel.lark.substitute_task.scan.response": d75,
-  "channel.lark.substitute_task.pause.response": d75,
-  "channel.lark.substitute_task.retry.response": d75,
-  "channel.lark.substitute_task.delete.response": d75,
-  "channel.lark.group_processor.list.response": d78,
-  "channel.lark.group_processor.create.response": d79,
-  "channel.lark.group_processor.update.response": d79,
-  "channel.lark.group_processor.set_enabled.response": d79,
-  "channel.lark.group_processor.delete.response": d78,
-  "channel.lark.group_processor.changed": d78,
-  "channel.lark.group_processor_task.list.response": d80,
-  "channel.lark.group_processor_task.scan.response": d80,
-  "channel.lark.group_processor_task.pause.response": d80,
-  "channel.lark.group_processor_task.retry.response": d80,
-  "channel.lark.group_processor_task.delete.response": d80,
+  "channel.lark.substitute_task.list.response": d80,
+  "channel.lark.substitute_task.review.response": d80,
+  "channel.lark.substitute_task.scan.response": d80,
+  "channel.lark.substitute_task.pause.response": d80,
+  "channel.lark.substitute_task.retry.response": d80,
+  "channel.lark.substitute_task.delete.response": d80,
+  "channel.lark.group_processor.list.response": d83,
+  "channel.lark.group_processor.create.response": d84,
+  "channel.lark.group_processor.update.response": d84,
+  "channel.lark.group_processor.set_enabled.response": d84,
+  "channel.lark.group_processor.delete.response": d83,
+  "channel.lark.group_processor.changed": d83,
+  "channel.lark.group_processor_task.list.response": d85,
+  "channel.lark.group_processor_task.scan.response": d85,
+  "channel.lark.group_processor_task.pause.response": d85,
+  "channel.lark.group_processor_task.retry.response": d85,
+  "channel.lark.group_processor_task.delete.response": d85,
   "daemon.client_access.list.response": {
     k: "o",
     p: {
       payload: {
         k: "o",
         p: {
-          clients: { k: "a", e: d81 },
+          clients: { k: "a", e: d86 },
           history: {
             k: "a",
             e: {
@@ -1398,39 +1421,39 @@ export const SESSION_OUTBOUND_DEFAULTS: Readonly<Record<string, DefaultsNode>> =
       },
     },
   },
-  "daemon.client_access.approve.response": d82,
-  "daemon.client_access.set_paused.response": d82,
+  "daemon.client_access.approve.response": d87,
+  "daemon.client_access.set_paused.response": d87,
   "workflow/inspect/response": {
     k: "o",
-    p: { payload: { k: "o", p: { latestRun: { k: "d", v: null, i: d83 } } } },
+    p: { payload: { k: "o", p: { latestRun: { k: "d", v: null, i: d88 } } } },
   },
-  "workflow/run/response": d84,
-  "workflow/get-run/response": d84,
-  "workflow/cancel-run/response": d84,
-  "plugin.list.response": d87,
-  "plugin.marketplace.add.response": d87,
-  "plugin.marketplace.remove.response": d87,
-  "plugin.install.response": d88,
-  "plugin.set_enabled.response": d88,
-  "plugin.uninstall.response": d87,
-  "plugin.changed": d87,
-  "plugin.app.get.response": d90,
-  "plugin.app.configure.response": d90,
+  "workflow/run/response": d89,
+  "workflow/get-run/response": d89,
+  "workflow/cancel-run/response": d89,
+  "plugin.list.response": d92,
+  "plugin.marketplace.add.response": d92,
+  "plugin.marketplace.remove.response": d92,
+  "plugin.install.response": d93,
+  "plugin.set_enabled.response": d93,
+  "plugin.uninstall.response": d92,
+  "plugin.changed": d92,
+  "plugin.app.get.response": d95,
+  "plugin.app.configure.response": d95,
   "plugin.app.project.list.response": {
     k: "o",
-    p: { payload: { k: "o", p: { projects: { k: "a", e: d89 } } } },
+    p: { payload: { k: "o", p: { projects: { k: "a", e: d94 } } } },
   },
-  "plugin.app.project.copy.response": d90,
-  "plugin.app.generate.response": d90,
-  "plugin.alert_troubleshooter.scan_now.response": d91,
-  "plugin.alert_troubleshooter.task.list.response": d91,
-  "plugin.alert_troubleshooter.task.pause.response": d91,
-  "plugin.alert_troubleshooter.task.delete.response": d91,
-  "plugin.http.config.get.response": d95,
-  "plugin.http.config.save.response": d95,
-  "cli_tools.inspect.response": d97,
-  "cli_tools.save.response": d97,
-  "daemon.cli_login_profile.save.response": { k: "o", p: { payload: d98 } },
+  "plugin.app.project.copy.response": d95,
+  "plugin.app.generate.response": d95,
+  "plugin.alert_troubleshooter.scan_now.response": d96,
+  "plugin.alert_troubleshooter.task.list.response": d96,
+  "plugin.alert_troubleshooter.task.pause.response": d96,
+  "plugin.alert_troubleshooter.task.delete.response": d96,
+  "plugin.http.config.get.response": d100,
+  "plugin.http.config.save.response": d100,
+  "cli_tools.inspect.response": d102,
+  "cli_tools.save.response": d102,
+  "daemon.cli_login_profile.save.response": { k: "o", p: { payload: d103 } },
   ark_connection_response: {
     k: "o",
     p: { payload: { k: "o", p: { result: { k: "o", p: { connections: d32 } } } } },
@@ -1511,10 +1534,12 @@ export const SESSION_INBOUND_DEFAULTS: Readonly<Record<string, DefaultsNode>> = 
     k: "o",
     p: { scope: { k: "d", v: "workspace" }, deleteWorktreeFromDisk: { k: "d", v: false } },
   },
-  "workspace.create.request": { k: "o", p: { agent: d99 } },
-  "agent.create.request": d99,
+  "workspace.create.request": { k: "o", p: { agent: d104 } },
+  "agent.create.request": d104,
   client_heartbeat: { k: "o", p: { focusedTerminalId: { k: "d", v: null } } },
   capture_terminal_request: { k: "o", p: { stripAnsi: { k: "d", v: true } } },
+  "schedule/create": d44,
+  "schedule/update": { k: "o", p: { newAgentConfig: d42 } },
   "usage.analytics.query.request": {
     k: "o",
     p: {
@@ -1533,25 +1558,25 @@ export const SESSION_INBOUND_DEFAULTS: Readonly<Record<string, DefaultsNode>> = 
     p: { query: { k: "o", p: { rankBy: { k: "d", v: "inputTokens" } } } },
   },
   "agent.recovery.wait.request": { k: "o", p: { timeoutMs: { k: "d", v: 0 } } },
-  "assistant.create.request": d100,
-  "assistant.update.request": d100,
-  "channel.lark.configure.request": { k: "o", p: { agentDock: d47, target: d49 } },
+  "assistant.create.request": d105,
+  "assistant.update.request": d105,
+  "channel.lark.configure.request": { k: "o", p: { agentDock: d53, target: d54 } },
   "channel.lark.reminder.create.request": {
     k: "o",
     p: { botId: { k: "d", v: "" }, enabled: { k: "d", v: true } },
   },
   "channel.lark.reminder.update.request": { k: "o", p: { botId: { k: "d", v: "" } } },
-  "channel.lark.command.create.request": d101,
-  "channel.lark.command.update.request": d101,
-  "channel.lark.substitute.create.request": d102,
-  "channel.lark.substitute.update.request": d102,
+  "channel.lark.command.create.request": d106,
+  "channel.lark.command.update.request": d106,
+  "channel.lark.substitute.create.request": d107,
+  "channel.lark.substitute.update.request": d107,
   "channel.lark.user_identity.manage.request": {
     k: "o",
     p: {
       action: {
         k: "m",
         b: [
-          { m: { op: "save" }, n: { k: "o", p: { mode: d73 } } },
+          { m: { op: "save" }, n: { k: "o", p: { mode: d78 } } },
           { m: { op: "tasks" }, n: { k: "o", p: { limit: { k: "d", v: 100 } } } },
         ],
       },
@@ -1560,14 +1585,14 @@ export const SESSION_INBOUND_DEFAULTS: Readonly<Record<string, DefaultsNode>> = 
   "channel.wecom.manage.request": {
     k: "o",
     p: {
-      operation: { k: "m", b: [{ m: { action: "saveTask" }, n: { k: "o", p: { task: d74 } } }] },
+      operation: { k: "m", b: [{ m: { action: "saveTask" }, n: { k: "o", p: { task: d79 } } }] },
     },
   },
-  "channel.lark.group_processor.create.request": d103,
-  "channel.lark.group_processor.update.request": d103,
-  "plugin.http.config.save.request": d94,
-  "cli_tools.save.request": d96,
-  "daemon.cli_login_profile.save.request": d98,
+  "channel.lark.group_processor.create.request": d108,
+  "channel.lark.group_processor.update.request": d108,
+  "plugin.http.config.save.request": d99,
+  "cli_tools.save.request": d101,
+  "daemon.cli_login_profile.save.request": d103,
   ark_connection_request: {
     k: "o",
     p: { operation: { k: "o", p: { connection: d31, expectedConnection: d31 } } },

@@ -1,6 +1,6 @@
 import React, { useCallback, useState, useSyncExternalStore } from "react";
 import { ScrollView } from "react-native";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -127,6 +127,7 @@ vi.mock("@/runtime/host-runtime", () => {
     listLarkSubstituteModes: async () => ({ modes: [], error: null }),
     listLarkGroupMessageProcessors: async () => ({ processors: [], error: null }),
     manageLarkUserIdentity: async () => ({ modes: [], error: null }),
+    scheduleList: async () => ({ schedules: [], error: null }),
     on: () => () => {},
     observeEvents: () => ({ ready: Promise.resolve(), release: async () => {} }),
   };
@@ -263,12 +264,7 @@ test.each(["assistant", "team"] as const)(
     await expect
       .element(page.getByRole("button", { name: "已有项目 (业务项目)", exact: true }))
       .toBeVisible();
-    await expect
-      .element(page.getByRole("button", { name: "Provider (模型供应商)", exact: true }))
-      .toBeVisible();
-    await expect
-      .element(page.getByRole("button", { name: "模型 (模型显示名)", exact: true }))
-      .toBeVisible();
+    await expect.element(page.getByText("模型供应商 · 模型显示名", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "加载或更新目录", exact: true }).click();
     await expect
       .element(
@@ -279,10 +275,7 @@ test.each(["assistant", "team"] as const)(
       )
       .toBeVisible();
     await expect
-      .element(page.getByRole("button", { name: "Provider (模型供应商（已改名）)", exact: true }))
-      .toBeVisible();
-    await expect
-      .element(page.getByRole("button", { name: "模型 (模型显示名（已改名）)", exact: true }))
+      .element(page.getByText("模型供应商（已改名） · 模型显示名（已改名）", { exact: true }))
       .toBeVisible();
     expect(model.getState().form).toMatchObject({ cwd, provider: "codex", model: "m1" });
     expect(model.getState().form.target).toMatchObject(
@@ -390,7 +383,7 @@ test("saves a provider/model priority array, edits priorities and removes a cand
   });
 });
 
-test("each candidate independently selects a scene or custom model parameters", async () => {
+test("each model entry independently selects a scene or custom model parameters", async () => {
   await page.viewport(1100, 1800);
   state.config = {
     modelScenarios: [
@@ -432,16 +425,26 @@ test("each candidate independently selects a scene or custom model parameters", 
     );
   }
   mount(<Task />);
-  await page.getByRole("button", { name: "候选 2 模型场景 (自定义参数)", exact: true }).click();
+  await page.getByTestId("model-config-edit-1").click();
+  await page.getByTestId("model-config-scenario").click();
   await page.getByRole("button", { name: "生产场景", exact: true }).click();
-  await expect
-    .element(page.getByRole("button", { name: "候选 2 模型场景 (生产场景)", exact: true }))
-    .toBeVisible();
-  expect(screen.queryByTestId("model-scenario-selector")).toBeNull();
-  await page.getByTestId("model-candidate-thinking-0").click();
+  await expect.element(page.getByTestId("model-config-scenario-summary")).toBeVisible();
+  await page.getByTestId("model-config-save").click();
+  await expect.element(page.getByText("模型场景：生产场景", { exact: true })).toBeVisible();
+  expect(buildLarkCommandInput(model.getState().form, "project").target.models).toMatchObject([
+    {
+      provider: "claude",
+      model: "m1",
+      priority: 100,
+    },
+    { provider: "codex", model: "m2", modelScenarioId: "scene", priority: 10 },
+  ]);
+  await page.getByTestId("model-config-edit-0").click();
+  await page.getByTestId("model-config-thinking").click();
   await page.getByRole("button", { name: "中", exact: true }).click();
-  await page.getByTestId("model-candidate-0-speed").click();
+  await page.getByTestId("model-config-speed").click();
   await page.getByRole("button", { name: "普通", exact: true }).click();
+  await page.getByTestId("model-config-save").click();
   expect(buildLarkCommandInput(model.getState().form, "project").target.models).toMatchObject([
     {
       provider: "claude",
@@ -450,28 +453,33 @@ test("each candidate independently selects a scene or custom model parameters", 
       thinkingOptionId: "medium",
       speed: "default",
     },
-    { modelScenarioId: "scene", priority: 10 },
+    { provider: "codex", model: "m2", modelScenarioId: "scene", priority: 10 },
   ]);
   await state.patch({
     modelScenarios: [{ ...state.config.modelScenarios[0]!, name: "生产场景（更新）", model: "m1" }],
   });
+  await expect.element(page.getByText("模型场景：生产场景（更新）", { exact: true })).toBeVisible();
   await expect
-    .element(page.getByRole("button", { name: "候选 2 模型场景 (生产场景（更新）)", exact: true }))
+    .element(page.getByText(/场景模型：Codex · 模型一（100）/, { exact: true }))
     .toBeVisible();
   await page.screenshot({
-    path: "/Users/bytedance/paseo/model-candidate-scenes-20261216.png",
+    path: "/Users/bytedance/paseo/model-config-box-scenes-20261218.png",
     fullPage: true,
   });
-  await page
-    .getByRole("button", { name: "候选 2 模型场景 (生产场景（更新）)", exact: true })
-    .click();
-  await page.getByRole("button", { name: "自定义参数", exact: true }).click();
+  await page.getByTestId("model-config-edit-1").click();
+  await page.getByTestId("model-config-scenario").click();
+  await page.getByRole("button", { name: "自定义模型", exact: true }).click();
+  await page.getByTestId("model-config-provider").click();
+  await page.getByRole("button", { name: "Codex", exact: true }).click();
+  await page.getByTestId("model-config-model").click();
+  await page.getByRole("button", { name: "模型一", exact: true }).click();
+  await page.getByTestId("model-config-save").click();
   expect(model.getState().form.models?.[1]).toMatchObject({
     provider: "codex",
     model: "m1",
-    modelScenarioId: null,
     priority: 10,
   });
+  expect(model.getState().form.models?.[1]?.modelScenarioId).toBeUndefined();
   expect(model.getState().form.models?.[0]).toMatchObject({
     thinkingOptionId: "medium",
     speed: "default",
@@ -606,33 +614,35 @@ test("task scene locks provider/model, allows intelligence override and reflects
     );
   }
   mount(<Task />);
-  await page.getByRole("button", { name: "模型场景 (自定义参数)", exact: true }).click();
+  await page.getByTestId("model-config-add").click();
+  await page.getByTestId("model-config-scenario").click();
   await page.getByRole("button", { name: "生产任务", exact: true }).click();
-  await expect
-    .element(page.getByRole("button", { name: "Provider (Codex)", exact: true }))
-    .toBeDisabled();
-  await expect
-    .element(page.getByRole("button", { name: "模型 (模型一)", exact: true }))
-    .toBeDisabled();
-  await expect
-    .element(page.getByRole("button", { name: "候选 1 Provider (Codex)", exact: true }))
-    .toBeDisabled();
-  await expect
-    .element(page.getByRole("button", { name: "候选 2 模型 (模型二)", exact: true }))
-    .toBeDisabled();
-  await expect
-    .element(page.getByTestId("model-candidate-priority-0"))
-    .toHaveAttribute("readonly", "");
-  expect(screen.queryByTestId("model-candidates-add")).toBeNull();
-  expect(buildLarkCommandInput(model.getState().form, "project").target).toMatchObject({
-    modelScenarioId: "scene",
-    provider: null,
-    model: null,
-    thinkingOptionId: null,
-  });
-  await page.getByRole("button", { name: "智能等级 (继承场景智能等级)", exact: true }).click();
+  await expect.element(page.getByTestId("model-config-scenario-summary")).toBeVisible();
+  expect(screen.queryByTestId("model-config-provider")).toBeNull();
+  expect(screen.queryByTestId("model-config-model")).toBeNull();
+  await page.getByTestId("model-config-thinking").click();
   await page.getByRole("button", { name: "高", exact: true }).click();
-  expect(model.getState().form.thinkingOptionId).toBe("high");
+  await page.getByTestId("model-config-speed").click();
+  await page.getByRole("button", { name: "普通", exact: true }).click();
+  await page.getByTestId("model-config-plan").click();
+  await page.getByRole("button", { name: "关闭", exact: true }).click();
+  await page.getByTestId("model-config-save").click();
+  expect(buildLarkCommandInput(model.getState().form, "project").target).toMatchObject({
+    provider: "codex",
+    model: "m1",
+    modelScenarioId: undefined,
+    models: [
+      {
+        provider: "codex",
+        model: "m1",
+        modelScenarioId: "scene",
+        priority: 100,
+        thinkingOptionId: "high",
+        speed: "default",
+        planMode: false,
+      },
+    ],
+  });
   await state.patch({
     modelScenarios: [
       {
@@ -643,33 +653,30 @@ test("task scene locks provider/model, allows intelligence override and reflects
     ],
   });
   await expect
-    .element(page.getByRole("button", { name: "模型 (模型二)", exact: true }))
-    .toBeDisabled();
-  await page.getByRole("button", { name: "智能等级 (高)", exact: true }).click();
+    .element(page.getByText(/场景模型：Codex · 模型二（200）/, { exact: true }))
+    .toBeVisible();
+  await page.getByTestId("model-config-edit-0").click();
+  await page.getByTestId("model-config-thinking").click();
   await page.getByRole("button", { name: "继承场景智能等级", exact: true }).click();
-  await waitFor(() => expect(model.getState().form.thinkingOptionId).toBeNull());
-  await expect
-    .element(page.getByRole("button", { name: "速度 (继承场景)", exact: true }))
-    .toBeEnabled();
-  await page.getByRole("button", { name: "速度 (继承场景)", exact: true }).click();
-  await page.getByRole("button", { name: "普通", exact: true }).click();
-  await page.getByRole("button", { name: "计划模式 (继承场景)", exact: true }).click();
-  await page.getByRole("button", { name: "关闭", exact: true }).click();
-  expect(buildLarkCommandInput(model.getState().form, "project").target).toMatchObject({
-    speed: "default",
-    planMode: false,
-  });
-  await page.screenshot({
-    path: "/Users/bytedance/paseo/model-scenario-task-parameters-20261216.png",
-    fullPage: true,
-  });
-  await page.getByRole("button", { name: "速度 (普通)", exact: true }).click();
+  await page.getByTestId("model-config-speed").click();
   await page.getByRole("button", { name: "继承场景", exact: true }).click();
-  await page.getByRole("button", { name: "计划模式 (关闭)", exact: true }).click();
+  await page.getByTestId("model-config-plan").click();
   await page.getByRole("button", { name: "继承场景", exact: true }).click();
+  await page.getByTestId("model-config-save").click();
   expect(buildLarkCommandInput(model.getState().form, "project").target).toMatchObject({
-    speed: null,
-    planMode: null,
+    provider: "codex",
+    model: "m2",
+    models: [
+      {
+        provider: "codex",
+        model: "m2",
+        modelScenarioId: "scene",
+        priority: 100,
+        thinkingOptionId: null,
+        speed: null,
+        planMode: null,
+      },
+    ],
   });
   expect(screen.queryByRole("dialog")).toBeNull();
 });

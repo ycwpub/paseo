@@ -7,7 +7,6 @@ import {
   useState,
   useSyncExternalStore,
   type ReactElement,
-  type ReactNode,
 } from "react";
 import { Text, View } from "react-native";
 import { Brain, Folder, GitBranch, Terminal } from "lucide-react-native";
@@ -18,23 +17,19 @@ import { useStoreWithEqualityFn } from "zustand/traditional";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { ComboboxItem } from "@/components/ui/combobox";
 import { Button } from "@/components/ui/button";
-import { CombinedModelSelector } from "@/components/combined-model-selector";
 import { AssistantSelector } from "@/composer/assistant-selector/assistant-selector";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { HostStatusDotSlot } from "@/components/hosts/host-picker";
 import { createControlGeometry, type ControlSize } from "@/components/ui/control-geometry";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { Switch } from "@/components/ui/switch";
-import { useProviderIcon } from "@/components/provider-icons";
 import { CadenceEditor } from "@/components/schedules/cadence-editor";
 import {
   SelectField,
-  SelectFieldTrigger,
   type SelectFieldDisplay,
   type SelectFieldOption,
   type SelectFieldRenderOptionInput,
 } from "@/components/ui/select-field";
-import { formatThinkingOptionLabel } from "@/agent-controls/labels";
 import {
   mergeProviderPreferences,
   useFormPreferences,
@@ -60,15 +55,8 @@ import { validateCron } from "@/utils/schedule-format";
 import { toErrorMessage } from "@/utils/error-messages";
 import { getDeviceTimeZone } from "@/utils/device-timezone";
 import { ScheduleNotificationFields } from "./schedule-notification-fields";
-import {
-  ModelScenarioField,
-  useModelScenarioParameters,
-} from "@/model-scenarios/model-scenario-field";
-import { ModelParameterFields } from "@/model-scenarios/model-parameter-fields";
-import type {
-  ModelScenario,
-  ModelScenarioExecutionParameters,
-} from "@getpaseo/protocol/model-scenarios";
+import { ModelConfigBox } from "@/model-scenarios/model-config-box";
+import type { ModelConfigPatch, ModelConfigValue } from "@/model-scenarios/model-config-value";
 import { buildScheduleNotification } from "@/schedules/schedule-notification-model";
 
 export interface ScheduleFormSheetProps {
@@ -112,10 +100,6 @@ function resolveCreateServerId(input: {
 
 function buildScheduleHostOptionTestId(serverId: string): string {
   return `schedule-host-option-${serverId}`;
-}
-
-function buildThinkingOptionTestId(optionId: string): string {
-  return `schedule-thinking-option-${optionId}`;
 }
 
 function openKey(props: ScheduleFormSheetProps): string {
@@ -201,6 +185,7 @@ function buildUpdateNewAgentConfig(input: {
     provider,
     model: state.selectedModel || null,
     modelScenarioId: state.modelScenarioId,
+    models: state.models ?? null,
     speed: state.speed,
     planMode: state.planMode,
     modeId: state.selectedMode || null,
@@ -225,6 +210,7 @@ function buildCreateNewAgentConfig(input: {
     cwd,
     model: state.selectedModel || undefined,
     modelScenarioId: state.modelScenarioId,
+    models: state.models ?? undefined,
     speed: state.speed,
     planMode: state.planMode,
     modeId: state.selectedMode || undefined,
@@ -325,7 +311,7 @@ function OpenScheduleFormSheet({
   );
   const model = useScheduleFormModel(snapshot);
   const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
-  const providerSnapshot = useScheduleFormProviderSnapshot(model, state);
+  useScheduleFormProviderSnapshot(model, state);
   const { agents } = useAggregatedAgents({ includeArchived: true });
   const mutationServerId = state.selectedServerId ?? serverId ?? "";
   const { createSchedule, updateSchedule, isCreating, isUpdating } = useScheduleMutations({
@@ -529,7 +515,6 @@ function OpenScheduleFormSheet({
       <ScheduleFormFields
         model={model}
         state={state}
-        providerSnapshot={providerSnapshot}
         agentTargetLabel={agentTargetLabel}
         controlSize={controlSize}
         cadenceError={cadenceError}
@@ -551,7 +536,6 @@ function OpenScheduleFormSheet({
 interface ScheduleFormFieldsProps {
   model: ScheduleFormModel;
   state: ScheduleFormState;
-  providerSnapshot: ReturnType<typeof useScheduleFormProviderSnapshot>;
   agentTargetLabel: string | null;
   controlSize: ControlSize;
   cadenceError: string | null;
@@ -561,7 +545,6 @@ interface ScheduleFormFieldsProps {
 function ScheduleFormFields({
   model,
   state,
-  providerSnapshot,
   agentTargetLabel,
   controlSize,
   cadenceError,
@@ -658,10 +641,8 @@ function ScheduleFormFields({
       <ScheduleTargetFields
         model={model}
         state={state}
-        providerSnapshot={providerSnapshot}
         agentTargetLabel={null}
         controlSize={controlSize}
-        mutationServerId={mutationServerId}
       />
 
       <CadenceEditor
@@ -763,41 +744,44 @@ function ScheduleTypeField({
 interface ScheduleTargetFieldsProps {
   model: ScheduleFormModel;
   state: ScheduleFormState;
-  providerSnapshot: ReturnType<typeof useScheduleFormProviderSnapshot>;
   agentTargetLabel: string | null;
   controlSize: ControlSize;
-  mutationServerId: string;
 }
 
 function ScheduleModelFields({
   model,
   state,
-  providerSnapshot,
   controlSize,
-  mutationServerId,
 }: {
   model: ScheduleFormModel;
   state: ScheduleFormState;
-  providerSnapshot: ReturnType<typeof useScheduleFormProviderSnapshot>;
   controlSize: ControlSize;
-  mutationServerId: string;
 }) {
-  const sceneParameters = useModelScenarioParameters(mutationServerId, {
-    provider: state.selectedProvider,
-    model: state.selectedModel,
-    modelScenarioId: state.modelScenarioId,
-  });
-  const selectScene = useCallback(
-    (scene: ModelScenario | null) => model.setModelScenario(scene),
-    [model],
+  const modelConfigValue = useMemo<ModelConfigValue>(
+    () => ({
+      provider: state.selectedProvider,
+      model: state.selectedModel,
+      modelScenarioId: state.modelScenarioId,
+      thinkingOptionId: state.selectedThinkingOptionId,
+      speed: state.speed,
+      planMode: state.planMode,
+      models: state.models,
+    }),
+    [
+      state.modelScenarioId,
+      state.models,
+      state.planMode,
+      state.selectedModel,
+      state.selectedProvider,
+      state.selectedThinkingOptionId,
+      state.speed,
+    ],
   );
-  const changeParameters = useCallback(
-    (value: ModelScenarioExecutionParameters) => model.setExecutionParameters(value),
+  const changeModelConfig = useCallback(
+    (patch: ModelConfigPatch) => {
+      model.setModelConfig(patch);
+    },
     [model],
-  );
-  const executionParameters = useMemo(
-    () => ({ speed: state.speed, planMode: state.planMode }),
-    [state.speed, state.planMode],
   );
   const modeOptions = useMemo<SelectFieldOption<string>[]>(
     () =>
@@ -808,142 +792,23 @@ function ScheduleModelFields({
       })),
     [state.modeOptions],
   );
-  const thinkingOptions = useMemo<SelectFieldOption<string>[]>(
-    () => [
-      ...(state.modelScenarioId
-        ? [{ id: "", value: "", label: "继承场景", testID: "schedule-thinking-inherit" }]
-        : []),
-      ...state.availableThinkingOptions.map((option) => ({
-        id: option.id,
-        value: option.id,
-        label: formatThinkingOptionLabel(option),
-        testID: buildThinkingOptionTestId(option.id),
-      })),
-    ],
-    [state.availableThinkingOptions, state.modelScenarioId],
-  );
-  const handleSelectModel = useCallback(
-    (provider: AgentProvider, modelId: string) => {
-      model.setModel(provider, modelId);
-    },
-    [model],
-  );
   const handleSelectMode = useCallback(
     (modeId: string) => {
       model.setSessionMode(modeId);
     },
     [model],
   );
-  const handleSelectThinking = useCallback(
-    (thinkingOptionId: string) => {
-      model.setThinking(thinkingOptionId);
-    },
-    [model],
-  );
-  const handleModelOpen = useCallback(() => {
-    providerSnapshot.refetchIfStale(state.selectedProvider);
-  }, [providerSnapshot, state.selectedProvider]);
-  const handleRetryProvider = useCallback(
-    (provider: AgentProvider) => {
-      void providerSnapshot.refresh([provider]);
-    },
-    [providerSnapshot],
-  );
-  const renderThinkingOption = useCallback(
-    (input: SelectFieldRenderOptionInput<string>) => <ThinkingOptionItem {...input} />,
-    [],
-  );
-  const modelTriggerLeading = useMemo(
-    () => <ProviderGlyph provider={state.selectedProvider} serverId={state.selectedServerId} />,
-    [state.selectedProvider, state.selectedServerId],
-  );
-  const renderModelTrigger = useCallback(
-    ({
-      selectedModelLabel,
-      disabled,
-      isOpen,
-      hovered,
-      pressed,
-    }: {
-      selectedModelLabel: string;
-      onPress: () => void;
-      disabled: boolean;
-      isOpen: boolean;
-      hovered: boolean;
-      pressed: boolean;
-    }): ReactNode => {
-      const displayLabel = state.selectedModelDisplay?.label ?? selectedModelLabel;
-      return (
-        <SelectFieldTrigger
-          label={displayLabel}
-          isPlaceholder={!state.selectedModel}
-          placeholder={displayLabel}
-          leading={modelTriggerLeading}
-          disabled={disabled}
-          active={hovered || pressed || isOpen}
-          size={controlSize}
-          testID="schedule-model-trigger"
-        />
-      );
-    },
-    [controlSize, modelTriggerLeading, state.selectedModel, state.selectedModelDisplay],
-  );
   return (
     <>
       {state.disclosure.showModelField && state.selectedServerId ? (
-        <ModelScenarioField
+        <ModelConfigBox
           serverId={state.selectedServerId}
-          value={state.modelScenarioId}
-          onChange={selectScene}
-        />
-      ) : null}
-      {state.disclosure.showModelField && !state.modelScenarioId ? (
-        <Field label="模型">
-          <CombinedModelSelector
-            providers={state.modelSelectorProviders}
-            selectedProvider={state.selectedProvider ?? ""}
-            selectedModel={state.selectedModel}
-            onSelect={handleSelectModel}
-            isLoading={providerSnapshot.isLoading || providerSnapshot.isFetching}
-            renderTrigger={renderModelTrigger}
-            triggerFill
-            serverId={mutationServerId}
-            disabled={!state.selectedServerId}
-            onOpen={handleModelOpen}
-            onRetryProvider={handleRetryProvider}
-            isRetryingProvider={providerSnapshot.isRefreshing}
-          />
-        </Field>
-      ) : null}
-      {state.disclosure.showThinkingField ? (
-        <SelectField
-          label="思考强度"
-          value={state.selectedThinkingOptionId || null}
-          selectedDisplay={state.selectedThinkingDisplay}
-          options={thinkingOptions}
-          onChange={handleSelectThinking}
-          placeholder={state.modelScenarioId ? "继承场景" : "选择思考模式"}
-          emptyText="没有可用思考模式"
-          searchable={thinkingOptions.length > 6}
-          title="选择思考强度"
-          size={controlSize}
-          triggerTestID="schedule-thinking-trigger"
-          renderOption={renderThinkingOption}
-        />
-      ) : null}
-      {state.disclosure.showModelField && state.selectedServerId ? (
-        <ModelParameterFields
-          serverId={state.selectedServerId}
-          provider={sceneParameters.provider ?? state.selectedProvider}
-          model={sceneParameters.model ?? state.selectedModel}
+          value={modelConfigValue}
+          onChange={changeModelConfig}
           cwd={state.workingDir}
-          scenarioId={state.modelScenarioId}
-          value={executionParameters}
-          onChange={changeParameters}
-          hideUnsupported
         />
       ) : null}
-      {state.disclosure.showModeField && !state.modelScenarioId ? (
+      {state.disclosure.showModeField && !state.modelScenarioId && !state.models?.length ? (
         <SelectField
           label="模式"
           value={state.selectedMode || null}
@@ -967,10 +832,8 @@ function ScheduleModelFields({
 function ScheduleTargetFields({
   model,
   state,
-  providerSnapshot,
   agentTargetLabel,
   controlSize,
-  mutationServerId,
 }: ScheduleTargetFieldsProps): ReactElement {
   const hostOptions = useMemo<SelectFieldOption<string>[]>(
     () =>
@@ -1076,13 +939,7 @@ function ScheduleTargetFields({
         </Field>
       ) : null}
 
-      <ScheduleModelFields
-        model={model}
-        state={state}
-        providerSnapshot={providerSnapshot}
-        controlSize={controlSize}
-        mutationServerId={mutationServerId}
-      />
+      <ScheduleModelFields model={model} state={state} controlSize={controlSize} />
 
       {state.disclosure.showIsolationField ? (
         <ScheduleIsolationField model={model} state={state} size={controlSize} />
@@ -1282,33 +1139,6 @@ function ProjectOptionItem({
   );
 }
 
-function ThinkingOptionItem({
-  option,
-  selected,
-  active,
-  onPress,
-}: SelectFieldRenderOptionInput<string>): ReactElement {
-  const leadingSlot = useMemo(
-    () => (
-      <View style={styles.optionIconBox}>
-        <Brain size={16} color={styles.providerIcon.color} />
-      </View>
-    ),
-    [],
-  );
-
-  return (
-    <ComboboxItem
-      testID={option.testID}
-      label={option.label}
-      selected={selected}
-      active={active}
-      onPress={onPress}
-      leadingSlot={leadingSlot}
-    />
-  );
-}
-
 function TypeOptionItem({
   option,
   selected,
@@ -1338,20 +1168,6 @@ function TypeOptionItem({
       leadingSlot={leadingSlot}
     />
   );
-}
-
-function ProviderGlyph({
-  provider,
-  serverId,
-}: {
-  provider: string | null;
-  serverId: string | null;
-}): ReactElement | null {
-  const Icon = useProviderIcon(provider ?? "", serverId);
-  if (!provider) {
-    return null;
-  }
-  return <Icon size={16} color={styles.providerIcon.color} />;
 }
 
 const styles = StyleSheet.create((theme) => {

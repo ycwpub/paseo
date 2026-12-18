@@ -19,11 +19,11 @@ import { Switch } from "@/components/ui/switch";
 import { useProjects } from "@/hooks/use-projects";
 import { useAssistants } from "@/hooks/use-assistants";
 import { useTeams } from "@/hooks/use-teams";
-import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { settingsStyles } from "@/styles/settings";
+import { ModelConfigBox } from "@/model-scenarios/model-config-box";
+import type { ModelConfigPatch, ModelConfigValue } from "@/model-scenarios/model-config-value";
 import { LarkRuleTreeEditor } from "./lark-rule-tree-editor";
 import { WeekdayMultiSelectField } from "./weekday-multi-select-field";
-import { LarkUserModelField } from "./lark-user-model-field";
 
 function initial(mode: LarkUserMode | null, accountId: string): LarkUserModeInput {
   if (mode) {
@@ -84,8 +84,7 @@ export function LarkUserModeEditor({
     [saving, setSaving] = useState(false);
   const { projects } = useProjects(),
     { assistants } = useAssistants(serverId),
-    { teams } = useTeams(serverId),
-    providers = useProvidersSnapshot(serverId, { cwd: form.target.cwd });
+    { teams } = useTeams(serverId);
   const patch = <K extends keyof LarkUserModeInput>(key: K, value: LarkUserModeInput[K]) =>
     setForm((previous) => ({ ...previous, [key]: value }));
   const patchTarget = (value: Partial<LarkChannelTarget>) =>
@@ -93,6 +92,39 @@ export function LarkUserModeEditor({
       ...previous,
       target: { ...previous.target, ...value } as LarkChannelTarget,
     }));
+  const changeModelConfig = (next: ModelConfigPatch) => {
+    const providerChanged = (next.provider ?? "") !== (form.target.provider ?? "");
+    patchTarget({
+      provider: next.provider,
+      model: next.model,
+      modelScenarioId: next.modelScenarioId,
+      thinkingOptionId: next.thinkingOptionId,
+      speed: next.speed,
+      planMode: next.planMode,
+      models: next.models,
+      ...(providerChanged ? { modeId: null } : {}),
+    } as Partial<LarkChannelTarget>);
+  };
+  const modelConfigValue = useMemo<ModelConfigValue>(
+    () => ({
+      provider: form.target.provider ?? "",
+      model: form.target.model ?? null,
+      modelScenarioId: form.target.modelScenarioId ?? null,
+      thinkingOptionId: form.target.thinkingOptionId ?? null,
+      speed: form.target.speed ?? null,
+      planMode: form.target.planMode ?? null,
+      models: form.target.models,
+    }),
+    [
+      form.target.provider,
+      form.target.model,
+      form.target.modelScenarioId,
+      form.target.thinkingOptionId,
+      form.target.speed,
+      form.target.planMode,
+      form.target.models,
+    ],
+  );
   const targetValue =
     form.target.kind === "workspace"
       ? "workspace"
@@ -116,9 +148,6 @@ export function LarkUserModeEditor({
         description: h.repoRoot,
       })),
   );
-  const providerOptions = (providers.entries ?? [])
-    .filter((p) => p.enabled)
-    .map((p) => ({ id: p.provider, value: p.provider, label: p.label ?? p.provider }));
   async function save() {
     setError(null);
     setSaving(true);
@@ -220,6 +249,12 @@ export function LarkUserModeEditor({
           projectId: form.target.projectId,
           provider: form.target.provider,
           model: form.target.model,
+          modelScenarioId: form.target.modelScenarioId,
+          thinkingOptionId: form.target.thinkingOptionId,
+          speed: form.target.speed,
+          planMode: form.target.planMode,
+          models: form.target.models,
+          modeId: form.target.modeId,
         };
         if (value === "workspace") patch("target", { ...common, kind: "workspace" });
         else if (value.startsWith("assistant:"))
@@ -238,17 +273,13 @@ export function LarkUserModeEditor({
         (v) => patchTarget({ cwd: v, projectId: null }),
         "也可填写该主机上的目录；选定 Project 后会话归属该项目。",
       )}
-      {select("模型提供方", form.target.provider ?? null, providerOptions, (v) =>
-        patchTarget({ provider: v, model: null }),
-      )}
-      <LarkUserModelField
-        key={form.target.provider}
-        models={
-          providers.entries?.find((entry) => entry.provider === form.target.provider)?.models ?? []
-        }
-        model={form.target.model ?? null}
-        loading={providers.isLoading}
-        onChange={(model) => patchTarget({ model })}
+      <ModelConfigBox
+        serverId={serverId}
+        value={modelConfigValue}
+        onChange={changeModelConfig}
+        disabled={busy || saving}
+        cwd={form.target.cwd}
+        allowCustomModel
       />
       {input(
         "触发前缀",

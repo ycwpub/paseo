@@ -61,7 +61,13 @@ export function useModelScenarioReferences(serverId: string) {
           status,
           target:
             target.type === "new-agent"
-              ? { type: target.type, config: { modelScenarioId: target.config.modelScenarioId } }
+              ? {
+                  type: target.type,
+                  config: {
+                    modelScenarioId: target.config.modelScenarioId,
+                    models: target.config.models,
+                  },
+                }
               : { type: target.type },
         })),
       });

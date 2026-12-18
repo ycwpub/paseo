@@ -4,6 +4,7 @@ import type {
 } from "@getpaseo/protocol/channel/lark/command-types";
 import { taskAnswerCardActionsInput } from "./lark-task-answer-card-actions-model";
 import type { ModelScenarioExecutionParameters } from "@getpaseo/protocol/model-scenarios";
+import type { ModelConfigPatch } from "@/model-scenarios/model-config-value";
 import { buildModelScenarioCommandTarget } from "@/model-scenarios/command-target";
 import {
   DEFAULT_LARK_COMMAND_REPLY_SIGNATURE,
@@ -317,6 +318,9 @@ export function openLarkCommandForm(input: {
           model: form.model,
           modeId: form.modeId,
           thinkingOptionId: form.thinkingOptionId,
+          speed: form.speed,
+          models: form.models,
+          planMode: form.planMode,
         },
       },
       bots,
@@ -421,6 +425,27 @@ export function openLarkCommandForm(input: {
         planMode: form.model === (model || null) ? form.planMode : null,
       };
       displays = { ...displays, model: display };
+      publish();
+    },
+    setModelConfig: (patch: ModelConfigPatch) => {
+      const provider = patch.provider ?? "";
+      const providerChanged = provider !== form.provider;
+      form = {
+        ...form,
+        provider,
+        model: patch.model,
+        modelScenarioId: patch.modelScenarioId,
+        thinkingOptionId: patch.thinkingOptionId,
+        speed: patch.speed,
+        planMode: patch.planMode,
+        models: patch.models,
+        ...(providerChanged ? { modeId: null } : {}),
+      };
+      displays = {
+        ...displays,
+        provider: { label: form.provider || "默认" },
+        model: { label: form.model || "默认" },
+      };
       publish();
     },
   };

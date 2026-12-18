@@ -1385,7 +1385,7 @@ test("capable substitute editor keeps full business fields after choosing person
   await expect.element(page.getByText("定时扫描新增私聊消息", { exact: true })).toBeVisible();
   await expect.element(page.getByText("群聊获取后文消息数", { exact: true })).toBeVisible();
   await expect.element(page.getByText("用户/群白名单", { exact: true })).toBeVisible();
-  await expect.element(page.getByRole("button", { name: "模型提供方" })).toBeVisible();
+  await expect.element(page.getByTestId("model-config-box")).toBeVisible();
   await expect
     .element(page.getByRole("textbox", { name: "监听会话 ID（可选）" }))
     .not.toBeInTheDocument();

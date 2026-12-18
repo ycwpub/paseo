@@ -2,9 +2,11 @@ export const UPSTREAM_BASELINE_SHA = "f8691c480fa52464e636fd61be9b5b6afc6bd5e7";
 // Owner-authorized on 2026-12-12: freeze AgentDock integration debt at 479.
 // The 44 additional paths are recorded in the extension development standard.
 // Owner-authorized on 2026-12-13: admit the 13 message queue ordering paths at 492.
+// Owner-authorized on 2026-12-18: admit packages/protocol/src/schedule/rpc-schemas.ts
+// (six additive lines registering models/speed/planMode on the schedule update schema) at 493.
 // Repay the three pairing paths, 21 matrix paths, and two UI gap paths recorded in the standard,
 // then reduce toward 384, 381, 360, 358, 273, and 100. All budget checks remain enabled.
-export const LEGACY_CONFLICT_FILE_CEILING = 492;
+export const LEGACY_CONFLICT_FILE_CEILING = 493;
 
 export function parseNameStatus(output) {
   const fields = output.split("\0");

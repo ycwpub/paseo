@@ -76,7 +76,10 @@ vi.mock("@/hooks/use-daemon-config", () => ({
   useDaemonConfig: () => ({ config: { providers: {}, arkConnections: {} } }),
 }));
 vi.mock("./model-management-capability", () => ({ useModelManagementCapability: () => true }));
-vi.mock("@/runtime/host-runtime", () => ({ useHostRuntimeIsConnected: () => true }));
+vi.mock("@/runtime/host-runtime", () => ({
+  useHostRuntimeIsConnected: () => true,
+  useHostRuntimeClient: () => null,
+}));
 vi.mock("@/components/provider-installation", () => ({ useProviderInstallation: () => ({}) }));
 vi.mock("@/components/ui/skeleton", () => ({
   SkeletonPulse: () => null,
@@ -102,8 +105,12 @@ vi.mock("./ark-connections", () => ({
     <div data-testid="managed-ark-list">{serverId}</div>
   ),
 }));
+vi.mock("@/model-scenarios/model-scenario-list", () => ({
+  ModelScenarioList: () => null,
+}));
 vi.mock("./ark-provider-hierarchy", () => ({ ArkProviderHierarchy: () => null }));
 vi.mock("./model-gateway-panel", () => ({ ModelGatewayPanel: () => null }));
+vi.mock("./model-aggregator-panel", () => ({ ModelAggregatorPanel: () => null }));
 vi.mock("./ark-provider-sheet", () => ({
   ArkProviderSheet: ({
     visible,

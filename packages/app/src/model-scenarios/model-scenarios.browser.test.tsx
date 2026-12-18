@@ -379,7 +379,8 @@ test.each(["assistant", "team"] as const)(
   },
 );
 
-test("saves a provider/model priority array, edits priorities and removes a candidate", async () => {
+test("saves a same-provider model priority array, edits priorities and removes a candidate", async () => {
+  await page.viewport(1100, 1800);
   state.config = {
     modelScenarios: [
       { id: "scene", name: "优先级任务", provider: "claude", model: "m1", thinkingOptionId: null },
@@ -388,19 +389,24 @@ test("saves a provider/model priority array, edits priorities and removes a cand
   mount();
   await page.getByRole("button", { name: "编辑", exact: true }).click();
   await page.getByTestId("model-candidates-enable").click();
+  // 统一 Provider 锁定为场景主 Provider，新增候选自动继承。
+  await expect
+    .element(page.getByRole("button", { name: /统一 Provider \(Claude Code\)/ }))
+    .toBeVisible();
   await page.getByTestId("model-candidates-add").click();
-  await page.getByRole("button", { name: "候选 2 Provider (选择提供方)", exact: true }).click();
-  await page.getByRole("button", { name: "Codex", exact: true }).click();
+  await expect
+    .element(page.getByRole("button", { name: "候选 2 Provider (Claude Code)" }))
+    .toBeDisabled();
   await page.getByRole("button", { name: "候选 2 模型 (选择模型)", exact: true }).click();
   await page.getByRole("button", { name: "模型二", exact: true }).click();
   await page.getByTestId("model-candidate-priority-1").fill("200");
   await page.getByTestId("model-scenario-save").click();
   expect(state.config.modelScenarios[0]).toMatchObject({
-    provider: "codex",
+    provider: "claude",
     model: "m2",
     models: [
       { provider: "claude", model: "m1", priority: 100 },
-      { provider: "codex", model: "m2", priority: 200 },
+      { provider: "claude", model: "m2", priority: 200 },
     ],
   });
   await page.getByRole("button", { name: "编辑", exact: true }).click();
@@ -418,6 +424,39 @@ test("saves a provider/model priority array, edits priorities and removes a cand
   });
 });
 
+test("converges a legacy mixed-provider candidate list to the primary provider", async () => {
+  await page.viewport(1100, 1800);
+  state.config = {
+    modelScenarios: [
+      {
+        id: "legacy-scene",
+        name: "存量跨厂场景",
+        provider: "claude",
+        model: "m1",
+        thinkingOptionId: null,
+        models: [
+          { provider: "claude", model: "m1", priority: 200 },
+          { provider: "codex", model: "m2", priority: 100 },
+        ],
+      },
+    ],
+  };
+  mount();
+  await page.getByRole("button", { name: "编辑", exact: true }).click();
+  await expect.element(page.getByTestId("model-candidates-provider-conflict")).toBeVisible();
+  await expect.element(page.getByText(/必须属于同一 Provider/)).toBeVisible();
+  await page.getByTestId("model-candidates-converge").click();
+  await expect
+    .element(page.getByTestId("model-candidates-provider-conflict"))
+    .not.toBeInTheDocument();
+  await page.getByTestId("model-scenario-save").click();
+  expect(state.config.modelScenarios[0]).toMatchObject({
+    provider: "claude",
+    model: "m1",
+    models: [{ provider: "claude", model: "m1", priority: 200 }],
+  });
+});
+
 test("each model entry independently selects a scene or custom model parameters", async () => {
   await page.viewport(1100, 1800);
   state.config = {
@@ -425,7 +464,7 @@ test("each model entry independently selects a scene or custom model parameters"
       {
         id: "scene",
         name: "生产场景",
-        provider: "codex",
+        provider: "claude",
         model: "m2",
         thinkingOptionId: "high",
         speed: "priority",
@@ -440,7 +479,7 @@ test("each model entry independently selects a scene or custom model parameters"
   model.setField("cwd", "/repo");
   model.setField("models", [
     { provider: "claude", model: "m1", priority: 100 },
-    { provider: "codex", model: "m1", priority: 10 },
+    { provider: "claude", model: "m1", priority: 10 },
   ]);
   function Task() {
     const snapshot = useSyncExternalStore(model.subscribe, model.getState);
@@ -472,7 +511,7 @@ test("each model entry independently selects a scene or custom model parameters"
       model: "m1",
       priority: 100,
     },
-    { provider: "codex", model: "m2", modelScenarioId: "scene", priority: 10 },
+    { provider: "claude", model: "m2", modelScenarioId: "scene", priority: 10 },
   ]);
   await page.getByTestId("model-config-edit-0").click();
   await page.getByTestId("model-config-thinking").click();
@@ -488,14 +527,14 @@ test("each model entry independently selects a scene or custom model parameters"
       thinkingOptionId: "medium",
       speed: "default",
     },
-    { provider: "codex", model: "m2", modelScenarioId: "scene", priority: 10 },
+    { provider: "claude", model: "m2", modelScenarioId: "scene", priority: 10 },
   ]);
   await state.patch({
     modelScenarios: [{ ...state.config.modelScenarios[0]!, name: "生产场景（更新）", model: "m1" }],
   });
   await expect.element(page.getByText("模型场景：生产场景（更新）", { exact: true })).toBeVisible();
   await expect
-    .element(page.getByText(/场景模型：Codex · 模型一（100）/, { exact: true }))
+    .element(page.getByText(/场景模型：Claude Code · 模型一（100）/, { exact: true }))
     .toBeVisible();
   await page.screenshot({
     path: "/Users/bytedance/paseo/model-config-box-scenes-20261218.png",
@@ -505,13 +544,13 @@ test("each model entry independently selects a scene or custom model parameters"
   await page.getByTestId("model-config-scenario").click();
   await page.getByRole("button", { name: "自定义模型", exact: true }).click();
   await page.getByTestId("model-config-provider").click();
-  await page.getByRole("button", { name: "Codex", exact: true }).click();
+  await page.getByRole("button", { name: "Claude Code", exact: true }).click();
   await page.getByTestId("model-config-model").click();
-  await page.getByRole("button", { name: "模型一", exact: true }).click();
+  await page.getByRole("button", { name: "模型二", exact: true }).click();
   await page.getByTestId("model-config-save").click();
   expect(model.getState().form.models?.[1]).toMatchObject({
-    provider: "codex",
-    model: "m1",
+    provider: "claude",
+    model: "m2",
     priority: 10,
   });
   expect(model.getState().form.models?.[1]?.modelScenarioId).toBeUndefined();

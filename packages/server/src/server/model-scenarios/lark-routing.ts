@@ -14,14 +14,36 @@ import type {
   AgentManagerEvent,
   AgentSubscriber,
   AgentPromptSubmissionOptions,
+  ArkOverloadRetryOutcome,
   ManagedAgent,
 } from "../agent/agent-manager.js";
 import type { BoundCreateAgentCommand } from "../agent/create-agent/create.js";
-import type { AgentPromptInput, AgentStreamEvent } from "../agent/agent-sdk-types.js";
+import type {
+  AgentPromptInput,
+  AgentRunResult,
+  AgentStreamEvent,
+} from "../agent/agent-sdk-types.js";
 import { ForegroundPromptStart, type PendingForegroundRun } from "../agent/agent-run-state.js";
-import { ModelFailover, isModelUnavailable } from "./failover.js";
+import { ModelFailover } from "./failover.js";
 
 export const MODEL_ROUTING_LABEL = "lark.modelRouting";
+export const MODEL_FAILOVER_CONTINUATION_PROMPT =
+  "继续当前会话中尚未完成的任务。沿用已有上下文、工具结果和已完成的操作，从中断处继续；不要重新开始原始请求，不要重复执行已完成的写入或其他有副作用的操作。结果不确定时先核查现有状态，不要盲目重试；如果缺少原始任务上下文，请说明并停止。";
+
+function continuationOptions(options?: AgentPromptSubmissionOptions) {
+  if (!options) return undefined;
+  // A continuation is a new input on the current session, not a resubmission of the
+  // user's message, attachments, or an older session binding. Keep cancellation,
+  // output constraints and invocation attribution on the logical task.
+  const {
+    clientMessageId: _clientMessageId,
+    uploadedImages: _uploadedImages,
+    resumeFrom: _resumeFrom,
+    originalSession: _originalSession,
+    ...rest
+  } = options;
+  return rest;
+}
 interface Route extends ModelScenarioExecutionParameters {
   provider?: string | null;
   model?: string | null;
@@ -31,15 +53,22 @@ interface Route extends ModelScenarioExecutionParameters {
   cwd: string;
 }
 interface Run {
-  pending: Array<() => void>;
-  toolUsed: boolean;
-  unsubscribe: () => void;
+  pending: Array<{ event: AgentManagerEvent; deliver: () => void }>;
+  submitted: boolean;
 }
 function terminal(event: AgentManagerEvent) {
   return (
     (event.type === "agent_state" && ["error", "idle", "closed"].includes(event.agent.lifecycle)) ||
     (event.type === "agent_stream" &&
       ["turn_failed", "turn_completed", "turn_canceled"].includes(event.event.type))
+  );
+}
+// Failure-only terminal snapshots. When a routed run ultimately succeeds on a later candidate,
+// error/turn_failed snapshots left over from a superseded attempt must never be delivered.
+function failureTerminal(event: AgentManagerEvent) {
+  return (
+    (event.type === "agent_state" && event.agent.lifecycle === "error") ||
+    (event.type === "agent_stream" && event.event.type === "turn_failed")
   );
 }
 function eventAgentId(event: AgentManagerEvent): string | null {
@@ -98,18 +127,14 @@ export class LarkModelRouting {
         const unsubscribe = raw.subscribe((event) => {
           const id = eventAgentId(event);
           const run = id ? this.runs.get(id) : undefined;
-          if (
-            run &&
-            event.type === "agent_stream" &&
-            event.event.type === "timeline" &&
-            ["tool_call", "tool_result"].includes(event.event.item.type)
-          )
-            run.toolUsed = true;
           if (run && terminal(event)) {
             const snapshot =
               event.type === "agent_state" ? { ...event, agent: { ...event.agent } } : event;
-            run.pending.push(() => {
-              if (this.subscribers.has(record)) callback(snapshot);
+            run.pending.push({
+              event,
+              deliver: () => {
+                if (this.subscribers.has(record)) callback(snapshot);
+              },
             });
           } else callback(event);
         }, config);
@@ -155,36 +180,56 @@ export class LarkModelRouting {
     return async (input) => {
       const route = this.read(input.labels);
       if (!route) return create(input);
-      return this.health.execute(orderedModelCandidates(route), route.cwd, async (candidate) => {
-        const selected = modelCandidateTarget(
-          {
-            ...route,
-            thinkingOptionId: route.thinkingOptionId ?? input.config?.thinkingOptionId,
-          },
-          candidate,
-        );
-        const config = {
-          ...input.config,
-          model: candidate.model,
-          thinkingOptionId: selected.thinkingOptionId ?? undefined,
-          providerOptions: {
-            ...Object.fromEntries(
-              Object.entries(input.config?.providerOptions ?? {}).filter(
-                ([key]) => !["service_tier", "fast_mode", "plan_mode"].includes(key),
+      const { result, candidate: createdCandidate } = await this.health.execute(
+        orderedModelCandidates(route),
+        route.cwd,
+        async (candidate) => {
+          const selected = modelCandidateTarget(
+            {
+              ...route,
+              thinkingOptionId: route.thinkingOptionId ?? input.config?.thinkingOptionId,
+            },
+            candidate,
+          );
+          const config = {
+            ...input.config,
+            model: candidate.model,
+            thinkingOptionId: selected.thinkingOptionId ?? undefined,
+            providerOptions: {
+              ...Object.fromEntries(
+                Object.entries(input.config?.providerOptions ?? {}).filter(
+                  ([key]) => !["service_tier", "fast_mode", "plan_mode"].includes(key),
+                ),
               ),
-            ),
-            ...modelScenarioProviderOptions(selected),
-          },
-          ...(candidate.provider !== route.provider ? { modeId: undefined } : {}),
-        };
-        const result = await create(
-          input.kind === "mcp"
-            ? { ...input, provider: candidate.provider, config }
-            : { ...input, config: { ...input.config, ...config, provider: candidate.provider } },
-        );
-        if (result.initialPromptError) throw result.initialPromptError;
-        return result;
-      });
+              ...modelScenarioProviderOptions(selected),
+            },
+            ...(candidate.provider !== route.provider ? { modeId: undefined } : {}),
+          };
+          const created = await create(
+            input.kind === "mcp"
+              ? {
+                  ...input,
+                  provider: candidate.provider,
+                  config,
+                  ...(input.initialPrompt ? { promptFailure: "return-error" as const } : {}),
+                }
+              : { ...input, config: { ...input.config, ...config, provider: candidate.provider } },
+          );
+          return { result: created, candidate };
+        },
+      );
+      if (!result.initialPromptError) return result;
+      // Once create returned an Agent, its initial input may already have executed
+      // tools. Never call create again with the original prompt on another Agent.
+      if (!this.health.fail(createdCandidate, route.cwd, result.initialPromptError))
+        throw result.initialPromptError;
+      await this.run(result.snapshot.id, MODEL_FAILOVER_CONTINUATION_PROMPT);
+      return {
+        ...result,
+        liveSnapshot: this.raw.getAgent(result.snapshot.id) ?? result.liveSnapshot,
+        initialPromptStarted: true,
+        initialPromptError: null,
+      };
     };
   }
   private async prepare(
@@ -192,6 +237,7 @@ export class LarkModelRouting {
     candidate: ModelCandidate,
     route: Route,
     prompt: AgentPromptInput,
+    continuing = false,
   ): Promise<AgentPromptInput> {
     const agent = this.raw.getAgent(id);
     if (!agent) throw new Error(`Agent not found: ${id}`);
@@ -199,6 +245,7 @@ export class LarkModelRouting {
     const options = modelScenarioProviderOptions(selected);
     const thinking = selected.thinkingOptionId ?? null;
     if (agent.provider !== candidate.provider) {
+      if (continuing) throw new Error("Model continuation stopped: Provider changed during task");
       const switched = await this.raw.switchAgentProvider(id, {
         toProvider: candidate.provider,
         model: candidate.model,
@@ -227,7 +274,7 @@ export class LarkModelRouting {
   }
   private begin(id: string): Run {
     if (this.runs.has(id)) throw new Error(`Agent ${id} is already running`);
-    const run: Run = { pending: [], toolUsed: false, unsubscribe: () => {} };
+    const run: Run = { pending: [], submitted: false };
     this.runs.set(id, run);
     const agent = this.raw.getAgent(id);
     if (agent)
@@ -235,18 +282,6 @@ export class LarkModelRouting {
         type: "agent_state",
         agent: { ...agent, lifecycle: "running" } as ManagedAgent,
       });
-    run.unsubscribe = this.raw.subscribe(
-      (event) => {
-        if (
-          event.type === "agent_stream" &&
-          event.agentId === id &&
-          event.event.type === "timeline" &&
-          ["tool_call", "tool_result"].includes(event.event.item.type)
-        )
-          run.toolUsed = true;
-      },
-      { agentId: id, replayState: false },
-    );
     return run;
   }
   private notify(event: Extract<AgentManagerEvent, { type: "agent_state" | "agent_stream" }>) {
@@ -260,7 +295,6 @@ export class LarkModelRouting {
   }
   private finish(id: string, run: Run, failure?: unknown) {
     this.runs.delete(id);
-    run.unsubscribe();
     if (failure !== undefined) {
       const agent = this.raw.getAgent(id);
       if (agent) {
@@ -278,41 +312,94 @@ export class LarkModelRouting {
       }
       return;
     }
-    for (const deliver of run.pending) deliver();
+    for (const item of run.pending) {
+      // A later candidate succeeded: drop failure terminals left by superseded attempts so the
+      // channel never observes a transient error lifecycle for a recovered routed run.
+      if (failureTerminal(item.event)) continue;
+      item.deliver();
+    }
   }
   private async run(id: string, prompt: AgentPromptInput, options?: AgentPromptSubmissionOptions) {
     const route = this.read(this.raw.getAgent(id)?.labels);
     if (!route) return this.raw.runAgent(id, prompt, options);
     const run = this.begin(id);
-    let failure: unknown;
     try {
-      return await this.health.execute(
+      const result = await this.health.execute(
         orderedModelCandidates(route),
         route.cwd,
         async (candidate) => {
+          options?.startupSignal?.throwIfAborted();
+          const nextPrompt = await this.prepare(
+            id,
+            candidate,
+            route,
+            run.submitted ? MODEL_FAILOVER_CONTINUATION_PROMPT : prompt,
+            run.submitted,
+          );
+          options?.startupSignal?.throwIfAborted();
+          // Clear only after prepare: settling a failed startup can flush late terminal state
+          // (e.g. an error lifecycle emitted while switching model/provider drains events) during
+          // prepare. Those snapshots belong to the superseded attempt and must not be delivered
+          // with the successful fallback.
           run.pending = [];
-          options?.startupSignal?.throwIfAborted();
-          const nextPrompt = await this.prepare(id, candidate, route, prompt);
-          options?.startupSignal?.throwIfAborted();
-          try {
-            return await this.raw.runAgent(id, nextPrompt, options);
-          } catch (error) {
-            if (run.toolUsed && isModelUnavailable(error))
-              throw new Error(
-                `Task has already executed tools; automatic replay stopped: ${error instanceof Error ? error.message : String(error)}`,
-                { cause: error },
-              );
-            throw error;
-          }
+          const submission = run.submitted ? continuationOptions(options) : options;
+          // Mark before invoking the provider: even a rejected start can have accepted
+          // input remotely. A later candidate must never resend that input.
+          run.submitted = true;
+          return await this.raw.runAgent(id, nextPrompt, submission);
         },
         options?.startupSignal,
       );
+      this.finish(id, run);
+      return result;
     } catch (error) {
-      failure = error;
+      const chain = await this.awaitArkOverloadChain(id, run);
+      if (chain) return this.resolveArkChain(id, run, chain);
+      this.finish(id, run, error);
       throw error;
-    } finally {
-      this.finish(id, run, failure);
     }
+  }
+
+  /**
+   * When every candidate failed but the raw manager armed an Ark same-model wait/retry
+   * chain, keep the routed run alive until that chain settles. Buffered terminal snapshots
+   * from the exhausted candidates are dropped so they cannot fail the channel task early.
+   */
+  private async awaitArkOverloadChain(
+    id: string,
+    run: Run,
+  ): Promise<ArkOverloadRetryOutcome | undefined> {
+    const chain = this.raw.getArkOverloadRetryChain?.(id);
+    if (!chain) return undefined;
+    run.pending = [];
+    return chain;
+  }
+
+  private async resolveArkChain(
+    id: string,
+    run: Run,
+    outcome: ArkOverloadRetryOutcome,
+  ): Promise<AgentRunResult> {
+    if (outcome.status === "completed") {
+      this.finish(id, run);
+      return this.buildContinuationRunResult(id);
+    }
+    this.finish(id, run, outcome.error);
+    throw outcome.error;
+  }
+
+  private async buildContinuationRunResult(id: string): Promise<AgentRunResult> {
+    const agent = this.raw.getAgent(id);
+    const [timeline, finalText] = await Promise.all([
+      this.raw.getTimeline(id),
+      this.raw.getLastAssistantMessage(id),
+    ]);
+    return {
+      sessionId: agent?.persistence?.sessionId ?? "",
+      finalText: finalText ?? "",
+      timeline,
+      canceled: false,
+    };
   }
   private async *stream(
     id: string,
@@ -334,32 +421,67 @@ export class LarkModelRouting {
       if (!candidates.length)
         await this.health.execute(orderedModelCandidates(route), route.cwd, async () => {});
       for (const candidate of candidates) {
-        run.pending = [];
         options?.startupSignal?.throwIfAborted();
         lastStart = start ? new RoutingPromptStart(id, start) : undefined;
         try {
-          const nextPrompt = await this.prepare(id, candidate, route, prompt);
+          const nextPrompt = await this.prepare(
+            id,
+            candidate,
+            route,
+            run.submitted ? MODEL_FAILOVER_CONTINUATION_PROMPT : prompt,
+            run.submitted,
+          );
           options?.startupSignal?.throwIfAborted();
-          yield* this.streamAttempt(id, nextPrompt, run, options, lastStart);
+          // Drop late terminal state from the previous attempt's settlement that flushed during
+          // prepare (see run() for the full rationale) before streaming this candidate.
+          run.pending = [];
+          const submission = run.submitted ? continuationOptions(options) : options;
+          run.submitted = true;
+          yield* this.streamAttempt(id, nextPrompt, submission, lastStart);
           return;
         } catch (error) {
           options?.startupSignal?.throwIfAborted();
-          if (run.toolUsed || !this.health.fail(candidate, route.cwd, error)) throw error;
+          if (!this.health.fail(candidate, route.cwd, error)) throw error;
         }
       }
       throw this.health.failureError(orderedModelCandidates(route), route.cwd);
     } catch (error) {
-      failure = error;
-      lastStart?.finalFailure();
-      throw error;
+      const decision = await this.resolveStreamFailure(id, run, error, lastStart);
+      if (decision.status === "completed") {
+        // The raw manager ran the 继续 continuation; its events reached subscribers.
+        failure = undefined;
+        return;
+      }
+      failure = decision.error;
+      throw decision.error;
     } finally {
       this.finish(id, run, failure);
     }
   }
+
+  /**
+   * After every candidate failed, await the Ark same-model retry chain. Returns a decision:
+   * `completed` means the chain succeeded and the generator can end normally; `failed` carries
+   * the terminal error (original failure when no chain exists) to surface via finish/throw.
+   */
+  private async resolveStreamFailure(
+    id: string,
+    run: Run,
+    error: unknown,
+    lastStart: RoutingPromptStart | undefined,
+  ): Promise<{ status: "completed" } | { status: "failed"; error: unknown }> {
+    const outcome = await this.awaitArkOverloadChain(id, run);
+    if (!outcome) {
+      lastStart?.finalFailure();
+      return { status: "failed", error };
+    }
+    if (outcome.status === "completed") return { status: "completed" };
+    lastStart?.finalFailure();
+    return { status: "failed", error: outcome.error };
+  }
   private async *streamAttempt(
     id: string,
     prompt: AgentPromptInput,
-    run: Run,
     options?: AgentPromptSubmissionOptions,
     start?: ForegroundPromptStart,
   ): AsyncGenerator<AgentStreamEvent> {
@@ -367,8 +489,6 @@ export class LarkModelRouting {
     for await (const event of this.raw.streamAgent(id, prompt, options, start)) {
       if (event.type === "turn_failed") failure = event;
       else {
-        if (event.type === "timeline" && ["tool_call", "tool_result"].includes(event.item.type))
-          run.toolUsed = true;
         yield event;
       }
     }

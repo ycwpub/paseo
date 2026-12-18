@@ -1,7 +1,11 @@
 import type { PersonaParityRuntime } from "./persona-parity/runtime.js";
 import { ProcessManagementService } from "./process-management/service.js";
 import { dispatchModelGateway } from "./model-gateway/session.js";
-import { assertModelScenarioRemoval } from "@getpaseo/protocol/model-scenarios";
+import {
+  assertModelScenarioRemoval,
+  assertModelScenariosSingleProvider,
+  findModelScenarioProviderConflicts,
+} from "@getpaseo/protocol/model-scenarios";
 import { ProcessManagementSession } from "./process-management/session.js";
 import { ProjectLifecycleSession } from "./project/project-lifecycle-session.js";
 import { ProjectLifecycleProjection } from "./project/project-lifecycle-projection.js";
@@ -4219,7 +4223,7 @@ export class Session {
         )
           .then((scheduleReferences) =>
             this.daemonConfigStore.patch((current) => {
-              if (msg.config.modelScenarios !== undefined)
+              if (msg.config.modelScenarios !== undefined) {
                 assertModelScenarioRemoval(
                   current.modelScenarios ?? [],
                   msg.config.modelScenarios,
@@ -4228,6 +4232,19 @@ export class Session {
                     ...scheduleReferences,
                   ],
                 );
+                // Candidates must stay within one provider. Pre-existing legacy
+                // mixed-provider scenarios are allowed to survive unrelated
+                // edits (runtime converges them), but any NEW conflict is
+                // rejected so the config cannot accumulate cross-provider sets.
+                const legacyConflictIds = new Set(
+                  findModelScenarioProviderConflicts(current.modelScenarios ?? []).map(
+                    (conflict) => conflict.id,
+                  ),
+                );
+                assertModelScenariosSingleProvider(msg.config.modelScenarios, {
+                  allowIds: legacyConflictIds,
+                });
+              }
               return msg.config;
             }),
           )

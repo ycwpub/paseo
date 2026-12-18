@@ -19,6 +19,7 @@ import {
 import { ModelCandidateParameters } from "./model-candidate-parameters";
 
 const layout = { gap: 12, padding: 12 };
+const conflictLayout = { gap: 8 };
 function candidateRows(models: readonly ModelCandidate[]) {
   const occurrences = new Map<string, number>();
   return models.map((candidate, index) => {
@@ -52,16 +53,56 @@ export function ModelCandidatesFields({
   excludeScenarioId?: string;
 }) {
   const snapshot = useProvidersSnapshot(serverId);
+  const providers = buildProviderOptions(snapshot.entries ?? []);
   const candidateParameters = useMemo(() => ({ provider, ...parameters }), [provider, parameters]);
+  const currentModels = useMemo(() => models ?? [], [models]);
+  // All candidates must share one provider. The anchor is the parent target
+  // provider when known, otherwise the first concrete candidate's provider.
+  const concreteProviders = currentModels.map((candidate) => candidate.provider).filter(Boolean);
+  const anchorProvider = provider || concreteProviders[0] || "";
+  const mixedProviders = new Set(concreteProviders).size > 1;
+  const providerLocked = !inherited && !mixedProviders && Boolean(anchorProvider);
   const enable = useCallback(
     () =>
       onChange([{ provider: provider ?? "", model: model ?? "", priority: 100, ...parameters }]),
     [provider, model, parameters, onChange],
   );
   const add = useCallback(
-    () => onChange([...(models ?? []), { provider: "", model: "", priority: 0 }]),
-    [models, onChange],
+    () =>
+      onChange([
+        ...currentModels,
+        { provider: anchorProvider, model: "", priority: 0, ...parameters },
+      ]),
+    [currentModels, anchorProvider, parameters, onChange],
   );
+  const changeProviderForAll = useCallback(
+    (nextProvider: string) =>
+      onChange(
+        currentModels.map((candidate) =>
+          candidate.modelScenarioId
+            ? candidate
+            : {
+                ...candidate,
+                provider: nextProvider,
+                model: "",
+                thinkingOptionId: null,
+                speed: null,
+                planMode: null,
+              },
+        ),
+      ),
+    [currentModels, onChange],
+  );
+  // Legacy mixed-provider lists: drop concrete rows outside the highest
+  // priority provider while keeping scenario-reference rows intact.
+  const convergeToPrimaryProvider = useCallback(() => {
+    const ordered = [...currentModels].sort((a, b) => b.priority - a.priority);
+    const primary = ordered.find((candidate) => candidate.provider)?.provider ?? anchorProvider;
+    if (!primary) return;
+    onChange(
+      ordered.filter((candidate) => candidate.modelScenarioId || candidate.provider === primary),
+    );
+  }, [currentModels, anchorProvider, onChange]);
   if (!models?.length)
     return inherited ? null : (
       <Button
@@ -76,8 +117,39 @@ export function ModelCandidatesFields({
   return (
     <View style={layout} testID="model-candidates">
       <Text style={settingsStyles.rowHint}>
-        优先级数值越大越优先；相同优先级按列表顺序。模型不可用时自动降级，探测恢复后在下一次执行切回。
+        仅支持同一 Provider
+        下的多个模型候选：优先级数值越大越优先，同优先级按列表顺序；模型不可用时在同 Provider
+        内自动降级，探测恢复后在下一次执行切回。跨 Provider 切换成本过高，不再作为候选。
       </Text>
+      {!inherited ? (
+        <SelectField
+          label="统一 Provider"
+          value={anchorProvider}
+          options={providers}
+          selectedDisplay={scenarioOptionDisplay(providers, anchorProvider, "选择提供方")}
+          onChange={changeProviderForAll}
+          disabled={disabled}
+          placeholder="选择提供方"
+          emptyText="暂无可用提供方"
+          testID="model-candidates-provider"
+        />
+      ) : null}
+      {!inherited && mixedProviders ? (
+        <View style={conflictLayout} testID="model-candidates-provider-conflict">
+          <Text style={settingsStyles.rowError}>
+            检测到多个候选来自不同 Provider。候选必须属于同一 Provider；运行时只会保留最高优先级
+            Provider 的候选，其余将被忽略。
+          </Text>
+          <Button
+            variant="secondary"
+            onPress={convergeToPrimaryProvider}
+            disabled={disabled}
+            testID="model-candidates-converge"
+          >
+            收敛到最高优先级 Provider
+          </Button>
+        </View>
+      ) : null}
       {candidateRows(models).map((row) => (
         <CandidateRow
           key={row.id}
@@ -89,6 +161,7 @@ export function ModelCandidatesFields({
           onChange={onChange}
           serverId={serverId}
           inherited={inherited}
+          providerLocked={providerLocked}
           parameters={candidateParameters}
           cwd={cwd}
           excludeScenarioId={excludeScenarioId}
@@ -119,6 +192,7 @@ function CandidateRow({
   onChange,
   serverId,
   inherited,
+  providerLocked,
   parameters,
   cwd,
   excludeScenarioId,
@@ -131,6 +205,7 @@ function CandidateRow({
   onChange: (models: ModelCandidate[]) => void;
   serverId: string;
   inherited?: boolean;
+  providerLocked?: boolean;
   parameters: Pick<ModelCandidate, "thinkingOptionId" | "speed" | "planMode"> & {
     provider: string | null;
   };
@@ -198,7 +273,7 @@ function CandidateRow({
             options={providers}
             selectedDisplay={scenarioOptionDisplay(providers, candidate.provider, "选择提供方")}
             onChange={provider}
-            disabled={disabled}
+            disabled={disabled || providerLocked}
             placeholder="选择提供方"
             emptyText="暂无可用提供方"
           />

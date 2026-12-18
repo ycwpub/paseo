@@ -10714,6 +10714,8 @@ test("Ark overload turn_failed waits, shows provider wait state, and automatical
   try {
     const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {});
     await expect(manager.runAgent(agent.id, "hello")).rejects.toThrow("3004");
+    const retryChain = manager.getArkOverloadRetryChain(agent.id);
+    expect(retryChain).toBeDefined();
     expect(resolvedInputs).toEqual([{ agentId: agent.id, connectionId: "ark-conn" }]);
     const waiting = manager.getAgent(agent.id);
     expect(waiting?.lifecycle).toBe("idle");
@@ -10732,6 +10734,8 @@ test("Ark overload turn_failed waits, shows provider wait state, and automatical
       },
       { timeout: 2_000 },
     );
+    await expect(retryChain!).resolves.toEqual({ status: "completed" });
+    expect(manager.getArkOverloadRetryChain(agent.id)).toBeUndefined();
     expect(session?.prompts[1]).toBe("继续");
     const timeline = await manager.getTimeline(agent.id);
     expect(
@@ -10893,6 +10897,8 @@ test("Ark overload auto-continue stops after five automatic attempts and surface
   try {
     const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {});
     await expect(manager.runAgent(agent.id, "hello")).rejects.toThrow("3004");
+    const retryChain = manager.getArkOverloadRetryChain(agent.id);
+    expect(retryChain).toBeDefined();
     await vi.waitFor(
       () => {
         expect(session?.prompts).toHaveLength(6);
@@ -10905,6 +10911,10 @@ test("Ark overload auto-continue stops after five automatic attempts and surface
     await vi.waitFor(() => {
       expect(manager.getAgent(agent.id)?.lifecycle).toBe("error");
     });
+    const chainOutcome = await retryChain!;
+    expect(chainOutcome.status).toBe("failed");
+    if (chainOutcome.status === "failed") expect(chainOutcome.error.message).toContain("3004");
+    expect(manager.getArkOverloadRetryChain(agent.id)).toBeUndefined();
     const timeline = await manager.getTimeline(agent.id);
     expect(
       timeline.some(

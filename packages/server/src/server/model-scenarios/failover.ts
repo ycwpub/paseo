@@ -1,5 +1,6 @@
 import path from "node:path";
 import { orderedModelCandidates, type ModelCandidate } from "@getpaseo/protocol/model-scenarios";
+import { isArkOverloadText } from "../agent/ark-overload-auto-continue.js";
 
 export function isModelUnavailable(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
@@ -9,6 +10,8 @@ export function isModelUnavailable(error: unknown): boolean {
     )
   )
     return false;
+  // Ark capacity code 3004 / 访问量过大 is not covered by the HTTP-status regex below.
+  if (isArkOverloadText(message)) return true;
   return /\b(?:429|500|502|503|504)\b|rate.?limit|overloaded|service unavailable|model.*(?:not[ _-]*found|unavailable|does not exist|unsupported)|provider.*(?:unavailable|not available|not ready|disabled)|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|fetch failed|network.*(?:error|timeout)|connection.*(?:error|closed|reset)|request.*(?:timed? ?out|timeout)/i.test(
     message,
   );

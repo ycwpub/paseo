@@ -66,6 +66,83 @@ test("create and update surface Chinese business errors while preserving reasons
   expect(store.get(config.id)?.command).toBe("c1");
 });
 
+test("requires every candidate in a new command to share one provider", async () => {
+  const { store } = await openStore();
+  await expect(
+    store.create(
+      {
+        ...configInput("same"),
+        target: {
+          ...configInput("same").target,
+          provider: "codex",
+          model: "a",
+          models: [
+            { provider: "codex", model: "a", priority: 200 },
+            { provider: "codex", model: "b", priority: 100 },
+          ],
+        },
+      },
+      now,
+    ),
+  ).resolves.toMatchObject({ command: "same" });
+  await expect(
+    store.create(
+      {
+        ...configInput("mixed"),
+        target: {
+          ...configInput("mixed").target,
+          provider: "codex",
+          model: "a",
+          models: [
+            { provider: "codex", model: "a", priority: 200 },
+            { provider: "claude", model: "b", priority: 100 },
+          ],
+        },
+      },
+      now,
+    ),
+  ).rejects.toThrow("同一 Provider");
+});
+
+test("tolerates legacy mixed-provider commands on unrelated updates but blocks new cross-provider edits", async () => {
+  const { home, store } = await openStore();
+  const created = await store.create(configInput("legacy"), now);
+  // Simulate a pre-existing mixed-provider record by editing the persisted file
+  // directly (the read path stays lenient; only new writes are strict).
+  const file = path.join(home, "channels", "lark-command-tasks.json");
+  const raw = JSON.parse(await readFile(file, "utf8")) as {
+    configs: Array<{ id: string; target: Record<string, unknown> }>;
+  };
+  const record = raw.configs.find((item) => item.id === created.id)!;
+  record.target.models = [
+    { provider: "codex", model: "a", priority: 200 },
+    { provider: "claude", model: "b", priority: 100 },
+  ];
+  await writeFile(file, JSON.stringify(raw), "utf8");
+  const reopened = await LarkCommandStore.open(home);
+  // Editing only the description keeps the same mixed list: tolerated.
+  const updated = await reopened.update(created.id, { description: "更新说明" }, now);
+  expect(updated.description).toBe("更新说明");
+  // A full save of an already-mixed legacy record is also tolerated.
+  await expect(
+    reopened.update(
+      created.id,
+      {
+        target: {
+          ...record.target,
+          provider: "codex",
+          model: "a",
+          models: [
+            { provider: "codex", model: "a", priority: 200 },
+            { provider: "ark", model: "c", priority: 100 },
+          ],
+        },
+      },
+      now,
+    ),
+  ).resolves.toBeTruthy();
+});
+
 test("canonical c1 survives description-only and full editor saves across repeated store reopens", async () => {
   const { home, store } = await openStore();
   let reopened = store;

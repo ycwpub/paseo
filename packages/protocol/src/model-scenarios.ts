@@ -44,6 +44,151 @@ export function orderedModelCandidates(target: {
     : [];
 }
 
+/**
+ * Multi-model fallback is intentionally scoped to ONE provider. Switching
+ * provider rebuilds the agent runtime/session and is far more expensive than
+ * switching models inside the same provider, so cross-provider candidates are
+ * not a supported failover path.
+ *
+ * This is the lenient read/runtime normalization: it keeps only candidates
+ * sharing the highest-priority candidate's provider and converges legacy
+ * mixed-provider configurations to that provider. It must never throw for
+ * persisted data so old configs still load.
+ */
+export function convergeCandidatesToPrimaryProvider(
+  models: readonly ModelCandidate[] | null | undefined,
+): ModelCandidate[] {
+  const ordered = orderedModelCandidates({ models: models ?? undefined });
+  const primaryProvider = ordered[0]?.provider;
+  if (!primaryProvider) return ordered;
+  return ordered.filter((candidate) => candidate.provider === primaryProvider);
+}
+
+export interface ModelScenarioProviderConflict {
+  id: string;
+  name: string;
+  providers: string[];
+}
+
+/**
+ * Expand every scenario reference and report scenarios whose resolved
+ * candidates span more than one provider. Used by the strict write gate.
+ * Missing/circular references are left to the schema/reference validators.
+ */
+export function findModelScenarioProviderConflicts(
+  scenarios: readonly ModelScenario[],
+): ModelScenarioProviderConflict[] {
+  const conflicts: ModelScenarioProviderConflict[] = [];
+  for (const scenario of scenarios) {
+    let models: readonly ModelCandidate[] | null | undefined;
+    try {
+      // Use the pure (non-converging) resolver so mixed providers are visible.
+      models = resolveScenarioTarget<ScenarioTarget>(
+        { modelScenarioId: scenario.id },
+        scenarios,
+        [],
+      ).models;
+    } catch {
+      continue;
+    }
+    const providers = [
+      ...new Set(
+        (models ?? [])
+          .map((candidate) => candidate.provider)
+          .filter((provider): provider is string => Boolean(provider)),
+      ),
+    ];
+    if (providers.length > 1) {
+      conflicts.push({ id: scenario.id, name: scenario.name || scenario.id, providers });
+    }
+  }
+  return conflicts;
+}
+
+export function formatModelScenarioProviderConflicts(
+  conflicts: readonly ModelScenarioProviderConflict[],
+): string {
+  return [
+    "同一模型场景的候选必须属于同一个 Provider，不能跨 Provider 降级（切换 Provider 成本过高），请改为同一 Provider 下的多个模型：",
+    ...conflicts.map(
+      (conflict) => `「${conflict.name}」包含多个 Provider：${conflict.providers.join("、")}`,
+    ),
+  ].join("");
+}
+
+/**
+ * Strict write-time validation. New/edited scenarios must not span providers.
+ * `allowIds` lets the server preserve pre-existing legacy conflicts for
+ * unrelated edits instead of blocking the whole config patch.
+ */
+export function assertModelScenariosSingleProvider(
+  scenarios: readonly ModelScenario[],
+  options: { allowIds?: ReadonlySet<string> } = {},
+): void {
+  const conflicts = findModelScenarioProviderConflicts(scenarios).filter(
+    (conflict) => !options.allowIds?.has(conflict.id),
+  );
+  if (conflicts.length > 0) throw new Error(formatModelScenarioProviderConflicts(conflicts));
+}
+
+/**
+ * Same-provider check for a TASK-LEVEL inline candidate list (Lark commands,
+ * schedules, substitute modes, processors, ...). Scenario references are
+ * expanded through the lenient (non-converging) resolver so a list that mixes
+ * concrete rows with references to other providers is still detected. Missing
+ * or circular references fall back to the concrete providers and are left to
+ * the reference/schema validators.
+ */
+export function findCandidateListProviderConflict(
+  models: readonly ModelCandidate[] | null | undefined,
+  scenarios: readonly ModelScenario[] = [],
+): { providers: string[] } | null {
+  if (!models?.length) return null;
+  let expanded: readonly ModelCandidate[];
+  try {
+    expanded = resolveScenarioTarget<ScenarioTarget>({ models }, scenarios, []).models ?? models;
+  } catch {
+    expanded = models;
+  }
+  const providers = [
+    ...new Set(
+      expanded
+        .map((candidate) => candidate.provider)
+        .filter((provider): provider is string => Boolean(provider)),
+    ),
+  ];
+  return providers.length > 1 ? { providers } : null;
+}
+
+export function formatCandidateListProviderConflict(providers: readonly string[]): string {
+  return `同一任务的候选模型必须属于同一个 Provider，不能跨 Provider 降级（切换 Provider 成本过高），请改为同一 Provider 下的多个模型：当前包含 ${providers.join("、")}`;
+}
+
+export function assertCandidateListSingleProvider(
+  models: readonly ModelCandidate[] | null | undefined,
+  scenarios: readonly ModelScenario[] = [],
+): void {
+  const conflict = findCandidateListProviderConflict(models, scenarios);
+  if (conflict) throw new Error(formatCandidateListProviderConflict(conflict.providers));
+}
+
+/**
+ * Write policy for task-level inline candidate lists. New writes are strict;
+ * when the previously stored list was already a legacy mixed-provider list,
+ * keep accepting saves (unrelated edits and legacy re-saves) so old configs
+ * are not locked out. Runtime reads converge the list to the primary provider.
+ */
+export function assertCandidateListSingleProviderForWrite(
+  models: readonly ModelCandidate[] | null | undefined,
+  legacyModels?: readonly ModelCandidate[] | null,
+  scenarios: readonly ModelScenario[] = [],
+): void {
+  const conflict = findCandidateListProviderConflict(models, scenarios);
+  if (!conflict) return;
+  if (findCandidateListProviderConflict(legacyModels, scenarios)) return;
+  throw new Error(formatCandidateListProviderConflict(conflict.providers));
+}
+
 export const ModelScenarioExecutionParametersSchema = z.object({
   models: ModelCandidatesSchema.nullable().optional(),
   speed: modelParameterShape.speed,
@@ -93,7 +238,14 @@ export function resolveModelScenarioTarget<T extends ScenarioTarget>(
   target: T,
   scenarios: readonly ModelScenario[],
 ): T {
-  return resolveScenarioTarget(target, scenarios, []);
+  const resolved = resolveScenarioTarget(target, scenarios, []);
+  // Runtime/read normalization: only same-provider candidates survive. Legacy
+  // mixed-provider configs converge to the highest-priority provider.
+  if (!resolved.models?.length) return resolved;
+  const models = convergeCandidatesToPrimaryProvider(resolved.models);
+  const primary = models[0];
+  if (!primary) return resolved;
+  return { ...resolved, models, provider: primary.provider, model: primary.model };
 }
 function resolveScenarioTarget<T extends ScenarioTarget>(
   target: T,

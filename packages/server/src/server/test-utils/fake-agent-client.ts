@@ -501,7 +501,14 @@ class FakeAgentSession implements AgentSession {
 
     const turnId = `fake-turn-${this.nextTurnOrdinal++}`;
     this.activeForegroundTurnId = turnId;
-    this.onStartTurn?.(prompt, this.config);
+    try {
+      this.onStartTurn?.(prompt, this.config);
+    } catch (error) {
+      // A turn that failed to start never becomes active; release the slot so a same-provider
+      // model fallback can retry on this session.
+      this.activeForegroundTurnId = null;
+      throw error;
+    }
 
     void this.emitTurnEvents(prompt);
 
@@ -965,6 +972,11 @@ class FakeAgentSession implements AgentSession {
   async setMode(modeId: string): Promise<void> {
     await this.beforeSetMode?.(modeId);
     this.config.modeId = modeId;
+  }
+
+  async setModel(modelId: string | null): Promise<{ model: string | null }> {
+    this.config.model = modelId ?? undefined;
+    return { model: modelId };
   }
 
   async applyOptions(options: ProviderOptions): Promise<void> {

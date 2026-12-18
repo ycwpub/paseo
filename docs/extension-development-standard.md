@@ -1,5 +1,100 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-18 same-provider-model-continuation
+
+同 Provider 多模型降级从重放原始 prompt 改为在已有 Agent 会话中换模型并续接。
+`LarkModelRouting.run` / `stream` 在调用 Provider 前记录已提交状态；后续候选通过
+`setAgentModel` 切换模型，发送固定的上下文续接指令，不再提交原始请求、附件、原消息 ID，
+也不带旧 `resumeFrom` / `originalSession`；保留取消信号、输出约束和调用归属。
+已完成的工具操作保留在原会话中，续接指令要求沿用工具结果、核查不确定状态、避免重复副作用，
+缺少任务上下文时停止。取消或执行期间 Provider 被外部切换时停止续接，不跨 Provider handoff。
+Ark 模型切换仍复用现有持久化会话重开机制，不新建工作区或新任务。
+
+创建入口带 initialPrompt 时使用 `return-error` 返回已创建的 Agent；首轮模型不可用后在该
+Agent 上续接，不再重新 create 并重放 initialPrompt。创建成功前的初始化失败仍可尝试其它候选。
+Provider 没有统一的失败 turn 恢复 API，因此续接会产生一个新的输入轮次；本策略消除路由主动
+重放原请求，不承诺模型执行的严格 exactly-once。
+
+验证：routing 单测 22、真实 AgentManager + 测试 Provider 集成 4、failover 7、native-runner
+70、schedule 模型场景 1，共 104 项通过。集成用例在真实文件写入后注入 503，验证同一持久化
+session、一个 session 创建、一次完成写入事件和仅提交一次原始 prompt；这是本地故障注入验证，
+真实飞书投递仍待验收。改动仅涉及已有 routing、测试和本文档；不提高上游文件预算，不提交、
+合并、安装或重启共享 daemon。
+
+## 2026-12-18 multi-model-candidates-same-provider
+
+多模型候选收敛为「同一 Provider 下的多个模型」：候选之间不再跨 Provider 降级，切换 Provider
+成本过高。策略为**读取宽松收敛、写入严格拒绝**——硬约束不放进共享 Zod schema，避免旧磁盘
+混合配置导致 daemon 启动 / reload / 整包 parse 失败；运行时只保留与最高优先级候选同 Provider
+的模型，存量跨 Provider 配置继续可读可编辑，但任何新的跨 Provider 写入被拒绝。
+
+- 协议层 `protocol/src/model-scenarios.ts`：`findCandidateListProviderConflict`
+  （展开场景引用后比较 Provider，缺/循环引用回退到具体候选）、
+  `assertCandidateListSingleProvider`、`convergeCandidatesToPrimaryProvider`、
+  `findModelScenarioProviderConflicts` / `assertModelScenariosSingleProvider`（支持
+  `allowIds` 存量豁免），以及任务级 inline 列表的写入策略
+  `assertCandidateListSingleProviderForWrite(models, legacyModels?)`：新列表冲突且旧列表
+  也冲突才放行，否则抛「同一 Provider」中文错误。`resolveModelScenarioTarget` 解析后收敛并
+  重置顶层 `provider/model`。
+- 写入闸门：daemon 全局配置 `session.ts` 的 `set_daemon_config_request` 用当前存量冲突 id
+  作为 `allowIds`；独立 JSON store 各自在 create/update 接线——飞书指令
+  `lark-command-store.ts`、替身模式 `lark-substitute-mode-store.ts`、群消息处理器
+  `lark-group-message-processor-store.ts`、定时任务 `schedule/service.ts`
+  （仅 `new-agent` target 的 `config.models`，bash/agent target 直接放行）。
+- 运行时收敛：`lark-routing.ts` 与 `lark-command-native-runner.ts` 的 `validateTarget`
+  经 `resolveModelScenarioTarget` / `convergeCandidatesToPrimaryProvider` 只在同 Provider
+  内 failover。通用执行器 `ModelFailover` 仍保持 Provider 无关，跨 Provider 切换能力保留，
+  只是不再由候选策略暴露。
+- App：`model-candidates-fields.tsx` 提供统一 Provider 选择（行内 Provider 锁定）、混合
+  Provider 冲突横幅与「收敛到最高优先级 Provider」按钮；`model-config-box.tsx` /
+  `model-config-value.ts` 对存量混合配置展示冲突并提供收敛，校验对存量容忍。
+
+Owned：`packages/protocol/src/model-scenarios.ts`、
+`packages/server/src/server/session.ts`、`packages/server/src/server/channels/lark/`
+下 command/substitute/group-processor store 与 native-runner、
+`packages/server/src/server/schedule/service.ts`、
+`packages/server/src/server/model-scenarios/lark-routing.ts`、
+`packages/app/src/model-scenarios/`。
+验证：protocol 15、lark-command-store 37、substitute store 8、group-processor store 8、
+schedule service 79、native-runner 70、lark-routing 15 + 集成 2、failover 7 通过；app
+model-config 单测 21、model-scenarios 浏览器 13 通过；server/app typecheck、oxlint、oxfmt
+通过。`schedule/service.capability-regressions` 3 项失败在还原 `service.ts` 到 HEAD 后
+同样失败（快照 `resultNotification` 漂移、bash PATH/CLI 环境），与本约束无关。冻结上限保持
+493，本次只改既有文件、不新增上游冲突路径；未提交/合并，未重启共享 6767 daemon，未做真实
+飞书投递验收。
+
+## 2026-12-18 ark-failover-wait-multi-model
+
+方舟过载自动继续与多模型候选 failover 对齐，策略为「多模型优先，全部候选不可用后再进入
+方舟同模型等待」。此前普通单模型 Ark 会话已能在 3004/429 后等待并自动发「继续」，但带模型
+场景/多候选的飞书任务、替身、群处理与定时任务里，`ModelFailover` 不识别裸 3004/「访问量过大」，
+且路由合成终态与 AgentManager 等待链存在竞态，可能在 60 秒等待期间把渠道任务提前标记失败，或由
+timer 绕过路由直接发「继续」。
+
+- `isModelUnavailable` 复用 `isArkOverloadText`，把 `3004`、`当前模型访问量过大`、裸
+  `3004` 判为可切换候选；否定规则（abort/cancel/permission/`automatic replay stopped` 等）
+  仍优先，已执行工具的轮次不会跨模型重放。HTTP 429/503 等既有分类不变，非过载错误立即失败。
+- `AgentManager` 新增按 agentId 的可等待 `ArkOverloadRetryChain`：首次过载调度时创建，
+  `turn_completed` / 普通终态 `turn_failed`（含 5 次上限）/ `turn_canceled` 用真实结果先结算再
+  清理；切提供方、切模型、用户新 run、停止、归档、回退、关机等清理点以 canceled/failed 结算。
+  达到 5 次上限时不再提前清链，交由终态分支用真实 3004 错误结算。
+- `LarkModelRouting` 的 `run`/`stream` 在所有候选耗尽后，若 raw manager 存在过载等待链，则清空
+  候选耗尽时缓冲的终态快照并等待该链：链 completed 时 `run` 从 timeline/最后助手消息重建
+  `AgentRunResult`，`stream` 正常结束（续聊事件经 raw subscribe 到达渠道订阅者）；链 failed 时
+  合成终态并抛出真实错误。等待期间路由 Promise/生成器不 resolve/reject，飞书 relay、替身、群处理、
+  定时任务因此自然保活，不会提前失败或完成。
+
+Owned：`server/src/server/agent/ark-overload-auto-continue.ts`、
+`server/src/server/agent/agent-manager.ts`、`server/src/server/model-scenarios/failover.ts`、
+`server/src/server/model-scenarios/lark-routing.ts` 及对应
+`failover.test.ts`、`lark-routing.test.ts`、`agent-manager.test.ts`。共享渠道/定时任务仅依赖
+既有「provider 等待视为处理中」与 `runAgent` 挂起语义，未改协议、未改分类器、不使用源码 overlay。
+验证：failover 7 项（新增 3004 分类与切换 2 项）、lark-routing 15 项（新增 3004 切候选、run/stream
+链 completed/failed 共 5 项）、ark-overload 识别 11 项、agent-manager Ark overload 3 项（新增链
+存在/completed/5 次 failed 结算断言）、model-scenarios 目录 24 项、schedule 模型场景 1 项通过；
+server typecheck、oxlint、oxfmt 通过。冻结上限保持 493，本次不新增上游冲突路径；未重启共享
+6767 daemon，未做真实飞书投递验收。
+
 ## 2026-12-18 ark-overload-auto-continue
 
 方舟模型会话遇到瞬时过载错误（`当前模型访问量过大，请稍后重试 (3004)`、HTTP 429

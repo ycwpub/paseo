@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   MODEL_CONFIG_CUSTOM_SCENARIO,
   MODEL_CONFIG_DEFAULT_PRIORITY,
+  convergeModelConfigEntries,
   isDuplicateModelConfigEntry,
   modelConfigEntries,
   modelConfigEntryCandidate,
@@ -272,10 +273,53 @@ describe("validation and entry keys", () => {
     expect(
       validateModelConfigEntry(entries, custom({ provider: "claude", model: "m2" })),
     ).toBeNull();
-    expect(
-      validateModelConfigEntry(entries, custom({ provider: "codex", model: "m1" })),
-    ).toBeNull();
+    expect(validateModelConfigEntry(entries, custom({ provider: "codex", model: "m1" }))).toMatch(
+      /同一个 Provider/,
+    );
     expect(isDuplicateModelConfigEntry(entries, custom({ model: "m2" }))).toBe(false);
+  });
+
+  it("enforces one provider for new candidates while tolerating legacy mixed lists", () => {
+    // A consistent claude list rejects a new codex candidate.
+    const claudeOnly = [custom({ provider: "claude", model: "m1" })];
+    expect(
+      validateModelConfigEntry(claudeOnly, custom({ provider: "codex", model: "m1" })),
+    ).toMatch(/同一个 Provider/);
+    expect(
+      validateModelConfigEntry(claudeOnly, custom({ provider: "claude", model: "m2" })),
+    ).toBeNull();
+
+    // A pre-existing mixed list may edit priority/parameters without adding a
+    // new provider; introducing a third provider is still rejected.
+    const legacyMixed = [
+      custom({ provider: "claude", model: "m1", priority: 200 }),
+      custom({ provider: "codex", model: "gpt", priority: 100 }),
+    ];
+    expect(
+      validateModelConfigEntry(
+        legacyMixed,
+        custom({ provider: "codex", model: "gpt", priority: 150 }),
+        { index: 1 },
+      ),
+    ).toBeNull();
+    expect(validateModelConfigEntry(legacyMixed, custom({ provider: "ark", model: "x" }))).toMatch(
+      /同一个 Provider/,
+    );
+  });
+
+  it("converges a mixed list to the highest-priority provider", () => {
+    const mixed = [
+      custom({ provider: "codex", model: "gpt", priority: 100 }),
+      custom({ provider: "claude", model: "m1", priority: 300 }),
+      custom({ provider: "claude", model: "m2", priority: 200 }),
+    ];
+    const converged = convergeModelConfigEntries(mixed, []);
+    expect(converged.map((entry) => entry.model)).toEqual(["m1", "m2"]);
+    expect(converged.every((entry) => entry.provider === "claude")).toBe(true);
+    expect(modelConfigPatch(converged, []).models?.map((candidate) => candidate.model)).toEqual([
+      "m1",
+      "m2",
+    ]);
   });
 
   it("reports missing and invalid fields", () => {

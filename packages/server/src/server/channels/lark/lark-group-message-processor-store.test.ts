@@ -228,6 +228,37 @@ describe("Lark group message processor stores", () => {
     expect(restarted.get(task.id)?.status).toBe("pending");
   });
 
+  test("requires one provider for new candidate lists but tolerates legacy mixed lists", async () => {
+    const home = createHome();
+    const store = await LarkGroupMessageProcessorStore.open(home);
+    const mixedModels = [
+      { provider: "codex", model: "a", priority: 200 },
+      { provider: "claude", model: "b", priority: 100 },
+    ];
+    await expect(
+      store.create(
+        { ...processorInput, target: { ...processorInput.target, models: mixedModels } },
+        "2026-12-12T00:00:00.000Z",
+      ),
+    ).rejects.toThrow("同一 Provider");
+
+    const created = await store.create(processorInput, "2026-12-12T00:00:00.000Z");
+    const file = path.join(home, "channels", "lark-group-processors.json");
+    const payload = JSON.parse(readFileSync(file, "utf8"));
+    payload.processors[0].target.models = mixedModels;
+    writeFileSync(file, JSON.stringify(payload));
+
+    const reopened = await LarkGroupMessageProcessorStore.open(home);
+    const loaded = reopened.get(created.id)!;
+    const updated = await reopened.update(
+      created.id,
+      { ...loaded, name: "改名后的群处理器" },
+      "2026-12-12T01:00:00.000Z",
+    );
+    expect(updated?.name).toBe("改名后的群处理器");
+    expect(updated?.target.models).toHaveLength(2);
+  });
+
   test("records a scan failure as a visible failed task", async () => {
     const store = await LarkGroupMessageProcessorTaskStore.open(createHome());
     const task = await store.recordOperationalFailure(

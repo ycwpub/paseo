@@ -20,6 +20,7 @@ import { createLarkAgentBotLabels } from "./lark-agent-bot-binding.js";
 import { requireLarkTaskBotIdentity } from "./lark-task-bot-identity.js";
 import type { StoredLarkChannelBot } from "./lark-channel-store.js";
 import {
+  convergeCandidatesToPrimaryProvider,
   modelScenarioProviderOptions,
   modelScenarioOptionsMatch,
   orderedModelCandidates,
@@ -129,7 +130,9 @@ export function larkCommandNativeRunner(host: LarkCommandNativeHost) {
       throw new Error("指令任务 Project 目录不存在");
     if (target.workspaceId && !(await workspaceMatches(target.workspaceId, target)))
       throw new Error("指令任务工作区与 Project 不匹配或不可用");
-    const candidates = orderedModelCandidates(target);
+    // Mirror runtime convergence: candidates from other providers are ignored (switching
+    // providers is too costly), so they must not be validated as fallbacks.
+    const candidates = convergeCandidatesToPrimaryProvider(orderedModelCandidates(target));
     const results = await Promise.all(
       (candidates.length ? candidates : [{ provider: target.provider, model: target.model }]).map(
         async (candidate) =>

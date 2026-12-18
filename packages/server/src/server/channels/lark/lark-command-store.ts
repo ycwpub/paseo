@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { parseLarkAnswerCardActions } from "@getpaseo/protocol/channel/lark/answer-card-actions";
+import { assertCandidateListSingleProviderForWrite } from "@getpaseo/protocol/model-scenarios";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
@@ -165,6 +166,7 @@ export class LarkCommandStore {
       this.ensureLoaded();
       const parsed = LarkCommandConfigCreateInputSchema.parse(input);
       if (parsed.answerCardActions != null) parseLarkAnswerCardActions(parsed.answerCardActions);
+      assertCandidateListSingleProviderForWrite(parsed.target?.models);
       const command = normalizeCommand(parsed.command);
       this.assertUnique({ ...parsed, command });
       const config = LarkCommandConfigSchema.parse({
@@ -219,6 +221,7 @@ export class LarkCommandStore {
         updatedAt: now,
       });
       updated.command = normalizeCommand(updated.command);
+      assertCandidateListSingleProviderForWrite(updated.target?.models, current.target?.models);
       this.assertUnique(updated);
       await this.persistConfigs(this.configs.map((entry) => (entry.id === id ? updated : entry)));
       return structuredClone(updated);

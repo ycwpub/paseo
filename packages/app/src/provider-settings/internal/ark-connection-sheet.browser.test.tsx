@@ -260,7 +260,7 @@ it("renders provider controls and submits a host check without claiming a model 
   expect(screen.getByTestId("ark-provider-sheet")).toBeTruthy();
   expect(screen.getByText("Current host: Isolated Ark host")).toBeTruthy();
   expect((screen.getByTestId("ark-base_url") as HTMLInputElement).value).toBe(
-    "https://ark-cn-beijing.bytedance.net/api/v3",
+    "https://ark-cn-beijing.bytedance.net/api",
   );
   expect(screen.getByTestId("ark-wire_api").textContent).toContain("responses");
   expect(screen.queryByTestId("ark-terminal")).toBeNull();

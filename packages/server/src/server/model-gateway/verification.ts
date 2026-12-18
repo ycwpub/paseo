@@ -1,4 +1,9 @@
 import type { ArkConnection, ArkModelMetadata } from "@getpaseo/protocol/ark-models";
+import {
+  isLegacyArkV3BaseUrl,
+  resolveArkWireBaseUrl,
+  wireApiRoute,
+} from "@getpaseo/protocol/ark-endpoint";
 import { resolveModelTransport, AGENT_WIRE_API } from "./transport.js";
 import { verifyImageCapability } from "./image-capability.js";
 
@@ -9,8 +14,7 @@ function sendModelRequest(
   body: Record<string, unknown>,
   timeout = 45000,
 ) {
-  const route = wire === "chat_completions" ? "chat/completions" : wire;
-  return fetch(baseUrl.replace(/\/+$/, "") + "/" + route, {
+  return fetch(baseUrl.replace(/\/+$/, "") + "/" + wireApiRoute(wire), {
     method: "POST",
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(timeout),
@@ -49,7 +53,16 @@ export async function verifyModelConnection(
   connection: ArkConnection,
   apiKey: string,
 ): Promise<ArkModelMetadata> {
-  let baseUrl = connection.base_url,
+  if (
+    connection.proxy?.mode !== "external" &&
+    connection.wire_api === "messages" &&
+    isLegacyArkV3BaseUrl(connection.base_url)
+  )
+    throw new Error(
+      "协议不匹配：方舟 Messages 协议请将 Base URL 改为公共前缀 https://ark-cn-beijing.bytedance.net/api，或配置本机/外部模型代理。",
+    );
+  const upstreamBaseUrl = resolveArkWireBaseUrl(connection.base_url, connection.wire_api);
+  let baseUrl = upstreamBaseUrl,
     token = apiKey,
     endpoint = connection.endpoint;
   let wire = connection.wire_api;
@@ -63,12 +76,7 @@ export async function verifyModelConnection(
   // LiteLLM returns our routing alias as model. Keep the Agent transport test above,
   // but read model identity from the upstream API using its original wire protocol.
   if (connection.proxy?.mode === "local")
-    model = await verifyIdentity(
-      connection.base_url,
-      apiKey,
-      connection.endpoint,
-      connection.wire_api,
-    );
+    model = await verifyIdentity(upstreamBaseUrl, apiKey, connection.endpoint, connection.wire_api);
   const supportsImage = await verifyImageCapability(endpoint, wire, (body) =>
     sendModelRequest(baseUrl, token, wire, body, 20000),
   );

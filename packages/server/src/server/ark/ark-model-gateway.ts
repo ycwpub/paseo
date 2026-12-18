@@ -1,4 +1,5 @@
 import type { ArkAgent, ArkConnection } from "@getpaseo/protocol/ark-models";
+import { resolveArkWireBaseUrl } from "@getpaseo/protocol/ark-endpoint";
 import { normalizeArkConnection } from "@getpaseo/protocol/ark-model-normalization";
 import { projectArkAgentSettings } from "@getpaseo/protocol/ark-agent-settings";
 import { resolveArkCredential } from "./ark-credentials.js";
@@ -49,7 +50,7 @@ export async function arkGatewayRoutes(
       id: `ark:${connection.id}:${id}`,
       alias: gatewayAlias(connection.id, model.endpoint),
       model: model.endpoint,
-      baseUrl: connection.base_url,
+      baseUrl: resolveArkWireBaseUrl(connection.base_url, connection.wire_api),
       wireApi: connection.wire_api,
       apiKey: key.value!,
     };

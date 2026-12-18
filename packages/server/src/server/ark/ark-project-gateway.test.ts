@@ -51,6 +51,43 @@ test.each(["direct", "external"] as const)(
   },
 );
 
+test("strict direct mode authorizes the Ark protocol path resolved from /api", async () => {
+  for (const [agent, wire, expected] of [
+    ["codex", "responses", "https://ark-cn-beijing.bytedance.net/api/v3/responses"],
+    ["claude", "messages", "https://ark-cn-beijing.bytedance.net/api/compatible/v1/messages"],
+  ] as const) {
+    const config = MutableDaemonConfigSchema.parse({ mcp: { injectIntoAgents: false } });
+    const id = "ark-prefix";
+    config.arkConnections[id] = {
+      id,
+      endpoint: "test",
+      api_key: "KEY",
+      base_url: "https://ark-cn-beijing.bytedance.net/api",
+      wire_api: wire,
+      agents: [agent],
+      addTerminal: false,
+    };
+    config.providers[id + "-" + agent] = {
+      command: arkLaunchCommand("/tmp/test", id, agent),
+      env: { [ARK_CONNECTION_MARKER]: id, [ARK_AGENT_MARKER]: agent },
+    };
+    const authorize = vi.fn(async () => ({ allowed: true })) as never;
+    const gateway = new ArkProjectGateway({ enabled: () => true, authorize });
+    await gateway.prepareProvider({
+      home: "/tmp/test",
+      config,
+      providerId: id + "-" + agent,
+      workspaceId: "workspace",
+      networkEnv: { PASEO_PROJECT_NETWORK_ISOLATION: "1" },
+    });
+    expect(authorize).toHaveBeenCalledWith(
+      expect.objectContaining({
+        request: { kind: "http", method: "POST", url: expected },
+      }),
+    );
+  }
+});
+
 test("denied model targets cannot be launched", async () => {
   const config = MutableDaemonConfigSchema.parse({ mcp: { injectIntoAgents: false } });
   const id = "ark-denied";

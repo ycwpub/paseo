@@ -21,6 +21,29 @@ describe("provider identity", () => {
     expect(normalization.normalizeArkBaseUrl("http://[::1]:8080/")).toBe("http://[::1]:8080");
   });
 
+  it("treats legacy Ark /api/v3 as the same service as the shared /api prefix", () => {
+    const legacy = connection("ark-a", {
+      base_url: "https://ark-cn-beijing.bytedance.net/api/v3",
+      wire_api: "responses",
+    });
+    const shared = connection("ark-b", {
+      base_url: "https://ark-cn-beijing.bytedance.net/api",
+      wire_api: "responses",
+    });
+    expect(normalization.arkConnectionIdentity(shared)).toBe(
+      normalization.arkConnectionIdentity(legacy),
+    );
+    expect(
+      normalization.arkConnectionIdentity(
+        connection("ark-c", {
+          base_url: "https://ark-cn-beijing.bytedance.net/api",
+          wire_api: "messages",
+        }),
+      ),
+    ).not.toBe(normalization.arkConnectionIdentity(shared));
+    expect(normalization.normalizeArkConnection(shared).base_url).toBe(shared.base_url);
+  });
+
   it("excludes labels, model IDs and bindings from the dedup key", () => {
     const original = connection("ark-a");
     expect(normalization.arkConnectionIdentity(original)).toBe(

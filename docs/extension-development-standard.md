@@ -29,6 +29,18 @@
 新增 20 项定向测试；含新增测试在内的 7 个相关测试文件共 121 项全部通过，服务端 typecheck、
 oxlint、oxfmt 通过；未修改协议 schema，未向真实飞书发送验收消息。
 
+## 2026-12-18 ark-endpoint-prefix
+
+方舟连接默认地址改为公共前缀 `https://ark-cn-beijing.bytedance.net/api`，由
+`protocol/ark-endpoint.ts` 按 `wire_api` 拼接独立路径：Responses 与 Chat Completions
+使用 `/v3`，Anthropic Messages 使用 `/compatible/v1`；原生 Claude Code 使用
+`/compatible`，Codex、TRAE CLI、OpenCode 使用 `/v3`。旧 `/api/v3` 配置保持原有
+语义，连接去重身份按解析后的实际服务地址比较，使新旧配置指向同一服务。
+直连 Messages 若仍使用旧 `/api/v3` 会明确提示改为公共前缀，本机/外部代理继续
+承担跨协议转换。验证、LiteLLM 路由、项目授权及原生启动统一使用解析后的地址；
+其他兼容服务保留各自 `base_url` 与标准后缀。验收覆盖协议、服务端验证与路由、
+项目授权及界面默认值测试，并完成真实方舟接口与 Claude CLI 直连验证。
+
 ## 2026-12-17 schedule-upgrades
 
 定时任务表单的飞书用户会话查找改为读取账号后台完整目录（含私聊与群聊），完成后按名称/ID 本地筛选并复用缓存，不再把姓名传给仅群聊的 `chats.query`；切换账号、主机或关闭表单会取消旧查询并隔离迟到响应。

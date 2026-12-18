@@ -52,6 +52,27 @@ it("rejects removed models and bindings rather than silently selecting the defau
     arkGatewayRoutes(connection, ["missing"], async () => ({ status: "found", value: "key" })),
   ).rejects.toThrow("模型已删除");
 });
+it("routes the shared Ark /api prefix to each protocol's LiteLLM upstream", async () => {
+  for (const [wireApi, expected] of [
+    ["responses", "https://ark-cn-beijing.bytedance.net/api/v3"],
+    ["chat_completions", "https://ark-cn-beijing.bytedance.net/api/v3"],
+    ["messages", "https://ark-cn-beijing.bytedance.net/api/compatible/v1"],
+  ] as const) {
+    const ark = ArkConnectionSchema.parse({
+      id: "ark-prefix",
+      api_key: "ARK_KEY",
+      base_url: "https://ark-cn-beijing.bytedance.net/api",
+      wire_api: wireApi,
+      endpoint: "ep-model",
+      agents: ["claude"],
+    });
+    const routes = await arkGatewayRoutes(ark, undefined, async () => ({
+      status: "found",
+      value: "private-key",
+    }));
+    expect(routes[0]).toMatchObject({ wireApi, baseUrl: expected });
+  }
+});
 it("passes only the selected model's vision and reasoning capabilities to LiteLLM", async () => {
   const visual = {
     ...connection,

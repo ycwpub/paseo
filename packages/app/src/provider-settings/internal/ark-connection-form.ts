@@ -11,7 +11,7 @@ import { createArkModelForm } from "./ark-model-form";
 export function arkOperationErrorKey(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   if (
-    /^(请先安装模型代理|代理正在安装|接入模型失败|此模型尚未接入|协议不匹配|未安装 .+ CLI|默认连接同步仅支持)/.test(
+    /^(请先安装模型代理|代理正在安装|接入模型失败|此模型尚未接入|协议不匹配|方舟 Messages 协议|未安装 .+ CLI|默认连接同步仅支持)/.test(
       message,
     )
   )

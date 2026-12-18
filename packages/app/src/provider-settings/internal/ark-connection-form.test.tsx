@@ -44,7 +44,7 @@ const connection: ArkConnection = {
   providerName: "Saved provider",
   endpoint: "ep-one",
   api_key: "ARK_API_KEY",
-  base_url: "https://ark-cn-beijing.bytedance.net/api/v3",
+  base_url: "https://ark-cn-beijing.bytedance.net/api",
   wire_api: "responses",
   agents: ["codex"],
   addTerminal: false,
@@ -94,7 +94,7 @@ describe("Ark provider form", () => {
         action: "check",
         connection: expect.objectContaining({
           api_key: "ARK_API_KEY",
-          base_url: "https://ark-cn-beijing.bytedance.net/api/v3",
+          base_url: "https://ark-cn-beijing.bytedance.net/api",
           wire_api: "responses",
           addTerminal: false,
           endpoint: "",

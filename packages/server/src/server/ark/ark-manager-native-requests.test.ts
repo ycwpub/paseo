@@ -27,6 +27,37 @@ test.each(["codex", "claude", "traecli", "opencode"] as const)(
     expect(launch.env.PASEO_ARK_LOCAL_TOKEN).toBe("provider-key");
   },
 );
+test.each([
+  ["codex", "responses", "https://ark-cn-beijing.bytedance.net/api/v3", undefined],
+  [
+    "claude",
+    "messages",
+    "https://ark-cn-beijing.bytedance.net/api/compatible",
+    "ANTHROPIC_BASE_URL",
+  ],
+] as const)(
+  "%s direct native launch resolves the Ark shared /api prefix",
+  async (agent, wire, expected, envKey) => {
+    const connection = ArkConnectionSchema.parse({
+      id: "ark-prefix",
+      endpoint: "ep-model",
+      api_key: "KEY",
+      base_url: "https://ark-cn-beijing.bytedance.net/api",
+      wire_api: wire,
+      agents: [agent],
+    });
+    const transport = await resolveModelTransport(connection, agent, {
+      credential: async () => ({ status: "found", value: "provider-key" }),
+    });
+    const launch = buildArkNativeLaunch(connection, agent, {
+      ...transport,
+      binary: "/bin/agent",
+      home: "/tmp/native",
+    });
+    if (envKey) expect(launch.env[envKey]).toBe(expected);
+    else expect(JSON.stringify(launch)).toContain(expected);
+  },
+);
 test.each(["codex", "claude", "traecli", "opencode"] as const)(
   "%s external gateway alias survives native model selection",
   (agent) => {

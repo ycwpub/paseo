@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { TaskLockConfigSchema } from "../task-lock.js";
 import { ScheduleResultNotificationSchema } from "./result-notifications.js";
 import {
   ScheduleBashTargetConfigSchema,
@@ -56,6 +57,7 @@ export const ScheduleCreateRequestSchema = z.object({
   expiresAt: z.string().optional(),
   runOnCreate: z.boolean().optional(),
   resultNotification: ScheduleResultNotificationSchema.nullable().optional(),
+  taskLock: TaskLockConfigSchema.nullable().optional(),
 });
 
 const ExtendedScheduleUpdateNewAgentConfigSchema = z.object({
@@ -88,4 +90,5 @@ export const ScheduleUpdateRequestSchema = z.object({
   bashConfig: ExtendedScheduleUpdateBashConfigSchema.optional(),
   maxRuns: z.number().int().positive().nullable().optional(),
   expiresAt: z.string().nullable().optional(),
+  taskLock: TaskLockConfigSchema.nullable().optional(),
 });

@@ -1,5 +1,7 @@
 import path from "node:path";
 import { LarkTaskTopicClaims, type LarkTopicOwner } from "./lark-task-topic-claims.js";
+import { normalizeTaskLockConfig, type TaskLockConfig } from "@getpaseo/protocol/task-lock";
+import type { TaskLockCoordinator, TaskLockLease } from "../../task-lock/coordinator.js";
 import { LarkWorkbenchService, type WorkbenchAIInput } from "./lark-workbench-service.js";
 import { workbenchAgentRunner } from "./lark-workbench-agent.js";
 import {
@@ -1065,10 +1067,14 @@ export class LarkChannelService {
   private readonly taskWorkspaceArchiveHost?: LarkTaskWorkspaceArchiveHost;
   private readonly projectArchiveSettings?: ProjectAutoArchiveSettings;
   private readonly requestProjectArchiveSweep?: () => void;
+  private readonly taskLockCoordinator?: TaskLockCoordinator;
+  private readonly taskLockLeases = new Map<string, TaskLockLease>();
+  private readonly taskLockAcquires = new Map<string, Promise<boolean>>();
 
   constructor(options: {
     paseoHome?: string;
     getModelScenarios?: () => readonly ModelScenario[];
+    taskLockCoordinator?: TaskLockCoordinator;
     store: LarkChannelStore;
     adapter: LarkChannelClientAdapter;
     agentManager: AgentManager;
@@ -1612,6 +1618,7 @@ export class LarkChannelService {
     this.taskWorkspaceArchiveHost = options.taskWorkspaceArchiveHost;
     this.projectArchiveSettings = options.projectArchiveSettings;
     this.requestProjectArchiveSweep = options.requestProjectArchiveSweep;
+    this.taskLockCoordinator = options.taskLockCoordinator;
     this.laneService = options.lanesPath
       ? new LarkLaneService({ filePath: options.lanesPath })
       : null;
@@ -1710,6 +1717,10 @@ export class LarkChannelService {
       },
     });
     this.groupMessageProcessorTaskStore = new LarkGroupMessageProcessorTaskStore(this.paseoHome);
+    this.substituteTaskStore.onTaskChanged((event) => this.handleTaskLockTaskChange(event));
+    this.groupMessageProcessorTaskStore.onTaskChanged((event) =>
+      this.handleTaskLockTaskChange(event),
+    );
     this.substituteProjectSkillSync = new LarkSubstituteProjectSkillSync({
       paseoHome: this.paseoHome,
       logger: this.logger,
@@ -3522,6 +3533,7 @@ export class LarkChannelService {
       ...this.topicAgentPreparations.values(),
       ...this.relayPreparations.values(),
     ]);
+    await this.releaseAllTaskLocks();
     try {
       await this.transport.close();
     } catch (error) {
@@ -4712,11 +4724,15 @@ export class LarkChannelService {
       );
       return;
     }
+    if (!(await this.ensureSubstituteTaskLock(task))) return;
     const claimed = await this.substituteTaskStore.markRunning(task.id, new Date().toISOString(), {
       onlyIfPending: true,
       expectedSource: task,
     });
-    if (!claimed) return;
+    if (!claimed) {
+      await this.releaseTaskLock(task.id);
+      return;
+    }
     const { snapshot } = await this.createAgent({
       kind: "mcp",
       provider: target.provider,
@@ -6402,7 +6418,7 @@ export class LarkChannelService {
         ...retryAuthority,
         fingerprint: this.taskReplyFingerprint(task.modeId, task.botId),
       });
-    await this.substituteTaskStore.markRunning(task.id, new Date().toISOString());
+    if (!(await this.beginSubstituteTaskRetry(current))) return;
     requireLarkTaskBotIdentity({
       task: { botId: task.botId, botAppId: storedBot.config.appId ?? undefined },
       configuredBotId: this.substituteModeStore.get(task.modeId)?.botId ?? mode.botId,
@@ -7236,10 +7252,15 @@ export class LarkChannelService {
       await this.completeSubstituteTask(taskId, "skipped", "机器人、用户对话已达到最大轮次");
       return false;
     }
+    if (!(await this.ensureSubstituteTaskLock(task))) return false;
     const running = await this.substituteTaskStore.markRunning(taskId, new Date().toISOString(), {
       onlyIfPending: !input.taskId,
     });
-    return running !== null;
+    if (!running) {
+      await this.releaseTaskLock(taskId);
+      return false;
+    }
+    return true;
   }
 
   private async preparePrivateSubstituteReply(
@@ -7846,13 +7867,17 @@ export class LarkChannelService {
     if (!prepared) return;
     processor = prepared.processor;
     const { bot, chatName, ruleInput } = prepared;
+    if (!(await this.ensureGroupProcessorTaskLock(task, processor))) return;
     const running = await this.groupMessageProcessorTaskStore.markRunning(
       task.id,
       new Date().toISOString(),
       processor.processingType ?? "ai",
       isCurrent,
     );
-    if (!running || (isCurrent && !isCurrent())) return;
+    if (!running || (isCurrent && !isCurrent())) {
+      await this.releaseTaskLock(task.id);
+      return;
+    }
     let supplementalEvents: NormalizedLarkMessageEvent[] = [];
     let historyWarning = "";
     try {
@@ -8684,15 +8709,142 @@ export class LarkChannelService {
     return Boolean(task && (await this.claimPersonalTaskTopic("substitute", task)));
   }
 
+  private resolveSubstituteTaskLock(
+    task: LarkSubstituteTask | null | undefined,
+  ): TaskLockConfig | null {
+    if (!task) return null;
+    const raw = task.configurationSnapshot
+      ? task.configurationSnapshot.taskLock
+      : this.substituteModeStore.get(task.modeId)?.taskLock;
+    return normalizeTaskLockConfig(raw);
+  }
+
+  private resolveGroupProcessorTaskLock(
+    task: LarkGroupMessageProcessorTask,
+    processor: LarkGroupMessageProcessor,
+  ): TaskLockConfig | null {
+    const raw = task.configurationSnapshot
+      ? task.configurationSnapshot.taskLock
+      : processor.taskLock;
+    return normalizeTaskLockConfig(raw);
+  }
+
+  private isLarkTaskActive(taskId: string): boolean {
+    const substitute = this.substituteTaskStore.get(taskId);
+    if (substitute) {
+      return substitute.status === "pending" || substitute.status === "running";
+    }
+    const group = this.groupMessageProcessorTaskStore.get(taskId);
+    if (group) {
+      return group.status === "pending" || group.status === "running";
+    }
+    return false;
+  }
+
+  private async ensureTaskLock(
+    taskId: string,
+    config: TaskLockConfig | null,
+    owner: string,
+  ): Promise<boolean> {
+    if (!config?.enabled) return true;
+    if (this.taskLockLeases.has(taskId)) return true;
+    const existing = this.taskLockAcquires.get(taskId);
+    if (existing) return existing;
+    const coordinator = this.taskLockCoordinator;
+    if (!coordinator) {
+      this.logger.warn({ taskId }, "Task lock coordinator unavailable; running task without lock");
+      return true;
+    }
+    let tracked: Promise<boolean>;
+    tracked = (async () => {
+      const lease = await coordinator.acquire(config, { owner });
+      if (!lease) return true;
+      this.taskLockLeases.set(taskId, lease);
+      if (!this.isLarkTaskActive(taskId)) {
+        await this.releaseTaskLock(taskId);
+        return false;
+      }
+      return true;
+    })().finally(() => {
+      if (this.taskLockAcquires.get(taskId) === tracked) {
+        this.taskLockAcquires.delete(taskId);
+      }
+    });
+    this.taskLockAcquires.set(taskId, tracked);
+    return tracked;
+  }
+
+  private async ensureSubstituteTaskLock(task: LarkSubstituteTask): Promise<boolean> {
+    return await this.ensureTaskLock(
+      task.id,
+      this.resolveSubstituteTaskLock(task),
+      `lark:substitute:${task.id}`,
+    );
+  }
+
+  private async ensureGroupProcessorTaskLock(
+    task: LarkGroupMessageProcessorTask,
+    processor: LarkGroupMessageProcessor,
+  ): Promise<boolean> {
+    return await this.ensureTaskLock(
+      task.id,
+      this.resolveGroupProcessorTaskLock(task, processor),
+      `lark:group-processor:${task.id}`,
+    );
+  }
+
+  private async releaseTaskLock(taskId: string): Promise<void> {
+    const lease = this.taskLockLeases.get(taskId);
+    if (!lease) return;
+    this.taskLockLeases.delete(taskId);
+    await lease.release();
+  }
+
+  private async releaseAllTaskLocks(): Promise<void> {
+    const leases = [...this.taskLockLeases.values()];
+    this.taskLockLeases.clear();
+    await Promise.allSettled(leases.map((lease) => lease.release()));
+  }
+
+  private handleTaskLockTaskChange(event: {
+    taskId: string;
+    task: { status: string } | null;
+  }): void {
+    if (!this.taskLockLeases.has(event.taskId)) return;
+    if (event.task && (event.task.status === "pending" || event.task.status === "running")) {
+      return;
+    }
+    void this.releaseTaskLock(event.taskId).catch((error) => {
+      this.logger.warn({ err: error, taskId: event.taskId }, "Failed to release task lock");
+    });
+  }
+
+  private async beginSubstituteTaskRetry(task: LarkSubstituteTask): Promise<boolean> {
+    if (!(await this.ensureSubstituteTaskLock(task))) return false;
+    const running = await this.substituteTaskStore.markRunning(task.id, new Date().toISOString(), {
+      onlyIfPending: true,
+    });
+    if (!running) {
+      await this.releaseTaskLock(task.id);
+      return false;
+    }
+    return true;
+  }
+
   private async claimSubstituteTaskForExecution(taskId: string): Promise<boolean> {
     const task = this.substituteTaskStore.get(taskId);
     if (!task || task.status === "paused" || task.status === "skipped") return false;
     if (!(await this.claimPersonalTaskTopic("substitute", task))) return false;
+    if (!(await this.ensureSubstituteTaskLock(task))) return false;
     const claimed = await this.substituteTaskStore.markRunning(taskId, new Date().toISOString(), {
       onlyIfPending: task.status === "pending",
       expectedSource: task,
     });
-    return Boolean(claimed);
+    if (!claimed) {
+      await this.releaseTaskLock(taskId);
+      return false;
+    }
+    return true;
   }
 
   private async claimSubstituteSource(

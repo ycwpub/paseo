@@ -12,6 +12,7 @@ import { LarkPromptSettingsShape } from "./prompt-variables.js";
 import { LarkTaskListScopeSchema } from "./task-list-scope.js";
 import { LarkRuleTreeConfigShape } from "./rule-tree.js";
 import { LarkTaskIdentityConfigShape } from "./task-identity.js";
+import { TaskLockConfigSchema } from "../../task-lock.js";
 
 const LarkSubstituteUserRuleSchema = z.object({
   id: z.string().min(1),
@@ -268,6 +269,7 @@ const LarkSubstituteModeObjectSchema = z.object({
   /** @deprecated Compatibility fields for substitute modes created before split rule lists. */
   denylist: z.array(LarkSubstituteRuleSchema).max(200).default([]),
   target: LarkChannelTargetSchema,
+  taskLock: TaskLockConfigSchema.nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

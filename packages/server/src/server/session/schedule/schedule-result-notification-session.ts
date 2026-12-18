@@ -47,6 +47,7 @@ export class ScheduleResultNotificationSession extends ScheduleSession {
         expiresAt: request.expiresAt,
         runOnCreate: request.runOnCreate,
         resultNotification: request.resultNotification,
+        ...(request.taskLock !== undefined ? { taskLock: request.taskLock } : {}),
       });
       const { runs: _runs, ...summary } = schedule;
       this.options.host.emit({

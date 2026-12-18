@@ -27,6 +27,7 @@ const PayloadSchema = z.object({
   tasks: z.array(StoredTaskSchema),
 });
 type Payload = z.infer<typeof PayloadSchema>;
+type StoredLarkGroupProcessorTask = Payload["tasks"][number];
 
 export interface EnqueueLarkGroupMessageProcessorTaskInput {
   identity?: LarkGroupMessageProcessorTask["identity"];
@@ -70,7 +71,23 @@ function cloneTask(task: LarkGroupMessageProcessorTask): LarkGroupMessageProcess
   return LarkGroupMessageProcessorTaskSchema.parse(JSON.parse(JSON.stringify(task)));
 }
 
+export interface LarkGroupMessageProcessorTaskChangeEvent {
+  taskId: string;
+  task: LarkGroupMessageProcessorTask | null;
+}
+
 export class LarkGroupMessageProcessorTaskStore {
+  private readonly changeListeners = new Set<
+    (event: LarkGroupMessageProcessorTaskChangeEvent) => void
+  >();
+
+  onTaskChanged(listener: (event: LarkGroupMessageProcessorTaskChangeEvent) => void): () => void {
+    this.changeListeners.add(listener);
+    return () => {
+      this.changeListeners.delete(listener);
+    };
+  }
+
   async initialize(): Promise<void> {
     return await this.operations.run(async () => {
       if (!this.loaded) await this.load();
@@ -545,6 +562,7 @@ export class LarkGroupMessageProcessorTaskStore {
   }
 
   private async persist(tasks: LarkGroupMessageProcessorTask[]): Promise<void> {
+    const previousTasks = this.payload.tasks;
     const limited = [...tasks]
       .sort((left, right) => left.updatedAt.localeCompare(right.updatedAt))
       .slice(-MAX_STORED_TASKS);
@@ -552,6 +570,46 @@ export class LarkGroupMessageProcessorTaskStore {
     await this.writeFile(this.filePath, JSON.stringify(payload, null, 2));
     this.payload = payload;
     this.loaded = true;
+    this.notifyTaskChanges(previousTasks, payload.tasks);
+  }
+
+  private notifyTaskChanges(
+    previousTasks: StoredLarkGroupProcessorTask[],
+    nextTasks: StoredLarkGroupProcessorTask[],
+  ): void {
+    if (this.changeListeners.size === 0) return;
+    const previousById = new Map(previousTasks.map((task) => [task.id, task]));
+    const nextById = new Map(nextTasks.map((task) => [task.id, task]));
+    for (const [taskId, previous] of previousById) {
+      if (!nextById.has(taskId)) {
+        this.emitTaskChange({ taskId, task: null });
+      } else {
+        const next = nextById.get(taskId)!;
+        if (
+          previous.status !== next.status ||
+          Boolean(previous.hidden) !== Boolean(next.hidden) ||
+          Boolean(previous.recordingOnly) !== Boolean(next.recordingOnly)
+        ) {
+          this.emitTaskChange({ taskId, task: next.hidden ? null : cloneTask(next) });
+        }
+      }
+    }
+    for (const [taskId, next] of nextById) {
+      const previous = previousById.get(taskId);
+      if (!previous) {
+        this.emitTaskChange({ taskId, task: next.hidden ? null : cloneTask(next) });
+      }
+    }
+  }
+
+  private emitTaskChange(event: LarkGroupMessageProcessorTaskChangeEvent): void {
+    for (const listener of this.changeListeners) {
+      try {
+        listener(event);
+      } catch {
+        // Listener failures must not break task persistence.
+      }
+    }
   }
 
   private failureContent(stage: LarkGroupMessageProcessorTaskFailureStage): string {

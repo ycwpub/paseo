@@ -21,6 +21,8 @@ import {
 } from "@/components/ui/select-field";
 import { Switch } from "@/components/ui/switch";
 import { LarkTaskResponseFields } from "./lark-task-response-fields";
+import { TaskLockFields } from "@/components/task-lock-fields";
+import type { TaskLockFormValue } from "@/task-lock/task-lock-form";
 import { LarkTaskAnswerCardActionsField } from "./lark-task-answer-card-actions-field";
 import { taskAnswerCardBot } from "./lark-task-answer-card-actions-model";
 import { useAssistants } from "@/hooks/use-assistants";
@@ -175,6 +177,10 @@ function useSubstituteModeForm(
   );
   const setName = useCallback((value: string) => updateField("name", value), [updateField]);
   const setEnabled = useCallback((value: boolean) => updateField("enabled", value), [updateField]);
+  const setTaskLock = useCallback(
+    (value: TaskLockFormValue) => updateField("taskLock", value),
+    [updateField],
+  );
   const setTaskListScope = useCallback(
     (value: LarkSubstituteModeFormState["taskListScope"]) => updateField("taskListScope", value),
     [updateField],
@@ -363,6 +369,7 @@ function useSubstituteModeForm(
     setPromptSettings,
     setName,
     setEnabled,
+    setTaskLock,
     setBotId,
     setGroupScanEnabled,
     setGroupScanIntervalMinutes,
@@ -999,6 +1006,11 @@ export function LarkSubstituteModeEditor({
             disabled={isSaving}
             personal={identities.reply.type === "user"}
             evaluationEnabled={form.answerEvaluationEnabled}
+          />
+          <TaskLockFields
+            value={form.taskLock}
+            onChange={controller.setTaskLock}
+            disabled={isSaving || modes.isMutating}
           />
           <SubstituteModeScanFields controller={controller} />
           <View style={styles.switchRow}>

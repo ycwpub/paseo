@@ -209,4 +209,28 @@ describe("LarkGroupMessageProcessorTaskStore raw message", () => {
     expect(reloaded.get(failure.id)?.rawMessage).toEqual(rawMessage);
     expect(reloaded.get(legacy.id)?.rawMessage).toBeUndefined();
   });
+
+  it("notifies task change listeners on lifecycle, hide and removal transitions", async () => {
+    const { store } = await setup();
+    const events: Array<{ taskId: string; status: string | null; hidden: boolean }> = [];
+    const unsubscribe = store.onTaskChanged((event) => {
+      events.push({
+        taskId: event.taskId,
+        status: event.task?.status ?? null,
+        hidden: event.task?.hidden === true,
+      });
+    });
+
+    const task = await store.enqueue({ ...input }, now);
+    await store.markCompleted(task.id, "completed", now);
+    await store.deleteMany([task.id]);
+    unsubscribe();
+    await store.enqueue({ ...input, messageId: "om_after" }, now);
+
+    expect(events).toEqual([
+      { taskId: task.id, status: "pending", hidden: false },
+      { taskId: task.id, status: "completed", hidden: false },
+      { taskId: task.id, status: null, hidden: false },
+    ]);
+  });
 });

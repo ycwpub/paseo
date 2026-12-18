@@ -494,4 +494,28 @@ describe("LarkSubstituteTaskStore", () => {
         .tasks,
     ).toHaveLength(1);
   });
+
+  it("notifies task change listeners on lifecycle, hide and removal transitions", async () => {
+    const store = await createStore();
+    const events: Array<{ taskId: string; status: string | null; hidden: boolean }> = [];
+    const unsubscribe = store.onTaskChanged((event) => {
+      events.push({
+        taskId: event.taskId,
+        status: event.task?.status ?? null,
+        hidden: event.task?.hidden === true,
+      });
+    });
+
+    const task = await store.enqueue(input, "2026-09-07T06:00:00.000Z");
+    await store.markCompleted(task.id, "completed", "2026-09-07T06:01:00.000Z");
+    await store.deleteMany([task.id]);
+    unsubscribe();
+    await store.enqueue({ ...input, messageId: "om_after" }, "2026-09-07T06:02:00.000Z");
+
+    expect(events).toEqual([
+      { taskId: task.id, status: "pending", hidden: false },
+      { taskId: task.id, status: "completed", hidden: false },
+      { taskId: task.id, status: null, hidden: false },
+    ]);
+  });
 });

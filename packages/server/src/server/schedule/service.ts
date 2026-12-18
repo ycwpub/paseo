@@ -50,6 +50,8 @@ import {
   recoverScheduleResultNotifications,
   type ScheduleNotificationSender,
 } from "./result-notification-delivery.js";
+import { normalizeTaskLockConfig } from "@getpaseo/protocol/task-lock";
+import type { TaskLockCoordinator } from "../task-lock/coordinator.js";
 
 const SCHEDULE_TICK_INTERVAL_MS = 1000;
 const DEFAULT_BASH_SCHEDULE_SHELL = "/bin/bash";
@@ -118,6 +120,7 @@ function buildScheduleRunConfigSnapshot(schedule: StoredSchedule): ScheduleRunCo
     resultNotification: schedule.resultNotification
       ? structuredClone(schedule.resultNotification)
       : null,
+    taskLock: schedule.taskLock ? structuredClone(schedule.taskLock) : null,
   };
 }
 
@@ -476,6 +479,7 @@ export interface ScheduleServiceOptions {
   now?: () => Date;
   runner?: (schedule: StoredSchedule, runId: string) => Promise<ScheduleExecutionResult>;
   notificationSender?: ScheduleNotificationSender;
+  taskLockCoordinator?: TaskLockCoordinator;
 }
 
 export class ScheduleService {
@@ -501,6 +505,7 @@ export class ScheduleService {
     runId: string,
   ) => Promise<ScheduleExecutionResult>;
   private readonly notificationSender: ScheduleNotificationSender | undefined;
+  private readonly taskLockCoordinator: TaskLockCoordinator | undefined;
   private readonly runningScheduleIds = new Set<string>();
   private readonly heartbeatStops = new Map<string, () => Promise<void>>();
   private recovering = false;
@@ -526,6 +531,7 @@ export class ScheduleService {
     this.now = options.now ?? (() => new Date());
     this.runner = options.runner ?? ((schedule, runId) => this.executeSchedule(schedule, runId));
     this.notificationSender = options.notificationSender;
+    this.taskLockCoordinator = options.taskLockCoordinator;
   }
 
   async start(): Promise<void> {
@@ -628,6 +634,7 @@ export class ScheduleService {
       resultNotification: input.resultNotification
         ? structuredClone(input.resultNotification)
         : null,
+      taskLock: normalizeTaskLockConfig(input.taskLock),
     };
   }
 
@@ -663,6 +670,9 @@ export class ScheduleService {
           target: mergedTarget,
           ...(input.resultNotification !== undefined
             ? { resultNotification: structuredClone(input.resultNotification) }
+            : {}),
+          ...(input.taskLock !== undefined
+            ? { taskLock: normalizeTaskLockConfig(input.taskLock) }
             : {}),
           status: "active",
           pausedAt: null,
@@ -749,6 +759,10 @@ export class ScheduleService {
       let updated: StoredSchedule = schedule;
       if (input.resultNotification !== undefined)
         updated = { ...updated, resultNotification: structuredClone(input.resultNotification) };
+
+      if (input.taskLock !== undefined) {
+        updated = { ...updated, taskLock: normalizeTaskLockConfig(input.taskLock) };
+      }
 
       if (input.prompt !== undefined) {
         updated = { ...updated, prompt: normalizePrompt(input.prompt) };
@@ -1285,8 +1299,32 @@ export class ScheduleService {
     requireSchedule(updatedSchedule, params.scheduleId);
   }
 
-  // oxlint-disable-next-line complexity -- Schedule execution keeps target dispatch and workspace cleanup in one lifecycle boundary.
   private async executeSchedule(
+    schedule: StoredSchedule,
+    runId: string,
+  ): Promise<ScheduleExecutionResult> {
+    if (schedule.target.type === "bash" || !schedule.taskLock?.enabled) {
+      return this.executeScheduleTarget(schedule, runId);
+    }
+    if (!this.taskLockCoordinator) {
+      this.logger.warn(
+        { scheduleId: schedule.id, lockKey: schedule.taskLock.key },
+        "Schedule task lock is configured but no lock coordinator is available; running without lock",
+      );
+      return this.executeScheduleTarget(schedule, runId);
+    }
+    const lease = await this.taskLockCoordinator.acquire(schedule.taskLock, {
+      owner: `schedule:${schedule.id}:${runId}`,
+    });
+    try {
+      return await this.executeScheduleTarget(schedule, runId);
+    } finally {
+      await lease?.release();
+    }
+  }
+
+  // oxlint-disable-next-line complexity -- Schedule execution keeps target dispatch and workspace cleanup in one lifecycle boundary.
+  private async executeScheduleTarget(
     schedule: StoredSchedule,
     runId: string,
   ): Promise<ScheduleExecutionResult> {

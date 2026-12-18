@@ -40,6 +40,7 @@ import {
   resetScheduleNotificationIdentity,
   type ScheduleNotificationDraft,
 } from "./schedule-notification-model";
+import { taskLockFormValueFromConfig, type TaskLockFormValue } from "@/task-lock/task-lock-form";
 
 export interface ScheduleFormDisplay {
   label: string;
@@ -96,6 +97,7 @@ type ProviderResolutionStatus = "idle" | "pending" | "complete";
 export interface ScheduleFormState {
   notificationDraft: ScheduleNotificationDraft;
   notificationError: string | null;
+  taskLock: TaskLockFormValue;
   mode: "create" | "edit";
   targetKind: ScheduleFormTargetKind;
   name: string;
@@ -139,6 +141,7 @@ export interface ScheduleFormState {
 
 export interface ScheduleFormModel {
   setNotification: (value: ScheduleNotificationDraft) => void;
+  setTaskLock: (value: TaskLockFormValue) => void;
   getState: () => ScheduleFormState;
   subscribe: (listener: () => void) => () => void;
   close: () => void;
@@ -767,6 +770,7 @@ function buildInitialState(snapshot: ScheduleFormSnapshot): ScheduleFormState {
   const state: ScheduleFormState = {
     notificationDraft: scheduleNotificationDraft(snapshot.schedule?.resultNotification),
     notificationError: null,
+    taskLock: taskLockFormValueFromConfig(snapshot.schedule?.taskLock),
     mode: snapshot.mode,
     targetKind,
     name: snapshot.schedule?.name ?? "",
@@ -1319,6 +1323,9 @@ export function openScheduleForm(snapshot: ScheduleFormSnapshot): ScheduleFormMo
     },
     setNotification(value) {
       publish({ ...state, notificationDraft: value });
+    },
+    setTaskLock(value) {
+      publish({ ...state, taskLock: value });
     },
     setPrompt(value) {
       publish({ ...state, prompt: value });

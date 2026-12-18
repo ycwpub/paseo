@@ -55,6 +55,8 @@ import { validateCron } from "@/utils/schedule-format";
 import { toErrorMessage } from "@/utils/error-messages";
 import { getDeviceTimeZone } from "@/utils/device-timezone";
 import { ScheduleNotificationFields } from "./schedule-notification-fields";
+import { TaskLockFields } from "@/components/task-lock-fields";
+import { buildTaskLockConfigFromForm } from "@/task-lock/task-lock-form";
 import { ModelConfigBox } from "@/model-scenarios/model-config-box";
 import type { ModelConfigPatch, ModelConfigValue } from "@/model-scenarios/model-config-value";
 import { buildScheduleNotification } from "@/schedules/schedule-notification-model";
@@ -368,9 +370,10 @@ function OpenScheduleFormSheet({
       id: schedule.id,
       cadence: state.submitCadence,
       resultNotification: buildScheduleNotification(state.notificationDraft),
+      taskLock: buildTaskLockConfigFromForm(state.taskLock),
     });
     return true;
-  }, [schedule, state.submitCadence, state.notificationDraft, updateSchedule]);
+  }, [schedule, state.submitCadence, state.notificationDraft, state.taskLock, updateSchedule]);
 
   const submitNewAgent = useCallback(async (): Promise<boolean> => {
     const provider = state.selectedProvider;
@@ -379,6 +382,7 @@ function OpenScheduleFormSheet({
       return false;
     }
 
+    const taskLock = buildTaskLockConfigFromForm(state.taskLock);
     await persistPreferences();
     const maxRuns = parseMaxRuns(state.maxRuns);
     if (mode === "edit" && schedule) {
@@ -390,6 +394,7 @@ function OpenScheduleFormSheet({
         newAgentConfig: buildUpdateNewAgentConfig({ state, provider, cwd }),
         maxRuns,
         resultNotification: buildScheduleNotification(state.notificationDraft),
+        taskLock,
       });
       return true;
     }
@@ -403,6 +408,7 @@ function OpenScheduleFormSheet({
         config: buildCreateNewAgentConfig({ state, provider, cwd }),
       },
       resultNotification: buildScheduleNotification(state.notificationDraft),
+      taskLock,
       ...(maxRuns != null ? { maxRuns } : {}),
     });
     return true;
@@ -594,6 +600,7 @@ function ScheduleFormFields({
           error={cadenceError ?? undefined}
           size={controlSize}
         />
+        <TaskLockFields value={state.taskLock} onChange={model.setTaskLock} size={controlSize} />
         {state.submitError ? <Text style={styles.submitError}>{state.submitError}</Text> : null}
       </>
     );
@@ -651,6 +658,10 @@ function ScheduleFormFields({
         error={cadenceError ?? undefined}
         size={controlSize}
       />
+
+      {state.targetKind !== "bash" ? (
+        <TaskLockFields value={state.taskLock} onChange={model.setTaskLock} size={controlSize} />
+      ) : null}
 
       <Field label="最大运行次数">
         <FormTextInput

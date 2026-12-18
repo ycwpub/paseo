@@ -406,6 +406,10 @@ import {
   type DaemonAuthConfig,
 } from "./auth.js";
 import { createWebUiMiddleware } from "./web-ui.js";
+import { TaskLockService } from "./task-lock/service.js";
+import { mountTaskLockRoutes } from "./task-lock/routes.js";
+import { TaskLockCoordinator, isLoopbackTaskLockHost } from "./task-lock/coordinator.js";
+import { isLocalTaskLockServer } from "@getpaseo/protocol/task-lock";
 import { WorkspaceAutoName } from "./workspace-auto-name.js";
 import { createGitMutationService } from "./session/git-mutation/git-mutation-service.js";
 import { workspaceIdsOnCheckout } from "./workspace-directory.js";
@@ -1115,6 +1119,10 @@ async function assemblePaseoDaemon({
   const agentMcpAuthToken = randomUUID();
 
   const listenTarget = parseListenString(getMainListenAddress(config.listen));
+  const taskLockOwnPorts = new Set<number>();
+  if (listenTarget.type === "tcp" && listenTarget.port !== 0) {
+    taskLockOwnPorts.add(listenTarget.port);
+  }
   let serviceProxyListenTarget = startupOptions.serviceProxyListenTarget;
   const serviceProxy = createServiceProxySubsystem({
     logger,
@@ -1634,6 +1642,27 @@ async function assemblePaseoDaemon({
   );
 
   app.use(express.json());
+
+  const taskLockService = new TaskLockService();
+  mountTaskLockRoutes(app, taskLockService);
+  const isLocalTaskLockServerTarget = (server: string): boolean => {
+    if (isLocalTaskLockServer(server)) {
+      return true;
+    }
+    try {
+      const url = new URL(server);
+      const defaultPort = url.protocol === "https:" ? 443 : 80;
+      const port = url.port ? Number(url.port) : defaultPort;
+      return isLoopbackTaskLockHost(url.hostname) && taskLockOwnPorts.has(port);
+    } catch {
+      return false;
+    }
+  };
+  const taskLockCoordinator = new TaskLockCoordinator({
+    localService: taskLockService,
+    isLocalServer: isLocalTaskLockServerTarget,
+    logger,
+  });
 
   // B15 外部实时接管 —— daemon 侧 loopback route。attach/send/detach 是受控写操作（manager
   // 为 daemon 内存态、send 写 tty 需 daemon 的 adapter），故挂在 daemon bearer 中间件之后受其
@@ -3180,6 +3209,7 @@ async function assemblePaseoDaemon({
   }
   larkChannelService = new LarkChannelService({
     getModelScenarios: () => daemonConfigStore.get().modelScenarios ?? [],
+    taskLockCoordinator,
     projectArchiveSettings,
     requestProjectArchiveSweep: () => projectAutoArchiveService?.requestSweep(),
     paseoHome: config.paseoHome,
@@ -3669,6 +3699,7 @@ async function assemblePaseoDaemon({
     archiveWorkspace: archiveScheduleWorkspaceExternal,
     assistantStore,
     workflowService,
+    taskLockCoordinator,
     notificationSender: createScheduleNotificationSender(
       larkChannelService,
       wecomChannelManagement,
@@ -4170,6 +4201,9 @@ async function assemblePaseoDaemon({
           mainStarted = true;
           const logAndResolve = async () => {
             boundListenTarget = resolveBoundListenTarget(listenTarget, httpServer);
+            if (boundListenTarget.type === "tcp") {
+              taskLockOwnPorts.add(boundListenTarget.port);
+            }
             if (!loopbackAgentEndpoint)
               throw new Error("Loopback agent endpoint was not initialized");
             await loopbackAgentEndpoint.start(boundListenTarget);

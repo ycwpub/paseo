@@ -68,7 +68,8 @@ export class LarkPrivateSubstituteAnswerWaiter {
     const hasPendingInteraction = () =>
       agentManager.getPendingPermissions(event.agent.id).length > 0 ||
       event.agent.waitState?.reason === "question" ||
-      event.agent.waitState?.reason === "permission";
+      event.agent.waitState?.reason === "permission" ||
+      event.agent.waitState?.reason === "provider";
     if (hasPendingInteraction()) {
       // A checkpoint's idle is not the answer; require its resumed run before completing.
       pending.hasSeenRunning = false;

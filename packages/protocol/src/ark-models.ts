@@ -5,6 +5,8 @@ export const ARK_WIRE_APIS = ["responses", "chat_completions", "messages"] as co
 export const ARK_DEFAULT_BASE_URL = "https://ark-cn-beijing.bytedance.net/api/v3";
 export const ARK_DEFAULT_WIRE_API = "responses";
 export const ARK_DEFAULT_ADD_TERMINAL = false;
+export const ARK_DEFAULT_OVERLOAD_AUTO_CONTINUE_SECONDS = 60;
+export const ARK_OVERLOAD_AUTO_CONTINUE_SECONDS_MAX = 3600;
 
 export const ArkAgentSchema = z.enum(ARK_AGENTS);
 export const WireApiSchema = z.enum(ARK_WIRE_APIS);
@@ -101,6 +103,13 @@ export const ArkConnectionInputSchema = z.object({
   models: z.record(ArkModelIdSchema, ArkModelSchema).optional(),
   defaultModelId: ArkModelIdSchema.optional(),
   legacyAliases: ArkLegacyAliasesSchema.optional(),
+  // COMPAT(arkOverloadAutoContinue): optional; runtime default is 60 seconds when omitted.
+  overloadAutoContinueSeconds: z
+    .number()
+    .int()
+    .min(1)
+    .max(ARK_OVERLOAD_AUTO_CONTINUE_SECONDS_MAX)
+    .optional(),
   // COMPAT(modelGateway): optional for existing hosts and stored connections.
   proxy: z
     .object({

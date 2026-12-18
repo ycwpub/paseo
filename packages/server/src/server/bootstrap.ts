@@ -1937,6 +1937,12 @@ async function assemblePaseoDaemon({
     hasActiveVoiceTools,
     resolvePaseoToolPolicy: (provider) =>
       resolvePaseoToolPolicy(provider, daemonConfigStore.get().providers),
+    resolveArkOverloadAutoContinueMs: ({ connectionId }) => {
+      if (!connectionId) return undefined;
+      const seconds =
+        daemonConfigStore.get().arkConnections?.[connectionId]?.overloadAutoContinueSeconds;
+      return seconds === undefined ? undefined : seconds * 1000;
+    },
     resolveWorkspaceProjectResourceApproval: async (workspaceId, cwd) => {
       const workspace = await workspaceRegistry.get(workspaceId);
       return (

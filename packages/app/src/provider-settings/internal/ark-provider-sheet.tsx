@@ -77,6 +77,7 @@ function ArkProviderEditor({
       api_key: (value: string) => change("api_key", value),
       base_url: (value: string) => change("base_url", value),
       providerName: (value: string) => change("providerName", value),
+      overloadAutoContinueSeconds: (value: string) => change("overloadAutoContinueSeconds", value),
     }),
     [change],
   );
@@ -154,6 +155,24 @@ function ArkProviderEditor({
             emptyText={t("common.empty.noResults")}
             field={false}
             testID="ark-wire_api"
+          />
+        </Field>
+        <Field
+          label={t("arkConnections.fields.overloadAutoContinueSeconds")}
+          error={fieldErrors.overloadAutoContinueSeconds}
+          hint={t("arkConnections.overloadAutoContinueHint")}
+        >
+          <FormTextInput
+            value={values.overloadAutoContinueSeconds}
+            onChangeText={textChanges.overloadAutoContinueSeconds}
+            editable={busy !== "save"}
+            placeholder={t("arkConnections.overloadAutoContinuePlaceholder")}
+            autoCapitalize="none"
+            autoCorrect={false}
+            monospace
+            invalid={Boolean(fieldErrors.overloadAutoContinueSeconds)}
+            accessibilityLabel={t("arkConnections.fields.overloadAutoContinueSeconds")}
+            testID="ark-overloadAutoContinueSeconds"
           />
         </Field>
         <Text style={styles.hint}>{t("arkConnections.checkHint")}</Text>

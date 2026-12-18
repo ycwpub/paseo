@@ -14,6 +14,7 @@ export interface ArkProviderValues {
   wire_api: WireApi;
   addTerminal: boolean;
   providerName: string;
+  overloadAutoContinueSeconds: string;
   proxyMode?: "direct" | "local" | "external";
   proxyUrl?: string;
   proxyKey?: string;
@@ -27,6 +28,7 @@ export function initialArkProviderValues(connection?: ArkConnection): ArkProvide
     wire_api: connection?.wire_api ?? ARK_DEFAULT_WIRE_API,
     addTerminal: connection?.addTerminal ?? false,
     providerName: connection?.providerName ?? "",
+    overloadAutoContinueSeconds: connection?.overloadAutoContinueSeconds?.toString() ?? "",
     ...initialProxyValues(connection?.proxy),
   };
 }
@@ -80,6 +82,23 @@ export function parseArkProviderValues(values: ArkProviderValues, connection?: A
   const projection = defaultModelId ? models[defaultModelId] : undefined;
   const proxy = parseProxy(values);
   if (proxy.issue) return { success: false as const, issues: [proxy.issue] };
+  const rawAutoContinue = values.overloadAutoContinueSeconds.trim();
+  let overloadAutoContinueSeconds: number | undefined;
+  if (rawAutoContinue !== "") {
+    if (!/^\d+$/.test(rawAutoContinue)) {
+      return {
+        success: false as const,
+        issues: [
+          {
+            code: "custom" as const,
+            path: ["overloadAutoContinueSeconds"],
+            message: "请填写 1 到 3600 之间的整数秒数",
+          },
+        ],
+      };
+    }
+    overloadAutoContinueSeconds = Number(rawAutoContinue);
+  }
   const parsed = ArkConnectionInputSchema.safeParse({
     id: connection?.id,
     api_key: values.api_key,
@@ -87,6 +106,7 @@ export function parseArkProviderValues(values: ArkProviderValues, connection?: A
     wire_api: values.wire_api,
     addTerminal: values.addTerminal,
     providerName: values.providerName.trim() || undefined,
+    overloadAutoContinueSeconds,
     endpoint: projection?.endpoint ?? "",
     name: projection?.name,
     contextWindow: projection?.contextWindow,

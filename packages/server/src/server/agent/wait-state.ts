@@ -11,6 +11,9 @@ interface WaitAgent {
   providerWait?: { subtype: NonNullable<AgentWaitState["subtype"]>; code?: string };
   runLiveness?: import("@getpaseo/protocol/agent-wait-state").AgentRunLiveness | null;
 }
+export interface ManagedWaitOverride {
+  detail?: string;
+}
 interface TrackedWait {
   turnId: string | null;
   tools: Map<string, string>;
@@ -47,9 +50,14 @@ function waitEvidence(
   request: AgentPermissionRequest | undefined,
   tool: [string, string] | undefined,
   detail: string | undefined,
+  managedWait: ManagedWaitOverride | undefined,
 ): { key: string; subtype: AgentWaitState["subtype"] } {
-  const subtype = reason === "provider" ? agent.providerWait?.subtype : undefined;
-  const key = `${reason}:${request?.id ?? tool?.[0] ?? ""}:${detail ?? ""}:${subtype ?? ""}:${subtype ? (agent.providerWait?.code ?? "") : ""}`;
+  const subtype =
+    reason === "provider"
+      ? (agent.providerWait?.subtype ?? (managedWait ? "capacity" : undefined))
+      : undefined;
+  const code = subtype ? (agent.providerWait?.code ?? (managedWait ? "ark-3004" : "")) : "";
+  const key = `${reason}:${request?.id ?? tool?.[0] ?? ""}:${detail ?? ""}:${subtype ?? ""}:${code}`;
   return { key, subtype };
 }
 export class AgentWaitTracker {
@@ -72,8 +80,12 @@ export class AgentWaitTracker {
     return state;
   }
 
-  sync(agent: WaitAgent, now = Date.now()): AgentWaitState | null {
-    const passiveReason = passiveWaitReason(agent);
+  sync(
+    agent: WaitAgent,
+    now = Date.now(),
+    managedWait?: ManagedWaitOverride,
+  ): AgentWaitState | null {
+    const passiveReason = passiveWaitReason(agent) ?? (managedWait ? "provider" : null);
     if (passiveReason === null) {
       this.states.delete(agent);
       return null;
@@ -85,8 +97,11 @@ export class AgentWaitTracker {
     let reason: AgentWaitState["reason"] = passiveReason;
     if (request) reason = request.kind === "question" ? "question" : "permission";
     else if (tool) reason = "tool";
-    const detail = request ? request.title || request.name : tool?.[1];
-    const { key, subtype } = waitEvidence(agent, reason, request, tool, detail);
+    let detail: string | undefined;
+    if (request) detail = request.title || request.name;
+    else if (tool) detail = tool[1];
+    else if (reason === "provider") detail = managedWait?.detail;
+    const { key, subtype } = waitEvidence(agent, reason, request, tool, detail, managedWait);
     if (state.key !== key) {
       state.key = key;
       state.value = {
@@ -122,8 +137,12 @@ export class AgentWaitTracker {
 }
 
 const tracker = new AgentWaitTracker();
-export function syncAgentWaitState(agent: WaitAgent, now?: number): void {
-  agent.waitState = tracker.sync(agent, now);
+export function syncAgentWaitState(
+  agent: WaitAgent,
+  now?: number,
+  managedWait?: ManagedWaitOverride,
+): void {
+  agent.waitState = tracker.sync(agent, now, managedWait);
 }
 export function updateAgentWaitEvent(
   agent: WaitAgent,

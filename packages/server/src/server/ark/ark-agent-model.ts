@@ -5,6 +5,8 @@ const selectionSchema = z.object({
   modelId: z.string().min(1),
   endpoint: z.string().min(1),
   requestedModelId: z.string().min(1).optional(),
+  connectionId: z.string().min(1).optional(),
+  overloadAutoContinueMs: z.number().int().min(0).optional(),
 });
 
 /** Prepared by the daemon; request mapping never changes persisted Agent config. */

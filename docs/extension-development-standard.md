@@ -1,5 +1,34 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-18 lark-bound-ai-topic-continue
+
+飞书网页版（个人身份协议）话题内发送 `/ai` 时，若该话题已绑定个人身份替身或群消息处理任务，
+则在原任务的 Agent 与会话内续聊，不再新建自定义 `/ai` 指令任务；回复仍发回原话题并沿用原任务的
+身份、审核/发送模式与配置策略。话题未绑定时，存在并启用个人身份 `/ai` 自定义指令则执行该指令，
+否则忽略消息。
+
+- 严格解析 `/ai`（含 `/AI` 与可选正文，拒绝 `/aixxx` 等前缀），仅信任本人、人类、未撤回且
+  非卡片流式的文本消息；带图片/文件等附件的 `/ai` 交回既有自定义指令管线，由其完整下载/注入，
+  不在续聊路径静默丢附件；bare `/ai` 同样回退自定义指令。
+- `lark-task-topic-claims` 新增只读 `topicOwner(accountId, chatId, rootId)`，按账号/会话/根消息
+  定位唯一属主；存在冲突 claims 的歧义话题不续聊。复用 `isLarkTaskAgentReusable` 与
+  `assertIdentityTaskDelivery`，Agent 缺失/已归档不可复用或策略失效时回退自定义 `/ai`。
+- 仅在任务 `completed/failed/skipped` 终态续聊；同一 Agent 的多轮 `/ai` 经内存队列串行，
+  Agent 仍忙或共享 `identityDelivery` 处于 `review/sending` 时只入队，审核驳回/发送结算后
+  自动放行，避免覆盖唯一投递槽。新一轮以新 `requestId` 经 `beginContinuationIdentityDelivery`
+  覆盖终态槽，复用原身份、chat/root/target、`sendMode`、审核与机器人/个人发送路径及回执写入。
+- 同一源消息可能被实时事件与 `message.get` 富集重复投递，入口在首个 await 前按
+  `accountId + messageId` 同步认领（带 TTL/容量修剪），防止一条 `/ai` 启动两轮。
+- 续聊 Agent 事件由续聊链路独占，避免原替身 relay 重复投递；原任务仍在运行的首轮不被打断，
+  按既有策略回退自定义 `/ai`。
+
+归属：`server/src/server/channels/lark/lark-bound-ai-topic.ts`、
+`lark-bound-ai-continuation.test.ts`、`lark-bound-ai-topic.test.ts`、
+`lark-channel-service.ts`、`lark-task-topic-claims.ts`、`lark-user-command-ingress.ts`、
+`lark-substitute-task-store.ts`、`lark-group-message-processor-task-store.ts`。
+新增 20 项定向测试；含新增测试在内的 7 个相关测试文件共 121 项全部通过，服务端 typecheck、
+oxlint、oxfmt 通过；未修改协议 schema，未向真实飞书发送验收消息。
+
 ## 2026-12-17 schedule-upgrades
 
 定时任务表单的飞书用户会话查找改为读取账号后台完整目录（含私聊与群聊），完成后按名称/ID 本地筛选并复用缓存，不再把姓名传给仅群聊的 `chats.query`；切换账号、主机或关闭表单会取消旧查询并隔离迟到响应。

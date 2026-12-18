@@ -147,6 +147,16 @@ export class LarkTaskTopicClaims {
       this.state.topics[topicKey(owner)]?.taskId === owner.taskId
     );
   }
+
+  /**
+   * 只读查询某个账号/会话/话题当前唯一绑定的任务归属。
+   * 话题存在多任务冲突记录时返回 null，避免在歧义话题里错误续聊。
+   */
+  topicOwner(accountId: string, chatId: string, rootId: string): LarkTopicOwner | null {
+    const key = JSON.stringify([accountId, chatId, rootId]);
+    if (this.state.conflicts[key]) return null;
+    return this.state.topics[key] ?? null;
+  }
   private async persist(next: z.infer<typeof snapshotSchema>) {
     await writePrivateFileAtomic(this.filePath, JSON.stringify(next));
     this.state = next;

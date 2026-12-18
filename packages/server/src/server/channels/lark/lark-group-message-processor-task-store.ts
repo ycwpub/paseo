@@ -217,6 +217,20 @@ export class LarkGroupMessageProcessorTaskStore {
     });
   }
 
+  /** 话题内 `/ai` 续聊开启新一轮投递，仅允许覆盖 absent 或已终态的投递槽。 */
+  async beginContinuationIdentityDelivery(taskId: string, delivery: LarkTaskIdentityDelivery) {
+    return this.operations.run(async () => {
+      const task = this.get(taskId);
+      if (!task?.identity) return null;
+      const current = task.identityDelivery;
+      if (current && !["sent", "unknown", "discarded"].includes(current.status)) return null;
+      return this.update(taskId, {
+        identityDelivery: delivery,
+        updatedAt: new Date().toISOString(),
+      });
+    });
+  }
+
   async completeBash(
     taskId: string,
     result: LarkBashResult,

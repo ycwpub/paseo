@@ -419,6 +419,23 @@ export class LarkSubstituteTaskStore {
     });
   }
 
+  /**
+   * 话题内 `/ai` 续聊开启新一轮回答投递。首轮投递已终态（sent/unknown/discarded）或
+   * 从未投递时允许用新的 requestId 覆盖当前投递槽；正在发送/待审核的槽不能被覆盖。
+   */
+  async beginContinuationIdentityDelivery(taskId: string, delivery: LarkTaskIdentityDelivery) {
+    return this.operations.run(async () => {
+      const task = this.get(taskId);
+      if (!task?.identity) return null;
+      const current = task.identityDelivery;
+      if (current && !["sent", "unknown", "discarded"].includes(current.status)) return null;
+      return this.update(taskId, {
+        identityDelivery: delivery,
+        updatedAt: new Date().toISOString(),
+      });
+    });
+  }
+
   async markRunning(
     taskId: string,
     now: string,

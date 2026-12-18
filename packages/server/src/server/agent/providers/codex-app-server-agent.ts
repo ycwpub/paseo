@@ -414,6 +414,8 @@ interface CodexAppServerAgentDeps {
     extends: string;
   };
   customCodexConfig?: CodexCustomProviderConfig | null;
+  /** Runtime-only alias resolution for retired model IDs; never persisted to agent config. */
+  resolveModelAlias?: (modelId: string) => string;
   voiceToolsEnabled?: boolean;
   // The CODEX_HOME the session's app-server runs with; prompts and skills are read from it.
   codexHome?: string;
@@ -4419,11 +4421,18 @@ export class CodexAppServerAgentSession implements AgentSession {
   private readonly usageSessionKey = randomUUID();
   private readonly harnessEnvironment: Record<string, string>;
 
+  /** Resolves configured model aliases without mutating the persisted config. */
+  private effectiveModelId(): string | undefined {
+    const model = this.config.model;
+    if (!model) return undefined;
+    return this.deps.resolveModelAlias?.(model) ?? model;
+  }
+
   usageSession() {
     if (this.closed) return null;
     return {
       provider: "codex",
-      model: this.config.model,
+      model: this.effectiveModelId(),
       env: this.harnessEnvironment,
       launch: buildProviderUsageLaunch("codex", this.deps.runtimeSettings, this.harnessEnvironment),
       sessionKey: this.usageSessionKey,
@@ -4812,8 +4821,8 @@ export class CodexAppServerAgentSession implements AgentSession {
             this.config.daemonAppendSystemPrompt,
           )
         : (match.developer_instructions ?? null);
-    if (this.config.model)
-      settings.model = arkNativeModelId(this.config.model, this.harnessEnvironment);
+    if (this.effectiveModelId())
+      settings.model = arkNativeModelId(this.effectiveModelId()!, this.harnessEnvironment);
     const thinkingOptionId = normalizeCodexThinkingOptionId(this.config.thinkingOptionId);
     if (thinkingOptionId) settings.reasoning_effort = thinkingOptionId;
     return { mode: match.mode ?? "code", settings, name: match.name };
@@ -4829,9 +4838,10 @@ export class CodexAppServerAgentSession implements AgentSession {
    * below all read this, so what the control offers is what the session will run.
    */
   private offeredServiceTiers(): CodexServiceTier[] {
-    const selectedModel = this.config.model
+    const selectedModelId = this.effectiveModelId();
+    const selectedModel = selectedModelId
       ? this.speedModels.find(
-          (model) => model.id === this.config.model || model.model === this.config.model,
+          (model) => model.id === selectedModelId || model.model === selectedModelId,
         )
       : (this.speedModels.find((model) => model.isDefault) ?? this.speedModels[0]);
     return codexSpeedTiers(selectedModel?.serviceTiers ?? [], this.supportsUnadvertisedFlex);
@@ -5151,7 +5161,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       threadId: this.currentThreadId,
       cwd: this.config.cwd ?? null,
       excludeTurns: true,
-      ...arkNativeModelOverride(this.config.model, this.harnessEnvironment),
+      ...arkNativeModelOverride(this.effectiveModelId(), this.harnessEnvironment),
     };
     const developerInstructions = this.threadDeveloperInstructions();
     if (developerInstructions) {
@@ -5317,7 +5327,8 @@ export class CodexAppServerAgentSession implements AgentSession {
     hasDeveloperInstructions: boolean;
     hasCodexConfig: boolean;
   }> {
-    const resolvedDefault = this.config.model ? undefined : await this.resolveModelAndThinking();
+    const configuredModel = this.effectiveModelId();
+    const resolvedDefault = configuredModel ? undefined : await this.resolveModelAndThinking();
     resolvedDefault?.assertCurrent();
     const input = await this.buildUserInput(prompt);
     resolvedDefault?.assertCurrent();
@@ -5330,7 +5341,7 @@ export class CodexAppServerAgentSession implements AgentSession {
 
     // Omitting model on a live thread inherits its last override, not the provider default.
     const model = arkNativeModelId(
-      this.config.model ?? resolvedDefault?.model,
+      configuredModel ?? resolvedDefault?.model,
       this.harnessEnvironment,
     );
     if (model) params.model = model;
@@ -5437,7 +5448,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       {
         turnId,
         threadId: this.currentThreadId,
-        model: this.config.model ?? null,
+        model: this.effectiveModelId() ?? null,
         modeId: this.currentMode ?? null,
         effort: thinkingOptionId ?? null,
         serviceTier: this.serviceTier,
@@ -7215,7 +7226,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     };
     assertCurrent();
     let configuredDefaults: CodexConfiguredDefaults = {};
-    let model = this.config.model;
+    let model = this.effectiveModelId();
     let thinkingOptionId = normalizeCodexThinkingOptionId(this.config.thinkingOptionId);
     if (!model || !thinkingOptionId) {
       configuredDefaults = await readCodexConfiguredDefaults(client, this.logger, assertCurrent);
@@ -7268,8 +7279,10 @@ export class CodexAppServerAgentSession implements AgentSession {
   // A session without a model or effort runs on Codex's configured defaults, whether its
   // thread is new or resumed after a restart.
   private async applyDefaultModelAndThinking(): Promise<string> {
+    const originalModel = this.config.model;
     const { model, thinkingOptionId } = await this.resolveModelAndThinking();
-    this.config.model = model;
+    // A runtime alias changes only the model used for this run, not the persisted agent config.
+    this.config.model = originalModel && model !== originalModel ? originalModel : model;
     this.config.thinkingOptionId = thinkingOptionId;
     this.refreshResolvedCollaborationMode();
     return model;

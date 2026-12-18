@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import type { Logger } from "pino";
@@ -58,6 +58,12 @@ import {
   type ProviderDefinition,
 } from "./provider-registry.js";
 import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
+import {
+  ModelSourceService,
+  type ModelSourceAgentBinding,
+  type ModelSourceServiceOptions,
+} from "./model-sources/service.js";
+import { resolveModelAlias as resolveConfiguredModelAlias } from "./model-sources/aliases.js";
 import { applyMutableProviderConfigToOverrides } from "../daemon-config-store.js";
 import {
   formatProviderDiagnostic,
@@ -99,6 +105,15 @@ const PROBE_SHUTDOWN_GRACE_MS = 10_000;
  */
 const WORKSPACE_DIRECTORY_CHECK_TIMEOUT_MS = 1_000;
 export const GLOBAL_PROVIDER_SNAPSHOT_KEY = "paseo:global";
+
+function paseoHomeFromCatalogCachePath(catalogCachePath: string | undefined): string | undefined {
+  if (!catalogCachePath) return undefined;
+  const cacheDir = dirname(catalogCachePath);
+  if (basename(catalogCachePath) !== "provider-catalogs.json" || basename(cacheDir) !== "cache") {
+    return undefined;
+  }
+  return dirname(cacheDir);
+}
 
 function validRefreshDeadline(value: unknown): number | undefined {
   return typeof value === "number" &&
@@ -160,6 +175,13 @@ export interface ProviderSnapshotManagerOptions {
   workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot">;
   managedProcesses?: ManagedProcessRegistry;
   isDev?: boolean;
+  paseoHome?: string;
+  modelSourceOptions?: Partial<
+    Pick<
+      ModelSourceServiceOptions,
+      "fetchPayload" | "fetchOptions" | "timers" | "startupDelayMs" | "now"
+    >
+  >;
   extraClients?: Partial<Record<AgentProvider, AgentClient>>;
   refreshTimeoutMs?: number;
   diagnosticTimeoutMs?: number;
@@ -347,6 +369,7 @@ export class ProviderSnapshotManager {
   private pluginProvidersSettled = false;
   private readonly catalogCache: ProviderCatalogCache | null;
   private readonly refreshSchedule: ProviderRefreshSchedule | null;
+  private readonly modelSources: ModelSourceService | null;
 
   constructor(options: ProviderSnapshotManagerOptions) {
     this.logger = options.logger;
@@ -365,6 +388,17 @@ export class ProviderSnapshotManager {
     this.runtimeSettings = options.runtimeSettings;
     this.providerOverrides = options.providerOverrides;
     this.baseProviderOverrides = options.providerOverrides;
+    const modelSourcePaseoHome =
+      options.paseoHome ?? paseoHomeFromCatalogCachePath(options.catalogCachePath);
+    this.modelSources =
+      modelSourcePaseoHome || options.modelSourceOptions
+        ? new ModelSourceService({
+            logger: options.logger.child({ module: "model-sources" }),
+            paseoHome: modelSourcePaseoHome,
+            ...options.modelSourceOptions,
+          })
+        : null;
+    this.modelSources?.configure(options.providerOverrides);
     this.refreshTimeoutMs = providerRefreshDeadline(options.refreshTimeoutMs);
     this.diagnosticTimeoutMs = resolveDiagnosticTimeoutMs(
       options.diagnosticTimeoutMs,
@@ -374,6 +408,16 @@ export class ProviderSnapshotManager {
       this.buildRegistry(this.runtimeSettings, this.providerOverrides),
       this.providerOverrides,
     );
+    this.modelSources?.onChange((info) => {
+      const providers = [...info.providers].filter(
+        (provider) => this.generation.definitions[provider as AgentProvider],
+      ) as AgentProvider[];
+      if (providers.length === 0) return;
+      void this.refreshSettingsSnapshot({ providers }).catch((error) =>
+        this.logger.warn({ err: error, providers }, "Failed to refresh model source snapshots"),
+      );
+    });
+    this.modelSources?.start();
     this.providerClients = {
       ...this.extraClients,
     } as Record<AgentProvider, AgentClient>;
@@ -1017,6 +1061,7 @@ export class ProviderSnapshotManager {
         this.runtimeSettings = runtimeSettings;
         this.providerOverrides = providerOverrides;
         this.installGeneration(generation, clients, changed);
+        this.modelSources?.configure(providerOverrides);
       },
     };
   }
@@ -1108,9 +1153,33 @@ export class ProviderSnapshotManager {
   private stop(): void {
     this.destroyed = true;
     this.refreshSchedule?.dispose();
+    this.modelSources?.dispose();
     this.installations.close();
     for (const state of this.generation.providerStates.values()) state.discoveryLimit.clearQueue();
     this.stopped.abort(new Error("Provider snapshot manager stopped"));
+  }
+
+  getModelSourceService(): ModelSourceService | null {
+    return this.modelSources;
+  }
+
+  setModelSourceAgentBindingsProvider(
+    provider: (() => Promise<ModelSourceAgentBinding[]>) | undefined,
+  ): void {
+    this.modelSources?.setAgentBindingsProvider(provider);
+  }
+
+  private resolveRuntimeModelAlias(provider: string, modelId: string): string {
+    const override = this.providerOverrides?.[provider];
+    const aliases = override?.modelAliases;
+    if (!aliases || !Object.hasOwn(aliases, modelId)) return modelId;
+    const known = new Set<string>([
+      ...(override?.models ?? []).map((model) => model.id),
+      ...(override?.additionalModels ?? []).map((model) => model.id),
+      ...(this.modelSources?.getModelsByProvider()[provider] ?? []).map((model) => model.id),
+    ]);
+    const target = resolveConfiguredModelAlias(modelId, aliases, known);
+    return target ?? modelId;
   }
 
   private buildRegistry(
@@ -1125,6 +1194,12 @@ export class ProviderSnapshotManager {
       managedProcesses: this.managedProcesses,
       openCodeBridge: this.openCodeBridge,
       isDev: this.isDev,
+      modelSourceModels: this.modelSources
+        ? (provider) => this.modelSources!.getModelsByProvider()[provider] ?? []
+        : undefined,
+      resolveModelAlias: this.modelSources
+        ? (provider, modelId) => this.resolveRuntimeModelAlias(provider, modelId)
+        : undefined,
     });
 
     for (const [provider, client] of Object.entries(this.extraClients) as Array<

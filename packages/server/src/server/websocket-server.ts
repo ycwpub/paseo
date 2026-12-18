@@ -2912,6 +2912,7 @@ export class VoiceAssistantWebSocketServer {
         hostMultiplexing: true,
         connectedClients: true,
         providerInstallation: true,
+        modelSources: true,
         providerOptionControls: true,
         entityMetadata: true,
         diffSubscription: true,

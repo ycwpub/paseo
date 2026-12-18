@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { AgentProvider } from "./agent-types.js";
 import { AgentProviderSchema, BUILTIN_PROVIDER_IDS } from "./provider-manifest.js";
 import { ProviderModelManagementShape } from "./provider-model-management.js";
+import { ModelAliasesSchema, ModelSourcesSchema } from "./model-sources.js";
 
 const ProviderCommandDefaultSchema = z.object({
   mode: z.literal("default"),
@@ -63,6 +64,10 @@ export const ProviderOverrideSchema = z.object({
   models: z.array(ProviderProfileModelSchema).optional(),
   additionalModels: z.array(ProviderProfileModelSchema).optional(),
   shownModels: z.array(z.string()).optional(),
+  // COMPAT(modelSources): added in v0.20.0, optional while older configs omit it.
+  modelSources: ModelSourcesSchema.optional(),
+  // COMPAT(modelAliases): added in v0.20.0, optional while older configs omit it.
+  modelAliases: ModelAliasesSchema.optional(),
   disallowedTools: z.array(z.string()).optional(),
   paseoTools: ProviderPaseoToolsPolicySchema.optional(),
   enabled: z.boolean().optional(),

@@ -1,5 +1,29 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-18 model-sources
+
+通用模型源自动同步：`providers.<provider>.modelSources` 按源配置从 http/https URL 定期拉取模型目录，
+支持 `ferry` / `openai` / `custom` 格式、`mapping`、`labelPrefix`、请求头环境变量展开与响应大小/超时限制。
+启动后延时同步一次并按 `refreshIntervalMinutes`（默认 1440，最小 5）周期刷新；失败保留上次成功缓存并标记
+stale，缓存写入 `$PASEO_HOME/model-sources/<provider>/<sourceId>.json`（0600 原子写入），不回写 config.json。
+ferry 格式未配 header 时读取 `ferry status --json` 的 `daemon.runtime.token` 内存注入。
+
+模型合并优先级保持用户配置 `models` / `additionalModels` / `modelLabels` / `excludedModels` 高于源模型，
+源模型高于运行时发现；隐藏源模型需 `shownModels` 显式放行。`modelAliases` 单跳运行时解析，不覆写 agent
+落盘配置；新增 RPC `provider.model_sources.status/sync/rewrite_agents`（`daemon.manage` 权限，能力门控
+`modelSources`），可将活跃 agent 的旧模型 ID 一键改写，归档 agent 默认跳过。App Provider 详情新增模型源
+管理入口（增删改、立即同步、状态/错误、别名建议应用与改写），中英文文案齐全。
+
+Owned：`packages/protocol/src/model-sources.ts`、`packages/server/src/server/agent/model-sources/`、
+`packages/server/src/server/agent/provider-registry.ts`、`provider-snapshot-manager.ts`、
+`provider-runtime.ts`、`providers/codex-app-server-agent.ts`、`session.ts`、
+`session/provider/provider-catalog-session.ts`、`operation-permissions.ts`、`websocket-server.ts`、
+`packages/client/src/daemon-client-core.ts`、`packages/app/src/provider-settings/internal/model-sources-section.tsx`。
+验证：server 定向 39 项、protocol 3 项、app provider-detail/host-feature 测试通过；server/client/app
+typecheck、oxlint、oxfmt 通过（app e2e 基线缺 server dist 报错为既有环境问题）。合并前基线计数为
+494/100，冻结上限按同一口径由 493 调至 494 承接既有基线；RPC 处理收敛到新模块，本功能不新增上游
+文件占用。未重启共享 6767 daemon。
+
 ## 2026-12-18 same-provider-model-continuation
 
 同 Provider 多模型降级从重放原始 prompt 改为在已有 Agent 会话中换模型并续接。

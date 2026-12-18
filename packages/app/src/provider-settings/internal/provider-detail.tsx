@@ -29,6 +29,7 @@ import {
   type ProviderEntry,
 } from "./provider-config";
 import { ManagedProviderModels } from "./managed-provider-models";
+import { ModelSourcesSection } from "./model-sources-section";
 import { ProviderModels } from "./provider-models";
 import { ManagedProviderActions } from "./managed-provider-actions";
 import { useModelManagementCapability } from "./model-management-capability";
@@ -223,6 +224,7 @@ export function ProviderDetail({
         updates={installation.updates}
         action={installation.action}
       />
+      <ModelSourcesSection serverId={serverId} provider={provider} />
       {sections.models ? (
         <Models serverId={serverId} entry={entry} refresh={listsModels ? providerRefresh : null} />
       ) : null}

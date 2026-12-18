@@ -7461,6 +7461,58 @@ export class DaemonClientCore {
     );
   }
 
+  /** Model source sync status. Requires `features.modelSources`. */
+  async getModelSourcesStatus(options?: {
+    requestId?: string;
+  }): Promise<
+    Extract<SessionOutboundMessage, { type: "provider.model_sources.status.response" }>["payload"]
+  > {
+    return this.sendNamespacedCorrelatedSessionRequest<"provider.model_sources.status.response">({
+      requestId: options?.requestId,
+      message: { type: "provider.model_sources.status.request" },
+      timeout: 30_000,
+    });
+  }
+
+  /** Trigger an immediate model source sync, optionally narrowed to a provider or source. */
+  async syncModelSources(options?: {
+    provider?: AgentProvider;
+    sourceId?: string;
+    requestId?: string;
+  }): Promise<
+    Extract<SessionOutboundMessage, { type: "provider.model_sources.sync.response" }>["payload"]
+  > {
+    return this.sendNamespacedCorrelatedSessionRequest<"provider.model_sources.sync.response">({
+      requestId: options?.requestId,
+      message: {
+        type: "provider.model_sources.sync.request",
+        ...(options?.provider ? { provider: options.provider } : {}),
+        ...(options?.sourceId ? { sourceId: options.sourceId } : {}),
+      },
+      timeout: 60_000,
+    });
+  }
+
+  /** Rewrite active agents bound to retired model IDs. Archived agents are skipped and reported. */
+  async rewriteAgentsForModelAliases(
+    provider: AgentProvider,
+    aliases: Record<string, string>,
+    options?: { requestId?: string },
+  ): Promise<
+    Extract<
+      SessionOutboundMessage,
+      { type: "provider.model_sources.rewrite_agents.response" }
+    >["payload"]
+  > {
+    return this.sendNamespacedCorrelatedSessionRequest<"provider.model_sources.rewrite_agents.response">(
+      {
+        requestId: options?.requestId,
+        message: { type: "provider.model_sources.rewrite_agents.request", provider, aliases },
+        timeout: 60_000,
+      },
+    );
+  }
+
   /** Starts the provider's update, or joins the running one. Follow it with `observeProviderUpdates`. */
   async updateProvider(
     provider: AgentProvider,

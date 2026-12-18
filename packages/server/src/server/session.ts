@@ -137,6 +137,12 @@ import {
   loadAgentHistory,
 } from "./agent/agent-loading.js";
 import {
+  handleModelSourcesRewriteAgentsRequest,
+  handleModelSourcesStatusRequest,
+  handleModelSourcesSyncRequest,
+  rewriteAgentsForModelAliases,
+} from "./agent/model-sources/rpc.js";
+import {
   sendPromptToAgent,
   waitForAgentRunStartWithTimeout,
   unarchiveAgentState,
@@ -1905,6 +1911,21 @@ export class Session {
       logger: this.sessionLogger,
     });
     this.providerSnapshotManager = providerSnapshotManager;
+    providerSnapshotManager.setModelSourceAgentBindingsProvider(async () => {
+      const records = await agentStorage.listAll();
+      return records.flatMap((record) => {
+        const model = record.config?.model;
+        if (!model) return [];
+        return [
+          {
+            agentId: record.id,
+            provider: record.provider,
+            model,
+            archived: Boolean(record.archivedAt),
+          },
+        ];
+      });
+    });
     this.tunnelManager = tunnelManager ?? null;
     this.scriptRuntimeStore = scriptRuntimeStore ?? null;
     this.workspaceSetupObservation = workspaceSetupObservation ?? new WorkspaceSetupObservation();
@@ -4549,6 +4570,13 @@ export class Session {
     }
   }
 
+  private modelSourcesRpcDeps() {
+    return {
+      emit: (msg: Parameters<Session["emit"]>[0]) => this.emit(msg),
+      getService: () => this.providerSnapshotManager.getModelSourceService(),
+    };
+  }
+
   private dispatchProviderMessage(msg: SessionInboundMessage): Promise<void> | undefined {
     switch (msg.type) {
       case "list_provider_models_request":
@@ -4573,6 +4601,22 @@ export class Session {
         return this.providerCatalogSession.handleCheckProviderUpdatesRequest(msg);
       case "provider.installation.update.request":
         return this.providerCatalogSession.handleUpdateProviderRequest(msg);
+      case "provider.model_sources.status.request":
+        return handleModelSourcesStatusRequest(this.modelSourcesRpcDeps(), msg);
+      case "provider.model_sources.sync.request":
+        return handleModelSourcesSyncRequest(this.modelSourcesRpcDeps(), msg);
+      case "provider.model_sources.rewrite_agents.request":
+        return handleModelSourcesRewriteAgentsRequest(
+          this.modelSourcesRpcDeps(),
+          (input) =>
+            rewriteAgentsForModelAliases({
+              ...input,
+              agentStorage: this.agentStorage,
+              agentManager: this.agentManager,
+              logger: this.sessionLogger,
+            }),
+          msg,
+        );
       case "provider.usage.list.request":
         return this.usageSession.handleLegacyList(msg);
       case "usage.list_reports.request":

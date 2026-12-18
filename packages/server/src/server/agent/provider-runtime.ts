@@ -34,6 +34,7 @@ export async function createAgentProviderRuntime(
     const snapshotManager = new ProviderSnapshotManager({
       catalogCachePath: join(options.paseoHome, "cache", "provider-catalogs.json"),
       ...options.snapshotManager,
+      paseoHome: options.snapshotManager.paseoHome ?? options.paseoHome,
       logger: options.logger.child({ module: "provider-snapshot-manager" }),
       openCodeBridge: bridge,
     });

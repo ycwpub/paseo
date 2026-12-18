@@ -64,6 +64,7 @@ import { MockSlowProviderClient } from "./providers/mock-slow-provider.js";
 import { normalizeAidenProviderRuntimeSettings } from "./providers/aiden/provider-command-compat.js";
 import { convertLegacyOptions } from "./option-controls.js";
 import { ToolPolicyUnsupportedError, mergeProviderOptions } from "./provider-options.js";
+import type { SourceModel } from "./model-sources/parser.js";
 import {
   AGENT_PROVIDER_DEFINITIONS,
   BUILTIN_PROVIDER_IDS,
@@ -141,6 +142,10 @@ export interface BuildProviderRegistryOptions {
   isDev?: boolean;
   ompRuntime?: OmpRuntime;
   openCodeBridge?: OpenCodeBridge;
+  /** Live models fetched from configured model sources, overlaid between configured and discovered models. */
+  modelSourceModels?: (provider: string) => readonly SourceModel[];
+  /** Live runtime model alias resolution, e.g. retired source models mapped to new IDs. */
+  resolveModelAlias?: (provider: string, modelId: string) => string;
 }
 
 interface ProviderClientFactoryOptions extends Pick<
@@ -148,6 +153,7 @@ interface ProviderClientFactoryOptions extends Pick<
   "workspaceGitService" | "managedProcesses" | "ompRuntime"
 > {
   openCodeBridge?: OpenCodeBridge;
+  resolveModelAlias?: (modelId: string) => string;
   customProvider?: {
     id: string;
     label: string;
@@ -168,6 +174,9 @@ interface ResolvedProvider {
   additionalModels: ProviderProfileModel[];
   profileModelsAreAdditive: boolean;
   modelManagement?: ProviderModelManagement;
+  sourceModels?: () => readonly SourceModel[];
+  shownModelIds?: ReadonlySet<string>;
+  resolveModelAlias?: (modelId: string | undefined) => string | undefined;
   enabled: boolean;
   derivedFromProviderId: string | null;
   providerOptions?: ProviderOptions;
@@ -241,6 +250,7 @@ const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
     new CodexAppServerAgentClient(logger, runtimeSettings, {
       workspaceGitService: options?.workspaceGitService,
       customProvider: options?.customProvider,
+      resolveModelAlias: options?.resolveModelAlias,
     }),
   copilot: (logger, runtimeSettings) =>
     new CopilotACPAgentClient({
@@ -422,11 +432,19 @@ function mergeModels(
   profileModels: ProviderProfileModel[],
   additionalModels: ProviderProfileModel[],
   runtimeModels: AgentModelDefinition[],
-  options?: { profileModelsAreAdditive?: boolean; modelManagement?: ProviderModelManagement },
+  options?: {
+    profileModelsAreAdditive?: boolean;
+    modelManagement?: ProviderModelManagement;
+    sourceModels?: readonly SourceModel[];
+    shownModelIds?: ReadonlySet<string>;
+  },
 ): AgentModelDefinition[] {
   const management = options?.modelManagement;
   const baseModels = runtimeModels.map((model) => mapModel(provider, model));
   const additions = filterProviderModels(additionalModels, management);
+  const sourceModels = (options?.sourceModels ?? []).filter(
+    (model) => model.hidden !== true || options?.shownModelIds?.has(model.id) === true,
+  );
   // Decide replacement before filtering: excluding all configured models must not restore discovery.
   if (profileModels.length > 0 && options?.profileModelsAreAdditive !== true) {
     return applyProviderModelManagement(
@@ -439,8 +457,13 @@ function mergeModels(
     );
   }
 
+  const withSourceModels = mergeModelAdditions(
+    provider,
+    filterProviderModels(baseModels, management),
+    sourceModels.map((model) => mapModel(provider, model)),
+  );
   return applyProviderModelManagement(
-    mergeModelAdditions(provider, filterProviderModels(baseModels, management), [
+    mergeModelAdditions(provider, withSourceModels, [
       ...filterProviderModels(profileModels, management),
       ...additions,
     ]),
@@ -587,6 +610,9 @@ function wrapClientProvider(
   configuredOptions: ProviderOptions | undefined,
   supportsLaunchWrap: boolean,
   modelManagement?: ProviderModelManagement,
+  sourceModels?: () => readonly SourceModel[],
+  shownModelIds?: ReadonlySet<string>,
+  resolveModelAlias?: (modelId: string | undefined) => string | undefined,
 ): AgentClient {
   const listImportableSessions = inner.listImportableSessions?.bind(inner);
   const importSession = inner.importSession?.bind(inner);
@@ -594,6 +620,11 @@ function wrapClientProvider(
   const archiveNativeSession = inner.archiveNativeSession?.bind(inner);
   const unarchiveNativeSession = inner.unarchiveNativeSession?.bind(inner);
   const configuredModelIds = [...profileModels, ...additionalModels].map((model) => model.id);
+  const aliasModelId = (modelId: string | undefined): string | undefined => {
+    if (!modelId || !resolveModelAlias) return modelId;
+    return resolveModelAlias(modelId) ?? modelId;
+  };
+  const currentSourceModels = () => sourceModels?.() ?? [];
   // Converted where it is used, so a malformed configured default fails the call that reads it
   // rather than the registry that holds every provider.
   const configuredDefaults = () =>
@@ -616,6 +647,7 @@ function wrapClientProvider(
         await inner.createSession(
           {
             ...config,
+            ...(config.model !== undefined ? { model: aliasModelId(config.model) } : {}),
             provider: inner.provider,
             providerOptions: withDefaults(config.providerOptions),
           },
@@ -633,6 +665,7 @@ function wrapClientProvider(
           },
           {
             ...overrides,
+            ...(overrides?.model !== undefined ? { model: aliasModelId(overrides.model) } : {}),
             provider: inner.provider,
             providerOptions: withDefaults(overrides?.providerOptions),
           },
@@ -650,6 +683,8 @@ function wrapClientProvider(
         models: mergeModels(provider, profileModels, additionalModels, catalog.models, {
           profileModelsAreAdditive,
           modelManagement,
+          sourceModels: currentSourceModels(),
+          shownModelIds,
         }),
         modes: catalog.modes,
       };
@@ -760,6 +795,8 @@ function createRegistryEntry(
         ...catalog,
         models: mergeModels(provider, profileModels, additionalModels, catalog.models, {
           modelManagement: resolved.modelManagement,
+          sourceModels: resolved.sourceModels?.(),
+          shownModelIds: resolved.shownModelIds,
         }),
         modes: decorateModes(hasStaticModes ? resolved.definition.modes : catalog.modes),
       };
@@ -769,6 +806,8 @@ function createRegistryEntry(
       models: mergeModels(provider, profileModels, additionalModels, catalog.models, {
         profileModelsAreAdditive: resolved.profileModelsAreAdditive,
         modelManagement: resolved.modelManagement,
+        sourceModels: resolved.sourceModels?.(),
+        shownModelIds: resolved.shownModelIds,
       }),
       modes: decorateModes(catalog.modes),
     };
@@ -862,6 +901,9 @@ function createResolvedProviderClient(
     resolved.providerOptions,
     resolved.contract.supportsLaunchWrap === true,
     resolved.modelManagement,
+    resolved.sourceModels,
+    resolved.shownModelIds,
+    resolved.resolveModelAlias,
   );
 }
 
@@ -895,7 +937,11 @@ function buildResolvedBuiltinProviders(
   runtimeSettings: AgentProviderRuntimeSettingsMap | undefined,
   options: Pick<
     BuildProviderRegistryOptions,
-    "workspaceGitService" | "managedProcesses" | "ompRuntime" | "openCodeBridge"
+    | "workspaceGitService"
+    | "managedProcesses"
+    | "ompRuntime"
+    | "openCodeBridge"
+    | "resolveModelAlias"
   >,
   isDev: boolean,
 ): Map<string, ResolvedProvider> {
@@ -920,6 +966,9 @@ function buildResolvedBuiltinProviders(
             managedProcesses: options.managedProcesses,
             ompRuntime: options.ompRuntime,
             openCodeBridge: options.openCodeBridge,
+            resolveModelAlias: options.resolveModelAlias
+              ? (modelId) => options.resolveModelAlias!(definition.id, modelId)
+              : undefined,
           }),
         contract: PROVIDER_CONTRACTS[definition.id] ?? UNSUPPORTED_PROVIDER_CONTRACT,
       }),
@@ -1102,7 +1151,10 @@ function addBaseDerivedProvider(
   providerId: string,
   baseProviderId: string,
   override: ProviderOverride,
-  options: Pick<BuildProviderRegistryOptions, "managedProcesses" | "openCodeBridge">,
+  options: Pick<
+    BuildProviderRegistryOptions,
+    "managedProcesses" | "openCodeBridge" | "resolveModelAlias"
+  >,
 ): void {
   const baseProvider = resolvedProviders.get(baseProviderId);
   if (!baseProvider) {
@@ -1130,6 +1182,9 @@ function addBaseDerivedProvider(
       baseFactory(logger, mergedRuntimeSettings, {
         managedProcesses: options.managedProcesses,
         openCodeBridge: options.openCodeBridge,
+        resolveModelAlias: options.resolveModelAlias
+          ? (modelId) => options.resolveModelAlias!(providerId, modelId)
+          : undefined,
         customProvider: {
           id: providerId,
           label: override.label ?? providerId,
@@ -1143,7 +1198,10 @@ function addBaseDerivedProvider(
 function addDerivedProviders(
   resolvedProviders: Map<string, ResolvedProvider>,
   providerOverrides: Record<string, ProviderOverride>,
-  options: Pick<BuildProviderRegistryOptions, "managedProcesses" | "openCodeBridge">,
+  options: Pick<
+    BuildProviderRegistryOptions,
+    "managedProcesses" | "openCodeBridge" | "resolveModelAlias"
+  >,
 ): void {
   for (const [providerId, override] of Object.entries(providerOverrides)) {
     if (override.excluded === true) continue;
@@ -1180,6 +1238,7 @@ function addDerivedProviders(
   }
 }
 
+// eslint-disable-next-line complexity
 export function buildProviderRegistry(
   logger: Logger,
   options?: BuildProviderRegistryOptions,
@@ -1194,6 +1253,7 @@ export function buildProviderRegistry(
       managedProcesses: options?.managedProcesses,
       ompRuntime: options?.ompRuntime,
       openCodeBridge: options?.openCodeBridge,
+      resolveModelAlias: options?.resolveModelAlias,
     },
     options?.isDev === true,
   );
@@ -1225,6 +1285,7 @@ export function buildProviderRegistry(
   addDerivedProviders(resolvedProviders, providerOverrides, {
     managedProcesses: options?.managedProcesses,
     openCodeBridge: options?.openCodeBridge,
+    resolveModelAlias: options?.resolveModelAlias,
   });
 
   return Object.fromEntries(
@@ -1235,6 +1296,12 @@ export function buildProviderRegistry(
         createRegistryEntry(logger, provider, {
           ...resolved,
           modelManagement: providerOverrides[provider],
+          sourceModels: () => options?.modelSourceModels?.(provider) ?? [],
+          shownModelIds: new Set(providerOverrides[provider]?.shownModels ?? []),
+          resolveModelAlias: (modelId) =>
+            modelId && options?.resolveModelAlias
+              ? options.resolveModelAlias(provider, modelId)
+              : (modelId ?? undefined),
         }),
       ]),
   ) as Record<AgentProvider, ProviderDefinition>;

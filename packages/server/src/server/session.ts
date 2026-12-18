@@ -1587,6 +1587,43 @@ export class Session {
           this.supports(CLIENT_CAPS.providerSnapshotReferences),
         listProviderAvailability: () => this.agentManager.listProviderAvailability(),
         listDraftControls: (config) => this.agentManager.listDraftControls(config),
+        rewriteAgentModels: async ({ provider, aliases }) => {
+          const rewritten: Array<{ agentId: string; from: string; to: string }> = [];
+          const errors: Array<{ agentId: string; error: string }> = [];
+          let skippedArchived = 0;
+          const records = await agentStorage.listAll();
+          for (const record of records) {
+            if (record.provider !== provider) continue;
+            const current = record.config?.model;
+            if (!current || !Object.hasOwn(aliases, current)) continue;
+            const target = aliases[current];
+            if (!target || target === current) continue;
+            if (record.archivedAt) {
+              skippedArchived += 1;
+              continue;
+            }
+            try {
+              await agentManager.assertSettingsMutationAllowedDuringSwitch(record.id, {
+                expectedProvider: provider,
+              });
+              await ensureUnarchivedAgentLoaded(record.id, {
+                agentManager,
+                agentStorage,
+                logger: this.sessionLogger,
+              });
+              await agentManager.setAgentModel(record.id, target, {
+                expectedProvider: provider,
+              });
+              rewritten.push({ agentId: record.id, from: current, to: target });
+            } catch (error) {
+              errors.push({
+                agentId: record.id,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
+          }
+          return { rewritten, skippedArchived, errors };
+        },
       },
       providerSnapshotManager,
       logger: this.sessionLogger,
@@ -1904,6 +1941,21 @@ export class Session {
       logger: this.sessionLogger,
     });
     this.providerSnapshotManager = providerSnapshotManager;
+    providerSnapshotManager.setModelSourceAgentBindingsProvider(async () => {
+      const records = await agentStorage.listAll();
+      return records.flatMap((record) => {
+        const model = record.config?.model;
+        if (!model) return [];
+        return [
+          {
+            agentId: record.id,
+            provider: record.provider,
+            model,
+            archived: Boolean(record.archivedAt),
+          },
+        ];
+      });
+    });
     this.tunnelManager = tunnelManager ?? null;
     this.scriptRuntimeStore = scriptRuntimeStore ?? null;
     this.workspaceSetupObservation = workspaceSetupObservation ?? new WorkspaceSetupObservation();
@@ -4571,6 +4623,12 @@ export class Session {
         return this.providerCatalogSession.handleCheckProviderUpdatesRequest(msg);
       case "provider.installation.update.request":
         return this.providerCatalogSession.handleUpdateProviderRequest(msg);
+      case "provider.model_sources.status.request":
+        return this.providerCatalogSession.handleModelSourcesStatusRequest(msg);
+      case "provider.model_sources.sync.request":
+        return this.providerCatalogSession.handleModelSourcesSyncRequest(msg);
+      case "provider.model_sources.rewrite_agents.request":
+        return this.providerCatalogSession.handleModelSourcesRewriteAgentsRequest(msg);
       case "provider.usage.list.request":
         return this.usageSession.handleLegacyList(msg);
       case "usage.list_reports.request":

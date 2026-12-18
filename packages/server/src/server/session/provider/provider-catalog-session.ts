@@ -55,6 +55,11 @@ export interface ProviderCatalogSessionHost {
   listDraftControls(
     config: AgentSessionConfig,
   ): Promise<{ controls: AgentOptionControl[]; options: ProviderOptions }>;
+  rewriteAgentModels?(input: { provider: string; aliases: Record<string, string> }): Promise<{
+    rewritten: Array<{ agentId: string; from: string; to: string }>;
+    skippedArchived: number;
+    errors: Array<{ agentId: string; error: string }>;
+  }>;
 }
 
 export interface ProviderCatalogSessionOptions {
@@ -583,6 +588,93 @@ export class ProviderCatalogSession {
         payload: {
           ...response,
           updateCheck: null,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  async handleModelSourcesStatusRequest(
+    msg: Extract<SessionInboundMessage, { type: "provider.model_sources.status.request" }>,
+  ): Promise<void> {
+    try {
+      const service = this.providerSnapshotManager.getModelSourceService();
+      this.host.emit({
+        type: "provider.model_sources.status.response",
+        payload: {
+          requestId: msg.requestId,
+          sources: service?.getStatus() ?? [],
+          error: null,
+        },
+      });
+    } catch (error) {
+      this.host.emit({
+        type: "provider.model_sources.status.response",
+        payload: {
+          requestId: msg.requestId,
+          sources: [],
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  async handleModelSourcesSyncRequest(
+    msg: Extract<SessionInboundMessage, { type: "provider.model_sources.sync.request" }>,
+  ): Promise<void> {
+    try {
+      const service = this.providerSnapshotManager.getModelSourceService();
+      if (!service) throw new Error("Model sources are not enabled on this daemon");
+      const reports = await service.sync({ provider: msg.provider, sourceId: msg.sourceId });
+      this.host.emit({
+        type: "provider.model_sources.sync.response",
+        payload: {
+          requestId: msg.requestId,
+          reports,
+          sources: service.getStatus(),
+          error: null,
+        },
+      });
+    } catch (error) {
+      this.host.emit({
+        type: "provider.model_sources.sync.response",
+        payload: {
+          requestId: msg.requestId,
+          reports: [],
+          sources: this.providerSnapshotManager.getModelSourceService()?.getStatus() ?? [],
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  async handleModelSourcesRewriteAgentsRequest(
+    msg: Extract<SessionInboundMessage, { type: "provider.model_sources.rewrite_agents.request" }>,
+  ): Promise<void> {
+    try {
+      if (!this.host.rewriteAgentModels) {
+        throw new Error("Agent model rewrite is not available on this daemon");
+      }
+      const result = await this.host.rewriteAgentModels({
+        provider: msg.provider,
+        aliases: msg.aliases,
+      });
+      this.host.emit({
+        type: "provider.model_sources.rewrite_agents.response",
+        payload: {
+          requestId: msg.requestId,
+          ...result,
+          error: null,
+        },
+      });
+    } catch (error) {
+      this.host.emit({
+        type: "provider.model_sources.rewrite_agents.response",
+        payload: {
+          requestId: msg.requestId,
+          rewritten: [],
+          skippedArchived: 0,
+          errors: [],
           error: error instanceof Error ? error.message : String(error),
         },
       });

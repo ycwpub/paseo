@@ -75,6 +75,7 @@ vi.mock("./provider-config", () => ({
   useProviderConfigActions: () => ({ setEnabled: vi.fn() }),
 }));
 vi.mock("./managed-provider-models", () => ({ ManagedProviderModels: () => null }));
+vi.mock("./model-sources-section", () => ({ ModelSourcesSection: () => null }));
 vi.mock("./provider-models", () => ({ ProviderModels: () => null }));
 vi.mock("@/runtime/host-features", () => ({ useHostFeature: () => true }));
 vi.mock("./managed-provider-actions", () => ({ ManagedProviderActions: () => null }));

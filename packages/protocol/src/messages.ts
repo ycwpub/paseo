@@ -148,6 +148,13 @@ import {
   ProviderModelManagementShape,
   ProviderModelExclusionPatchShape,
 } from "./provider-model-management.js";
+import {
+  ModelAliasesSchema,
+  ModelSourceAgentRewriteSchema,
+  ModelSourceStatusSchema,
+  ModelSourceSyncReportSchema,
+  ModelSourcesSchema,
+} from "./model-sources.js";
 import { TOOL_CALL_ICON_NAMES } from "./agent-types.js";
 import { ConfiguredAgentHooksSchema } from "./agent-hook-config.js";
 import { WORKSPACE_LABEL_COLORS } from "./workspace-labels.js";
@@ -377,6 +384,10 @@ const MutableDaemonProviderConfigSchema = z
     models: z.array(MutableDaemonProviderModelSchema).optional(),
     additionalModels: z.array(MutableDaemonProviderModelSchema).optional(),
     shownModels: z.array(z.string()).optional(),
+    // COMPAT(modelSources): added in v0.20.0, optional while older daemons omit it.
+    modelSources: ModelSourcesSchema.optional(),
+    // COMPAT(modelAliases): added in v0.20.0, optional while older daemons omit it.
+    modelAliases: ModelAliasesSchema.optional(),
   })
   .passthrough();
 
@@ -2448,6 +2459,25 @@ export const ProviderInstallationUpdateSubscribeRequestMessageSchema = z.object(
   requestId: z.string(),
 });
 
+export const ProviderModelSourcesStatusRequestMessageSchema = z.object({
+  type: z.literal("provider.model_sources.status.request"),
+  requestId: z.string(),
+});
+
+export const ProviderModelSourcesSyncRequestMessageSchema = z.object({
+  type: z.literal("provider.model_sources.sync.request"),
+  provider: AgentProviderSchema.optional(),
+  sourceId: z.string().min(1).optional(),
+  requestId: z.string(),
+});
+
+export const ProviderModelSourcesRewriteAgentsRequestMessageSchema = z.object({
+  type: z.literal("provider.model_sources.rewrite_agents.request"),
+  provider: AgentProviderSchema,
+  aliases: ModelAliasesSchema,
+  requestId: z.string(),
+});
+
 export const ProviderUsageListRequestMessageSchema = z.object({
   type: z.literal("provider.usage.list.request"),
   requestId: z.string(),
@@ -4313,6 +4343,9 @@ export type SessionInboundSchemaOptions = [
   typeof ProviderInstallationCheckUpdatesRequestMessageSchema,
   typeof ProviderInstallationUpdateRequestMessageSchema,
   typeof ProviderInstallationUpdateSubscribeRequestMessageSchema,
+  typeof ProviderModelSourcesStatusRequestMessageSchema,
+  typeof ProviderModelSourcesSyncRequestMessageSchema,
+  typeof ProviderModelSourcesRewriteAgentsRequestMessageSchema,
   typeof ProviderUsageListRequestMessageSchema,
   typeof UsageListReportsRequestMessageSchema,
   typeof ResumeAgentRequestMessageSchema,
@@ -4597,6 +4630,9 @@ export const SessionInboundMessageSchema: z.ZodDiscriminatedUnion<
   ProviderInstallationCheckUpdatesRequestMessageSchema,
   ProviderInstallationUpdateRequestMessageSchema,
   ProviderInstallationUpdateSubscribeRequestMessageSchema,
+  ProviderModelSourcesStatusRequestMessageSchema,
+  ProviderModelSourcesSyncRequestMessageSchema,
+  ProviderModelSourcesRewriteAgentsRequestMessageSchema,
   ProviderUsageListRequestMessageSchema,
   UsageListReportsRequestMessageSchema,
   ResumeAgentRequestMessageSchema,
@@ -4997,6 +5033,8 @@ export const ServerInfoStatusPayloadSchema = z
         daemonToolsConfig: z.boolean().optional(),
         // COMPAT(providerInstallation): added in v0.17.0, remove gate after 2027-05-13.
         providerInstallation: z.boolean().optional(),
+        // COMPAT(modelSources): added in v0.20.0; hosts without it lack model source RPCs.
+        modelSources: z.boolean().optional(),
         // COMPAT(providersSnapshotCwd): added in v0.3.2, remove gate after 2027-02-10.
         providersSnapshotCwd: z.boolean().optional(),
         // COMPAT(directorySync): added in v0.3.x, remove gate after 2027-02-12.
@@ -8464,6 +8502,36 @@ export const ProviderInstallationUpdateSubscribeResponseMessageSchema = z.object
  * Sent to `provider.installation.update.subscribe` owners when an update starts, reports output
  * or finishes. `output` holds only the entries new since the previous progress for `operation.id`.
  */
+export const ProviderModelSourcesStatusResponseMessageSchema = z.object({
+  type: z.literal("provider.model_sources.status.response"),
+  payload: z.object({
+    requestId: z.string(),
+    sources: z.array(ModelSourceStatusSchema),
+    error: z.string().nullable(),
+  }),
+});
+
+export const ProviderModelSourcesSyncResponseMessageSchema = z.object({
+  type: z.literal("provider.model_sources.sync.response"),
+  payload: z.object({
+    requestId: z.string(),
+    reports: z.array(ModelSourceSyncReportSchema),
+    sources: z.array(ModelSourceStatusSchema),
+    error: z.string().nullable(),
+  }),
+});
+
+export const ProviderModelSourcesRewriteAgentsResponseMessageSchema = z.object({
+  type: z.literal("provider.model_sources.rewrite_agents.response"),
+  payload: z.object({
+    requestId: z.string(),
+    rewritten: z.array(ModelSourceAgentRewriteSchema),
+    skippedArchived: z.number().int().nonnegative(),
+    errors: z.array(z.object({ agentId: z.string(), error: z.string() })),
+    error: z.string().nullable(),
+  }),
+});
+
 export const ProviderInstallationUpdateProgressMessageSchema = z.object({
   type: z.literal("provider.installation.update.progress"),
   payload: z.object({
@@ -9471,6 +9539,9 @@ type SessionOutboundSchemaTuple = [
   typeof ProviderInstallationUpdateSubscribeResponseMessageSchema,
   typeof ProviderInstallationUpdateProgressMessageSchema,
   typeof ProviderInstallationUpdateClearedMessageSchema,
+  typeof ProviderModelSourcesStatusResponseMessageSchema,
+  typeof ProviderModelSourcesSyncResponseMessageSchema,
+  typeof ProviderModelSourcesRewriteAgentsResponseMessageSchema,
   typeof ProviderUsageListResponseMessageSchema,
   typeof UsageListReportsUpdateMessageSchema,
   typeof UsageListReportsResponseMessageSchema,
@@ -9786,6 +9857,9 @@ export const SessionOutboundMessageSchema: z.ZodDiscriminatedUnion<
   ProviderInstallationUpdateSubscribeResponseMessageSchema,
   ProviderInstallationUpdateProgressMessageSchema,
   ProviderInstallationUpdateClearedMessageSchema,
+  ProviderModelSourcesStatusResponseMessageSchema,
+  ProviderModelSourcesSyncResponseMessageSchema,
+  ProviderModelSourcesRewriteAgentsResponseMessageSchema,
   ProviderUsageListResponseMessageSchema,
   UsageListReportsUpdateMessageSchema,
   UsageListReportsResponseMessageSchema,

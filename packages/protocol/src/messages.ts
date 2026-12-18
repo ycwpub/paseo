@@ -1,5 +1,6 @@
 import { AgentMessageSchema } from "./agent-message.js";
 import { ModelGatewayRequestSchema, ModelGatewayResponseSchema } from "./model-gateway.js";
+import { ModelAggregatorRequestSchema, ModelAggregatorResponseSchema } from "./model-aggregator.js";
 import {
   ArkConnectionsSchema,
   ArkConnectionsPatchSchema,
@@ -4190,6 +4191,7 @@ export const SubscriptionReleaseResponseSchema = z.object({
 export type SessionInboundSchemaOptions = [
   typeof ProcessManagementRequestSchema,
   typeof ModelGatewayRequestSchema,
+  typeof ModelAggregatorRequestSchema,
   typeof CliToolsListRequestSchema,
   typeof CliLoginProfilesListRequestSchema,
   typeof HelperInstallStatusRequestSchema,
@@ -4473,6 +4475,7 @@ export const SessionInboundMessageSchema: z.ZodDiscriminatedUnion<
 > = z.discriminatedUnion("type", [
   ProcessManagementRequestSchema,
   ModelGatewayRequestSchema,
+  ModelAggregatorRequestSchema,
   CliToolsListRequestSchema,
   CliLoginProfilesListRequestSchema,
   HelperInstallStatusRequestSchema,
@@ -4933,6 +4936,8 @@ export const ServerInfoStatusPayloadSchema = z
       .object({
         processManagement: z.boolean().optional(),
         modelGateway: z.boolean().optional(),
+        // COMPAT(modelAggregator): built-in transparent aggregation proxy; old hosts omit it.
+        modelAggregator: z.boolean().optional(),
         // COMPAT(modelGatewayRouting): generic service installation and per-model Agent routes.
         modelGatewayRouting: z.boolean().optional(),
         // COMPAT(modelGatewayInstallPaths): inspected and confirmed dependency installation.
@@ -9217,6 +9222,7 @@ export const AgentSkillsImportLegacySelectionResponseSchema = z.object({
 type SessionOutboundSchemaTuple = [
   typeof ProcessManagementResponseSchema,
   typeof ModelGatewayResponseSchema,
+  typeof ModelAggregatorResponseSchema,
   typeof ProcessManagementChangedSchema,
   typeof CliToolsListResponseSchema,
   typeof CliLoginProfilesListResponseSchema,
@@ -9531,6 +9537,7 @@ export const SessionOutboundMessageSchema: z.ZodDiscriminatedUnion<
 > = z.discriminatedUnion("type", [
   ProcessManagementResponseSchema,
   ModelGatewayResponseSchema,
+  ModelAggregatorResponseSchema,
   ProcessManagementChangedSchema,
   CliToolsListResponseSchema,
   CliLoginProfilesListResponseSchema,

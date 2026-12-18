@@ -119,11 +119,11 @@ vi.mock("@/model-scenarios/model-scenario-field", () => ({
     modelDisabled: false,
   }),
 }));
-vi.mock("@/model-scenarios/execution-parameter-fields", () => ({
-  useExecutionParameterFields: () => null,
+vi.mock("@/model-scenarios/model-config-box", () => ({ ModelConfigBox: () => null }));
+vi.mock("./lark-agent-settings-fields", () => ({
+  LarkAgentSettingsFields: () => null,
+  LarkExecutionModeField: () => null,
 }));
-vi.mock("@/model-scenarios/single-model-fields", () => ({ SingleModelFields: () => null }));
-vi.mock("./lark-agent-settings-fields", () => ({ LarkAgentSettingsFields: () => null }));
 vi.mock("./lark-rule-tree-editor", () => ({
   LarkRuleTreeEditor: () => null,
   LarkRuleTreeCompatibilityHint: () => null,

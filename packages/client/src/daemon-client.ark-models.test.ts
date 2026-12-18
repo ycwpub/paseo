@@ -156,7 +156,7 @@ describe("manageArkConnection", () => {
       endpoint: "ep-test",
       api_key: "ARK_API_KEY",
       agents: ["codex"],
-      base_url: "https://ark-cn-beijing.bytedance.net/api/v3",
+      base_url: "https://ark-cn-beijing.bytedance.net/api",
       wire_api: "responses",
       addTerminal: false,
     };
@@ -215,7 +215,7 @@ describe("manageArkConnection", () => {
             endpoint: "ep-test",
             api_key: "ARK_API_KEY",
             agents: ["codex"],
-            base_url: "https://ark-cn-beijing.bytedance.net/api/v3",
+            base_url: "https://ark-cn-beijing.bytedance.net/api",
             wire_api: "responses",
             addTerminal: false,
           },

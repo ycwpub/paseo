@@ -2,7 +2,7 @@ import { z } from "zod";
 
 export const ARK_AGENTS = ["codex", "claude", "traecli", "opencode"] as const;
 export const ARK_WIRE_APIS = ["responses", "chat_completions", "messages"] as const;
-export const ARK_DEFAULT_BASE_URL = "https://ark-cn-beijing.bytedance.net/api/v3";
+export const ARK_DEFAULT_BASE_URL = "https://ark-cn-beijing.bytedance.net/api";
 export const ARK_DEFAULT_WIRE_API = "responses";
 export const ARK_DEFAULT_ADD_TERMINAL = false;
 export const ARK_DEFAULT_OVERLOAD_AUTO_CONTINUE_SECONDS = 60;

@@ -32,6 +32,39 @@ function modeHint(bounded: boolean, hasModes: boolean) {
     : "该提供方未提供可选权限级别。";
 }
 
+export function LarkExecutionModeField({
+  providerEntry,
+  modeId,
+  onModeChange,
+  disabled = false,
+  allowedModeIds,
+}: {
+  providerEntry: ProviderSnapshotEntry | null;
+  modeId: string | null;
+  onModeChange: (value: string | null) => void;
+  disabled?: boolean;
+  allowedModeIds?: readonly string[];
+}) {
+  const modes = buildModeOptions(providerEntry?.modes ?? []).filter(
+    (option) => allowedModeIds === undefined || allowedModeIds.includes(option.value),
+  );
+  const modeOptions = withDefault(modes);
+  const changeMode = useCallback((value: string) => onModeChange(value || null), [onModeChange]);
+  return (
+    <SelectField
+      label="权限级别"
+      value={modeId ?? ""}
+      selectedDisplay={selectedDisplay(modeOptions, modeId)}
+      options={modeOptions}
+      onChange={changeMode}
+      placeholder="选择权限级别"
+      emptyText="该提供方暂无可选权限级别"
+      disabled={disabled || (!modes.length && allowedModeIds === undefined)}
+      hint={modeHint(allowedModeIds !== undefined, modes.length > 0)}
+    />
+  );
+}
+
 export function LarkAgentSettingsFields({
   providerEntry,
   model,
@@ -54,11 +87,7 @@ export function LarkAgentSettingsFields({
   executionParameters?: Omit<ExecutionParameterFieldsProps, "provider" | "model" | "disabled">;
 }) {
   const selectedModel = settingsModel(providerEntry, model);
-  const modes = buildModeOptions(providerEntry?.modes ?? []).filter(
-    (option) => allowedModeIds === undefined || allowedModeIds.includes(option.value),
-  );
   const thinking = buildThinkingOptions(selectedModel);
-  const modeOptions = withDefault(modes);
   const thinkingOptions = withDefault(thinking);
   if (executionParameters?.scenarioId)
     thinkingOptions[0] = {
@@ -67,23 +96,18 @@ export function LarkAgentSettingsFields({
       label: "继承场景智能等级",
       description: "使用模型场景的智能等级",
     };
-  const changeMode = useCallback((value: string) => onModeChange(value || null), [onModeChange]);
   const changeThinking = useCallback(
     (value: string) => onThinkingChange(value || null),
     [onThinkingChange],
   );
   return (
     <>
-      <SelectField
-        label="权限级别"
-        value={modeId ?? ""}
-        selectedDisplay={selectedDisplay(modeOptions, modeId)}
-        options={modeOptions}
-        onChange={changeMode}
-        placeholder="选择权限级别"
-        emptyText="该提供方暂无可选权限级别"
-        disabled={disabled || (!modes.length && allowedModeIds === undefined)}
-        hint={modeHint(allowedModeIds !== undefined, modes.length > 0)}
+      <LarkExecutionModeField
+        providerEntry={providerEntry}
+        modeId={modeId}
+        onModeChange={onModeChange}
+        disabled={disabled}
+        allowedModeIds={allowedModeIds}
       />
       {!hasCustomModelCandidates(
         executionParameters?.scenarioId,

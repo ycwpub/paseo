@@ -33,6 +33,8 @@ const en = {
     "Comma-separated reasoning effort levels, e.g. low, medium, high. The first level is the default for Codex and TRAE CLI.",
   credentialHint:
     "Enter an environment variable NAME, such as MODEL_API_KEY. Never paste the secret value.",
+  baseUrlHint:
+    "Ark connections use the shared prefix, such as https://ark-cn-beijing.bytedance.net/api; Paseo appends each protocol's path automatically. Other compatible providers keep their own base URL.",
   metadataModelMissing: "Not available yet. Test the model to retrieve it.",
   displayNameMissing: "Not set",
   terminal: "Add terminal profiles for selected agents",
@@ -145,6 +147,8 @@ const zhCN: typeof en = {
   reasoningEffortsHint:
     "逗号分隔的推理级别，例如 low, medium, high。第一个级别作为 Codex 和 TRAE CLI 的默认级别。",
   credentialHint: "填写环境变量名称，例如 MODEL_API_KEY。请勿粘贴密钥值。",
+  baseUrlHint:
+    "方舟连接填写公共前缀（例如 https://ark-cn-beijing.bytedance.net/api），Paseo 会按协议自动拼接路径；其他兼容服务保留各自的 Base URL。",
   metadataModelMissing: "尚未获取，请测试模型后查看。",
   displayNameMissing: "未设置",
   terminal: "为所选智能体添加终端配置",

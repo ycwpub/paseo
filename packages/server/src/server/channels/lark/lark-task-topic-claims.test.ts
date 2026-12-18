@@ -167,3 +167,52 @@ it("rejects ambiguous interrupted message ownership but releases the topic for n
     await rm(home, { recursive: true, force: true });
   }
 });
+
+it("topicOwner returns the unique bound owner and null for unknown topics", async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "workbench-claims-lookup-"));
+  try {
+    const claims = new LarkTaskTopicClaims(home);
+    const owner: LarkTopicOwner = {
+      kind: "substitute",
+      taskId: "task-1",
+      accountId: "account-1",
+      chatId: "chat-1",
+      rootId: "root-1",
+      messageId: "message-1",
+    };
+    await claims.claim(owner, () => true);
+    await claims.initialize();
+    expect(claims.topicOwner("account-1", "chat-1", "root-1")).toEqual(owner);
+    expect(claims.topicOwner("account-1", "chat-1", "root-2")).toBeNull();
+    expect(claims.topicOwner("account-2", "chat-1", "root-1")).toBeNull();
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it("topicOwner fails closed when the topic has a conflict record", async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "workbench-claims-lookup-conflict-"));
+  try {
+    const one: LarkTopicOwner = {
+      kind: "substitute",
+      taskId: "one",
+      accountId: "a",
+      chatId: "c",
+      rootId: "r",
+      messageId: "m1",
+    };
+    const two: LarkTopicOwner = {
+      kind: "group",
+      taskId: "two",
+      accountId: "a",
+      chatId: "c",
+      rootId: "r",
+      messageId: "m2",
+    };
+    const claims = new LarkTaskTopicClaims(home, () => [one, two]);
+    await claims.initialize();
+    expect(claims.topicOwner("a", "c", "r")).toBeNull();
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});

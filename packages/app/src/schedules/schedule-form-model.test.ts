@@ -4,6 +4,7 @@ import type {
   ProviderSnapshotEntry,
 } from "@getpaseo/protocol/agent-types";
 import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
+import type { ModelCandidate } from "@getpaseo/protocol/model-scenarios";
 import type { FormPreferences } from "@/create-agent-preferences/preferences";
 import { describe, expect, it } from "vitest";
 import { buildProjectOptionId, type ScheduleProjectTarget } from "./schedule-project-targets";
@@ -99,6 +100,7 @@ function scheduleOnHost(input: {
   provider?: string;
   thinkingOptionId?: string | null;
   modelScenarioId?: string;
+  models?: ModelCandidate[];
   speed?: string | null;
   planMode?: boolean | null;
   cadence?: ScheduleSummary["cadence"];
@@ -120,6 +122,7 @@ function scheduleOnHost(input: {
         thinkingOptionId:
           input.thinkingOptionId === undefined ? "high" : (input.thinkingOptionId ?? undefined),
         ...(input.modelScenarioId ? { modelScenarioId: input.modelScenarioId } : {}),
+        ...(input.models ? { models: input.models } : {}),
         ...(input.speed !== undefined ? { speed: input.speed } : {}),
         ...(input.planMode !== undefined ? { planMode: input.planMode } : {}),
         archiveOnFinish: false,
@@ -249,6 +252,83 @@ it("reopens a saved schedule with its scenario and execution overrides", () => {
     planMode: false,
     selectedThinkingOptionId: "",
     canSubmit: true,
+  });
+});
+
+it("reopens a saved schedule with a model array", () => {
+  const models: ModelCandidate[] = [
+    { modelScenarioId: "daily", provider: "mock", model: "model-b", priority: 200 },
+    { provider: "mock", model: "model-c", priority: 100, thinkingOptionId: "low" },
+  ];
+  const form = open({
+    mode: "edit",
+    schedule: scheduleOnHost({
+      serverId: "host-b",
+      serverName: "Host B",
+      cwd: "/repo/b",
+      model: "model-b",
+      models,
+    }),
+    defaults: { serverId: null, projectTargets: PROJECT_TARGETS, preferences: {} },
+  });
+  form.applyProviderSnapshot("host-b", providerSnapshot(HOST_B_MODELS));
+  expect(form.getState()).toMatchObject({
+    selectedProvider: "mock",
+    selectedModel: "model-b",
+    models,
+    modelScenarioId: null,
+    canSubmit: true,
+  });
+});
+
+it("applies model config patches, skips legacy preferences and clears arrays on host switch", () => {
+  const form = open({
+    mode: "edit",
+    schedule: scheduleOnHost({
+      serverId: "host-b",
+      serverName: "Host B",
+      cwd: "/repo/b",
+      model: "model-b",
+    }),
+    defaults: { serverId: null, projectTargets: PROJECT_TARGETS, preferences: {} },
+  });
+  form.applyProviderSnapshot("host-b", providerSnapshot(THINKING_MODELS));
+  const models: ModelCandidate[] = [
+    { provider: "mock", model: "model-c", priority: 200, speed: "fast", planMode: false },
+  ];
+  form.setModelConfig({
+    provider: "mock",
+    model: "model-c",
+    modelScenarioId: null,
+    thinkingOptionId: null,
+    speed: null,
+    planMode: null,
+    models,
+  });
+  expect(form.getState()).toMatchObject({
+    selectedProvider: "mock",
+    selectedModel: "model-c",
+    models,
+    modelScenarioId: null,
+    selectedThinkingOptionId: "",
+    canSubmit: true,
+  });
+  form.applyPreferences({
+    provider: "mock",
+    providerPreferences: { mock: { model: "model-b" } },
+  });
+  expect(form.getState()).toMatchObject({
+    selectedModel: "model-c",
+    models,
+  });
+  form.setHost("host-a");
+  expect(form.getState()).toMatchObject({
+    selectedProvider: null,
+    selectedModel: "",
+    models: null,
+    modelScenarioId: null,
+    speed: null,
+    planMode: null,
   });
 });
 

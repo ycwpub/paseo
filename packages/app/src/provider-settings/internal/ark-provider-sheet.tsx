@@ -126,7 +126,11 @@ function ArkProviderEditor({
             key={field}
             label={t(`arkConnections.fields.${field}`)}
             error={fieldErrors[field]}
-            hint={field === "api_key" ? t("arkConnections.credentialHint") : undefined}
+            hint={
+              field === "api_key"
+                ? t("arkConnections.credentialHint")
+                : t("arkConnections.baseUrlHint")
+            }
           >
             <FormTextInput
               value={values[field]}

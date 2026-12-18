@@ -1,23 +1,11 @@
 import { LarkReplyModeField } from "./lark-reply-mode-field";
 import { WorkbenchSettings } from "@/lark-workbench/settings";
 import { useWorkbench } from "@/lark-workbench/use-workbench";
-import { SingleModelFields } from "@/model-scenarios/single-model-fields";
 import { useLocalSearchParams } from "expo-router";
-import {
-  OptionalExecutionParameterFields,
-  type ExecutionParameterFieldsProps,
-} from "@/model-scenarios/execution-parameter-fields";
 import type { ModelScenarioExecutionParameters } from "@getpaseo/protocol/model-scenarios";
-import {
-  OptionalModelScenarioField,
-  useModelScenarioParameters,
-} from "@/model-scenarios/model-scenario-field";
-import {
-  modelScenarioThinking,
-  modelScenarioModels,
-  modelScenarioModelDisabled,
-  modelScenarioProviderDisabled,
-} from "@/model-scenarios/model-scenario-controls";
+import { useModelScenarioParameters } from "@/model-scenarios/model-scenario-field";
+import { ModelConfigBox } from "@/model-scenarios/model-config-box";
+import type { ModelConfigPatch, ModelConfigValue } from "@/model-scenarios/model-config-value";
 import {
   useCallback,
   useEffect,
@@ -418,16 +406,10 @@ interface CredentialsCardProps {
   provider: string | null;
   model: string | null;
   modeId: string | null;
-  thinkingOptionId: string | null;
   cwd: string;
   projectMode: LarkProjectBindingMode;
-  modelScenarioId?: string | null;
-  modelScenarioServerId?: string;
-  executionParameters?: Omit<
-    ExecutionParameterFieldsProps,
-    "serverId" | "provider" | "model" | "scenarioId"
-  >;
-  onModelScenarioChange?: (id: string | null) => void;
+  modelConfigValue: ModelConfigValue;
+  onModelConfigChange: (patch: ModelConfigPatch) => void;
   newProjectName: string;
   newProjectNameRevision: number;
   supportsDirectorylessProjects: boolean;
@@ -435,14 +417,8 @@ interface CredentialsCardProps {
   targetOptions: SelectFieldOption<string>[];
   selectedTargetDisplay: SelectFieldDisplay | null;
   targetsLoading: boolean;
-  providerOptions: SelectFieldOption<string>[];
-  selectedProviderDisplay: SelectFieldDisplay | null;
-  modelOptions: SelectFieldOption<string>[];
-  selectedModelDisplay: SelectFieldDisplay | null;
   modeOptions: SelectFieldOption<string>[];
   selectedModeDisplay: SelectFieldDisplay | null;
-  thinkingOptions: SelectFieldOption<string>[];
-  selectedThinkingDisplay: SelectFieldDisplay | null;
   providersLoading: boolean;
   projectOptions: SelectFieldOption<string>[];
   selectedProjectDisplay: SelectFieldDisplay | null;
@@ -460,10 +436,7 @@ interface CredentialsCardProps {
   onProgressMessagesEnabledChange: (value: boolean) => void;
   onReplyMentionSenderChange: (value: boolean) => void;
   onTargetChange: (value: string) => void;
-  onProviderChange: (value: string) => void;
-  onModelChange: (value: string) => void;
   onModeChange: (value: string) => void;
-  onThinkingChange: (value: string) => void;
   onCwdChange: (value: string) => void;
   onProjectModeChange: (value: LarkProjectBindingMode) => void;
   onNewProjectNameChange: (value: string) => void;
@@ -985,76 +958,13 @@ function CredentialsCard(props: CredentialsCardProps) {
         ) : (
           <Text style={settingsStyles.rowHint}>请更新主机端以设置机器人会话自动归档与删除。</Text>
         )}
-        <SingleModelFields
-          scenarioId={props.modelScenarioId}
-          parameters={props.executionParameters}
-        >
-          <SelectField
-            label="模型提供方"
-            value={props.provider}
-            selectedDisplay={props.selectedProviderDisplay}
-            options={props.providerOptions}
-            onChange={props.onProviderChange}
-            placeholder="选择模型提供方"
-            emptyText="该主机没有可用模型提供方"
-            loading={props.providersLoading}
-            searchable
-            testID="host-page-lark-provider"
-            disabled={modelScenarioProviderDisabled(
-              props.modelScenarioId,
-              props.executionParameters,
-            )}
-          />
-          <SelectField
-            label="模型"
-            value={props.model}
-            selectedDisplay={props.selectedModelDisplay}
-            options={props.modelOptions}
-            onChange={props.onModelChange}
-            placeholder="选择模型"
-            emptyText="该模型提供方 没有可用模型"
-            loading={props.providersLoading}
-            searchable
-            testID="host-page-lark-model"
-            disabled={modelScenarioModelDisabled(
-              props.modelScenarioId,
-              props.provider,
-              props.executionParameters,
-            )}
-          />
-        </SingleModelFields>
-        <OptionalModelScenarioField
-          serverId={props.modelScenarioServerId}
-          value={props.modelScenarioId}
+        <ModelConfigBox
+          serverId={props.serverId}
+          value={props.modelConfigValue}
+          onChange={props.onModelConfigChange}
           disabled={props.saving}
-          onChange={props.onModelScenarioChange}
-          models={modelScenarioModels(props.executionParameters)}
+          cwd={props.cwd}
         />
-        <OptionalExecutionParameterFields
-          parameters={props.executionParameters}
-          serverId={props.modelScenarioServerId}
-          provider={props.provider}
-          model={props.model}
-          scenarioId={props.modelScenarioId}
-          disabled={props.saving}
-        />
-        <SingleModelFields
-          scenarioId={props.modelScenarioId}
-          parameters={props.executionParameters}
-        >
-          <SelectField
-            label="思考模式"
-            value={props.thinkingOptionId}
-            selectedDisplay={props.selectedThinkingDisplay}
-            options={props.thinkingOptions}
-            onChange={props.onThinkingChange}
-            placeholder="选择思考模式"
-            emptyText="该模型没有可用思考模式"
-            loading={props.providersLoading}
-            testID="host-page-lark-thinking-mode"
-            disabled={!props.model || props.thinkingOptions.length === 0}
-          />
-        </SingleModelFields>
         <SelectField
           label="安全模式"
           value={props.modeId}
@@ -1777,10 +1687,6 @@ function LarkChannelLoadedContent({
   const [modeId, setModeId] = useState<string | null>(null);
   const [thinkingOptionId, setThinkingOptionId] = useState<string | null>(null);
   const [cwd, setCwd] = useState("");
-  const botExecutionFields = useMemo(
-    () => ({ value: executionParameters, onChange: setExecutionParameters, cwd }),
-    [executionParameters, cwd],
-  );
   const [projectMode, setProjectMode] = useState<LarkProjectBindingMode>("existing");
   const [newProjectName, setNewProjectName] = useState("");
   const [newProjectNameEdited, setNewProjectNameEdited] = useState(false);
@@ -1952,52 +1858,48 @@ function LarkChannelLoadedContent({
     teamId,
   });
 
-  const {
-    effectiveModeId,
-    effectiveThinkingOptionId,
-    modeOptions,
-    modelOptions,
-    providerOptions,
-    selectedModeDisplay,
-    selectedModelDisplay,
-    selectedProviderDisplay,
-    selectedProviderEntry,
-    selectedThinkingDisplay,
-    thinkingOptions,
-  } = useLarkModelControls({
+  const { effectiveModeId, modeOptions, selectedModeDisplay } = useLarkModelControls({
     entries: providersSnapshot.entries ?? [],
     provider: scenarioProvider,
     model: scenarioModel,
     modeId,
     thinkingOptionId,
   });
-  const scenarioThinking = useMemo(
-    () =>
-      modelScenarioThinking({
-        id: modelScenarioId,
-        override: thinkingOptionId,
-        effective: effectiveThinkingOptionId,
-        options: thinkingOptions,
-        display: selectedThinkingDisplay,
-      }),
-    [
+  const handleModelConfigChange = useCallback(
+    (patch: ModelConfigPatch) => {
+      setProvider(patch.provider);
+      setModel(patch.model);
+      setModelScenarioId(patch.modelScenarioId);
+      setThinkingOptionId(patch.thinkingOptionId);
+      setExecutionParameters({
+        models: patch.models,
+        speed: patch.speed,
+        planMode: patch.planMode,
+      });
+      setModeId((current) => (patch.provider === provider ? current : null));
+      setSaveError(null);
+    },
+    [provider],
+  );
+  const modelConfigValue = useMemo<ModelConfigValue>(
+    () => ({
+      provider,
+      model,
       modelScenarioId,
       thinkingOptionId,
-      effectiveThinkingOptionId,
-      thinkingOptions,
-      selectedThinkingDisplay,
+      speed: executionParameters.speed,
+      planMode: executionParameters.planMode,
+      models: executionParameters.models,
+    }),
+    [
+      provider,
+      model,
+      modelScenarioId,
+      thinkingOptionId,
+      executionParameters.speed,
+      executionParameters.planMode,
+      executionParameters.models,
     ],
-  );
-  const changeModelScenario = useCallback((id: string | null) => {
-    setModelScenarioId(id);
-    setProvider(null);
-    setModel(null);
-    setThinkingOptionId(null);
-    setExecutionParameters({});
-  }, []);
-  const changeScenarioThinking = useCallback(
-    (value: string) => setThinkingOptionId(value || null),
-    [],
   );
 
   const projectOptions = useMemo(
@@ -2205,25 +2107,6 @@ function LarkChannelLoadedContent({
     setTeamId(target.teamId);
     setSaveError(null);
   }, []);
-  const handleProviderChange = useCallback((value: string) => {
-    setProvider(value);
-    setExecutionParameters({});
-    setModel(null);
-    setModeId(null);
-    setThinkingOptionId(null);
-    setSaveError(null);
-  }, []);
-  const handleModelChange = useCallback(
-    (value: string) => {
-      setModel(value);
-      setExecutionParameters({});
-      const nextModel = selectedProviderEntry?.models?.find((entry) => entry.id === value) ?? null;
-      setThinkingOptionId(getDefaultThinkingOptionId(nextModel));
-      setSaveError(null);
-    },
-    [selectedProviderEntry?.models],
-  );
-
   const handleProjectChange = useCallback((value: string) => {
     setCwd(value);
     setSaveError(null);
@@ -2314,7 +2197,7 @@ function LarkChannelLoadedContent({
           provider,
           model,
           modeId: effectiveModeId,
-          thinkingOptionId: scenarioThinking.saved,
+          thinkingOptionId,
           cwd: targetCwd,
           projectId: targetProjectId,
           status: selectedBotStatus,
@@ -2371,7 +2254,7 @@ function LarkChannelLoadedContent({
     effectiveModeId,
     isSaving,
     modelScenarioId,
-    scenarioThinking.saved,
+    thinkingOptionId,
     executionParameters,
     model,
     newProjectName,
@@ -2485,14 +2368,11 @@ function LarkChannelLoadedContent({
       supportsBotDelete={supportsBotDelete}
       onBotRetentionChange={setBotRetention}
       targetValue={targetValue}
-      modelScenarioId={modelScenarioId}
-      modelScenarioServerId={serverId}
-      executionParameters={botExecutionFields}
-      onModelScenarioChange={changeModelScenario}
       provider={scenarioProvider}
       model={scenarioModel}
       modeId={effectiveModeId}
-      thinkingOptionId={scenarioThinking.value}
+      modelConfigValue={modelConfigValue}
+      onModelConfigChange={handleModelConfigChange}
       cwd={cwd}
       projectMode={projectMode}
       newProjectName={newProjectName}
@@ -2502,14 +2382,8 @@ function LarkChannelLoadedContent({
       targetOptions={targetOptions}
       selectedTargetDisplay={selectedTargetDisplay}
       targetsLoading={assistants.isLoading || teams.isLoading}
-      providerOptions={providerOptions}
-      selectedProviderDisplay={selectedProviderDisplay}
-      modelOptions={modelOptions}
-      selectedModelDisplay={selectedModelDisplay}
       modeOptions={modeOptions}
       selectedModeDisplay={selectedModeDisplay}
-      thinkingOptions={scenarioThinking.options}
-      selectedThinkingDisplay={scenarioThinking.display}
       providersLoading={providersSnapshot.isLoading || providersSnapshot.isFetching}
       projectOptions={projectOptions}
       selectedProjectDisplay={selectedProjectDisplay}
@@ -2526,10 +2400,7 @@ function LarkChannelLoadedContent({
       onProgressMessagesEnabledChange={setProgressMessagesEnabled}
       onReplyMentionSenderChange={setReplyMentionSender}
       onTargetChange={handleTargetChange}
-      onProviderChange={handleProviderChange}
-      onModelChange={handleModelChange}
       onModeChange={setModeId}
-      onThinkingChange={changeScenarioThinking}
       onCwdChange={handleProjectChange}
       onProjectModeChange={handleProjectModeChange}
       onNewProjectNameChange={handleNewProjectNameChange}

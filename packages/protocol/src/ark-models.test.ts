@@ -42,7 +42,7 @@ describe("Ark connections", () => {
   it("supplies conservative defaults without inventing a saved id", () => {
     expect(ArkConnectionInputSchema.parse(input)).toEqual({
       ...input,
-      base_url: "https://ark-cn-beijing.bytedance.net/api/v3",
+      base_url: "https://ark-cn-beijing.bytedance.net/api",
       wire_api: "responses",
       addTerminal: false,
     });
@@ -88,6 +88,7 @@ describe("Ark connections", () => {
 
   it.each([
     "https://example.com/api/v3",
+    "https://ark-cn-beijing.bytedance.net/api",
     "http://localhost:8080/v3/",
     "http://[::1]:8080/v3",
     "https://example.com/responses/v3",

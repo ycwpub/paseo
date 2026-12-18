@@ -15,6 +15,29 @@ const provider = ArkConnectionSchema.parse({
   agents: ["codex", "claude"],
 });
 describe("model gateway", () => {
+  it("resolves native transports from the Ark shared /api prefix", async () => {
+    const ark = ArkConnectionSchema.parse({
+      id: "ark-prefix",
+      api_key: "ARK_KEY",
+      base_url: "https://ark-cn-beijing.bytedance.net/api",
+      endpoint: "ep-model",
+      agents: ["codex", "claude"],
+    });
+    const credential = async () => ({ status: "found" as const, value: "ark-key" });
+    await expect(
+      resolveModelTransport({ ...ark, wire_api: "responses" }, "codex", { credential }),
+    ).resolves.toMatchObject({ baseUrl: "https://ark-cn-beijing.bytedance.net/api/v3" });
+    await expect(
+      resolveModelTransport({ ...ark, wire_api: "messages" }, "claude", { credential }),
+    ).resolves.toMatchObject({ baseUrl: "https://ark-cn-beijing.bytedance.net/api/compatible" });
+    expect(() => connectionRoute({ ...ark, wire_api: "messages" }, "claude")).not.toThrow();
+    expect(() =>
+      connectionRoute(
+        { ...ark, base_url: "https://ark-cn-beijing.bytedance.net/api/v3", wire_api: "messages" },
+        "claude",
+      ),
+    ).toThrow("公共前缀");
+  });
   it("uses the provider directly only for matching protocols", async () => {
     expect(connectionRoute(provider, "codex")).toBe("direct");
     expect(() => connectionRoute(provider, "claude")).toThrow("协议不匹配");

@@ -17,6 +17,9 @@ HTTP(S) 服务，不要求方舟域名或 `ep-` 模型前缀。已有 `arkConnec
 
 同协议默认直接连接提供方，也可以主动选择代理。直连时真实提供方 Key 交给原生 CLI，
 不会创建 Paseo 模型代理监听器。跨协议直连在启动前明确拒绝，需选择独立网关。
+方舟连接记录公共前缀（默认 `https://ark-cn-beijing.bytedance.net/api`），按 `wire_api`
+自动拼接 `/v3` 或 `/compatible/v1`；旧 `/api/v3` 配置保持原语义。其他兼容服务继续
+填写自己的 Base URL，Paseo 仅追加标准请求后缀。
 外部代理使用单独的 `proxy.base_url`、代理 Key 环境变量 `proxy.api_key`，可配置
 IP、IPv6、端口、域名和基础路径；可用 `proxy.models` 将上游模型 ID 映射为代理模型名。
 外部代理必须支持选中 Agent 的协议，Paseo 不再承担模型协议转换。

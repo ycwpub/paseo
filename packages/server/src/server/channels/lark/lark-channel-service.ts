@@ -45,7 +45,16 @@ import {
   type ModelScenarioExecutionParameters,
   type ModelScenario,
 } from "@getpaseo/protocol/model-scenarios";
-import { handleLarkUserCommandIncoming } from "./lark-user-command-ingress.js";
+import {
+  handleLarkUserCommandIncoming,
+  isTrustedPersonalCommandMessage,
+} from "./lark-user-command-ingress.js";
+import { personalCommandResources } from "./lark-user-command-source.js";
+import {
+  boundAiTopicRootId,
+  checkBoundAiOwner,
+  parseBoundAiCommand,
+} from "./lark-bound-ai-topic.js";
 import { LarkCommandIdentityTransport } from "./lark-command-identity-transport.js";
 import { commandArchiveProtected, commandRetention } from "./lark-command-retention.js";
 import { ensureUnarchivedAgentLoaded } from "../../agent/agent-loading.js";
@@ -507,6 +516,21 @@ interface PendingGroupMessageProcessorRelay {
   hasSeenRunning: boolean;
   userId: string;
   title: string;
+}
+
+interface BoundTopicAiContinuationRequest {
+  kind: "substitute" | "group";
+  taskId: string;
+  agentId: string;
+  accountId: string;
+  chatId: string;
+  rootId: string;
+  prompt: string;
+}
+
+interface BoundTopicAiContinuation extends BoundTopicAiContinuationRequest {
+  lastAssistantMessage: string | null;
+  hasSeenRunning: boolean;
 }
 
 interface RelayToExistingAgentInput {
@@ -984,6 +1008,35 @@ export class LarkChannelService {
     string,
     { taskId: string; lastAssistantMessage: string | null; hasSeenRunning: boolean }
   >();
+  private readonly boundTopicAiContinuations = new Map<string, BoundTopicAiContinuation>();
+  private readonly boundTopicAiQueues = new Map<string, BoundTopicAiContinuationRequest[]>();
+  // In-flight/recent /ai source messages already claimed by this continuation path.
+  // The same event can be delivered twice (real-time + message.get enrichment); without
+  // this guard one /ai would launch two turns against the same bound agent.
+  private boundAiSeenSources = new Map<string, number>();
+  private static readonly BOUND_AI_SEEN_TTL_MS = 2 * 60 * 60 * 1000;
+  private static readonly BOUND_AI_SEEN_MAX = 2000;
+
+  /** Atomically claim a source message for the continuation path. Returns false if already seen. */
+  private claimBoundAiSource(accountId: string, messageId: string): boolean {
+    if (!messageId) return true;
+    if (!this.boundAiSeenSources) this.boundAiSeenSources = new Map();
+    const key = `${accountId}\u0000${messageId}`;
+    const now = Date.now();
+    if (this.boundAiSeenSources.has(key)) return false;
+    if (this.boundAiSeenSources.size >= LarkChannelService.BOUND_AI_SEEN_MAX) {
+      for (const [seenKey, seenAt] of this.boundAiSeenSources) {
+        if (now - seenAt > LarkChannelService.BOUND_AI_SEEN_TTL_MS)
+          this.boundAiSeenSources.delete(seenKey);
+      }
+      if (this.boundAiSeenSources.size >= LarkChannelService.BOUND_AI_SEEN_MAX) {
+        const oldest = [...this.boundAiSeenSources.entries()].sort((a, b) => a[1] - b[1])[0];
+        if (oldest) this.boundAiSeenSources.delete(oldest[0]);
+      }
+    }
+    this.boundAiSeenSources.set(key, now);
+    return true;
+  }
   private readonly personalSubstituteTimers = new Map<string, ReturnType<typeof setInterval>>();
   private readonly substituteScanJobs = new LarkSubstituteScanJobs();
   private readonly scheduledIdentitySubstituteTasks = new Map<
@@ -4175,6 +4228,26 @@ export class LarkChannelService {
     const commandAccount = this.userIdentity.store.account(input.accountId);
     if (
       input.commandEligible !== false &&
+      (await this.handleBoundTopicAiContinuation({
+        accountId: input.accountId,
+        userId: commandAccount?.userId ?? "",
+        message: input.message,
+      }).catch((error) => {
+        // 续聊链路任何意外都不得阻断自定义 /ai 与默认替身/群任务处理。
+        this.logger.warn(
+          {
+            err: safeLarkTransportError(error),
+            accountId: input.accountId,
+            messageId: input.message.messageId,
+          },
+          "Bound topic /ai continuation failed; falling back to default command handling",
+        );
+        return false;
+      }))
+    )
+      return true;
+    if (
+      input.commandEligible !== false &&
       (await handleLarkUserCommandIncoming({
         accountId: input.accountId,
         userId: commandAccount?.userId ?? "",
@@ -4830,9 +4903,11 @@ export class LarkChannelService {
     if (decision === "discard") {
       await store.updateIdentityDelivery(taskId, { ...task.identityDelivery, status: "discarded" });
       await store.markCompleted(taskId, "skipped", new Date().toISOString());
+      if (task.agentId) await this.pumpBoundAiContinuationQueue(task.agentId).catch(() => {});
       return;
     }
     await this.deliverIdentityTask(kind, taskId, body ?? task.identityDelivery.body, true);
+    if (task.agentId) await this.pumpBoundAiContinuationQueue(task.agentId).catch(() => {});
   }
 
   private assertIdentityTaskDelivery(
@@ -5069,13 +5144,18 @@ export class LarkChannelService {
     chatId: string,
     body: string,
     reviewed: boolean,
+    freshRound = false,
   ) {
     const reply = task.identity!.reply;
-    const requestId =
-      task.identityDelivery?.requestId ??
-      (reply.type === "user"
-        ? BigInt(`0x${createHash("sha256").update(task.id).digest("hex").slice(0, 15)}`).toString()
-        : randomUUID());
+    // 话题内 /ai 续聊是独立的新一轮投递，必须使用新的幂等 requestId，不能复用首轮。
+    const requestId = freshRound
+      ? randomUUID()
+      : (task.identityDelivery?.requestId ??
+        (reply.type === "user"
+          ? BigInt(
+              `0x${createHash("sha256").update(task.id).digest("hex").slice(0, 15)}`,
+            ).toString()
+          : randomUUID()));
     return {
       requestId,
       chatId,
@@ -5378,6 +5458,7 @@ export class LarkChannelService {
     body: string,
     reviewed = false,
     expectedSource?: LarkSubstituteTask,
+    freshRound = false,
   ): Promise<void> {
     const store =
       kind === "substitute" ? this.substituteTaskStore : this.groupMessageProcessorTaskStore;
@@ -5387,7 +5468,8 @@ export class LarkChannelService {
     if (!(await this.claimPersonalTaskTopic(kind, task))) return;
     this.assertIdentityTaskDelivery(kind, task);
     const inFlightBot = this.isInFlightIdentityBotDelivery(task);
-    if (task.identityDelivery && task.identityDelivery.status !== "review" && !inFlightBot) return;
+    // 续聊新一轮显式开启投递，忽略首轮已终态的 identityDelivery 早返回。
+    if (this.shouldSkipDeliveredIdentityTask(task, inFlightBot, freshRound)) return;
     if (!body.trim()) throw new Error("回答正文不能为空");
     const destination = await this.prepareIdentityTaskReplyChat(task, reviewed).catch(
       async (error) => {
@@ -5422,9 +5504,14 @@ export class LarkChannelService {
     );
     if (expectedSource && !this.substituteTaskStore.isCurrentSource(expectedSource)) return;
     const chatId = destination.chatId;
-    const delivery = this.identityTaskDeliveryIntent(task, chatId, body, reviewed);
+    const delivery = this.identityTaskDeliveryIntent(task, chatId, body, reviewed, freshRound);
     const target = await this.personalIdentityReplyTarget(task, chatId);
-    const claimed = await this.claimIdentityTaskDelivery(task, delivery, Boolean(inFlightBot));
+    const claimed = await this.claimIdentityTaskDelivery(
+      task,
+      delivery,
+      Boolean(inFlightBot),
+      freshRound,
+    );
     if (!claimed || delivery.status === "review") return;
     try {
       this.assertIdentityTaskDelivery(kind, task, true);
@@ -5469,6 +5556,17 @@ export class LarkChannelService {
       );
       throw error;
     }
+  }
+
+  private shouldSkipDeliveredIdentityTask(
+    task: LarkSubstituteTask | LarkGroupMessageProcessorTask,
+    inFlightBot: boolean,
+    freshRound: boolean,
+  ): boolean {
+    if (freshRound) return false;
+    return Boolean(
+      task.identityDelivery && task.identityDelivery.status !== "review" && !inFlightBot,
+    );
   }
 
   private isInFlightIdentityBotDelivery(
@@ -5605,12 +5703,15 @@ export class LarkChannelService {
     task: LarkSubstituteTask | LarkGroupMessageProcessorTask,
     delivery: LarkTaskIdentityDelivery,
     inFlightBot: boolean,
+    freshRound = false,
   ): Promise<boolean> {
     const store = "modeId" in task ? this.substituteTaskStore : this.groupMessageProcessorTaskStore;
     if (inFlightBot) {
       await store.updateIdentityDelivery(task.id, delivery);
       return true;
     }
+    if (freshRound)
+      return Boolean(await store.beginContinuationIdentityDelivery(task.id, delivery));
     if ("modeId" in task)
       return Boolean(await this.substituteTaskStore.beginIdentityDelivery(task.id, delivery, task));
     return Boolean(await store.beginIdentityDelivery(task.id, delivery));
@@ -11197,6 +11298,7 @@ export class LarkChannelService {
       return;
     await this.substituteAgentRedelivery.handle(event);
     if (event.type !== "agent_state") return;
+    if (await this.handleBoundTopicAiContinuationEvent(event.agent)) return;
     if (await this.handleIdentitySubstituteAgentEvent(event.agent)) return;
     const groupProcessorRelay = this.pendingGroupMessageProcessorRelays.get(event.agent.id);
     if (groupProcessorRelay) {
@@ -11245,6 +11347,263 @@ export class LarkChannelService {
         "Native Lark turn sync observer failed",
       );
     }
+  }
+
+  /**
+   * 话题内 `/ai` 续聊：若该话题已绑定个人身份替身/群消息处理任务且原 Agent 仍可复用，
+   * 则在原会话继续；任何不满足条件的情况都返回 false，交由自定义 `/ai` 指令或默认忽略逻辑处理。
+   * 返回 true 表示消息已被续聊链路消费。
+   */
+  private async handleBoundTopicAiContinuation(input: {
+    accountId: string;
+    userId: string;
+    message: PersonalMessageObservation["message"];
+  }): Promise<boolean> {
+    const text = parseBoundAiCommand(input.message.content);
+    if (text === null || !text) return false;
+    if (!isTrustedPersonalCommandMessage({ userId: input.userId, message: input.message }))
+      return false;
+    // 续聊轮次当前只透传文本；带图片/文件等附件时交回自定义 /ai 指令管线，
+    // 由其完整的个人身份附件下载/注入链路处理，避免在原会话里静默丢弃附件。
+    if (personalCommandResources(input.message).length > 0) return false;
+    // 同一事件可能被实时事件与 message.get 富集重复投递；在首个 await 前同步认领，
+    // 避免一条 /ai 对同一绑定 Agent 启动两轮。
+    if (!this.claimBoundAiSource(input.accountId, input.message.messageId)) return false;
+    await this.initializeTaskTopicClaims();
+    const rootId = boundAiTopicRootId(input.message);
+    const owner =
+      this.topicClaims?.topicOwner(input.accountId, input.message.chatId, rootId) ?? null;
+    if (!owner) return false;
+    const task =
+      owner.kind === "substitute"
+        ? this.substituteTaskStore.get(owner.taskId)
+        : this.groupMessageProcessorTaskStore.get(owner.taskId);
+    const check = checkBoundAiOwner({
+      accountId: input.accountId,
+      chatId: input.message.chatId,
+      rootId,
+      owner,
+      task,
+    });
+    if (!check.ok) return false;
+    // 仅在任务已终态时续聊，避免与首轮仍在进行的执行/审核竞争同一投递槽。
+    if (!["completed", "failed", "skipped"].includes(task!.status)) return false;
+    let record = null;
+    try {
+      record = await this.agentStorage.get(check.agentId);
+    } catch {
+      record = null;
+    }
+    if (!record || !isLarkTaskAgentReusable(record)) return false;
+    // 原任务的发送身份/审核/工作台策略仍须有效，否则回退自定义 /ai。
+    try {
+      this.assertIdentityTaskDelivery(owner.kind, task!);
+    } catch {
+      return false;
+    }
+    const request: BoundTopicAiContinuationRequest = {
+      kind: owner.kind,
+      taskId: owner.taskId,
+      agentId: check.agentId,
+      accountId: input.accountId,
+      chatId: input.message.chatId,
+      rootId,
+      prompt: text,
+    };
+    // 先放行已结算的队首轮次，保证多条 /ai 按到达顺序串行处理。
+    await this.pumpBoundAiContinuationQueue(check.agentId);
+    try {
+      await this.dispatchBoundAiContinuation(request);
+    } catch (error) {
+      this.logger.warn(
+        { err: safeLarkTransportError(error), taskId: request.taskId, agentId: request.agentId },
+        "Bound topic /ai continuation dispatch failed; falling back to custom command",
+      );
+      return false;
+    }
+    return true;
+  }
+
+  private enqueueBoundAiContinuation(request: BoundTopicAiContinuationRequest): void {
+    const queue = this.boundTopicAiQueues.get(request.agentId) ?? [];
+    queue.push(request);
+    this.boundTopicAiQueues.set(request.agentId, queue);
+  }
+
+  private boundAiDeliveryStatus(
+    kind: BoundTopicAiContinuationRequest["kind"],
+    taskId: string,
+  ): string | null {
+    const task =
+      kind === "substitute"
+        ? this.substituteTaskStore.get(taskId)
+        : this.groupMessageProcessorTaskStore.get(taskId);
+    return task?.identityDelivery?.status ?? null;
+  }
+
+  /**
+   * 同一 Agent 的续聊轮次必须串行：已有续聊在跑、Agent 仍在执行，或共享投递槽仍处于
+   * sending/review（上一轮尚未送达或待审核）时，新一轮只入队，避免覆盖唯一的 identityDelivery
+   * 槽导致回答丢失。sent/unknown/discarded 为终态，允许开启新一轮。
+   */
+  private isBoundAiRoundBlocked(request: BoundTopicAiContinuationRequest): boolean {
+    if (this.boundTopicAiContinuations.has(request.agentId)) return true;
+    if (this.isAgentBusyForRelay(request.agentId)) return true;
+    const deliveryStatus = this.boundAiDeliveryStatus(request.kind, request.taskId);
+    return deliveryStatus === "review" || deliveryStatus === "sending";
+  }
+
+  private async dispatchBoundAiContinuation(
+    request: BoundTopicAiContinuationRequest,
+  ): Promise<void> {
+    await this.prepareRelay(request.agentId, async () => {
+      if (this.isBoundAiRoundBlocked(request)) {
+        this.enqueueBoundAiContinuation(request);
+        return;
+      }
+      const lastAssistantMessage = await this.agentManager
+        .getLastAssistantMessage(request.agentId)
+        .catch(() => null);
+      this.boundTopicAiContinuations.set(request.agentId, {
+        ...request,
+        lastAssistantMessage,
+        hasSeenRunning: false,
+      });
+      try {
+        await sendPromptToAgent({
+          agentManager: this.agentManager,
+          agentMessages: this.agentMessages,
+          agentStorage: this.agentStorage,
+          agentId: request.agentId,
+          prompt: request.prompt,
+          runOptions: {
+            invocationAttribution: {
+              source: "lark",
+              taskId: request.taskId,
+              taskType: request.kind === "substitute" ? "personal-agent" : "group-handler",
+            },
+          },
+          unarchive: true,
+          logger: this.logger,
+        });
+      } catch (error) {
+        this.boundTopicAiContinuations.delete(request.agentId);
+        await this.pumpBoundAiContinuationQueue(request.agentId);
+        throw error;
+      }
+    });
+  }
+
+  private async pumpBoundAiContinuationQueue(agentId: string): Promise<void> {
+    const queue = this.boundTopicAiQueues.get(agentId);
+    if (!queue?.length) return;
+    const head = queue[0]!;
+    if (this.isBoundAiRoundBlocked(head)) return;
+    queue.shift();
+    if (!queue.length) this.boundTopicAiQueues.delete(agentId);
+    try {
+      await this.dispatchBoundAiContinuation(head);
+    } catch (error) {
+      this.logger.warn(
+        { err: safeLarkTransportError(error), agentId },
+        "Queued bound topic /ai continuation failed to dispatch",
+      );
+    }
+  }
+
+  private async failBoundTopicAiContinuation(
+    continuation: BoundTopicAiContinuation,
+    error: string,
+  ): Promise<void> {
+    const now = new Date().toISOString();
+    try {
+      if (continuation.kind === "substitute") {
+        const task = this.substituteTaskStore.get(continuation.taskId);
+        if (task)
+          await this.substituteTaskStore.markCompleted(
+            continuation.taskId,
+            "failed",
+            now,
+            error,
+            "processing",
+            task,
+          );
+      } else {
+        await this.groupMessageProcessorTaskStore.markCompleted(
+          continuation.taskId,
+          "failed",
+          now,
+          error,
+          "processing",
+        );
+      }
+    } catch (storeError) {
+      this.logger.warn(
+        { err: safeLarkTransportError(storeError), taskId: continuation.taskId },
+        "Failed to mark bound topic /ai continuation task failed",
+      );
+    }
+  }
+
+  private async handleBoundTopicAiContinuationEvent(agent: ManagedAgent): Promise<boolean> {
+    const continuation = this.boundTopicAiContinuations.get(agent.id);
+    if (!continuation) {
+      if (
+        agent.lifecycle === "idle" &&
+        !this.agentManager.hasInFlightRun(agent.id) &&
+        !this.isRelayWaitingForUser(agent)
+      )
+        await this.pumpBoundAiContinuationQueue(agent.id);
+      return false;
+    }
+    if (agent.lifecycle === "running") {
+      continuation.hasSeenRunning = true;
+      return true;
+    }
+    if (agent.lifecycle === "error") {
+      this.boundTopicAiContinuations.delete(agent.id);
+      await this.failBoundTopicAiContinuation(continuation, agent.lastError ?? "Agent failed");
+      await this.pumpBoundAiContinuationQueue(agent.id);
+      return true;
+    }
+    if (
+      agent.lifecycle !== "idle" ||
+      !continuation.hasSeenRunning ||
+      this.agentManager.hasInFlightRun(agent.id)
+    )
+      return true;
+    if (this.isRelayWaitingForUser(agent)) {
+      continuation.hasSeenRunning = false;
+      return true;
+    }
+    this.boundTopicAiContinuations.delete(agent.id);
+    const text = resolveCompletedRelayText(
+      await this.agentManager.getLastAssistantMessage(agent.id),
+      continuation.lastAssistantMessage,
+    );
+    if (text) {
+      try {
+        await this.deliverIdentityTask(
+          continuation.kind,
+          continuation.taskId,
+          text,
+          false,
+          undefined,
+          true,
+        );
+      } catch (error) {
+        this.logger.warn(
+          {
+            err: safeLarkTransportError(error),
+            taskId: continuation.taskId,
+            agentId: agent.id,
+          },
+          "Bound topic /ai continuation delivery failed",
+        );
+      }
+    }
+    await this.pumpBoundAiContinuationQueue(agent.id);
+    return true;
   }
 
   private async handleIdentitySubstituteAgentEvent(agent: ManagedAgent): Promise<boolean> {

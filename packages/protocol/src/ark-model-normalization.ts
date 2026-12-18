@@ -1,4 +1,5 @@
 import { ARK_AGENTS } from "./ark-models.js";
+import { normalizeArkBaseUrl, resolveArkWireBaseUrl } from "./ark-endpoint.js";
 import type {
   ArkAgent,
   ArkConnection,
@@ -40,15 +41,13 @@ export interface ArkConnectionsNormalizationResult {
   conflicts: ArkNormalizationConflict[];
 }
 
-export function normalizeArkBaseUrl(baseUrl: string): string {
-  return new URL(baseUrl).href.replace(/\/+$/, "");
-}
+export { normalizeArkBaseUrl };
 
 export function arkConnectionIdentity(
   connection: Pick<ArkConnection, "base_url" | "wire_api" | "api_key" | "proxy">,
 ): string {
   return JSON.stringify([
-    normalizeArkBaseUrl(connection.base_url),
+    resolveArkWireBaseUrl(connection.base_url, connection.wire_api),
     connection.wire_api,
     connection.api_key,
     connection.proxy?.mode === "direct" ? undefined : connection.proxy,

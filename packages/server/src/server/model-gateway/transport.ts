@@ -1,4 +1,5 @@
 import type { ArkAgent, ArkConnection } from "@getpaseo/protocol/ark-models";
+import { isLegacyArkV3BaseUrl, resolveArkNativeBaseUrl } from "@getpaseo/protocol/ark-endpoint";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { resolveArkCredential } from "../ark/ark-credentials.js";
@@ -15,6 +16,14 @@ export function connectionRoute(connection: ArkConnection, agent: ArkAgent) {
   if (mode === "direct" && connection.wire_api !== AGENT_WIRE_API[agent])
     throw new Error(
       `协议不匹配：${agent} 使用 ${AGENT_WIRE_API[agent]}，请配置本机或外部模型代理。`,
+    );
+  if (
+    mode !== "external" &&
+    connection.wire_api === "messages" &&
+    isLegacyArkV3BaseUrl(connection.base_url)
+  )
+    throw new Error(
+      "协议不匹配：方舟 Messages 协议请将 Base URL 改为公共前缀 https://ark-cn-beijing.bytedance.net/api，或配置本机/外部模型代理。",
     );
   if (mode === "external" && (!connection.proxy?.base_url || !connection.proxy.api_key))
     throw new Error("外部代理需要地址及代理 API Key 环境变量名。");
@@ -56,7 +65,10 @@ export async function resolveModelTransport(
   const credential = await resolve(name);
   if (!credential.value) throw new Error(`API Key 环境变量 ${name}: ${credential.status}`);
   return {
-    baseUrl: mode === "external" ? connection.proxy!.base_url! : connection.base_url,
+    baseUrl:
+      mode === "external"
+        ? connection.proxy!.base_url!
+        : resolveArkNativeBaseUrl(connection.base_url, agent),
     token: credential.value,
     endpoint:
       mode === "external"

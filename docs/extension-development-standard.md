@@ -1,5 +1,73 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-18 lark-bound-ai-topic-continue
+
+飞书网页版（个人身份协议）话题内发送 `/ai` 时，若该话题已绑定个人身份替身或群消息处理任务，
+则在原任务的 Agent 与会话内续聊，不再新建自定义 `/ai` 指令任务；回复仍发回原话题并沿用原任务的
+身份、审核/发送模式与配置策略。话题未绑定时，存在并启用个人身份 `/ai` 自定义指令则执行该指令，
+否则忽略消息。
+
+- 严格解析 `/ai`（含 `/AI` 与可选正文，拒绝 `/aixxx` 等前缀），仅信任本人、人类、未撤回且
+  非卡片流式的文本消息；带图片/文件等附件的 `/ai` 交回既有自定义指令管线，由其完整下载/注入，
+  不在续聊路径静默丢附件；bare `/ai` 同样回退自定义指令。
+- `lark-task-topic-claims` 新增只读 `topicOwner(accountId, chatId, rootId)`，按账号/会话/根消息
+  定位唯一属主；存在冲突 claims 的歧义话题不续聊。复用 `isLarkTaskAgentReusable` 与
+  `assertIdentityTaskDelivery`，Agent 缺失/已归档不可复用或策略失效时回退自定义 `/ai`。
+- 仅在任务 `completed/failed/skipped` 终态续聊；同一 Agent 的多轮 `/ai` 经内存队列串行，
+  Agent 仍忙或共享 `identityDelivery` 处于 `review/sending` 时只入队，审核驳回/发送结算后
+  自动放行，避免覆盖唯一投递槽。新一轮以新 `requestId` 经 `beginContinuationIdentityDelivery`
+  覆盖终态槽，复用原身份、chat/root/target、`sendMode`、审核与机器人/个人发送路径及回执写入。
+- 同一源消息可能被实时事件与 `message.get` 富集重复投递，入口在首个 await 前按
+  `accountId + messageId` 同步认领（带 TTL/容量修剪），防止一条 `/ai` 启动两轮。
+- 续聊 Agent 事件由续聊链路独占，避免原替身 relay 重复投递；原任务仍在运行的首轮不被打断，
+  按既有策略回退自定义 `/ai`。
+
+归属：`server/src/server/channels/lark/lark-bound-ai-topic.ts`、
+`lark-bound-ai-continuation.test.ts`、`lark-bound-ai-topic.test.ts`、
+`lark-channel-service.ts`、`lark-task-topic-claims.ts`、`lark-user-command-ingress.ts`、
+`lark-substitute-task-store.ts`、`lark-group-message-processor-task-store.ts`。
+新增 20 项定向测试；含新增测试在内的 7 个相关测试文件共 121 项全部通过，服务端 typecheck、
+oxlint、oxfmt 通过；未修改协议 schema，未向真实飞书发送验收消息。
+
+## 2026-12-18 ark-endpoint-prefix
+
+方舟连接默认地址改为公共前缀 `https://ark-cn-beijing.bytedance.net/api`，由
+`protocol/ark-endpoint.ts` 按 `wire_api` 拼接独立路径：Responses 与 Chat Completions
+使用 `/v3`，Anthropic Messages 使用 `/compatible/v1`；原生 Claude Code 使用
+`/compatible`，Codex、TRAE CLI、OpenCode 使用 `/v3`。旧 `/api/v3` 配置保持原有
+语义，连接去重身份按解析后的实际服务地址比较，使新旧配置指向同一服务。
+直连 Messages 若仍使用旧 `/api/v3` 会明确提示改为公共前缀，本机/外部代理继续
+承担跨协议转换。验证、LiteLLM 路由、项目授权及原生启动统一使用解析后的地址；
+其他兼容服务保留各自 `base_url` 与标准后缀。验收覆盖协议、服务端验证与路由、
+项目授权及界面默认值测试，并完成真实方舟接口与 Claude CLI 直连验证。
+
+## 2026-12-18 lark-model-config-box
+
+飞书机器人配置、替身任务（机器人/用户身份）、群消息处理任务、指令任务和 Paseo 定时任务统一使用
+带边框的「模型配置」框：框内为模型数组，支持添加、编辑、删除，沿用空数组、旧单模型与旧顶层
+`modelScenarioId` 读取兼容。添加模型先选模型场景（自定义模型或已保存场景），再选模型参数；
+自定义模型选择提供方、模型、智能等级、速度、计划模式和优先级，场景条目锁定当前场景主模型并
+显示摘要，仅允许覆盖智能等级、速度、计划模式和优先级。场景实时更新优先于旧快照；优先级
+数值越大越优先，同优先级按数组顺序；最多 20 条，拒绝重复模型/场景与非法优先级。用户身份
+替身保留默认模型和自定义模型 ID 输入。保存时生成统一 patch：空数组清空全部模型字段，单条
+仅提供方走旧字段兼容，其余写入 `models` 并把最高优先级候选同步为顶层 provider/model；修改
+提供方时清空安全模式。定时任务协议、RPC、服务与表单扩展 `models` 数组，执行时与顶层
+`modelScenarioId` 一样启用模型路由并忽略旧 mode/thinking，场景引用统计覆盖定时任务模型数组，
+删除被引用场景仍被阻止；空数组在服务端归一为未配置。
+
+Owned：`app/src/model-scenarios/model-config-box.tsx`、`model-config-value.ts` 及对应单测/
+组件测试；`schedules/schedule-form-model.ts`、`components/schedules/schedule-form-sheet.tsx`；
+`protocol/src/model-scenarios.ts`、`protocol/src/schedule/{types,rpc-schemas}.ts`；
+`server/src/server/schedule/service.ts`、`channels/lark/lark-command-native-runner.ts` 及协议/
+服务端定向测试。共享接线：渠道各编辑页、`use-model-scenario-references.ts`、定时任务表单与
+`use-model-scenario-references` 调用方仅接入统一模型配置值/回调和场景引用。
+
+验收：模型值/配置盒与定时任务表单 41 项单元/组件测试、协议 4 项、服务端 3 项定向测试通过；
+飞书通道、模型场景、任务身份/展示/回答编辑器与定时任务集成相关 Chromium/jsdom 回归通过；
+App/协议/服务端类型检查、lint、格式检查通过。未调用真实飞书、未修改共享配置、未重启 6767
+daemon；合入时新增 `packages/protocol/src/schedule/rpc-schemas.ts` 一条上游协议接线，经 owner
+2026-12-18 授权冻结上限由 492 上调至 493，不使用源码 overlay。
+
 ## 2026-12-17 schedule-upgrades
 
 定时任务表单的飞书用户会话查找改为读取账号后台完整目录（含私聊与群聊），完成后按名称/ID 本地筛选并复用缓存，不再把姓名传给仅群聊的 `chats.query`；切换账号、主机或关闭表单会取消旧查询并隔离迟到响应。
@@ -1007,7 +1075,16 @@ upstream-owned paths are:
 This exception admits exactly the recorded ordering debt. Preserve all checks, keep the 100-file
 target, and repay these paths through future extraction or restoration.
 
-The checker uses 492 as the temporary hard non-growth ceiling while continuing to report the
+On 2026-12-18, the owner explicitly approved raising the frozen ceiling from 492 to 493 when the
+unified model configuration box (`lark-model-config-box`) was integrated together with the
+bound-topic `/ai` continuation and Ark endpoint-prefix work. The single additional upstream-owned
+path is `packages/protocol/src/schedule/rpc-schemas.ts`: six additive lines register the shared
+`models`/`speed`/`planMode` fields on the schedule update request schema. It extends an existing
+shared RPC schema rather than mounting a new feature-owned module, so the one-to-four-line thin
+integration exemption does not apply. This exception admits only that recorded path; it must be
+repaid through future extraction or restoration.
+
+The checker uses 493 as the temporary hard non-growth ceiling while continuing to report the
 100-file target. This exception admits only the recorded debt; further upstream-owned paths must
 be offset by extraction or restoration. Reduce the ceiling toward 384, 381, 360, 358, 273, then 100,
 as that debt is repaid. Remove the temporary ceiling once the branch reaches the 100-file target.

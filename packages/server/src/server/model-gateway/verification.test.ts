@@ -97,6 +97,40 @@ it.each<[ArkConnection["wire_api"], string]>([
   expect(resolveModelTransport).not.toHaveBeenCalled();
 });
 
+it.each<[ArkConnection["wire_api"], string]>([
+  ["responses", "https://ark-cn-beijing.bytedance.net/api/v3/responses"],
+  ["chat_completions", "https://ark-cn-beijing.bytedance.net/api/v3/chat/completions"],
+  ["messages", "https://ark-cn-beijing.bytedance.net/api/compatible/v1/messages"],
+])("maps the Ark shared /api prefix for %s", async (wire, url) => {
+  fetchMock.mockResolvedValueOnce(response(model)).mockResolvedValueOnce(response(model, 400));
+  await expect(
+    verifyModelConnection(
+      {
+        ...connection,
+        base_url: "https://ark-cn-beijing.bytedance.net/api",
+        wire_api: wire,
+      },
+      "upstream-secret",
+    ),
+  ).resolves.toMatchObject({ model });
+  expect(fetchMock.mock.calls[0][0]).toBe(url);
+  expect(fetchMock.mock.calls[1][0]).toBe(url);
+});
+
+it("rejects direct Messages against a legacy /api/v3 Ark base URL", async () => {
+  await expect(
+    verifyModelConnection(
+      {
+        ...connection,
+        base_url: "https://ark-cn-beijing.bytedance.net/api/v3",
+        wire_api: "messages",
+      },
+      "upstream-secret",
+    ),
+  ).rejects.toThrow("公共前缀");
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
 it("keeps external proxy verification on the configured transport", async () => {
   vi.mocked(resolveModelTransport).mockResolvedValue({
     baseUrl: "https://proxy.example/v1",

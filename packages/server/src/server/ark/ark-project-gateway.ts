@@ -6,6 +6,7 @@ import {
   type ArkAgent,
   type ArkConnection,
 } from "@getpaseo/protocol/ark-models";
+import { resolveArkWireUrl, wireApiRoute } from "@getpaseo/protocol/ark-endpoint";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import type { ProjectCallAuthorizer } from "../project-call-permissions/project-call-authorizer.js";
 import type { resolveArkCredential } from "./ark-credentials.js";
@@ -137,13 +138,12 @@ export class ArkProjectGateway {
     const mode = connectionRoute(input.connection, input.agent);
     if (mode === "local")
       throw new Error("严格项目模式不支持本机共享模型代理；网关上游权限须由独立网关管理。");
-    const base =
-      mode === "external" ? input.connection.proxy!.base_url! : input.connection.base_url;
-    const route =
-      AGENT_WIRE_API[input.agent] === "chat_completions"
-        ? "chat/completions"
-        : AGENT_WIRE_API[input.agent];
-    const url = base.replace(/\/+$/, "") + "/" + route;
+    const url =
+      mode === "external"
+        ? input.connection.proxy!.base_url!.replace(/\/+$/, "") +
+          "/" +
+          wireApiRoute(AGENT_WIRE_API[input.agent])
+        : resolveArkWireUrl(input.connection.base_url, AGENT_WIRE_API[input.agent]);
     const decision = await this.options.authorize({
       workspaceId: input.workspaceId,
       agentId: input.agentId,

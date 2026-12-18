@@ -253,9 +253,10 @@ export function larkCommandNativeRunner(host: LarkCommandNativeHost) {
           provider: target.provider,
           model: target.model,
           modeId: target.modeId,
-          thinkingOptionId: config.target.modelScenarioId
-            ? (config.target.thinkingOptionId ?? null)
-            : target.thinkingOptionId,
+          thinkingOptionId:
+            config.target.modelScenarioId || config.target.models?.length
+              ? (config.target.thinkingOptionId ?? null)
+              : target.thinkingOptionId,
           speed: config.target.speed,
           planMode: config.target.planMode,
           models: config.target.models,

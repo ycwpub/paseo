@@ -184,6 +184,35 @@ it("loads the saved config, tests a route, and saves through the host", async ()
   expect(saveCall?.[0].config.targets).toHaveLength(2);
 });
 
+it("configures quota groups, route binding and a shared coordinator", async () => {
+  mountPanel();
+  await waitFor(() =>
+    expect((screen.getByTestId("aggregator-port") as HTMLInputElement).value).toBe("8791"),
+  );
+
+  await page.getByRole("button", { name: "添加额度组", exact: true }).click();
+  await page.getByTestId("agg-quota-group-id-0").fill("ark-main");
+  await page.getByTestId("agg-quota-tpm-0").fill("120000");
+  await page.getByRole("button", { name: "ark-main", exact: true }).click();
+  await page.getByRole("button", { name: "开放共享端", exact: true }).click();
+  await page.getByTestId("aggregator-quota-serve-port").fill("8792");
+  await page.getByTestId("aggregator-quota-coordinator-secret").fill("shared-secret");
+
+  await page.getByRole("button", { name: "保存配置", exact: true }).click();
+  await waitFor(() =>
+    expect(fixture.request.mock.calls.some((call) => call[0]?.type === "save")).toBe(true),
+  );
+  const saveCall = fixture.request.mock.calls.find((call) => call[0]?.type === "save");
+  expect(saveCall?.[0].config.quota).toMatchObject({
+    groups: [{ id: "ark-main", name: "ark-main", tpm: 120000 }],
+    coordinatorServeHost: "127.0.0.1",
+    coordinatorServePort: 8792,
+    coordinatorSecretRef: "quota-coordinator",
+  });
+  expect(saveCall?.[0].config.routes[0].quotaGroupId).toBe("ark-main");
+  expect(saveCall?.[0].secrets).toEqual({ "quota-coordinator": "shared-secret" });
+});
+
 it("renders nothing and sends no status request on hosts without the capability", async () => {
   fixture.supported = false;
   mountPanel();

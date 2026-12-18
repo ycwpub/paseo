@@ -31,6 +31,11 @@ const execFileAsync = promisify(execFile);
 const PLATFORM_SUPPORTED = process.platform === "darwin" || process.platform === "linux";
 const LOG_LIMIT_CHARS = 12_000;
 
+function isQuotaSecretConfigured(config: AggregatorConfig | undefined, secrets: SecretMap) {
+  const ref = config?.quota?.coordinatorSecretRef;
+  return Boolean(ref && secrets[ref]);
+}
+
 export class ModelAggregatorService {
   readonly directory: string;
   readonly userHome: string;
@@ -214,7 +219,7 @@ export class ModelAggregatorService {
     } = {},
   ): Promise<ModelAggregatorStatus> {
     const config = await loadAggregatorConfig(this.directory).catch(() => undefined);
-    const secrets = await loadSecrets(this.directory).catch(() => ({}));
+    const secrets: SecretMap = await loadSecrets(this.directory).catch(() => ({}));
     const unitExists = await fileExists(this.autostart.unitFile);
     const installed = (await fileExists(this.paths().runner)) && config !== undefined;
     const running = PLATFORM_SUPPORTED
@@ -250,6 +255,7 @@ export class ModelAggregatorService {
       linger,
       nodePath,
       config,
+      quotaSecretConfigured: isQuotaSecretConfigured(config, secrets),
       targets: config ? publicTargets(config, secrets) : undefined,
       logs,
       codex,

@@ -55,6 +55,29 @@ describe("secrets", () => {
     const noSecret = publicTargets(config, {}).find((t) => t.id === "ark")!;
     expect(noSecret.secretConfigured).toBe(false);
   });
+
+  it("resolves the quota coordinator secret only into the runtime snapshot", () => {
+    const config = {
+      ...defaultAggregatorConfig(),
+      quota: {
+        enabled: true,
+        maxWaitMs: 60_000,
+        safetyRatio: 0.85,
+        outputReserveTokens: 4096,
+        groups: [{ id: "g1", name: "Ark 额度", tpm: 100_000 }],
+        coordinatorUrl: "http://10.0.0.2:8792/",
+        coordinatorSecretRef: "quota-secret",
+      },
+    };
+    const runtime = buildRuntimeSnapshot(config, { "quota-secret": "shared-secret" });
+    expect(runtime.quota).toMatchObject({
+      enabled: true,
+      coordinatorUrl: "http://10.0.0.2:8792",
+      coordinatorSecret: "shared-secret",
+      coordinatorFallbackLocal: true,
+    });
+    expect(JSON.stringify(config)).not.toContain("shared-secret");
+  });
 });
 
 describe("buildLegacyImport", () => {

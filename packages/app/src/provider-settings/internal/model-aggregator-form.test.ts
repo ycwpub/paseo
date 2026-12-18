@@ -123,4 +123,85 @@ describe("aggregator form model", () => {
     expect(form.targets[0]!.secretInput).toBe("");
     expect(form.routes[0]!.priority).toBe("1");
   });
+
+  it("builds quota groups, route binding and shared coordinator config", () => {
+    const form = validForm();
+    form.quotaEnabled = true;
+    form.quotaGroups = [{ id: "ark-main", name: "方舟主接入点", tpm: "120000" }];
+    form.routes[0]!.quotaGroupId = "ark-main";
+    form.quotaCoordinatorMode = "client";
+    form.quotaCoordinatorUrl = "http://10.0.0.2:8792";
+    form.quotaCoordinatorSecretInput = "shared-secret";
+    form.quotaCoordinatorFallbackLocal = false;
+    const { config, secrets } = buildSavePayload(form);
+    expect(config.quota).toMatchObject({
+      enabled: true,
+      maxWaitMs: 60_000,
+      safetyRatio: 0.85,
+      outputReserveTokens: 4096,
+      groups: [{ id: "ark-main", name: "方舟主接入点", tpm: 120000 }],
+      coordinatorUrl: "http://10.0.0.2:8792",
+      coordinatorSecretRef: "quota-coordinator",
+      coordinatorFallbackLocal: false,
+    });
+    expect(config.routes[0]!.quotaGroupId).toBe("ark-main");
+    expect(secrets).toEqual({ "quota-coordinator": "shared-secret" });
+  });
+
+  it("validates quota settings and route group references", () => {
+    const form = validForm();
+    form.quotaEnabled = true;
+    form.quotaGroups = [
+      { id: "g1", name: "组1", tpm: "1000" },
+      { id: "g1", name: "组2", tpm: "0" },
+    ];
+    form.routes[0]!.quotaGroupId = "missing";
+    form.quotaMaxWaitMs = "999999";
+    form.quotaSafetyRatio = "1.5";
+    form.quotaOutputReserveTokens = "-1";
+    let fields = validateForm(form).map((issue) => issue.field);
+    expect(fields).toContain("quota-group:g1");
+    expect(fields).toContain("quotaMaxWaitMs");
+    expect(fields).toContain("quotaSafetyRatio");
+    expect(fields).toContain("quotaOutputReserveTokens");
+    expect(fields).toContain("route:r1");
+
+    const client = validForm();
+    client.quotaCoordinatorMode = "client";
+    client.quotaCoordinatorUrl = "ftp://bad";
+    fields = validateForm(client).map((issue) => issue.field);
+    expect(fields).toContain("quotaCoordinatorUrl");
+    expect(fields).toContain("quotaCoordinatorSecret");
+
+    const host = validForm();
+    host.quotaCoordinatorMode = "host";
+    host.quotaCoordinatorServePort = host.port;
+    host.quotaCoordinatorSecretConfigured = true;
+    fields = validateForm(host).map((issue) => issue.field);
+    expect(fields).toContain("quotaCoordinatorServePort");
+  });
+
+  it("round-trips quota config and never pulls the stored secret into the form", () => {
+    const form = validForm();
+    form.quotaEnabled = true;
+    form.quotaGroups = [{ id: "g1", name: "组1", tpm: "1000" }];
+    form.routes[0]!.quotaGroupId = "g1";
+    form.quotaCoordinatorMode = "host";
+    form.quotaCoordinatorServePort = "8792";
+    form.quotaCoordinatorSecretConfigured = true;
+    const payload = buildSavePayload(form);
+    const status = {
+      config: payload.config,
+      targets: [],
+      quotaSecretConfigured: true,
+    } as unknown as ModelAggregatorStatus;
+    const roundTripped = formFromStatus(status);
+    expect(roundTripped.quotaEnabled).toBe(true);
+    expect(roundTripped.quotaGroups).toMatchObject([{ id: "g1", name: "组1", tpm: "1000" }]);
+    expect(roundTripped.routes[0]!.quotaGroupId).toBe("g1");
+    expect(roundTripped.quotaCoordinatorMode).toBe("host");
+    expect(roundTripped.quotaCoordinatorServePort).toBe("8792");
+    expect(roundTripped.quotaCoordinatorSecretConfigured).toBe(true);
+    expect(roundTripped.quotaCoordinatorSecretInput).toBe("");
+  });
 });

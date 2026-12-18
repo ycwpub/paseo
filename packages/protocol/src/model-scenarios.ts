@@ -276,7 +276,14 @@ export interface ModelScenarioReferenceSources {
     id: string;
     name?: string | null;
     status: string;
-    target: { type: string; config?: { modelScenarioId?: string | null }; agentId?: string };
+    target: {
+      type: string;
+      config?: {
+        modelScenarioId?: string | null;
+        models?: readonly ModelCandidate[] | null;
+      };
+      agentId?: string;
+    };
   }[];
 }
 export function collectModelScenarioReferences(
@@ -315,14 +322,17 @@ export function collectModelScenarioReferences(
   sources.processors.forEach((processor) => add(processor, "processor"));
   sources.modes.forEach((mode) => add(mode, "mode"));
   sources.schedules?.forEach((schedule) => {
-    const scenarioId = schedule.target.config?.modelScenarioId;
-    if (schedule.target.type === "new-agent" && scenarioId)
+    const config = schedule.target.config;
+    if (schedule.target.type === "new-agent" && (config?.modelScenarioId || config?.models?.length))
       add(
         {
           id: schedule.id,
           name: schedule.name,
           enabled: schedule.status === "active",
-          target: { modelScenarioId: scenarioId },
+          target: {
+            modelScenarioId: config.modelScenarioId ?? null,
+            models: config.models ?? null,
+          },
         },
         "schedule",
       );

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   ScheduleCadenceSchema,
+  ScheduleModelScenarioParametersSchema,
   ScheduleRunSchema,
   ScheduleSummarySchema,
   StoredScheduleSchema,
@@ -85,6 +86,11 @@ const ScheduleUpdateNewAgentConfigSchema = z.object({
   archiveOnFinish: z.boolean().optional(),
   isolation: z.enum(["local", "worktree"]).optional(),
   cwd: z.string().trim().min(1).optional(),
+  ...ScheduleModelScenarioParametersSchema.pick({
+    models: true,
+    speed: true,
+    planMode: true,
+  }).shape,
 });
 
 export const ScheduleUpdateRequestSchema = z.object({

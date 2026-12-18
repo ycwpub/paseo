@@ -59,6 +59,13 @@ vi.mock("react-native", () => ({
   Text: ({ children, accessibilityRole }: { children: ReactNode; accessibilityRole?: string }) => (
     <span role={accessibilityRole === "header" ? "heading" : undefined}>{children}</span>
   ),
+  FlatList: ({
+    data = [],
+    renderItem,
+  }: {
+    data?: unknown[];
+    renderItem?: (input: { item: unknown; index: number }) => ReactNode;
+  }) => <div>{data.map((item, index) => renderItem?.({ item, index }))}</div>,
 }));
 vi.mock("@/styles/settings", () => ({ settingsStyles: {} }));
 vi.mock("@/components/settings/headings/settings-section", () => ({
@@ -69,17 +76,22 @@ vi.mock("@/components/settings/headings/settings-section", () => ({
     </section>
   ),
 }));
+vi.mock("@/components/settings/headings/settings-group", () => ({
+  SettingsGroup: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+}));
 vi.mock("@/components/ui/button", () => ({
   Button: ({
     children,
     onPress,
     disabled,
+    testID,
   }: {
     children: ReactNode;
     onPress: () => void;
     disabled?: boolean;
+    testID?: string;
   }) => (
-    <button type="button" onClick={onPress} disabled={disabled}>
+    <button type="button" data-testid={testID} onClick={onPress} disabled={disabled}>
       {children}
     </button>
   ),
@@ -214,7 +226,18 @@ vi.mock("@/hooks/use-providers-snapshot", () => ({
     refetchIfStale: vi.fn(),
   }),
 }));
+vi.mock("@/hooks/use-daemon-config", () => ({
+  useDaemonConfig: () => ({
+    config: { modelScenarios: [] },
+    isLoading: false,
+    patchConfig: vi.fn(),
+  }),
+}));
 vi.mock("@/runtime/host-features", () => ({ useHostFeature: () => true }));
+vi.mock("@/data/query", () => ({
+  useFetchQuery: () => ({ data: undefined, isError: false, isLoading: false }),
+  useReplicaQuery: () => ({ data: undefined, isError: false, isLoading: false }),
+}));
 vi.mock("./use-lark-user-identity", () => ({
   useLarkUserIdentity: () => ({
     accounts: state.accounts,
@@ -223,7 +246,10 @@ vi.mock("./use-lark-user-identity", () => ({
     error: null,
   }),
 }));
-vi.mock("@/runtime/host-runtime", () => ({ useHostRuntimeClient: () => state.client }));
+vi.mock("@/runtime/host-runtime", () => ({
+  useHostRuntimeClient: () => state.client,
+  useHostRuntimeIsConnected: () => true,
+}));
 vi.mock("@/stores/session-store", () => ({
   useSessionStore: (selector: (state: unknown) => unknown) =>
     selector({ upsertProject: vi.fn(), removeProject: vi.fn(), setHasHydratedWorkspaces: vi.fn() }),
@@ -470,15 +496,23 @@ describe("Lark command management UI", () => {
       }),
     );
   });
-  it("offers model defaults without overwriting assistant or team defaults", () => {
+  it("adds a model through the model config box", () => {
     render(<LarkCommandEditor serverId="host" bots={[]} onSaved={vi.fn()} onCancel={vi.fn()} />);
+    expect(screen.getByText("尚未添加模型")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("model-config-add"));
+    const scenario = screen.getByLabelText("模型场景") as HTMLSelectElement;
+    expect(scenario.value).toBe("");
+    fireEvent.change(scenario, { target: { value: "custom" } });
+    const provider = screen.getByLabelText("模型提供方") as HTMLSelectElement;
+    expect(provider.value).toBe("");
+    fireEvent.change(provider, { target: { value: "codex" } });
     const model = screen.getByLabelText("模型") as HTMLSelectElement;
     expect(model.value).toBe("");
-    expect(model.selectedOptions[0].textContent).toMatch(/默认/);
-    fireEvent.change(screen.getByLabelText("Provider"), { target: { value: "codex" } });
-    expect(model.value).toBe("");
-    expect(model.selectedOptions[0].textContent).toMatch(/默认/);
     expect(screen.getByRole("option", { name: "M" })).toBeTruthy();
+    fireEvent.change(model, { target: { value: "m" } });
+    fireEvent.click(screen.getByTestId("model-config-save"));
+    expect(screen.getByTestId("model-config-entry-0")).toBeTruthy();
+    expect(screen.getByText("codex · M")).toBeTruthy();
   });
   it("mounts list actions, confirms deletion and saves authoritative enabled value", async () => {
     const create = vi.fn(),
@@ -496,7 +530,7 @@ describe("Lark command management UI", () => {
     expect(screen.getByRole("heading", { name: "指令任务（1）" })).toBeTruthy();
     expect(screen.getByText("日报 · /c1")).toBeTruthy();
     expect(screen.getByText(/Project：项目/)).toBeTruthy();
-    expect(screen.getByText(/模型：m/)).toBeTruthy();
+    expect(screen.getByText(/模型：M/)).toBeTruthy();
     expect(screen.getByText(/Provider：codex/)).toBeTruthy();
     expect(screen.getByRole("heading", { name: "机器人：名称暂不可用（1）" })).toBeTruthy();
     expect(screen.getByRole("checkbox").getAttribute("checked")).not.toBeNull();
@@ -540,9 +574,11 @@ describe("Lark command management UI", () => {
         onCancel={vi.fn()}
       />,
     );
-    fireEvent.change(screen.getByLabelText("Provider"), { target: { value: "claude" } });
+    fireEvent.click(screen.getByTestId("model-config-edit-0"));
+    fireEvent.change(screen.getByLabelText("模型提供方"), { target: { value: "claude" } });
     expect((screen.getByLabelText("模型") as HTMLSelectElement).value).toBe("");
     fireEvent.change(screen.getByLabelText("模型"), { target: { value: "claude-model" } });
+    fireEvent.click(screen.getByTestId("model-config-save"));
     fireEvent.click(screen.getByText("保存指令任务"));
     await waitFor(() => expect(saved).toHaveBeenCalledOnce());
     expect(state.commands.update).toHaveBeenCalledWith(

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { AgentProviderSchema } from "../provider-manifest.js";
-import { ModelScenarioExecutionParametersSchema } from "../model-scenarios.js";
+import { ModelScenarioExecutionParametersSchema, type ModelCandidate } from "../model-scenarios.js";
 import {
   ScheduleResultNotificationSchema,
   ScheduleNotificationReceiptSchema,
@@ -24,6 +24,7 @@ export const ScheduleCadenceSchema = z.discriminatedUnion("type", [
 export type ScheduleCadence = z.infer<typeof ScheduleCadenceSchema>;
 
 export const ScheduleModelScenarioParametersSchema = ModelScenarioExecutionParametersSchema.pick({
+  models: true,
   speed: true,
   planMode: true,
 }).extend({
@@ -137,6 +138,7 @@ export interface CreateScheduleInput {
 
 export interface UpdateScheduleNewAgentConfig {
   modelScenarioId?: string | null;
+  models?: ModelCandidate[] | null;
   speed?: string | null;
   planMode?: boolean | null;
   provider?: string;

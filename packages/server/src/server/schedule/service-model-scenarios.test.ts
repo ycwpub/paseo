@@ -127,6 +127,67 @@ describe("ScheduleService model scenarios", () => {
       expect(await service.getModelScenarioReferences()).toMatchObject([
         { id: created.id, scenarioId: "daily", kind: "schedule" },
       ]);
+
+      const viaModels = await service.create({
+        prompt: "Respond via model array",
+        cadence: { type: "every", everyMs: 60_000 },
+        target: {
+          type: "new-agent",
+          config: {
+            provider: "claude",
+            model: "stale",
+            models: [
+              {
+                modelScenarioId: "daily",
+                provider: "claude",
+                model: "stale",
+                priority: 100,
+              },
+            ],
+            cwd: tempDir,
+            archiveOnFinish: false,
+          },
+        },
+      });
+      await service.runOnce(viaModels.id);
+      const viaModelsRun = (await service.inspect(viaModels.id)).runs[0]!;
+      expect(viaModelsRun.status).toBe("succeeded");
+      expect(manager.getAgent(viaModelsRun.agentId!)?.config).toMatchObject({
+        model: "sonnet",
+        thinkingOptionId: "low",
+      });
+      const references = await service.getModelScenarioReferences();
+      expect(references).toHaveLength(2);
+      expect(references).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: created.id, scenarioId: "daily", kind: "schedule" }),
+          expect.objectContaining({ id: viaModels.id, scenarioId: "daily", kind: "schedule" }),
+        ]),
+      );
+
+      const direct = await service.create({
+        prompt: "Respond via custom model array",
+        cadence: { type: "every", everyMs: 60_000 },
+        target: {
+          type: "new-agent",
+          config: {
+            provider: "claude",
+            model: "stale",
+            models: [
+              { provider: "claude", model: "sonnet", priority: 200 },
+              { provider: "claude", model: "haiku", priority: 100 },
+            ],
+            cwd: tempDir,
+            archiveOnFinish: false,
+          },
+        },
+      });
+      await service.runOnce(direct.id);
+      const directRun = (await service.inspect(direct.id)).runs[0]!;
+      expect(directRun.status).toBe("succeeded");
+      expect(manager.getAgent(directRun.agentId!)?.config).toMatchObject({
+        model: "sonnet",
+      });
     } finally {
       await service.stop();
     }

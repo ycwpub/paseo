@@ -6,12 +6,12 @@ function source(path: string): string {
 }
 
 describe("integrated schedule surfaces", () => {
-  it("resolves plugin provider icons against the schedule's host", () => {
+  it("passes the schedule's host to model configuration and provider icons", () => {
     const row = source("./schedule-row.tsx");
     expect(row).toContain("useProviderIcon");
     expect(row).toContain("serverId={serverId}");
     const form = source("./schedule-form-sheet.tsx");
-    expect(form).toContain("useProviderIcon");
+    expect(form).toContain("ModelConfigBox");
     expect(form).toContain("serverId={state.selectedServerId}");
   });
 

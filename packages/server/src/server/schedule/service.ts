@@ -198,6 +198,10 @@ function applyNewAgentScenarioPatch(
     if (patch[key] == null) delete config[key];
     else Object.assign(config, { [key]: patch[key] });
   }
+  if (patch.models !== undefined) {
+    if (patch.models == null || patch.models.length === 0) delete config.models;
+    else config.models = patch.models;
+  }
 }
 export function applyNewAgentConfig(
   target: Extract<ScheduleTarget, { type: "new-agent" }>,
@@ -554,7 +558,13 @@ export class ScheduleService {
       status,
       target:
         target.type === "new-agent"
-          ? { type: target.type, config: { modelScenarioId: target.config.modelScenarioId } }
+          ? {
+              type: target.type,
+              config: {
+                modelScenarioId: target.config.modelScenarioId,
+                models: target.config.models,
+              },
+            }
           : { type: target.type },
     }));
     return collectModelScenarioReferences({
@@ -1320,6 +1330,7 @@ export class ScheduleService {
         agentId: null,
       });
       const runConfig = { ...config, cwd: workspace.cwd };
+      const usesModelRouting = Boolean(config.modelScenarioId || config.models?.length);
       const created = await this.createAgent({
         kind: "mcp",
         provider: formatScheduleProviderModel(runConfig),
@@ -1333,8 +1344,8 @@ export class ScheduleService {
           ...this.modelRouting?.routeLabels(runConfig),
           ...assistantContext.labels,
         },
-        mode: config.modelScenarioId ? undefined : config.modeId,
-        thinking: config.modelScenarioId ? undefined : config.thinkingOptionId,
+        mode: usesModelRouting ? undefined : config.modeId,
+        thinking: usesModelRouting ? undefined : config.thinkingOptionId,
         features: config.featureValues,
         unattended: true,
         promptFailure: "return-error",

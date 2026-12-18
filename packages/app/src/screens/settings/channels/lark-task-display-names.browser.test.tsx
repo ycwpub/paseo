@@ -231,12 +231,7 @@ test("personal task model follows catalog names and saves model IDs", async () =
   ];
   state.assistants = [{ id: "assistant-id", name: "工作助手" }];
   view.rerender(wrap(content()));
-  await expect
-    .element(page.getByRole("button", { name: "模型 (工作模型)", exact: true }))
-    .toBeVisible();
-  await expect
-    .element(page.getByRole("button", { name: "模型提供方 (Claude Code)", exact: true }))
-    .toBeVisible();
+  await expect.element(page.getByText("Claude Code · 工作模型", { exact: true })).toBeVisible();
   await expect
     .element(page.getByRole("button", { name: "Agent (智能体：工作助手)", exact: true }))
     .toBeVisible();
@@ -250,8 +245,14 @@ test("personal task model follows catalog names and saves model IDs", async () =
     },
   ];
   view.rerender(wrap(content()));
+  await expect.element(page.getByText("Claude Code · 更名模型", { exact: true })).toBeVisible();
+  await page.getByTestId("model-config-edit-0").click();
+  await expect
+    .element(page.getByRole("button", { name: "模型提供方 (Claude Code)", exact: true }))
+    .toBeVisible();
   await page.getByRole("button", { name: "模型 (更名模型)", exact: true }).click();
   await page.getByRole("button", { name: "备用模型", exact: true }).click();
+  await page.getByTestId("model-config-save").click();
   await page.getByRole("button", { name: "保存用户身份替身", exact: true }).click();
   expect(save).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -277,12 +278,12 @@ test("personal task model follows catalog names and saves model IDs", async () =
       />,
     ),
   );
-  await expect
-    .element(page.getByRole("button", { name: "模型 (备用模型)", exact: true }))
-    .toBeVisible();
+  await expect.element(page.getByText("Claude Code · 备用模型", { exact: true })).toBeVisible();
+  await page.getByTestId("model-config-edit-0").click();
   await page.getByRole("button", { name: "模型 (备用模型)", exact: true }).click();
   await page.getByRole("button", { name: "自定义模型", exact: true }).click();
   await page.getByRole("textbox", { name: "自定义模型 ID", exact: true }).fill("custom-model");
+  await page.getByTestId("model-config-save").click();
   await page.getByRole("button", { name: "保存用户身份替身", exact: true }).click();
   expect(save).toHaveBeenLastCalledWith(
     expect.objectContaining({ target: expect.objectContaining({ model: "custom-model" }) }),
@@ -305,21 +306,23 @@ test("personal task retains an unavailable model on reopen and allows the defaul
       />,
     ),
   );
-  await expect
-    .element(page.getByRole("button", { name: "模型 (unavailable-model)", exact: true }))
-    .toBeVisible();
+  await expect.element(page.getByText("claude · unavailable-model", { exact: true })).toBeVisible();
+  await page.getByTestId("model-config-edit-0").click();
   await expect
     .element(page.getByRole("textbox", { name: "自定义模型 ID", exact: true }))
     .toHaveValue("unavailable-model");
+  await page.getByTestId("model-config-save").click();
   await page.getByRole("button", { name: "保存用户身份替身", exact: true }).click();
   expect(save).toHaveBeenLastCalledWith(
     expect.objectContaining({ target: expect.objectContaining({ model: "unavailable-model" }) }),
   );
-  await page.getByRole("button", { name: "模型 (unavailable-model)", exact: true }).click();
+  await page.getByTestId("model-config-edit-0").click();
+  await page.getByTestId("model-config-model").click();
   await page.getByRole("button", { name: "默认", exact: true }).click();
+  expect(screen.queryByRole("textbox", { name: "自定义模型 ID" })).toBeNull();
+  await page.getByTestId("model-config-save").click();
   await page.getByRole("button", { name: "保存用户身份替身", exact: true }).click();
   expect(save).toHaveBeenLastCalledWith(
     expect.objectContaining({ target: expect.objectContaining({ model: null }) }),
   );
-  expect(screen.queryByRole("textbox", { name: "自定义模型 ID" })).toBeNull();
 });

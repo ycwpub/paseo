@@ -1395,10 +1395,12 @@ describe("LarkChannelSection", () => {
     render(<LarkChannelSection serverId="server-1" />);
 
     fireEvent.click(screen.getByTestId("host-page-lark-bot-edit-bot-1"));
-    expect((screen.getByLabelText("思考模式") as HTMLSelectElement).value).toBe("high");
     expect((screen.getByLabelText("安全模式") as HTMLSelectElement).value).toBe("accept-edits");
 
-    fireEvent.change(screen.getByLabelText("思考模式"), { target: { value: "low" } });
+    fireEvent.click(screen.getByTestId("model-config-edit-0"));
+    expect((screen.getByLabelText("智能等级") as HTMLSelectElement).value).toBe("high");
+    fireEvent.change(screen.getByLabelText("智能等级"), { target: { value: "low" } });
+    fireEvent.click(screen.getByTestId("model-config-save"));
     fireEvent.change(screen.getByLabelText("安全模式"), { target: { value: "ask" } });
 
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
@@ -1408,7 +1410,13 @@ describe("LarkChannelSection", () => {
         expect.objectContaining({
           target: expect.objectContaining({
             modeId: "ask",
-            thinkingOptionId: "low",
+            models: [
+              expect.objectContaining({
+                provider: "claude",
+                model: "sonnet",
+                thinkingOptionId: "low",
+              }),
+            ],
           }),
         }),
       ),

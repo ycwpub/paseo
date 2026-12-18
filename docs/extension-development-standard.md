@@ -1,5 +1,33 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-18 ark-overload-auto-continue
+
+方舟模型会话遇到瞬时过载错误（`当前模型访问量过大，请稍后重试 (3004)`、HTTP 429
+`Too Many Requests`、`exceeded retry limit, last status: 429 ...` 等）时，不再把本轮直接标为
+`error` 终态：记录警告通知并进入 provider 容量等待态，等待默认 60 秒后自动发送「继续」；
+最多自动继续 5 次，连续成功后重置，新用户消息、停止、归档、关闭、切模型/提供方、重载、
+回退或关机时取消定时与等待态。等待期间 UI 显示容量等待详情而不提前触发完成提醒，飞书转接
+链路把 provider 等待视为仍在处理，避免提前完成或失败。
+
+- 协议在 `ArkConnectionInputSchema` 增加可选 `overloadAutoContinueSeconds`（1–3600 整数秒，
+  无 schema 默认值，运行时缺省 60 秒）；方舟网关把 `connectionId` 与 `overloadAutoContinueMs`
+  写入 `PASEO_ARK_AGENT_MODEL`，bootstrap 优先从当前 `daemonConfigStore` 实时读取连接配置。
+- 方舟模型接入的提供方表单新增「过载自动继续间隔（秒）」输入与中英文文案/校验，模型表单
+  保存时保留该连接级字段；错误识别与自动继续调度集中在
+  `server/src/server/agent/ark-overload-auto-continue.ts` 与 `AgentManager`，仅对带方舟模型
+  启动环境的会话生效，非 3004/429 错误和普通历史回放保持原失败语义。
+
+归属：`server/src/server/agent/ark-overload-auto-continue.ts` 及其测试、
+`server/src/server/agent/agent-manager.ts`、`wait-state.ts`、`ark/ark-agent-model.ts`、
+`ark/ark-project-gateway.ts`、`bootstrap.ts`、`channels/lark/lark-channel-service.ts`、
+`lark-private-substitute-answer.ts`、`protocol/src/ark-models.ts`、
+`ark-model-normalization.ts`、`app/src/provider-settings/internal/ark-*-form.ts`、
+`ark-provider-sheet.tsx`、`app/src/i18n/resources/ark-connections.ts`。
+验证：新增过载识别 11 项与 AgentManager 自动继续/默认 60 秒取消 2 项定向测试；相关协议
+99 项、方舟网关/模型 21 项、表单 7 项、等待态与飞书私聊替身 22 项通过，服务端/应用/协议
+类型检查、lint、格式检查通过。未新增上游冲突路径，冻结上限保持 492；未重启共享 daemon，
+未做真实飞书投递验收。
+
 ## 2026-12-18 lark-bound-ai-topic-continue
 
 飞书网页版（个人身份协议）话题内发送 `/ai` 时，若该话题已绑定个人身份替身或群消息处理任务，

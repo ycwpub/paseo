@@ -16,6 +16,22 @@ export function personalCommandEvent(message: LarkIncomingMessage): NormalizedLa
   return event;
 }
 
+export function isTrustedPersonalCommandMessage(input: {
+  userId: string;
+  message: LarkIncomingMessage;
+}): boolean {
+  const { userId, message } = input;
+  return Boolean(
+    userId &&
+    message.fromId &&
+    userId === message.fromId &&
+    personalCommandHuman(message.raw) &&
+    message.raw.status !== 2 &&
+    !message.raw.cardStreaming &&
+    [2, 4, 14].includes(message.type),
+  );
+}
+
 export async function handleLarkUserCommandIncoming(input: {
   accountId: string;
   userId: string;
@@ -27,15 +43,7 @@ export async function handleLarkUserCommandIncoming(input: {
   const text = input.message.content.trimStart();
   if (!text.startsWith("/")) return false;
   // Every personal slash message is consumed, even when its source cannot be trusted.
-  if (
-    !input.userId ||
-    !input.message.fromId ||
-    input.userId !== input.message.fromId ||
-    !personalCommandHuman(input.message.raw) ||
-    input.message.raw.status === 2 ||
-    input.message.raw.cardStreaming ||
-    ![2, 4, 14].includes(input.message.type)
-  )
+  if (!isTrustedPersonalCommandMessage({ userId: input.userId, message: input.message }))
     return true;
   const match = /^\/([^\s]+)(?:\s+([\s\S]*))?$/u.exec(text);
   if (!match) return true;

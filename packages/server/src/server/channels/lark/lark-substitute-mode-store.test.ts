@@ -410,4 +410,50 @@ describe("LarkSubstituteModeStore", () => {
     expect(JSON.stringify(persisted)).not.toContain("privateReplyIdentity");
     expect(JSON.stringify(persisted)).not.toContain("groupReplyIdentity");
   });
+
+  test("requires one provider for new candidate lists but tolerates legacy mixed lists", async () => {
+    const home = createTempDir();
+    const store = await LarkSubstituteModeStore.open(home);
+    const mixedModels = [
+      { provider: "codex", model: "a", priority: 200 },
+      { provider: "claude", model: "b", priority: 100 },
+    ];
+    await expect(
+      store.create(
+        {
+          name: "混合候选",
+          enabled: true,
+          botId: "",
+          disclosure: { enabled: true, prompt: "替身" },
+          target: { kind: "workspace", cwd: "/repo", workspaceId: null, models: mixedModels },
+        },
+        "2026-12-12T00:00:00.000Z",
+      ),
+    ).rejects.toThrow("同一 Provider");
+
+    const mode = await store.create(
+      {
+        name: "存量替身",
+        enabled: true,
+        botId: "",
+        disclosure: { enabled: true, prompt: "替身" },
+        target: { kind: "workspace", cwd: "/repo", workspaceId: null },
+      },
+      "2026-12-12T00:00:00.000Z",
+    );
+    const file = store.getFilePath();
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    saved.modes[0].target.models = mixedModels;
+    writeFileSync(file, JSON.stringify(saved));
+
+    const reopened = await LarkSubstituteModeStore.open(home);
+    const loaded = reopened.get(mode.id)!;
+    const updated = await reopened.update(
+      mode.id,
+      { ...loaded, name: "改名后的存量替身" },
+      "2026-12-12T01:00:00.000Z",
+    );
+    expect(updated?.name).toBe("改名后的存量替身");
+    expect(updated?.target.models).toHaveLength(2);
+  });
 });

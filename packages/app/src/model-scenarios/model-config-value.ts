@@ -118,6 +118,38 @@ export function resolvedModelConfigEntry(
   return entry;
 }
 
+/** Effective providers (scenario references resolve to their primary model). */
+export function modelConfigEntryProviders(
+  entries: readonly ModelConfigEntry[],
+  scenarios: readonly ModelScenario[],
+): string[] {
+  return [
+    ...new Set(
+      entries
+        .map((entry) => resolvedModelConfigEntry(entry, scenarios).provider.trim())
+        .filter(Boolean),
+    ),
+  ];
+}
+
+/**
+ * Converge a legacy mixed-provider list to the highest-priority entry's
+ * provider. Scenario-reference entries are kept only when their resolved
+ * provider matches the anchor; the returned list stays priority ordered.
+ */
+export function convergeModelConfigEntries(
+  entries: readonly ModelConfigEntry[],
+  scenarios: readonly ModelScenario[],
+): ModelConfigEntry[] {
+  if (entries.length < 2) return [...entries];
+  const ordered = [...entries].sort((a, b) => b.priority - a.priority);
+  const anchor = modelConfigEntryProviders(ordered, scenarios)[0] ?? "";
+  if (!anchor) return [...entries];
+  return ordered.filter(
+    (entry) => resolvedModelConfigEntry(entry, scenarios).provider.trim() === anchor,
+  );
+}
+
 export function modelConfigEntryCandidate(
   entry: ModelConfigEntry,
   scenarios: readonly ModelScenario[] = [],
@@ -193,6 +225,17 @@ export function validateModelConfigEntry(
     return entry.scenario === MODEL_CONFIG_CUSTOM_SCENARIO
       ? "该模型已在列表中"
       : "该模型场景已在列表中";
+  }
+  // Candidates must stay inside one provider. A legacy mixed-provider list may
+  // keep being edited for priority/parameters as long as the edit does not
+  // introduce a new provider; the UI offers a one-click convergence instead.
+  const scenarios = options.scenarios ?? [];
+  const beforeProviders = modelConfigEntryProviders(entries, scenarios);
+  const siblings = entries.filter((_, position) => position !== options.index);
+  const afterProviders = modelConfigEntryProviders([...siblings, entry], scenarios);
+  const introducesProvider = afterProviders.some((provider) => !beforeProviders.includes(provider));
+  if (afterProviders.length > 1 && introducesProvider) {
+    return `候选模型必须属于同一个 Provider，不能跨 Provider 降级（切换 Provider 成本过高），请选择同一 Provider 下的模型。当前包含：${afterProviders.join("、")}`;
   }
   return null;
 }

@@ -23,7 +23,9 @@ import {
   MODEL_CONFIG_CUSTOM_SCENARIO,
   MODEL_CONFIG_DEFAULT_PRIORITY,
   MODEL_CONFIG_MAX_MODELS,
+  convergeModelConfigEntries,
   findModelScenario,
+  modelConfigEntryProviders,
   modelConfigEntries,
   modelConfigPatch,
   modelConfigSignature,
@@ -274,6 +276,16 @@ export function ModelConfigBox({
     [configEntries, onChange, scenarios],
   );
 
+  const conflictProviders = useMemo(
+    () => modelConfigEntryProviders(configEntries, scenarios),
+    [configEntries, scenarios],
+  );
+  const hasProviderConflict = conflictProviders.length > 1;
+  const convergeEntries = useCallback(() => {
+    const next = convergeModelConfigEntries(configEntries, scenarios);
+    onChange(modelConfigPatch(next, scenarios));
+  }, [configEntries, onChange, scenarios]);
+
   const saveDraft = useCallback(() => {
     if (!draft) return;
     if (!draft.scenario) {
@@ -348,9 +360,27 @@ export function ModelConfigBox({
       <View style={styles.header}>
         <Text style={styles.title}>模型配置</Text>
         <Text style={styles.hint}>
-          按优先级依次尝试模型；优先级数值越大越优先，相同优先级按列表顺序。
+          按优先级依次尝试模型；优先级数值越大越优先，相同优先级按列表顺序。候选需属于同一
+          Provider。
         </Text>
       </View>
+      {hasProviderConflict ? (
+        <View style={styles.conflict} testID="model-config-provider-conflict">
+          <Text style={settingsStyles.rowError}>
+            候选跨越多个 Provider（{conflictProviders.join("、")}）。跨 Provider
+            切换成本过高，运行时只会保留最高优先级 Provider 的候选，建议收敛到同一 Provider。
+          </Text>
+          <Button
+            size="sm"
+            variant="secondary"
+            onPress={convergeEntries}
+            disabled={disabled || Boolean(draft)}
+            testID="model-config-converge"
+          >
+            收敛到最高优先级 Provider
+          </Button>
+        </View>
+      ) : null}
       {configEntries.length === 0 && !draft ? (
         <Text style={styles.empty} testID={`${testID}-empty`}>
           尚未添加模型
@@ -763,6 +793,15 @@ const styles = StyleSheet.create((theme) => ({
   hint: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
+  },
+  conflict: {
+    gap: theme.spacing[2],
+    paddingHorizontal: theme.spacing[4],
+    paddingVertical: theme.spacing[3],
+    backgroundColor: theme.colors.surface1,
+    borderRadius: theme.borderRadius.md,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
   },
   empty: {
     color: theme.colors.foregroundMuted,

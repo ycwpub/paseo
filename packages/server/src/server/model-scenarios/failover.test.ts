@@ -75,6 +75,33 @@ describe("model failover", () => {
     }
     expect(isModelUnavailable(new Error("model not found"))).toBe(true);
   });
+  it("classifies Ark 3004 / 访问量过大 as unavailable for candidate failover", () => {
+    expect(isModelUnavailable(new Error("当前模型访问量过大，请稍后重试 (3004)"))).toBe(true);
+    expect(isModelUnavailable(new Error("ark error code: 3004"))).toBe(true);
+    expect(
+      isModelUnavailable(
+        new Error("[System Error] exceeded retry limit, last status: 429 Too Many Requests"),
+      ),
+    ).toBe(true);
+    // Tool-replay guard keeps its own non-failover classification.
+    expect(
+      isModelUnavailable(
+        new Error("Task has already executed tools; automatic replay stopped: (3004)"),
+      ),
+    ).toBe(false);
+  });
+  it("fails over from an Ark 3004 candidate to the next model", async () => {
+    const router = new ModelFailover(async () => {});
+    const calls: string[] = [];
+    const result = await router.execute(models, "/project", async (candidate) => {
+      calls.push(`${candidate.provider}/${candidate.model}`);
+      if (candidate.provider === "a") throw new Error("当前模型访问量过大，请稍后重试 (3004)");
+      return "ok";
+    });
+    expect(result).toBe("ok");
+    expect(calls).toEqual(["a/high", "b/low"]);
+    router.stop();
+  });
   it("keeps stable ties, reports all failures and never retries an aborted request", async () => {
     const router = new ModelFailover(async () => {});
     const attempt = vi.fn().mockRejectedValue(new Error("503 unavailable"));

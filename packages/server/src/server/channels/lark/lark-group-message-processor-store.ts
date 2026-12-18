@@ -1,6 +1,7 @@
 import { StoreOperations, pathExists } from "../async-storage.js";
 import { randomUUID } from "node:crypto";
 import { parseLarkAnswerCardActions } from "@getpaseo/protocol/channel/lark/answer-card-actions";
+import { assertCandidateListSingleProviderForWrite } from "@getpaseo/protocol/model-scenarios";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
@@ -78,6 +79,7 @@ export class LarkGroupMessageProcessorStore {
       if (!hasLarkGroupProcessorBashCompatibleRules(input))
         throw new Error(LARK_GROUP_PROCESSOR_BASH_RULE_ERROR);
       if (input.answerCardActions != null) parseLarkAnswerCardActions(input.answerCardActions);
+      assertCandidateListSingleProviderForWrite(input.target?.models);
       const processor = migrateLarkTriggerRules(
         LarkGroupMessageProcessorSchema.parse({
           ...LarkGroupMessageProcessorCreateInputSchema.parse(input),
@@ -119,6 +121,7 @@ export class LarkGroupMessageProcessorStore {
           updatedAt: now,
         }),
       );
+      assertCandidateListSingleProviderForWrite(updated.target?.models, current.target?.models);
       const processors = [...this.payload.processors];
       processors[index] = updated;
       await this.persist(processors);

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  assertCandidateListSingleProviderForWrite,
   collectModelScenarioReferences,
   modelScenarioProviderOptions,
 } from "@getpaseo/protocol/model-scenarios";
@@ -262,6 +263,24 @@ export function applyNewAgentConfig(
     config.isolation = patch.isolation;
   }
   return { ...target, config };
+}
+
+function scheduleTargetModels(target: ScheduleTarget) {
+  return target.type === "new-agent" ? target.config.models : undefined;
+}
+
+/**
+ * Enforces the same-provider candidate rule for schedule tasks. New targets
+ * are strict; an already-stored legacy mixed target keeps being editable.
+ */
+function assertScheduleTargetSingleProvider(
+  target: ScheduleTarget,
+  legacyTarget?: ScheduleTarget,
+): void {
+  assertCandidateListSingleProviderForWrite(
+    scheduleTargetModels(target),
+    legacyTarget ? scheduleTargetModels(legacyTarget) : undefined,
+  );
 }
 
 function normalizeMaxRuns(value: number | null | undefined): number | null {
@@ -588,6 +607,7 @@ export class ScheduleService {
     fields: { name: string | null; prompt: string; target: ScheduleTarget },
   ): Omit<StoredSchedule, "id"> {
     if (input.resultNotification) validateScheduleNotification(input.resultNotification);
+    assertScheduleTargetSingleProvider(fields.target);
     const now = this.now();
     const runOnCreate = input.runOnCreate ?? input.cadence.type === "every";
     const nextRunAt = runOnCreate ? now : computeNextRunAt(input.cadence, now);
@@ -633,12 +653,14 @@ export class ScheduleService {
         const cadence = mergeScheduleCadenceTimezone(current.cadence, input.cadence);
         const runOnCreate = input.runOnCreate ?? cadence.type === "every";
         const nextRunAt = runOnCreate ? now : computeNextRunAt(cadence, now);
+        const mergedTarget = mergeArchiveOnFinish(current.target, inputTarget);
+        assertScheduleTargetSingleProvider(mergedTarget, current.target);
         return {
           ...current,
           name,
           prompt,
           cadence,
-          target: mergeArchiveOnFinish(current.target, inputTarget),
+          target: mergedTarget,
           ...(input.resultNotification !== undefined
             ? { resultNotification: structuredClone(input.resultNotification) }
             : {}),
@@ -749,6 +771,7 @@ export class ScheduleService {
           throw new Error("new-agent config updates are only valid for new-agent target schedules");
         }
         const patchedTarget = applyNewAgentConfig(updated.target, input.newAgentConfig);
+        assertScheduleTargetSingleProvider(patchedTarget, updated.target);
         updated = {
           ...updated,
           target: patchedTarget,

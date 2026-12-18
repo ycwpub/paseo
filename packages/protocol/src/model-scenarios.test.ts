@@ -4,6 +4,11 @@ import {
   resolveModelScenarioTarget,
   collectModelScenarioReferences,
   assertModelScenarioRemoval,
+  assertModelScenariosSingleProvider,
+  findModelScenarioProviderConflicts,
+  findCandidateListProviderConflict,
+  assertCandidateListSingleProvider,
+  convergeCandidatesToPrimaryProvider,
   modelScenarioAgentMatches,
 } from "./model-scenarios.js";
 
@@ -25,10 +30,10 @@ const target = {
 };
 
 describe("model scenarios", () => {
-  test("accepts array-only scenes and resolves the highest priority pair", () => {
+  test("keeps same-provider candidates ordered and resolves the highest priority pair", () => {
     const models = [
+      { provider: "codex", model: "backup", priority: 10 },
       { provider: "codex", model: "top", priority: 200 },
-      { provider: "claude", model: "backup", priority: 10 },
     ];
     const scene = ModelScenariosSchema.parse([
       { id: "array", name: "array", models, thinkingOptionId: null },
@@ -36,24 +41,202 @@ describe("model scenarios", () => {
     expect(scene.models).toEqual(models);
     expect(
       resolveModelScenarioTarget({ ...target, modelScenarioId: "array" }, [scene]),
-    ).toMatchObject({ provider: "codex", model: "top" });
+    ).toMatchObject({
+      provider: "codex",
+      model: "top",
+      models: [
+        { provider: "codex", model: "top", priority: 200 },
+        { provider: "codex", model: "backup", priority: 10 },
+      ],
+    });
     expect(
       resolveModelScenarioTarget({ ...target, modelScenarioId: null, models }, []),
     ).toMatchObject({ provider: "codex", model: "top" });
     expect(
       modelScenarioAgentMatches({ ...target, modelScenarioId: null, models }, [], {
-        provider: "claude",
+        provider: "codex",
         config: { model: "backup" },
       }),
     ).toBe(true);
   });
-  test("inherits ordered provider/model candidates instead of stale task model fields", () => {
+  test("converges legacy cross-provider candidates to the highest priority provider", () => {
     const models = [
-      { provider: "claude", model: "fallback", priority: 10 },
+      { provider: "codex", model: "top", priority: 200 },
+      { provider: "claude", model: "backup", priority: 10 },
+    ];
+    // The read schema stays lenient so legacy persisted configs still load.
+    const scene = ModelScenariosSchema.parse([
+      { id: "array", name: "array", models, thinkingOptionId: null },
+    ])[0]!;
+    expect(scene.models).toEqual(models);
+    const resolved = resolveModelScenarioTarget({ ...target, modelScenarioId: "array" }, [scene]);
+    expect(resolved).toMatchObject({ provider: "codex", model: "top" });
+    expect(resolved.models).toEqual([{ provider: "codex", model: "top", priority: 200 }]);
+    expect(
+      convergeCandidatesToPrimaryProvider(models).map((candidate) => candidate.provider),
+    ).toEqual(["codex"]);
+    // The abandoned provider's model no longer matches the converged scenario.
+    expect(
+      modelScenarioAgentMatches({ ...target, modelScenarioId: null, models }, [], {
+        provider: "claude",
+        config: { model: "backup" },
+      }),
+    ).toBe(false);
+    expect(
+      modelScenarioAgentMatches({ ...target, modelScenarioId: null, models }, [], {
+        provider: "codex",
+        config: { model: "top" },
+      }),
+    ).toBe(true);
+  });
+  test("inherits ordered same-provider candidates instead of stale task model fields", () => {
+    const models = [
+      { provider: "codex", model: "fallback", priority: 10 },
       { provider: "codex", model: "primary", priority: 100 },
     ];
     const resolved = resolveModelScenarioTarget(target, [{ ...scenario, models }]);
-    expect(resolved).toMatchObject({ provider: "codex", model: "primary", models });
+    expect(resolved).toMatchObject({
+      provider: "codex",
+      model: "primary",
+      models: [
+        { provider: "codex", model: "primary", priority: 100 },
+        { provider: "codex", model: "fallback", priority: 10 },
+      ],
+    });
+  });
+  test("strict write gate rejects cross-provider scenarios but allows legacy ids", () => {
+    const mixed = ModelScenariosSchema.parse([
+      {
+        id: "legacy",
+        name: "旧场景",
+        provider: "codex",
+        model: "top",
+        thinkingOptionId: null,
+        models: [
+          { provider: "codex", model: "top", priority: 200 },
+          { provider: "claude", model: "backup", priority: 10 },
+        ],
+      },
+      {
+        id: "new",
+        name: "新场景",
+        provider: "codex",
+        model: "a",
+        thinkingOptionId: null,
+        models: [
+          { provider: "codex", model: "a", priority: 100 },
+          { provider: "claude", model: "b", priority: 90 },
+        ],
+      },
+    ]);
+    expect(findModelScenarioProviderConflicts(mixed).map((c) => c.id)).toEqual(["legacy", "new"]);
+    expect(() => assertModelScenariosSingleProvider(mixed)).toThrow("必须属于同一个 Provider");
+    // Existing legacy conflict ids are tolerated for unrelated edits.
+    expect(() =>
+      assertModelScenariosSingleProvider(mixed, { allowIds: new Set(["legacy"]) }),
+    ).toThrow("「新场景」");
+    expect(() =>
+      assertModelScenariosSingleProvider(mixed, {
+        allowIds: new Set(["legacy", "new"]),
+      }),
+    ).not.toThrow();
+    // Same-provider lists pass.
+    expect(() =>
+      assertModelScenariosSingleProvider(
+        ModelScenariosSchema.parse([
+          {
+            id: "ok",
+            name: "同 Provider",
+            provider: "codex",
+            model: "a",
+            thinkingOptionId: null,
+            models: [
+              { provider: "codex", model: "a", priority: 100 },
+              { provider: "codex", model: "b", priority: 90 },
+            ],
+          },
+        ]),
+      ),
+    ).not.toThrow();
+  });
+  test("detects cross-provider candidates reached through nested scenario references", () => {
+    const [base, child] = ModelScenariosSchema.parse([
+      {
+        id: "base",
+        name: "基础",
+        provider: "codex",
+        model: "a",
+        thinkingOptionId: null,
+        models: [
+          { provider: "codex", model: "a", priority: 100 },
+          { provider: "claude", model: "b", priority: 90 },
+        ],
+      },
+      {
+        id: "child",
+        name: "子场景",
+        provider: "codex",
+        model: "a",
+        thinkingOptionId: null,
+        models: [{ modelScenarioId: "base", priority: 50 }],
+      },
+    ]);
+    expect(findModelScenarioProviderConflicts([base!, child!]).map((c) => c.id)).toEqual([
+      "base",
+      "child",
+    ]);
+    const resolved = resolveModelScenarioTarget({ modelScenarioId: "child" }, [base!, child!]);
+    expect(resolved.models?.every((candidate) => candidate.provider === "codex")).toBe(true);
+  });
+  test("validates task-level inline candidate lists against one provider", () => {
+    expect(findCandidateListProviderConflict([{ provider: "codex", model: "a" }])).toBeNull();
+    expect(
+      findCandidateListProviderConflict([
+        { provider: "codex", model: "a" },
+        { provider: "codex", model: "b" },
+      ]),
+    ).toBeNull();
+    const conflict = findCandidateListProviderConflict([
+      { provider: "codex", model: "a", priority: 200 },
+      { provider: "claude", model: "b", priority: 100 },
+    ]);
+    expect(conflict?.providers).toEqual(["codex", "claude"]);
+    expect(() =>
+      assertCandidateListSingleProvider([
+        { provider: "codex", model: "a" },
+        { provider: "claude", model: "b" },
+      ]),
+    ).toThrow("同一 Provider");
+    // Scenario references are expanded before comparing providers.
+    const [sameProviderScenario] = ModelScenariosSchema.parse([
+      {
+        id: "s",
+        name: "场景",
+        provider: "claude",
+        model: "b",
+        thinkingOptionId: null,
+        models: [{ provider: "claude", model: "b", priority: 100 }],
+      },
+    ]);
+    expect(
+      findCandidateListProviderConflict([{ modelScenarioId: "s" }], [sameProviderScenario!]),
+    ).toBeNull();
+    const mixedScenario = ModelScenariosSchema.parse([
+      {
+        id: "m",
+        name: "混合场景",
+        provider: "codex",
+        model: "a",
+        thinkingOptionId: null,
+        models: [
+          { provider: "codex", model: "a", priority: 200 },
+          { provider: "claude", model: "b", priority: 100 },
+        ],
+      },
+    ])[0]!;
+    expect(
+      findCandidateListProviderConflict([{ modelScenarioId: "m" }], [mixedScenario]),
+    ).not.toBeNull();
   });
   test("rejects duplicate provider/model pairs and invalid priorities", () => {
     const candidate = { provider: "codex", model: "primary", priority: 100 };

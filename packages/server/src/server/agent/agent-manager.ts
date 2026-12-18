@@ -1542,6 +1542,13 @@ function extractSwitchSourceFromStored(storedRecord: StoredAgentRecord) {
   };
 }
 
+export type ArkOverloadRetryOutcome = { status: "completed" } | { status: "failed"; error: Error };
+
+interface ArkOverloadRetryChain {
+  promise: Promise<ArkOverloadRetryOutcome>;
+  resolve: (outcome: ArkOverloadRetryOutcome) => void;
+}
+
 export class AgentManager {
   private readonly resumeEnvironments = new WeakMap<AgentSession, Record<string, string>>();
   private readonly temporaryResumeSessions = new WeakSet<AgentSession>();
@@ -1577,6 +1584,7 @@ export class AgentManager {
   private readonly arkOverloadAutoContinueTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly arkOverloadAutoContinueAttempts = new Map<string, number>();
   private readonly arkOverloadWaits = new Map<string, { detail: string }>();
+  private readonly arkOverloadRetryChains = new Map<string, ArkOverloadRetryChain>();
   private readonly foregroundMutationTails = new Map<string, Promise<void>>();
   private readonly replacementMutationTails = new Map<string, Promise<void>>();
   private readonly runs = new AgentRunState();
@@ -1787,6 +1795,11 @@ export class AgentManager {
     this.arkOverloadAutoContinueTimers.clear();
     this.arkOverloadAutoContinueAttempts.clear();
     this.arkOverloadWaits.clear();
+    const shutdownError = new Error("Ark overload automatic continuation stopped");
+    // Snapshot: settling deletes entries from the map while iterating.
+    for (const agentId of Array.from(this.arkOverloadRetryChains.keys())) {
+      this.settleArkOverloadRetryChain(agentId, { status: "failed", error: shutdownError });
+    }
   }
 
   private getQueuedInputService(): QueuedInputService | null {
@@ -9821,13 +9834,14 @@ export class AgentManager {
     if (delayMs === undefined || delayMs <= 0) return false;
     const attempts = this.arkOverloadAutoContinueAttempts.get(agent.id) ?? 0;
     if (attempts >= ARK_OVERLOAD_AUTO_CONTINUE_MAX_ATTEMPTS) {
-      this.clearArkOverloadWait(agent.id, true);
+      // Let the caller's terminal branch settle the retry chain with the real error.
       return false;
     }
     const previous = this.arkOverloadAutoContinueTimers.get(agent.id);
     if (previous !== undefined) clearTimeout(previous);
     const attempt = attempts + 1;
     this.arkOverloadAutoContinueAttempts.set(agent.id, attempt);
+    this.ensureArkOverloadRetryChain(agent.id);
     const detail = formatArkOverloadWaitDetail(
       delayMs,
       attempt,
@@ -9901,8 +9915,44 @@ export class AgentManager {
       this.arkOverloadAutoContinueTimers.delete(agentId);
     }
     const hadWait = this.arkOverloadWaits.delete(agentId);
-    if (resetAttempts) this.arkOverloadAutoContinueAttempts.delete(agentId);
+    if (resetAttempts) {
+      this.arkOverloadAutoContinueAttempts.delete(agentId);
+      // Any caller (model failover) awaiting the chain is interrupted by the teardown.
+      // Terminal handlers settle the chain with the real outcome before calling this.
+      this.settleArkOverloadRetryChain(agentId, {
+        status: "failed",
+        error: new Error("Ark overload automatic continuation canceled"),
+      });
+    }
     return timer !== undefined || hadWait;
+  }
+
+  private ensureArkOverloadRetryChain(agentId: string): ArkOverloadRetryChain {
+    const existing = this.arkOverloadRetryChains.get(agentId);
+    if (existing) return existing;
+    let resolveChain!: (outcome: ArkOverloadRetryOutcome) => void;
+    const promise = new Promise<ArkOverloadRetryOutcome>((resolver) => {
+      resolveChain = resolver;
+    });
+    const chain: ArkOverloadRetryChain = { promise, resolve: resolveChain };
+    this.arkOverloadRetryChains.set(agentId, chain);
+    return chain;
+  }
+
+  private settleArkOverloadRetryChain(agentId: string, outcome: ArkOverloadRetryOutcome): void {
+    const chain = this.arkOverloadRetryChains.get(agentId);
+    if (!chain) return;
+    this.arkOverloadRetryChains.delete(agentId);
+    chain.resolve(outcome);
+  }
+
+  /**
+   * Multi-model routing awaits this after every candidate is exhausted. It resolves once
+   * the same-model Ark wait/auto-continue episode finishes (success or terminal failure)
+   * or is torn down by cancellation, a model/provider change, or shutdown.
+   */
+  getArkOverloadRetryChain(agentId: string): Promise<ArkOverloadRetryOutcome> | undefined {
+    return this.arkOverloadRetryChains.get(agentId)?.promise;
   }
 
   private clearArkOverloadAutoContinue(
@@ -10251,6 +10301,7 @@ export class AgentManager {
       "agent.manager.turn.completed",
     );
     if (terminalDisposition === "stale") return;
+    this.settleArkOverloadRetryChain(agent.id, { status: "completed" });
     this.clearArkOverloadWait(agent.id, true);
     if (!options?.fromHistory) agent.lastTurnOutcome = "completed";
     if (event.usage) {
@@ -10309,6 +10360,10 @@ export class AgentManager {
       }
       return;
     }
+    this.settleArkOverloadRetryChain(agent.id, {
+      status: "failed",
+      error: new Error(this.formatTurnFailedMessage(event)),
+    });
     this.clearArkOverloadWait(agent.id, true);
     if (!options?.fromHistory) agent.lastTurnOutcome = "failed";
     if (!isForegroundEvent && !agent.activeForegroundTurnId) {
@@ -10350,6 +10405,10 @@ export class AgentManager {
       "agent.manager.turn.canceled",
     );
     if (terminalDisposition === "stale") return;
+    this.settleArkOverloadRetryChain(agent.id, {
+      status: "failed",
+      error: new Error("Ark overload automatic continuation was canceled"),
+    });
     this.clearArkOverloadWait(agent.id, true);
     if (!options?.fromHistory) agent.lastTurnOutcome = "canceled";
     if (!isForegroundEvent && !agent.activeForegroundTurnId && !agent.pendingReplacement) {

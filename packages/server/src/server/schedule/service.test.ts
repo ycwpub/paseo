@@ -387,6 +387,57 @@ describe("ScheduleService", () => {
     expect(inspected.nextRunAt).toBe("2026-01-01T00:02:00.000Z");
   });
 
+  test("requires candidate models on a schedule to share one provider", async () => {
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: async (schedule) => ({
+        agentId: "00000000-0000-0000-0000-000000000001",
+        output: `ran:${schedule.prompt}`,
+      }),
+    });
+    const mixedModels = [
+      { provider: "codex", model: "a", priority: 200 },
+      { provider: "claude", model: "b", priority: 100 },
+    ];
+
+    await expect(
+      service.create({
+        prompt: "mixed provider candidates",
+        cadence: { type: "every", everyMs: 60_000 },
+        target: {
+          type: "new-agent",
+          config: { provider: "claude", cwd: tempDir, models: mixedModels },
+        },
+      }),
+    ).rejects.toThrow("同一 Provider");
+
+    const created = await service.create({
+      prompt: "same provider candidates",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: {
+        type: "new-agent",
+        config: {
+          provider: "claude",
+          cwd: tempDir,
+          models: [
+            { provider: "claude", model: "a", priority: 200 },
+            { provider: "claude", model: "b", priority: 100 },
+          ],
+        },
+      },
+    });
+    expect(created.target.type).toBe("new-agent");
+
+    await expect(
+      service.update({ id: created.id, newAgentConfig: { models: mixedModels } }),
+    ).rejects.toThrow("同一 Provider");
+  });
+
   test.each(["new-agent", "agent", "maxRuns: 1"] as const)(
     "dispatches a shared cron slot only once for %s after an earlier tick resumes",
     async (targetKind) => {

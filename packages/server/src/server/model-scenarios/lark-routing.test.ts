@@ -1,11 +1,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AgentManager, AgentManagerEvent, AgentSubscriber } from "../agent/agent-manager.js";
+import type {
+  AgentManager,
+  AgentManagerEvent,
+  AgentPromptSubmissionOptions,
+  AgentSubscriber,
+  ArkOverloadRetryOutcome,
+} from "../agent/agent-manager.js";
 import type { BoundCreateAgentCommand } from "../agent/create-agent/create.js";
 import { LarkModelRouting, MODEL_ROUTING_LABEL } from "./lark-routing.js";
 
+// Multi-model failover is constrained to one provider, so the shared fixture
+// uses two models on provider "a".
 const models = [
   { provider: "a", model: "high", priority: 100 },
-  { provider: "b", model: "low", priority: 10 },
+  { provider: "a", model: "low", priority: 10 },
 ];
 function fixture() {
   const listeners = new Set<AgentSubscriber>();
@@ -36,7 +44,7 @@ function fixture() {
     setAgentOptions: vi.fn(),
     hasInFlightRun: vi.fn(() => false),
     runAgent: vi.fn(async () => {
-      if (agent.provider === "a") {
+      if (agent.config.model === "high") {
         emit({ type: "agent_state", agent: { ...agent, lifecycle: "error" } } as AgentManagerEvent);
         emit({
           type: "agent_stream",
@@ -50,15 +58,15 @@ function fixture() {
     }),
   };
   const create = vi.fn(async (input) => {
-    if (input.provider === "a") throw new Error("503 unavailable");
+    if (input.config?.model === "high") throw new Error("503 unavailable");
     agent.provider = input.provider;
-    agent.config.model = input.config.model;
+    agent.config.model = input.config?.model ?? input.model;
     return { snapshot: agent, initialPromptError: null };
   });
   const routing = new LarkModelRouting(manager as unknown as AgentManager, () => [], {
     probe: async () => {},
   });
-  return { agent, manager, create, routing };
+  return { agent, manager, create, routing, emit };
 }
 afterEach(() => vi.useRealTimers());
 function waitForProbeAbort(signal: AbortSignal) {
@@ -67,13 +75,198 @@ function waitForProbeAbort(signal: AbortSignal) {
   );
 }
 describe("Lark model routing adapter", () => {
+  it.each(["run", "stream"] as const)(
+    "%s switches models and continues existing context after tools without replaying the request",
+    async (kind) => {
+      const { agent, manager, routing, emit } = fixture();
+      const prompt = [{ type: "text" as const, text: "Append one payment record" }];
+      const submissions: unknown[] = [];
+      const submissionOptions: unknown[] = [];
+      let payments = 0;
+      const attempt = (input: unknown, options: unknown) => {
+        submissions.push(input);
+        submissionOptions.push(options);
+        if (input === prompt) payments++;
+        if (agent.config.model === "high") {
+          emit({
+            type: "agent_stream",
+            agentId: agent.id,
+            event: {
+              type: "timeline",
+              item: { type: "tool_result", callId: "payment", toolName: "write", output: "saved" },
+            },
+          } as AgentManagerEvent);
+          throw new Error("503 service unavailable");
+        }
+      };
+      manager.runAgent.mockImplementation(async (_id, input, options) => {
+        attempt(input, options);
+        return { finalText: "saved once", canceled: false };
+      });
+      Object.assign(manager, {
+        streamAgent: vi.fn(async function* (_id, input, options) {
+          attempt(input, options);
+          yield { type: "turn_completed", provider: "a" };
+        }),
+      });
+      const options = {
+        clientMessageId: "original-message",
+        uploadedImages: [],
+        resumeFrom: { provider: "a", sessionId: "original-session" },
+        startupSignal: new AbortController().signal,
+        outputSchema: { type: "object" },
+        originalSession: {
+          persistence: { sessionId: "original-session" },
+        } as unknown as AgentPromptSubmissionOptions["originalSession"],
+      };
+      try {
+        if (kind === "run")
+          await expect(routing.manager.runAgent(agent.id, prompt, options)).resolves.toMatchObject({
+            finalText: "saved once",
+          });
+        else
+          for await (const _event of routing.manager.streamAgent(agent.id, prompt, options)) {
+            /* consume */
+          }
+        expect(payments).toBe(1);
+        expect(submissions).toHaveLength(2);
+        expect(submissions[0]).toBe(prompt);
+        expect(submissions[1]).toEqual(expect.stringContaining("继续"));
+        expect(submissions[1]).not.toEqual(expect.stringContaining("Append one payment record"));
+        expect(submissionOptions[0]).toBe(options);
+        expect(submissionOptions[1]).toEqual({
+          startupSignal: options.startupSignal,
+          outputSchema: options.outputSchema,
+        });
+        expect(manager.setAgentModel).toHaveBeenCalledWith(agent.id, "low");
+        expect(manager.switchAgentProvider).not.toHaveBeenCalled();
+        expect(agent.id).toBe("same-id");
+      } finally {
+        routing.stop();
+      }
+    },
+  );
+
+  it.each(["run", "stream"] as const)(
+    "%s never replays the original input across multiple fallback models",
+    async (kind) => {
+      const { agent, manager, routing } = fixture();
+      agent.labels[MODEL_ROUTING_LABEL] = JSON.stringify({
+        cwd: "/p",
+        models: [...models, { provider: "a", model: "last", priority: 0 }],
+      });
+      const prompts: unknown[] = [];
+      const attempt = (prompt: unknown) => {
+        prompts.push(prompt);
+        if (agent.config.model !== "last") throw new Error("503 service unavailable");
+      };
+      manager.runAgent.mockImplementation(async (_id, prompt) => {
+        attempt(prompt);
+        return { finalText: "done", canceled: false };
+      });
+      Object.assign(manager, {
+        streamAgent: vi.fn(async function* (_id, prompt) {
+          attempt(prompt);
+          yield { type: "turn_completed", provider: "a" };
+        }),
+      });
+      try {
+        if (kind === "run") await routing.manager.runAgent(agent.id, "original request");
+        else
+          for await (const _event of routing.manager.streamAgent(agent.id, "original request")) {
+            /* consume */
+          }
+        expect(prompts).toHaveLength(3);
+        expect(prompts[0]).toBe("original request");
+        expect(prompts[1]).toEqual(expect.stringContaining("继续"));
+        expect(prompts[2]).toBe(prompts[1]);
+        expect(manager.switchAgentProvider).not.toHaveBeenCalled();
+      } finally {
+        routing.stop();
+      }
+    },
+  );
+
+  it.each(["run", "stream"] as const)(
+    "%s stops continuation when cancellation or a Provider change invalidates the task",
+    async (kind) => {
+      for (const invalidate of ["abort", "provider"] as const) {
+        const { agent, manager, routing } = fixture();
+        const controller = new AbortController();
+        const attempt = () => {
+          if (invalidate === "abort") controller.abort(new Error("Task canceled"));
+          else agent.provider = "different-provider";
+          throw new Error("503 service unavailable");
+        };
+        manager.runAgent.mockImplementation(async () => attempt());
+        const streamAgent = vi.fn(async function* () {
+          attempt();
+          yield;
+        });
+        Object.assign(manager, { streamAgent });
+        try {
+          const execute = async () => {
+            const options = { startupSignal: controller.signal };
+            if (kind === "run") await routing.manager.runAgent(agent.id, "original", options);
+            else
+              for await (const _event of routing.manager.streamAgent(
+                agent.id,
+                "original",
+                options,
+              )) {
+                /* consume */
+              }
+          };
+          await expect(execute()).rejects.toThrow(
+            invalidate === "abort" ? "Task canceled" : "Provider changed",
+          );
+          expect(kind === "run" ? manager.runAgent : streamAgent).toHaveBeenCalledTimes(1);
+          expect(manager.switchAgentProvider).not.toHaveBeenCalled();
+        } finally {
+          routing.stop();
+        }
+      }
+    },
+  );
+
+  it("continues on the created Agent when its initial prompt fails instead of recreating it", async () => {
+    const { agent, manager, create, routing } = fixture();
+    create.mockImplementation(async () => ({
+      snapshot: agent,
+      liveSnapshot: agent,
+      initialPromptStarted: true,
+      initialPromptError: new Error("503 service unavailable"),
+    }));
+    try {
+      const result = await routing.wrapCreate(create as unknown as BoundCreateAgentCommand)({
+        kind: "mcp",
+        provider: "a",
+        title: "task",
+        cwd: "/p",
+        initialPrompt: "Append one payment record",
+        config: { model: "high" },
+        labels: agent.labels,
+        notifyOnFinish: false,
+      });
+      expect(result.initialPromptError).toBeNull();
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(create.mock.calls[0]![0]).toMatchObject({ promptFailure: "return-error" });
+      expect(manager.runAgent).toHaveBeenCalledTimes(1);
+      expect(manager.runAgent.mock.calls[0]![1]).toEqual(expect.stringContaining("继续"));
+      expect(manager.setAgentModel).toHaveBeenCalledWith(agent.id, "low");
+      expect(manager.switchAgentProvider).not.toHaveBeenCalled();
+    } finally {
+      routing.stop();
+    }
+  });
+
   it("applies each fallback candidate's own parameters during selection and execution", async () => {
     const { agent, manager } = fixture();
     const scenarios = [
       {
         id: "saved",
         name: "已有场景",
-        provider: "b",
+        provider: "a",
         model: "current",
         thinkingOptionId: "high",
         speed: "fast",
@@ -93,7 +286,7 @@ describe("Lark model routing adapter", () => {
           speed: "default",
           planMode: false,
         },
-        { provider: "b", model: "stale", priority: 10, modelScenarioId: "saved" },
+        { provider: "a", model: "stale", priority: 10, modelScenarioId: "saved" },
       ],
     };
     agent.labels[MODEL_ROUTING_LABEL] = JSON.stringify(target);
@@ -108,18 +301,17 @@ describe("Lark model routing adapter", () => {
       });
       await routing.manager.runAgent(agent.id, "request");
       expect(manager.setAgentThinkingOption).toHaveBeenCalledWith(agent.id, "low");
-      expect(manager.switchAgentProvider).toHaveBeenCalledWith(
+      // Same provider fallback only switches the model, never the provider.
+      expect(manager.setAgentModel).toHaveBeenCalledWith(agent.id, "current");
+      expect(manager.setAgentThinkingOption).toHaveBeenLastCalledWith(agent.id, "high");
+      expect(manager.setAgentOptions).toHaveBeenCalledWith(
         agent.id,
-        expect.objectContaining({
-          toProvider: "b",
-          model: "current",
-          thinkingOptionId: "high",
-          providerOptions: { fast_mode: true, plan_mode: true },
-        }),
+        expect.objectContaining({ fast_mode: true, plan_mode: true }),
       );
+      expect(manager.switchAgentProvider).not.toHaveBeenCalled();
       scenarios[0]!.model = "renamed";
       expect(routing.select(target)).toMatchObject({
-        provider: "b",
+        provider: "a",
         model: "renamed",
         thinkingOptionId: "high",
       });
@@ -133,7 +325,7 @@ describe("Lark model routing adapter", () => {
       {
         id: "saved",
         name: "已有场景",
-        provider: "b",
+        provider: "a",
         model: "current",
         thinkingOptionId: "high",
         speed: "fast",
@@ -158,13 +350,13 @@ describe("Lark model routing adapter", () => {
             cwd: "/p",
             models: [
               models[0],
-              { provider: "b", model: "stale", priority: 10, modelScenarioId: "saved" },
+              { provider: "a", model: "stale", priority: 10, modelScenarioId: "saved" },
             ],
           }),
         },
       });
       expect(create.mock.calls[1]![0]).toMatchObject({
-        provider: "b",
+        provider: "a",
         config: {
           model: "current",
           thinkingOptionId: "high",
@@ -181,10 +373,8 @@ describe("Lark model routing adapter", () => {
     routing.manager.subscribe((event) => events.push(event));
     const result = await routing.manager.runAgent(agent.id, "request");
     expect(result.finalText).toBe("answer");
-    expect(manager.switchAgentProvider).toHaveBeenCalledWith(
-      agent.id,
-      expect.objectContaining({ toProvider: "b", model: "low" }),
-    );
+    expect(manager.setAgentModel).toHaveBeenCalledWith(agent.id, "low");
+    expect(manager.switchAgentProvider).not.toHaveBeenCalled();
     expect(events).toHaveLength(2);
     expect(events[1]).toMatchObject({ type: "agent_state", agent: { lifecycle: "idle" } });
     routing.stop();
@@ -212,14 +402,14 @@ describe("Lark model routing adapter", () => {
           }
       }
       try {
-        await expect(execute()).rejects.toThrow(/a\/high.*b\/low/s);
+        await expect(execute()).rejects.toThrow(/a\/high.*a\/low/s);
         expect(events.filter((event) => event.type === "agent_stream")).toHaveLength(1);
         expect(events.at(-1)).toMatchObject({
           type: "agent_state",
-          agent: { lifecycle: "error", lastError: expect.stringMatching(/a\/high.*b\/low/s) },
+          agent: { lifecycle: "error", lastError: expect.stringMatching(/a\/high.*a\/low/s) },
         });
         events.length = 0;
-        await expect(execute()).rejects.toThrow(/a\/high.*b\/low/s);
+        await expect(execute()).rejects.toThrow(/a\/high.*a\/low/s);
         expect(events).toHaveLength(3);
         expect(events[0]).toMatchObject({ type: "agent_state", agent: { lifecycle: "running" } });
         expect(events.at(-1)).toMatchObject({ type: "agent_state", agent: { lifecycle: "error" } });
@@ -235,7 +425,7 @@ describe("Lark model routing adapter", () => {
     routing.health.fail(models[0]!, "/p", new Error("429 overloaded"));
     manager.runAgent.mockRejectedValueOnce(new Error("503 unavailable"));
     await expect(routing.manager.runAgent(agent.id, "request")).rejects.toThrow(
-      /a\/high: 429 overloaded.*b\/low: 503 unavailable/s,
+      /a\/high: 429 overloaded.*a\/low: 503 unavailable/s,
     );
     expect(manager.runAgent).toHaveBeenCalledTimes(1);
     routing.stop();
@@ -305,7 +495,8 @@ describe("Lark model routing adapter", () => {
       labels: { [MODEL_ROUTING_LABEL]: JSON.stringify({ models, cwd: "/p" }) },
       notifyOnFinish: false,
     });
-    expect(result.snapshot.provider).toBe("b");
+    expect(result.snapshot.provider).toBe("a");
+    expect(result.snapshot.config.model).toBe("low");
     expect(create).toHaveBeenCalledTimes(2);
     await expect(
       routing.manager.runAgent("same-id", "request", {
@@ -335,6 +526,123 @@ describe("Lark model routing adapter", () => {
       agent.id,
       expect.objectContaining({ toProvider: "b", model: "new" }),
     );
+    routing.stop();
+  });
+
+  function deferredChain() {
+    let resolve!: (outcome: ArkOverloadRetryOutcome) => void;
+    const promise = new Promise<ArkOverloadRetryOutcome>((resolver) => {
+      resolve = resolver;
+    });
+    return { promise, resolve };
+  }
+
+  it("fails over a 3004 candidate to the next same-provider model instead of waiting", async () => {
+    const { agent, manager, routing } = fixture();
+    manager.getArkOverloadRetryChain = vi.fn(() => undefined);
+    manager.runAgent.mockImplementation(async () => {
+      if (agent.config.model === "high") throw new Error("当前模型访问量过大，请稍后重试 (3004)");
+      return { finalText: "ok", canceled: false };
+    });
+    try {
+      await expect(routing.manager.runAgent(agent.id, "request")).resolves.toMatchObject({
+        finalText: "ok",
+      });
+      expect(manager.setAgentModel).toHaveBeenCalledWith(agent.id, "low");
+      expect(manager.switchAgentProvider).not.toHaveBeenCalled();
+      expect(manager.getArkOverloadRetryChain).not.toHaveBeenCalled();
+    } finally {
+      routing.stop();
+    }
+  });
+
+  it("run keeps the task alive until the Ark chain completes and rebuilds the result", async () => {
+    const { agent, manager, routing } = fixture();
+    agent.persistence = { sessionId: "sess-1" };
+    const chain = deferredChain();
+    manager.getArkOverloadRetryChain = vi.fn(() => chain.promise);
+    manager.getTimeline = vi.fn(async () => [{ type: "timeline" }]);
+    manager.getLastAssistantMessage = vi.fn(async () => "继续后的答案");
+    manager.runAgent.mockRejectedValue(new Error("当前模型访问量过大，请稍后重试 (3004)"));
+    const resultPromise = routing.manager.runAgent(agent.id, "request");
+    await vi.waitFor(() => expect(manager.getArkOverloadRetryChain).toHaveBeenCalledTimes(1));
+    // The run must stay pending until the chain settles.
+    const pendingState = await Promise.race([
+      resultPromise.then(() => "settled" as const),
+      Promise.resolve("pending" as const),
+    ]);
+    expect(pendingState).toBe("pending");
+    chain.resolve({ status: "completed" });
+    await expect(resultPromise).resolves.toMatchObject({
+      sessionId: "sess-1",
+      finalText: "继续后的答案",
+      canceled: false,
+    });
+    expect(manager.getTimeline).toHaveBeenCalledWith(agent.id);
+    expect(manager.getLastAssistantMessage).toHaveBeenCalledWith(agent.id);
+    routing.stop();
+  });
+
+  it("run rejects with the terminal chain error when the Ark retries are exhausted", async () => {
+    const { agent, manager, routing } = fixture();
+    const chain = deferredChain();
+    manager.getArkOverloadRetryChain = vi.fn(() => chain.promise);
+    manager.runAgent.mockRejectedValue(new Error("exceeded retry limit, last status: 429"));
+    const events: AgentManagerEvent[] = [];
+    routing.manager.subscribe((event) => events.push(event), { agentId: agent.id });
+    const resultPromise = routing.manager.runAgent(agent.id, "request");
+    await vi.waitFor(() => expect(manager.getArkOverloadRetryChain).toHaveBeenCalledTimes(1));
+    const terminal = new Error("Ark overload automatic continuation stopped");
+    chain.resolve({ status: "failed", error: terminal });
+    await expect(resultPromise).rejects.toThrow(terminal);
+    expect(events.at(-1)).toMatchObject({
+      type: "agent_state",
+      agent: { lifecycle: "error", lastError: terminal.message },
+    });
+    routing.stop();
+  });
+
+  it("stream stays open through a completed Ark chain and ends without throwing", async () => {
+    const { agent, manager, routing } = fixture();
+    const chain = deferredChain();
+    manager.getArkOverloadRetryChain = vi.fn(() => chain.promise);
+    Object.assign(manager, {
+      streamAgent: vi.fn(async function* () {
+        throw new Error("当前模型访问量过大，请稍后重试 (3004)");
+        yield;
+      }),
+    });
+    const collected: AgentManagerEvent[] = [];
+    const consuming = (async () => {
+      for await (const event of routing.manager.streamAgent(agent.id, "request"))
+        collected.push(event);
+    })();
+    await vi.waitFor(() => expect(manager.getArkOverloadRetryChain).toHaveBeenCalledTimes(1));
+    chain.resolve({ status: "completed" });
+    await expect(consuming).resolves.toBeUndefined();
+    expect(collected).toEqual([]);
+    routing.stop();
+  });
+
+  it("stream throws the terminal chain error after the Ark retries are exhausted", async () => {
+    const { agent, manager, routing } = fixture();
+    const chain = deferredChain();
+    manager.getArkOverloadRetryChain = vi.fn(() => chain.promise);
+    Object.assign(manager, {
+      streamAgent: vi.fn(async function* () {
+        throw new Error("当前模型访问量过大，请稍后重试 (3004)");
+        yield;
+      }),
+    });
+    const consuming = (async () => {
+      for await (const _event of routing.manager.streamAgent(agent.id, "request")) {
+        /* consume */
+      }
+    })();
+    await vi.waitFor(() => expect(manager.getArkOverloadRetryChain).toHaveBeenCalledTimes(1));
+    const terminal = new Error("Ark overload automatic continuation canceled");
+    chain.resolve({ status: "failed", error: terminal });
+    await expect(consuming).rejects.toThrow(terminal);
     routing.stop();
   });
 });

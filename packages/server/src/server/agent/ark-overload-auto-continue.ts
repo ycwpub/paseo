@@ -8,6 +8,7 @@ const OVERLOAD_PATTERNS = [
   /访问量过大/u,
   /\(\s*3004\s*\)/u,
   /(?:error|code)\s*[:=]?\s*3004\b/iu,
+  /\b3004\b/u,
   /\b429\b/u,
   /too many requests/iu,
   /exceeded retry limit/iu,
@@ -19,11 +20,16 @@ export type ArkOverloadFailure = Pick<
   "error" | "code" | "diagnostic"
 >;
 
+/** Text-level Ark capacity/overload match shared by auto-continue and model failover. */
+export function isArkOverloadText(text: string): boolean {
+  return OVERLOAD_PATTERNS.some((pattern) => pattern.test(text));
+}
+
 /** Matches Ark capacity/overload failures that are safe to retry after a delay. */
 export function isArkOverloadError(failure: ArkOverloadFailure): boolean {
   if (failure.code?.trim() === "3004" || failure.code?.trim() === "429") return true;
   const text = [failure.error, failure.diagnostic].filter(Boolean).join("\n");
-  return OVERLOAD_PATTERNS.some((pattern) => pattern.test(text));
+  return isArkOverloadText(text);
 }
 
 export function formatArkOverloadWaitDetail(delayMs: number, attempt: number, max: number) {

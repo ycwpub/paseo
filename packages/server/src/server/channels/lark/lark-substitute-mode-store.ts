@@ -1,6 +1,7 @@
 import { StoreOperations, pathExists } from "../async-storage.js";
 import { randomUUID } from "node:crypto";
 import { parseLarkAnswerCardActions } from "@getpaseo/protocol/channel/lark/answer-card-actions";
+import { assertCandidateListSingleProviderForWrite } from "@getpaseo/protocol/model-scenarios";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
@@ -212,6 +213,7 @@ export class LarkSubstituteModeStore {
       this.ensureLoaded();
       const parsed = LarkSubstituteModeCreateInputSchema.parse(input);
       if (parsed.answerCardActions != null) parseLarkAnswerCardActions(parsed.answerCardActions);
+      assertCandidateListSingleProviderForWrite(parsed.target?.models);
       const mode = migrateLarkTriggerRules(
         LarkSubstituteModeSchema.parse({
           ...parsed,
@@ -252,6 +254,7 @@ export class LarkSubstituteModeStore {
           updatedAt: now,
         }),
       );
+      assertCandidateListSingleProviderForWrite(updated.target?.models, current.target?.models);
       const modes = [...this.payload.modes];
       modes[index] = updated;
       await this.persist({ ...this.payload, modes });

@@ -1,0 +1,88 @@
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  buildRuntimeSnapshot,
+  mergeSecrets,
+  publicTargets,
+  saveAggregatorConfig,
+  loadAggregatorConfig,
+  loadSecrets,
+  saveSecrets,
+} from "./store.js";
+import { defaultAggregatorConfig } from "./routing.js";
+import { buildLegacyImport } from "./import-existing.js";
+
+const dirs: string[] = [];
+afterEach(async () => {
+  await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+});
+async function tempDir() {
+  const d = await mkdtemp(path.join(tmpdir(), "agg-store-"));
+  dirs.push(d);
+  return d;
+}
+
+describe("secrets", () => {
+  it("merges only non-empty new values and keeps old ones", () => {
+    const merged = mergeSecrets({ ark: "old" }, { ark: "new", ferry: "f", blank: "" });
+    expect(merged).toEqual({ ark: "new", ferry: "f" });
+    expect(mergeSecrets({ ark: "old" }, { ark: "   " })).toEqual({ ark: "old" });
+  });
+
+  it("round-trips config and secrets through private files", async () => {
+    const dir = await tempDir();
+    const config = defaultAggregatorConfig();
+    saveAggregatorConfig(dir, config);
+    saveSecrets(dir, { ark: "secret-key" });
+    expect(await loadAggregatorConfig(dir)).toEqual(config);
+    expect(await loadSecrets(dir)).toEqual({ ark: "secret-key" });
+  });
+
+  it("embeds resolved secrets only in runtime snapshot and masks public targets", () => {
+    const config = defaultAggregatorConfig();
+    const secrets = { ark: "super-secret", ferry: "ferry-token" };
+    const runtime = buildRuntimeSnapshot(config, secrets);
+    const arkTarget = runtime.targets.find((t) => t.id === "ark");
+    expect(arkTarget?.auth).toMatchObject({ type: "bearer", secret: "super-secret" });
+
+    const pub = publicTargets(config, secrets);
+    const arkPub = pub.find((t) => t.id === "ark")!;
+    expect(arkPub).not.toHaveProperty("secret");
+    expect(arkPub.secretConfigured).toBe(true);
+
+    const noSecret = publicTargets(config, {}).find((t) => t.id === "ark")!;
+    expect(noSecret.secretConfigured).toBe(false);
+  });
+});
+
+describe("buildLegacyImport", () => {
+  it("projects ark-models.json and ark.key into config + secrets", async () => {
+    const home = await tempDir();
+    const legacy = path.join(home, ".codex-model-aggregator");
+    await mkdir(legacy, { recursive: true });
+    await writeFile(
+      path.join(legacy, "ark-models.json"),
+      JSON.stringify({
+        models: [{ alias: "ark/deepseek-x", model: "ep-123", name: "DeepSeek X" }, "ep-456"],
+      }),
+    );
+    await writeFile(path.join(legacy, "ark.key"), "legacy-key-123\n");
+
+    process.env.AGGREGATOR_LEGACY_DIR = legacy;
+    try {
+      const imported = await buildLegacyImport(home);
+      expect(imported.secrets.ark).toBe("legacy-key-123");
+      expect(imported.modelCount).toBe(2);
+      const aliasRoute = imported.config.routes.find((r) => r.pattern === "ark/deepseek-x");
+      expect(aliasRoute).toMatchObject({ targetId: "ark", modelOverride: "ep-123" });
+      const epRoute = imported.config.routes.find((r) => r.modelOverride === "ep-456");
+      expect(epRoute?.pattern).toBe("ark/ep-456");
+      // Generic prefix routes remain.
+      expect(imported.config.routes.some((r) => r.pattern === "ferry-")).toBe(true);
+    } finally {
+      delete process.env.AGGREGATOR_LEGACY_DIR;
+    }
+  });
+});

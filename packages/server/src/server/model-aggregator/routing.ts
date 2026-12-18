@@ -1,0 +1,298 @@
+import {
+  AggregatorConfigSchema,
+  type AggregatorConfig,
+  type AggregatorRoute,
+  type AggregatorRouteTest,
+  type AggregatorTarget,
+} from "@getpaseo/protocol/model-aggregator";
+
+/** First release binds loopback only; these are the accepted listen hosts. */
+export const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
+export class AggregatorConfigError extends Error {
+  constructor(
+    message: string,
+    readonly field?: string,
+  ) {
+    super(message);
+    this.name = "AggregatorConfigError";
+  }
+}
+
+/** Parse + semantic validation. Returns a normalized config or throws with a Chinese, actionable message. */
+export function validateAggregatorConfig(input: unknown): AggregatorConfig {
+  const parsed = AggregatorConfigSchema.safeParse(input);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const path = issue?.path?.join(".") ?? "config";
+    throw new AggregatorConfigError(
+      `聚合配置无效（${path}）：${issue?.message ?? "格式错误"}`,
+      path,
+    );
+  }
+  const config = parsed.data;
+
+  if (!LOOPBACK_HOSTS.has(config.host)) {
+    throw new AggregatorConfigError(
+      "首期仅支持监听本机回环地址（127.0.0.1 / localhost / ::1）。",
+      "host",
+    );
+  }
+
+  const targetIds = new Set<string>();
+  for (const target of config.targets) {
+    if (targetIds.has(target.id))
+      throw new AggregatorConfigError(`转发目标 ID 重复：${target.id}`, "targets");
+    targetIds.add(target.id);
+    assertSafeBaseUrl(target, config);
+  }
+
+  if (config.defaultTargetId && !targetIds.has(config.defaultTargetId)) {
+    throw new AggregatorConfigError("默认转发目标不存在，请重新选择。", "defaultTargetId");
+  }
+
+  const routeIds = new Set<string>();
+  for (const route of config.routes) {
+    if (routeIds.has(route.id))
+      throw new AggregatorConfigError(`路由规则 ID 重复：${route.id}`, "routes");
+    routeIds.add(route.id);
+    if (!targetIds.has(route.targetId)) {
+      throw new AggregatorConfigError(
+        `规则「${route.name}」引用的转发目标已删除，请重新选择。`,
+        "routes",
+      );
+    }
+    validatePattern(route);
+  }
+
+  return config;
+}
+
+function assertSafeBaseUrl(target: AggregatorTarget, config: AggregatorConfig): void {
+  let url: URL;
+  try {
+    url = new URL(target.baseUrl);
+  } catch {
+    throw new AggregatorConfigError(`目标「${target.name}」的 Base URL 不是合法地址。`, "baseUrl");
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new AggregatorConfigError(`目标「${target.name}」仅支持 http/https。`, "baseUrl");
+  }
+  if (url.username || url.password) {
+    throw new AggregatorConfigError(
+      `目标「${target.name}」的 URL 中不能内嵌凭据，请改用认证配置。`,
+      "baseUrl",
+    );
+  }
+  // Refuse to point a target back at the aggregator itself (forwarding loop).
+  const listenPort = config.port;
+  const targetPort = Number(url.port || (url.protocol === "https:" ? 443 : 80));
+  const hostIsLoopback = LOOPBACK_HOSTS.has(url.hostname) || url.hostname === "localhost";
+  if (hostIsLoopback && targetPort === listenPort) {
+    throw new AggregatorConfigError(
+      `目标「${target.name}」指向了聚合代理自身（端口 ${listenPort}），会造成转发循环。`,
+      "baseUrl",
+    );
+  }
+}
+
+const WILDCARD_ALLOWED = /^[A-Za-z0-9_./:\-*?]+$/;
+
+function validatePattern(route: AggregatorRoute): void {
+  if (route.match === "wildcard") {
+    if (!route.pattern.includes("*")) {
+      throw new AggregatorConfigError(`通配规则「${route.name}」必须包含 *。`, "pattern");
+    }
+    if (!WILDCARD_ALLOWED.test(route.pattern)) {
+      throw new AggregatorConfigError(
+        `通配规则「${route.name}」含不支持的字符，仅允许字母数字与 _./:-*?。`,
+        "pattern",
+      );
+    }
+    if (route.pattern.length > 512) throw new AggregatorConfigError("匹配值过长。", "pattern");
+  }
+  if (route.match === "prefix" && route.pattern.length > 512) {
+    throw new AggregatorConfigError("前缀匹配值过长。", "pattern");
+  }
+}
+
+/** Restricted glob: every char is literal except `*` (matches any run) and `?` (one char). */
+export function wildcardToRegExp(pattern: string): RegExp {
+  let source = "^";
+  for (const char of pattern) {
+    if (char === "*") source += ".*";
+    else if (char === "?") source += ".";
+    else source += char.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  source += "$";
+  return new RegExp(source);
+}
+
+export function routeMatchesModel(route: AggregatorRoute, model: string): boolean {
+  if (!route.enabled) return false;
+  switch (route.match) {
+    case "exact":
+      return route.pattern === model;
+    case "prefix":
+      return model.startsWith(route.pattern);
+    case "wildcard":
+      return wildcardToRegExp(route.pattern).test(model);
+    default:
+      return false;
+  }
+}
+
+/** Enabled rules ordered by priority desc, stable for equal priority (list order preserved). */
+export function orderedRoutes(routes: AggregatorRoute[]): AggregatorRoute[] {
+  return routes
+    .map((route, index) => ({ route, index }))
+    .filter(({ route }) => route.enabled)
+    .sort((a, b) => b.route.priority - a.route.priority || a.index - b.index)
+    .map(({ route }) => route);
+}
+
+export interface ResolvedRoute {
+  route: AggregatorRoute;
+  target: AggregatorTarget;
+  /** Model id actually sent upstream. */
+  upstreamModel: string;
+  modelChanged: boolean;
+}
+
+export function resolveRoute(
+  config: AggregatorConfig,
+  model: string | undefined,
+): ResolvedRoute | undefined {
+  if (model !== undefined && model.length > 0) {
+    for (const route of orderedRoutes(config.routes)) {
+      if (!routeMatchesModel(route, model)) continue;
+      const target = config.targets.find((item) => item.id === route.targetId);
+      if (!target) continue;
+      const upstreamModel = route.modelOverride ?? model;
+      return { route, target, upstreamModel, modelChanged: upstreamModel !== model };
+    }
+    return undefined;
+  }
+  // Requests without a model field may use the configured default target.
+  if (config.defaultTargetId) {
+    const target = config.targets.find((item) => item.id === config.defaultTargetId);
+    if (target) {
+      return {
+        route: {
+          id: "__default__",
+          name: "默认目标",
+          enabled: true,
+          match: "exact",
+          pattern: "",
+          priority: Number.MIN_SAFE_INTEGER,
+          targetId: target.id,
+        },
+        target,
+        upstreamModel: model ?? "",
+        modelChanged: false,
+      };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Build the upstream URL by replacing the incoming `/v1` entry prefix with the
+ * target base path. `/v1/responses` -> `<basePath>/responses`; query preserved.
+ * A base of `http://ark/api/v3` yields `http://ark/api/v3/responses`.
+ */
+export function buildUpstreamUrl(baseUrl: string, incomingPathname: string, search = ""): string {
+  const base = new URL(baseUrl);
+  const basePath = base.pathname.replace(/\/+$/, "");
+  let suffix = incomingPathname;
+  if (suffix === "/v1") suffix = "/";
+  else if (suffix.startsWith("/v1/")) suffix = suffix.slice(3); // keep leading "/"
+  if (!suffix.startsWith("/")) suffix = "/" + suffix;
+  const joined = basePath + suffix;
+  const out = new URL(base.origin);
+  out.pathname = joined || "/";
+  out.search = search;
+  return out.toString();
+}
+
+export function explainRoute(config: AggregatorConfig, model: string): AggregatorRouteTest {
+  const resolved = resolveRoute(config, model);
+  if (!resolved) {
+    return { model, matched: false, error: `没有匹配模型「${model}」的启用路由。` };
+  }
+  const incoming = new URL("http://aggregator.local/v1/responses");
+  const finalUrl = buildUpstreamUrl(resolved.target.baseUrl, incoming.pathname);
+  return {
+    model,
+    matched: true,
+    routeId: resolved.route.id,
+    routeName: resolved.route.name,
+    match: resolved.route.match,
+    pattern: resolved.route.pattern,
+    targetId: resolved.target.id,
+    targetName: resolved.target.name,
+    finalUrl,
+    upstreamModel: resolved.upstreamModel || undefined,
+    modelChanged: resolved.modelChanged,
+  };
+}
+
+let idCounter = 0;
+export function makeId(prefix: string): string {
+  idCounter += 1;
+  return `${prefix}_${Date.now().toString(36)}_${idCounter}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function defaultAggregatorConfig(port = 8791): AggregatorConfig {
+  return {
+    version: 1,
+    name: "聚合模型",
+    host: "127.0.0.1",
+    port,
+    autostart: true,
+    targets: [
+      {
+        id: "ferry",
+        name: "Ferry 本机网关",
+        baseUrl: "http://127.0.0.1:8790/v1",
+        auth: { type: "bearer", secretRef: "ferry" },
+      },
+      {
+        id: "ark",
+        name: "团队方舟",
+        baseUrl: "https://ark-cn-beijing.bytedance.net/api/v3",
+        auth: { type: "bearer", secretRef: "ark" },
+      },
+    ],
+    routes: [
+      {
+        id: "route_ferry_prefix",
+        name: "Ferry 模型前缀",
+        enabled: true,
+        match: "prefix",
+        pattern: "ferry-",
+        priority: 100,
+        targetId: "ferry",
+      },
+      {
+        id: "route_ark_ep_prefix",
+        name: "方舟 EP 前缀",
+        enabled: true,
+        match: "prefix",
+        pattern: "ep-",
+        priority: 90,
+        targetId: "ark",
+      },
+      {
+        id: "route_ark_alias",
+        name: "方舟别名映射",
+        enabled: true,
+        match: "prefix",
+        pattern: "ark/",
+        priority: 80,
+        targetId: "ark",
+        modelOverride: "ep-20261214193227-fjkqw",
+      },
+    ],
+  };
+}

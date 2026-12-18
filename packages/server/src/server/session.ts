@@ -1,6 +1,7 @@
 import type { PersonaParityRuntime } from "./persona-parity/runtime.js";
 import { ProcessManagementService } from "./process-management/service.js";
 import { dispatchModelGateway } from "./model-gateway/session.js";
+import { dispatchModelAggregator } from "./model-aggregator/session.js";
 import { assertModelScenarioRemoval } from "@getpaseo/protocol/model-scenarios";
 import { ProcessManagementSession } from "./process-management/session.js";
 import { ProjectLifecycleSession } from "./project/project-lifecycle-session.js";
@@ -3511,6 +3512,7 @@ export class Session {
         () => this.daemonConfigStore.get().arkConnections,
         (message) => this.emit(message),
       ) ??
+      dispatchModelAggregator(msg, this.paseoHome, (message) => this.emit(message)) ??
       this.confirmedRecoverySession.dispatch(msg, source) ??
       this.queuedInputSession.dispatch(msg, source) ??
       this.runLivenessSession.dispatch(msg, source) ??

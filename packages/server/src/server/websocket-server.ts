@@ -3116,6 +3116,7 @@ export class VoiceAssistantWebSocketServer {
         modelProviderManagement: true,
         modelScenarios: true,
         modelGateway: true,
+        modelAggregator: true,
         modelGatewayRouting: true,
         modelGatewayInstallPaths: true,
         modelGatewayDiagnostics: true,

@@ -88,6 +88,10 @@ Ark 适配层解析所选模型和凭据，向通用服务传递独立路由快�
 进程管理自动列出独立 LiteLLM 服务，启停、重启、日志委托给同一 LaunchAgent；
 不会再创建第二个进程控制器。代理配置在模型提供方页面管理。
 
+提供方页面的“模型代理”旁另有“透明聚合”入口，使用独立 Node 运行器与
+`ModelGateways/aggregator/` 目录，只做同协议透明转发，与 LiteLLM 网关分别管理；
+详见 [内置透明模型聚合代理](./model-aggregator.md)。
+
 ## 脱离 Paseo 使用
 
 在所选模型的 Agent 配置中，可按当前直连、本机或外部代理设置生成 Claude、Codex、

@@ -6,6 +6,7 @@ import {
   assertModelScenariosSingleProvider,
   findModelScenarioProviderConflicts,
 } from "@getpaseo/protocol/model-scenarios";
+import { dispatchModelAggregator } from "./model-aggregator/session.js";
 import { ProcessManagementSession } from "./process-management/session.js";
 import { ProjectLifecycleSession } from "./project/project-lifecycle-session.js";
 import { ProjectLifecycleProjection } from "./project/project-lifecycle-projection.js";
@@ -3515,6 +3516,7 @@ export class Session {
         () => this.daemonConfigStore.get().arkConnections,
         (message) => this.emit(message),
       ) ??
+      dispatchModelAggregator(msg, this.paseoHome, (message) => this.emit(message)) ??
       this.confirmedRecoverySession.dispatch(msg, source) ??
       this.queuedInputSession.dispatch(msg, source) ??
       this.runLivenessSession.dispatch(msg, source) ??

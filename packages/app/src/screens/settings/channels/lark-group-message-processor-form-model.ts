@@ -32,6 +32,12 @@ import {
   validateLarkRuleFormTrees,
   type LarkRuleFormTrees,
 } from "./lark-rule-tree-form-model";
+import {
+  buildTaskLockConfigFromForm,
+  defaultTaskLockFormValue,
+  taskLockFormValueFromConfig,
+  type TaskLockFormValue,
+} from "@/task-lock/task-lock-form";
 
 export const TARGET_WORKSPACE = "workspace";
 export const TARGET_ASSISTANT_PREFIX = "assistant:";
@@ -52,6 +58,7 @@ export interface ProcessorForm
   modelScenarioId?: string | null;
   name: string;
   enabled: boolean;
+  taskLock: TaskLockFormValue;
   replyMode: "thread" | "direct" | "quote";
   answerEvaluationEnabled: boolean;
   answerCardActions?: LarkGroupMessageProcessorCreateInput["answerCardActions"];
@@ -148,6 +155,7 @@ function defaultProcessorForm(target: LarkChannelTarget | null, botId: string): 
   return {
     name: "",
     enabled: true,
+    taskLock: defaultTaskLockFormValue(),
     replyMode: "thread",
     answerEvaluationEnabled: false,
     answerCardActions: null,
@@ -190,6 +198,7 @@ function storedProcessorForm(
     ...taskIdentityFormFields(processor),
     name: processor.name,
     enabled: processor.enabled,
+    taskLock: taskLockFormValueFromConfig(processor.taskLock),
     replyMode: processor.replyMode ?? "thread",
     answerEvaluationEnabled: processor.answerEvaluationEnabled === true,
     answerCardActions: processor.answerCardActions ?? null,
@@ -292,6 +301,7 @@ export function validateProcessorForm(
     throw new Error("更新宿主后可使用 Bash 处理");
   }
   validateProcessingFields(form);
+  buildTaskLockConfigFromForm(form.taskLock);
   channelAutoArchiveInput(form, true);
   if (form.processingType === "bash" && larkRuleFormRequiresAgent(form) && !supportsBashAgent) {
     throw new Error("更新宿主后可使用 Bash 的 AI 黑白名单");
@@ -359,6 +369,7 @@ export function buildProcessorInput(input: {
   if (input.supportsVoiceMessageToggle === false && input.form.voiceMessageEnabled)
     throw new Error("请更新宿主后再启用自动语音消息");
   validateProcessingFields(input.form);
+  const taskLock = buildTaskLockConfigFromForm(input.form.taskLock);
   if (
     larkRuleFormRequiresAgent(input.form) &&
     !input.form.modelScenarioId &&
@@ -378,6 +389,7 @@ export function buildProcessorInput(input: {
     ...buildTaskIdentityInput(input.form, input.supportsTaskIdentities),
     name: input.form.name.trim(),
     enabled: input.form.enabled,
+    taskLock,
     ...(input.supportsTaskAnswerEvaluations !== false
       ? { answerEvaluationEnabled: input.form.answerEvaluationEnabled }
       : {}),

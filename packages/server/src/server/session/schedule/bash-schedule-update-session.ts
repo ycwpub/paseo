@@ -28,6 +28,7 @@ export class BashScheduleUpdateSession {
         ...(request.resultNotification !== undefined
           ? { resultNotification: request.resultNotification }
           : {}),
+        ...(request.taskLock !== undefined ? { taskLock: request.taskLock } : {}),
       });
       this.options.emit({
         type: "schedule/update/response",

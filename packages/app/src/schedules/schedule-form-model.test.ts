@@ -1002,4 +1002,41 @@ describe("schedule form model", () => {
       isolation: "worktree",
     });
   });
+
+  it("reopens and updates schedule task lock settings", () => {
+    const schedule = {
+      ...scheduleOnHost({
+        serverId: "host-b",
+        serverName: "Host B",
+        cwd: "/repo/b",
+        model: "model-b",
+      }),
+      taskLock: {
+        enabled: true,
+        server: "http://127.0.0.1:6767",
+        key: "model",
+        ttlSeconds: 120,
+      },
+    };
+    const form = open({
+      mode: "edit",
+      schedule,
+      defaults: { serverId: null, projectTargets: PROJECT_TARGETS, preferences: {} },
+    });
+    form.applyProviderSnapshot("host-b", providerSnapshot(HOST_B_MODELS));
+    expect(form.getState().taskLock).toEqual({
+      enabled: true,
+      server: "http://127.0.0.1:6767",
+      key: "model",
+      ttlSeconds: "120",
+    });
+
+    form.setTaskLock({ enabled: false, server: "local", key: "", ttlSeconds: "600" });
+    expect(form.getState().taskLock).toEqual({
+      enabled: false,
+      server: "local",
+      key: "",
+      ttlSeconds: "600",
+    });
+  });
 });

@@ -39,6 +39,8 @@ import {
   type ScheduleServiceOptions,
 } from "./service.js";
 import { ScheduleStore } from "./store.js";
+import { TaskLockService } from "../task-lock/service.js";
+import { TaskLockCoordinator } from "../task-lock/coordinator.js";
 import { ForegroundPromptStart } from "../agent/agent-run-state.js";
 import type {
   CreateScheduleInput,
@@ -4021,5 +4023,180 @@ describe("ScheduleService", () => {
     now = new Date("2026-01-01T00:01:00.000Z");
     expect(await service.completeForAgent(agentId)).toBe(1);
     expect(await service.completeForAgent(agentId)).toBe(0);
+  });
+
+  test("persists taskLock on create and update and allows clearing it", async () => {
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: async () => ({ agentId: null, output: "ok" }),
+    });
+
+    const created = await service.create({
+      prompt: "locked schedule",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+      taskLock: { enabled: true, server: "127.0.0.1:6767", key: " model ", ttlSeconds: 120 },
+    });
+    expect(created.taskLock).toEqual({
+      enabled: true,
+      server: "127.0.0.1:6767",
+      key: "model",
+      ttlSeconds: 120,
+    });
+
+    const updated = await service.update({
+      id: created.id,
+      taskLock: { enabled: true, server: "https://locks.internal/", key: "shared", ttlSeconds: 90 },
+    });
+    expect(updated.taskLock).toEqual({
+      enabled: true,
+      server: "https://locks.internal/",
+      key: "shared",
+      ttlSeconds: 90,
+    });
+
+    const reopened = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: async () => ({ agentId: null, output: "ok" }),
+    });
+    expect((await reopened.inspect(created.id)).taskLock).toEqual(updated.taskLock);
+
+    const cleared = await reopened.update({ id: created.id, taskLock: null });
+    expect(cleared.taskLock).toBeNull();
+  });
+
+  test("serializes schedule runs sharing a task lock key and releases the lock afterwards", async () => {
+    const lockService = new TaskLockService();
+    const coordinator = new TaskLockCoordinator({
+      localService: lockService,
+      retryIntervalMs: 5,
+      waitTimeoutMs: 5_000,
+    });
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      taskLockCoordinator: coordinator,
+    });
+    const target = { type: "new-agent" as const, config: { provider: "claude", cwd: tempDir } };
+    const taskLock = { enabled: true, server: "local", key: "shared-model", ttlSeconds: 60 };
+    const first = await service.create({
+      prompt: "first",
+      cadence: { type: "every", everyMs: 60_000 },
+      target,
+      taskLock,
+    });
+    const second = await service.create({
+      prompt: "second",
+      cadence: { type: "every", everyMs: 60_000 },
+      target,
+      taskLock,
+    });
+
+    let active = 0;
+    let maxActive = 0;
+    const started: string[] = [];
+    let releaseFirst = () => {};
+    const spy = vi
+      .spyOn(
+        service as unknown as {
+          executeScheduleTarget(
+            schedule: StoredSchedule,
+            runId: string,
+          ): Promise<ScheduleExecutionResult>;
+        },
+        "executeScheduleTarget",
+      )
+      .mockImplementation(async (schedule) => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        started.push(schedule.prompt);
+        try {
+          if (schedule.prompt === "first") {
+            await new Promise<void>((resolve) => {
+              releaseFirst = resolve;
+            });
+          }
+          return { agentId: null, output: `ran:${schedule.prompt}` };
+        } finally {
+          active -= 1;
+        }
+      });
+
+    try {
+      const internals = service as unknown as ScheduleServiceInternals;
+      const firstRun = internals.executeSchedule(first, "run-1");
+      await vi.waitFor(() => expect(started).toEqual(["first"]));
+
+      const secondRun = internals.executeSchedule(second, "run-2");
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(started).toEqual(["first"]);
+      expect(lockService.list()).toEqual([
+        expect.objectContaining({
+          key: "shared-model",
+          owner: `schedule:${first.id}:run-1`,
+        }),
+      ]);
+
+      releaseFirst();
+      await expect(Promise.all([firstRun, secondRun])).resolves.toEqual([
+        { agentId: null, output: "ran:first" },
+        { agentId: null, output: "ran:second" },
+      ]);
+      expect(started).toEqual(["first", "second"]);
+      expect(maxActive).toBe(1);
+      expect(lockService.list()).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test("releases the lock when a schedule run fails", async () => {
+    const lockService = new TaskLockService();
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      taskLockCoordinator: new TaskLockCoordinator({ localService: lockService }),
+    });
+    const schedule = await service.create({
+      prompt: "failing",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+      taskLock: { enabled: true, server: "local", key: "shared-model", ttlSeconds: 60 },
+    });
+    const spy = vi
+      .spyOn(
+        service as unknown as {
+          executeScheduleTarget(): Promise<ScheduleExecutionResult>;
+        },
+        "executeScheduleTarget",
+      )
+      .mockRejectedValue(new Error("boom"));
+
+    try {
+      await expect(
+        (service as unknown as ScheduleServiceInternals).executeSchedule(schedule, "run-1"),
+      ).rejects.toThrow("boom");
+      expect(lockService.list()).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

@@ -1266,6 +1266,7 @@ export interface CreateScheduleOptions {
   resultNotification?:
     | import("@getpaseo/protocol/schedule/result-notifications").ScheduleResultNotification
     | null;
+  taskLock?: import("@getpaseo/protocol/task-lock").TaskLockConfig | null;
   prompt: string;
   name?: string | null;
   cadence: {
@@ -1333,6 +1334,7 @@ export interface UpdateScheduleOptions {
   resultNotification?:
     | import("@getpaseo/protocol/schedule/result-notifications").ScheduleResultNotification
     | null;
+  taskLock?: import("@getpaseo/protocol/task-lock").TaskLockConfig | null;
   id: string;
   name?: string | null;
   prompt?: string;
@@ -8523,6 +8525,7 @@ export class DaemonClientCore {
         ...(options.resultNotification !== undefined
           ? { resultNotification: options.resultNotification }
           : {}),
+        ...(options.taskLock !== undefined ? { taskLock: options.taskLock } : {}),
       },
       responseType: "schedule/create/response",
     });
@@ -8621,6 +8624,7 @@ export class DaemonClientCore {
         ...(options.resultNotification !== undefined
           ? { resultNotification: options.resultNotification }
           : {}),
+        ...(options.taskLock !== undefined ? { taskLock: options.taskLock } : {}),
       },
       responseType: "schedule/update/response",
     });

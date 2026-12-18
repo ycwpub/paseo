@@ -3,6 +3,7 @@ import { LarkAnswerCardActionsSchema } from "./answer-card-actions.js";
 import { LarkReplyModeSchema } from "./reply-mode.js";
 
 import { LarkChannelTargetSchema } from "./types.js";
+import { TaskLockConfigSchema } from "../../task-lock.js";
 import { LarkPromptSettingsShape } from "./prompt-variables.js";
 import { LarkTaskListScopeSchema } from "./task-list-scope.js";
 import { LarkTaskIdentityConfigShape, LarkTaskIdentityTaskShape } from "./task-identity.js";
@@ -225,6 +226,7 @@ const LarkGroupMessageProcessorObjectSchema = z.object({
   // Optional for callers predating Project archive settings; absence never writes Project policy.
   autoArchiveDays: z.number().int().min(0).optional(),
   target: LarkChannelTargetSchema,
+  taskLock: TaskLockConfigSchema.nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

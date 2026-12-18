@@ -45,6 +45,7 @@ const LarkSubstituteTaskStorePayloadSchema = z.object({
 });
 
 type LarkSubstituteTaskStorePayload = z.infer<typeof LarkSubstituteTaskStorePayloadSchema>;
+type StoredLarkSubstituteTask = z.infer<typeof StoredTaskSchema>;
 
 export interface EnqueueLarkSubstituteTaskInput {
   /** Refresh an unsent personal card task without changing its pinned authority. */
@@ -138,7 +139,21 @@ function resolveFailureRawMessage({
   return existing.messageId === messageId ? existing.rawMessage : null;
 }
 
+export interface LarkTaskChangeEvent {
+  taskId: string;
+  task: LarkSubstituteTask | null;
+}
+
 export class LarkSubstituteTaskStore {
+  private readonly changeListeners = new Set<(event: LarkTaskChangeEvent) => void>();
+
+  onTaskChanged(listener: (event: LarkTaskChangeEvent) => void): () => void {
+    this.changeListeners.add(listener);
+    return () => {
+      this.changeListeners.delete(listener);
+    };
+  }
+
   async initialize(): Promise<void> {
     return await this.operations.run(async () => {
       if (!this.loaded) await this.load();
@@ -828,6 +843,7 @@ export class LarkSubstituteTaskStore {
   }
 
   private async persistTasks(tasks: LarkSubstituteTask[]): Promise<void> {
+    const previousTasks = this.payload.tasks;
     const limited = [...tasks]
       .sort((left, right) => left.updatedAt.localeCompare(right.updatedAt))
       .slice(-MAX_STORED_TASKS);
@@ -847,6 +863,46 @@ export class LarkSubstituteTaskStore {
     await writePrivateFileAtomic(this.filePath, JSON.stringify(payload, null, 2));
     this.payload = payload;
     this.loaded = true;
+    this.notifyTaskChanges(previousTasks, payload.tasks);
+  }
+
+  private notifyTaskChanges(
+    previousTasks: StoredLarkSubstituteTask[],
+    nextTasks: StoredLarkSubstituteTask[],
+  ): void {
+    if (this.changeListeners.size === 0) return;
+    const previousById = new Map(previousTasks.map((task) => [task.id, task]));
+    const nextById = new Map(nextTasks.map((task) => [task.id, task]));
+    for (const [taskId, previous] of previousById) {
+      if (!nextById.has(taskId)) {
+        this.emitTaskChange({ taskId, task: null });
+      } else {
+        const next = nextById.get(taskId)!;
+        if (
+          previous.status !== next.status ||
+          Boolean(previous.hidden) !== Boolean(next.hidden) ||
+          Boolean(previous.recordingOnly) !== Boolean(next.recordingOnly)
+        ) {
+          this.emitTaskChange({ taskId, task: next.hidden ? null : cloneTask(next) });
+        }
+      }
+    }
+    for (const [taskId, next] of nextById) {
+      const previous = previousById.get(taskId);
+      if (!previous) {
+        this.emitTaskChange({ taskId, task: next.hidden ? null : cloneTask(next) });
+      }
+    }
+  }
+
+  private emitTaskChange(event: LarkTaskChangeEvent): void {
+    for (const listener of this.changeListeners) {
+      try {
+        listener(event);
+      } catch {
+        // Listener failures must not break task persistence.
+      }
+    }
   }
 
   private failureContent(stage: LarkSubstituteTaskFailureStage): string {

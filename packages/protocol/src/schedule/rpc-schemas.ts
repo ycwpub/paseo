@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { TaskLockConfigSchema } from "../task-lock.js";
 import {
   ScheduleCadenceSchema,
   ScheduleModelScenarioParametersSchema,
@@ -35,6 +36,7 @@ export const ScheduleCreateRequestSchema = z.object({
   maxRuns: z.number().int().positive().optional(),
   expiresAt: z.string().optional(),
   runOnCreate: z.boolean().optional(),
+  taskLock: TaskLockConfigSchema.nullable().optional(),
 });
 
 export const ScheduleListRequestSchema = z.object({
@@ -103,6 +105,7 @@ export const ScheduleUpdateRequestSchema = z.object({
   newAgentConfig: ScheduleUpdateNewAgentConfigSchema.optional(),
   maxRuns: z.number().int().positive().nullable().optional(),
   expiresAt: z.string().nullable().optional(),
+  taskLock: TaskLockConfigSchema.nullable().optional(),
 });
 
 export const ScheduleCreateResponseSchema = z.object({

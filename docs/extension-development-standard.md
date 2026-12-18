@@ -1,5 +1,20 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-18 task-lock
+
+Paseo 定时任务、飞书替身任务、群消息处理任务新增可选任务锁 `taskLock`：`enabled`、`server`
+（`local` / `ip:port` / `http(s)://` URL）、`key`、`ttlSeconds`（默认 600）。相同 Key 的任务
+串行排队，执行期间按 `ttl/3` 自动续期，结束或异常释放，TTL 兜底；bash 定时任务不加锁。
+daemon 提供 bearer 鉴权的 `/api/task-locks/acquire|renew|release|cancel` 与查询接口，远程锁
+服务通过 `PASEO_TASK_LOCK_TOKEN` 注入 Bearer。协议、Schedule、Lark 任务生命周期和 App 三个
+表单均已接入；任务完成、失败、跳过、暂停、隐藏或删除时通过 store 变更通知释放锁。
+
+Owned：`packages/protocol/src/task-lock.ts`、`packages/server/src/server/task-lock/`、
+`packages/app/src/task-lock/`、`packages/app/src/components/task-lock-fields.tsx`。
+验证：server 定向测试 139 项、protocol 4 项、app 表单 173 项通过；server/app typecheck、
+protocol/client 构建、oxlint、oxfmt 通过。本功能不新增上游文件占用，冻结上限保持 494、
+overlay 0；未重启共享 6767 daemon。
+
 ## 2026-12-18 model-sources
 
 通用模型源自动同步：`providers.<provider>.modelSources` 按源配置从 http/https URL 定期拉取模型目录，

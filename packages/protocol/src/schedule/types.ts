@@ -6,6 +6,7 @@ import {
   ScheduleNotificationReceiptSchema,
   type ScheduleResultNotification,
 } from "./result-notifications.js";
+import { TaskLockConfigSchema, type TaskLockConfig } from "../task-lock.js";
 
 export const ScheduleStatusSchema = z.enum(["active", "paused", "completed"]);
 export type ScheduleStatus = z.infer<typeof ScheduleStatusSchema>;
@@ -82,6 +83,7 @@ export const ScheduleRunConfigSnapshotSchema = z.object({
   maxRuns: z.number().int().positive().nullable(),
   expiresAt: z.string().nullable(),
   resultNotification: ScheduleResultNotificationSchema.nullable().optional(),
+  taskLock: TaskLockConfigSchema.nullable().optional(),
 });
 export type ScheduleRunConfigSnapshot = z.infer<typeof ScheduleRunConfigSnapshotSchema>;
 
@@ -117,6 +119,7 @@ export const StoredScheduleSchema = z.object({
   maxRuns: z.number().int().positive().nullable(),
   runs: z.array(ScheduleRunSchema),
   resultNotification: ScheduleResultNotificationSchema.nullable().optional(),
+  taskLock: TaskLockConfigSchema.nullable().optional(),
 });
 export type StoredSchedule = z.infer<typeof StoredScheduleSchema>;
 
@@ -134,6 +137,7 @@ export interface CreateScheduleInput {
   expiresAt?: string | null;
   runOnCreate?: boolean | null;
   resultNotification?: ScheduleResultNotification | null;
+  taskLock?: TaskLockConfig | null;
 }
 
 export interface UpdateScheduleNewAgentConfig {
@@ -160,6 +164,7 @@ export interface UpdateScheduleBashConfig {
 export interface UpdateScheduleInput {
   id: string;
   resultNotification?: ScheduleResultNotification | null;
+  taskLock?: TaskLockConfig | null;
   name?: string | null;
   prompt?: string;
   cadence?: ScheduleCadence;

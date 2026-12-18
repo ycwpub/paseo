@@ -34,8 +34,8 @@ export function ModelScenarioReferences({
   const references = associations.references.filter((item) => item.scenarioId === scenarioId);
   return (
     <SettingsSection
-      title={`关联任务（${references.filter((item) => item.kind !== "bot").length}）`}
-      info="包含停用任务。继承机器人配置的指令任务按机器人当前场景统计；下方也显示直接引用场景的机器人。"
+      title={`关联任务（${references.length}）`}
+      info="包含停用任务与直接引用场景的机器人。继承机器人配置的指令任务按机器人当前场景统计。"
       testID="model-scenario-references"
     >
       <SettingsCard>

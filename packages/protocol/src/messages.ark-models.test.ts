@@ -249,7 +249,7 @@ describe("Ark config and messages", () => {
         "ark-a": {
           ...connection,
           id: "ark-a",
-          base_url: "https://ark-cn-beijing.bytedance.net/api/v3",
+          base_url: "https://ark-cn-beijing.bytedance.net/api",
           wire_api: "responses",
           addTerminal: false,
         },
@@ -307,7 +307,7 @@ describe("Ark config and messages", () => {
     expect(request).toMatchObject({
       operation: {
         connection: {
-          base_url: "https://ark-cn-beijing.bytedance.net/api/v3",
+          base_url: "https://ark-cn-beijing.bytedance.net/api",
           wire_api: "responses",
           addTerminal: false,
         },
@@ -324,7 +324,7 @@ describe("Ark config and messages", () => {
             "ark-model-1": {
               ...connection,
               id: "ark-model-1",
-              base_url: "https://ark-cn-beijing.bytedance.net/api/v3",
+              base_url: "https://ark-cn-beijing.bytedance.net/api",
               wire_api: "responses",
               addTerminal: false,
             },

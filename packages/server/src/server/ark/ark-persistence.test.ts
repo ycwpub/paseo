@@ -16,7 +16,7 @@ const connection: ArkConnection = {
   id: "ark-example",
   endpoint: "ep-example",
   api_key: "EXAMPLE_ARK_KEY",
-  base_url: "https://ark-cn-beijing.bytedance.net/api/v3",
+  base_url: "https://ark-cn-beijing.bytedance.net/api",
   wire_api: "responses",
   agents: ["codex"],
   addTerminal: false,

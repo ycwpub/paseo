@@ -163,7 +163,7 @@ const d31: DefaultsNode = {
   k: "o",
   p: {
     endpoint: { k: "d", v: "" },
-    base_url: { k: "d", v: "https://ark-cn-beijing.bytedance.net/api/v3" },
+    base_url: { k: "d", v: "https://ark-cn-beijing.bytedance.net/api" },
     wire_api: { k: "d", v: "responses" },
     addTerminal: { k: "d", v: false },
   },

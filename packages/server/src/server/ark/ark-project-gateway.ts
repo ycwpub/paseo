@@ -1,6 +1,11 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isDeepStrictEqual } from "node:util";
-import { ArkAgentSchema, type ArkAgent, type ArkConnection } from "@getpaseo/protocol/ark-models";
+import {
+  ARK_DEFAULT_OVERLOAD_AUTO_CONTINUE_SECONDS,
+  ArkAgentSchema,
+  type ArkAgent,
+  type ArkConnection,
+} from "@getpaseo/protocol/ark-models";
 import { resolveArkWireUrl, wireApiRoute } from "@getpaseo/protocol/ark-endpoint";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import type { ProjectCallAuthorizer } from "../project-call-permissions/project-call-authorizer.js";
@@ -65,6 +70,10 @@ export class ArkProjectGateway {
         modelId: selection.modelId,
         endpoint: selection.connection.endpoint,
         ...(input.modelId ? { requestedModelId: input.modelId } : {}),
+        connectionId: selection.connection.id,
+        overloadAutoContinueMs:
+          (selection.connection.overloadAutoContinueSeconds ??
+            ARK_DEFAULT_OVERLOAD_AUTO_CONTINUE_SECONDS) * 1000,
       }),
     };
   }

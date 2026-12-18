@@ -63,6 +63,13 @@ import { applyRecordPatch } from "../record-patch.js";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
 import { arkAgentModel } from "../ark/ark-agent-model.js";
+import {
+  ARK_OVERLOAD_AUTO_CONTINUE_MAX_ATTEMPTS,
+  ARK_OVERLOAD_AUTO_CONTINUE_MESSAGE_PREFIX,
+  ARK_OVERLOAD_AUTO_CONTINUE_PROMPT,
+  formatArkOverloadWaitDetail,
+  isArkOverloadError,
+} from "./ark-overload-auto-continue.js";
 import { basename, resolve } from "node:path";
 import {
   RunLivenessTracker,
@@ -795,6 +802,11 @@ export interface AgentManagerOptions {
     | null
     | undefined;
   turnGitChangeCapture?: TurnGitChangeCapture;
+  /** Resolves the current Ark connection's overload continuation delay; omitted uses the launch snapshot. */
+  resolveArkOverloadAutoContinueMs?: (input: {
+    agentId: string;
+    connectionId?: string;
+  }) => number | undefined;
 }
 
 export type ActiveTurnSteerDispatchResult =
@@ -1562,6 +1574,9 @@ export class AgentManager {
   private readonly sessionEventTails = new Map<string, Promise<void>>();
   private readonly steerEventBarriers = new Map<string, SteerEventBarrier>();
   private readonly queueAccelerateLastSentAt = new Map<string, number>();
+  private readonly arkOverloadAutoContinueTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly arkOverloadAutoContinueAttempts = new Map<string, number>();
+  private readonly arkOverloadWaits = new Map<string, { detail: string }>();
   private readonly foregroundMutationTails = new Map<string, Promise<void>>();
   private readonly replacementMutationTails = new Map<string, Promise<void>>();
   private readonly runs = new AgentRunState();
@@ -1620,6 +1635,9 @@ export class AgentManager {
   private readonly resolveWorkspaceProjectResourceApproval:
     | AgentManagerOptions["resolveWorkspaceProjectResourceApproval"]
     | undefined;
+  private readonly resolveArkOverloadAutoContinueMs:
+    | AgentManagerOptions["resolveArkOverloadAutoContinueMs"]
+    | undefined;
   private acceptingAgentRegistrations = true;
   private readonly runWorkspaceActivity?: WorkspaceActivityRunner;
   private readonly runWorkspaceLaunch?: WorkspaceActivityRunner;
@@ -1654,6 +1672,7 @@ export class AgentManager {
     this.configurePaseoTools(options);
     this.resolvePaseoToolPolicy = options.resolvePaseoToolPolicy ?? (() => undefined);
     this.resolveWorkspaceProjectResourceApproval = options.resolveWorkspaceProjectResourceApproval;
+    this.resolveArkOverloadAutoContinueMs = options.resolveArkOverloadAutoContinueMs;
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
     this.logger = options.logger.child({ module: "agent", component: "agent-manager" });
     this.rescueTimeouts = {
@@ -1759,7 +1778,15 @@ export class AgentManager {
   prepareForShutdown(): void {
     this.acceptingAgentRegistrations = false;
     this.runLiveness.stop();
+    this.clearAllArkOverloadAutoContinue();
     void this.queuedInputService?.stop();
+  }
+
+  private clearAllArkOverloadAutoContinue(): void {
+    for (const timer of this.arkOverloadAutoContinueTimers.values()) clearTimeout(timer);
+    this.arkOverloadAutoContinueTimers.clear();
+    this.arkOverloadAutoContinueAttempts.clear();
+    this.arkOverloadWaits.clear();
   }
 
   private getQueuedInputService(): QueuedInputService | null {
@@ -3708,6 +3735,7 @@ export class AgentManager {
     markHandedOff: () => void,
   ): Promise<SwitchAgentProviderResult> {
     this.assertAcceptingAgentRegistrations();
+    this.clearArkOverloadWait(agentId, true);
     await this.reconcilePendingProviderSwitchUnlocked(agentId);
 
     const scope: TimelineScope = { agentId };
@@ -3983,6 +4011,7 @@ export class AgentManager {
     options?: ReopenAgentOptions,
   ): Promise<{ agent: ManagedAgent; rewind: RewindSettlement }> {
     this.assertAcceptingAgentRegistrations();
+    this.clearArkOverloadWait(agentId, true);
     let existing = this.requireSessionAgent(agentId);
     this.assertReloadRecoveryActive(options?.recovery);
     if (options?.expectedSession && existing.session !== options.expectedSession) {
@@ -4532,6 +4561,8 @@ export class AgentManager {
       !this.foregroundMutationTails.has(agent.id) &&
       !this.replacementMutationTails.has(agent.id) &&
       !this.sessionEventTails.has(agent.id) &&
+      !this.arkOverloadAutoContinueTimers.has(agent.id) &&
+      !this.arkOverloadWaits.has(agent.id) &&
       !this.runningProviderSubagents.has(agent.id)
     );
   }
@@ -4647,6 +4678,7 @@ export class AgentManager {
   ): Promise<{ archivedAt: string }> {
     const archive = async () => {
       await this.assertArchiveAllowed(agentId);
+      this.clearArkOverloadAutoContinue(agentId, { resetAttempts: true, emit: false });
       if (this.getAgent(agentId)) {
         if (this.hasInFlightRun(agentId)) await this.cancelAgentRun(agentId);
         await this.clearAgentAttentionUnlocked(agentId).catch(() => undefined);
@@ -4853,6 +4885,7 @@ export class AgentManager {
     options?: { requireNoChildren?: boolean },
   ): Promise<{ archivedAt: string }> {
     await this.assertArchiveAllowed(agentId);
+    this.clearArkOverloadWait(agentId, true);
     const agent = this.agents.get(agentId);
     if (!agent) {
       // A concurrent archive or runtime close may have retired or unloaded the live entry
@@ -5159,6 +5192,7 @@ export class AgentManager {
     options?: { expectedProvider?: AgentProvider },
   ): Promise<AgentProviderNotice | null> {
     this.assertSettingsMutationAllowedDuringSwitch(agentId, options);
+    this.clearArkOverloadWait(agentId, true);
     return this.runRecoveryPolicyMutation(agentId, () =>
       this.withLiveInteractiveSessionUnlocked(
         agentId,
@@ -5187,6 +5221,7 @@ export class AgentManager {
     options?: { expectedProvider?: AgentProvider },
   ): Promise<void> {
     this.assertSettingsMutationAllowedDuringSwitch(agentId, options);
+    this.clearArkOverloadWait(agentId, true);
     return this.runRecoveryPolicyMutation(
       agentId,
       () =>
@@ -5393,6 +5428,7 @@ export class AgentManager {
     options?: { expectedProvider?: AgentProvider },
   ): Promise<AgentProviderNotice | null> {
     this.assertSettingsMutationAllowedDuringSwitch(agentId, options);
+    this.clearArkOverloadWait(agentId, true);
     return this.runRecoveryPolicyMutation(agentId, () =>
       this.withLiveInteractiveSessionUnlocked(
         agentId,
@@ -5442,6 +5478,7 @@ export class AgentManager {
     options?: { expectedProvider?: AgentProvider },
   ): Promise<void> {
     this.assertSettingsMutationAllowedDuringSwitch(agentId, options);
+    this.clearArkOverloadWait(agentId, true);
     return this.runRecoveryPolicyMutation(agentId, () =>
       this.withLiveInteractiveSessionUnlocked(
         agentId,
@@ -7137,6 +7174,7 @@ export class AgentManager {
 
     const agent = existingAgent;
     const isReplacement = agent.pendingReplacement;
+    this.beginRunArkOverload(agentId, options);
     agent.lastError = undefined;
     agent.historySaveError = undefined;
 
@@ -7291,6 +7329,7 @@ export class AgentManager {
     const agent = existingAgent;
     const session = agent.session;
     const isReplacement = agent.pendingReplacement;
+    this.beginRunArkOverload(agentId, options);
     agent.lastError = undefined;
 
     const pendingRun = this.runs.createPendingRun(agentId, {
@@ -8059,6 +8098,7 @@ export class AgentManager {
     cause: RunCancellationCause,
     options?: { expectedTurnId: string },
   ): Promise<AgentRunCancellationResult> {
+    this.clearArkOverloadAutoContinue(agentId, { resetAttempts: true, emit: true });
     const cancellation = this.runForegroundMutation(agentId, async () => {
       if (
         options &&
@@ -8249,6 +8289,7 @@ export class AgentManager {
   }
 
   async rewind(agentId: string, messageId: string, mode: RewindMode): Promise<void> {
+    this.clearArkOverloadAutoContinue(agentId, { resetAttempts: true, emit: true });
     let agent = this.requireSessionAgent(agentId);
     if (this.historySessions.has(agent.session)) {
       agent = await this.ensureInteractiveSession(agentId);
@@ -9250,6 +9291,7 @@ export class AgentManager {
     this.agentStreamCoalescer.flushAndDiscard(agent.id);
     // The flushed output belongs before the closed state.
     await this.timeline.settled({ agentId: agent.id });
+    this.clearArkOverloadWait(agent.id, true);
     this.frameworkPermissionHandlers.delete(agent.id);
     this.runLiveness.retire(agent);
     this.agents.delete(agent.id);
@@ -9295,6 +9337,7 @@ export class AgentManager {
 
   /** What a previous session of the agent left in this process; its saved history stays. */
   private discardRuntimeState(agentId: string): void {
+    this.clearArkOverloadWait(agentId, true);
     this.paseoToolPolicies.delete(agentId);
     this.detachPluginTools(agentId);
     this.clearProviderBackgroundWork(agentId);
@@ -9735,6 +9778,145 @@ export class AgentManager {
     return flags.shouldNotifyWaiters;
   }
 
+  private arkOverloadSelection(agent: ActiveManagedAgent) {
+    const env = this.actualLaunchEnvironments.get(agent.session);
+    if (!env) return undefined;
+    try {
+      return arkAgentModel(env);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private resolveArkOverloadDelayMs(agent: ActiveManagedAgent): number | undefined {
+    const selection = this.arkOverloadSelection(agent);
+    if (!selection) return undefined;
+    try {
+      const configured = this.resolveArkOverloadAutoContinueMs?.({
+        agentId: agent.id,
+        ...(selection.connectionId ? { connectionId: selection.connectionId } : {}),
+      });
+      if (configured !== undefined) return configured;
+    } catch (error) {
+      this.logger.warn(
+        { err: error, agentId: agent.id },
+        "Failed to resolve Ark overload continuation interval",
+      );
+    }
+    return selection.overloadAutoContinueMs ?? 60_000;
+  }
+
+  private isArkOverloadTurnFailure(
+    agent: ActiveManagedAgent,
+    event: Extract<AgentStreamEvent, { type: "turn_failed" }>,
+  ): boolean {
+    return Boolean(this.arkOverloadSelection(agent)) && isArkOverloadError(event);
+  }
+
+  private scheduleArkOverloadAutoContinue(
+    agent: ActiveManagedAgent,
+    event: Extract<AgentStreamEvent, { type: "turn_failed" }>,
+  ): boolean {
+    const delayMs = this.resolveArkOverloadDelayMs(agent);
+    if (delayMs === undefined || delayMs <= 0) return false;
+    const attempts = this.arkOverloadAutoContinueAttempts.get(agent.id) ?? 0;
+    if (attempts >= ARK_OVERLOAD_AUTO_CONTINUE_MAX_ATTEMPTS) {
+      this.clearArkOverloadWait(agent.id, true);
+      return false;
+    }
+    const previous = this.arkOverloadAutoContinueTimers.get(agent.id);
+    if (previous !== undefined) clearTimeout(previous);
+    const attempt = attempts + 1;
+    this.arkOverloadAutoContinueAttempts.set(agent.id, attempt);
+    const detail = formatArkOverloadWaitDetail(
+      delayMs,
+      attempt,
+      ARK_OVERLOAD_AUTO_CONTINUE_MAX_ATTEMPTS,
+    );
+    this.arkOverloadWaits.set(agent.id, { detail });
+    const session = agent.session;
+    const timer = setTimeout(() => {
+      this.arkOverloadAutoContinueTimers.delete(agent.id);
+      void this.runArkOverloadAutoContinue(agent.id, session);
+    }, delayMs);
+    (timer as { unref?: () => void }).unref?.();
+    this.arkOverloadAutoContinueTimers.set(agent.id, timer);
+    this.logger.info(
+      {
+        agentId: agent.id,
+        attempt,
+        delayMs,
+        code: event.code,
+        error: event.error,
+      },
+      "Ark model overload; scheduled automatic continuation",
+    );
+    return true;
+  }
+
+  private async runArkOverloadAutoContinue(agentId: string, session: AgentSession): Promise<void> {
+    const agent = this.agents.get(agentId);
+    if (
+      !agent ||
+      agent.session !== session ||
+      agent.lifecycle !== "idle" ||
+      this.hasInFlightRun(agentId) ||
+      agent.pendingPermissions.size > 0
+    ) {
+      this.clearArkOverloadWait(agentId, true);
+      const live = this.agents.get(agentId);
+      if (live?.session === session) this.emitState(live, { persist: false });
+      return;
+    }
+    this.arkOverloadWaits.delete(agentId);
+    this.logger.info(
+      { agentId, attempt: this.arkOverloadAutoContinueAttempts.get(agentId) },
+      "Ark model overload; sending automatic continuation",
+    );
+    try {
+      await startAgentRun(this, agentId, ARK_OVERLOAD_AUTO_CONTINUE_PROMPT, this.logger, {
+        runOptions: {
+          clientMessageId: `${ARK_OVERLOAD_AUTO_CONTINUE_MESSAGE_PREFIX}${randomUUID()}`,
+        },
+      });
+    } catch (error) {
+      this.logger.warn({ err: error, agentId }, "Ark automatic continuation failed to start");
+      this.clearArkOverloadWait(agentId, true);
+      const live = this.agents.get(agentId);
+      if (live) this.emitState(live, { persist: false });
+    }
+  }
+
+  private beginRunArkOverload(agentId: string, options?: AgentRunOptions): void {
+    const isAutomaticContinuation =
+      options?.clientMessageId?.startsWith(ARK_OVERLOAD_AUTO_CONTINUE_MESSAGE_PREFIX) ?? false;
+    // The continuation run itself must not reset the consecutive-failure budget.
+    this.clearArkOverloadWait(agentId, !isAutomaticContinuation);
+  }
+
+  private clearArkOverloadWait(agentId: string, resetAttempts: boolean): boolean {
+    const timer = this.arkOverloadAutoContinueTimers.get(agentId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.arkOverloadAutoContinueTimers.delete(agentId);
+    }
+    const hadWait = this.arkOverloadWaits.delete(agentId);
+    if (resetAttempts) this.arkOverloadAutoContinueAttempts.delete(agentId);
+    return timer !== undefined || hadWait;
+  }
+
+  private clearArkOverloadAutoContinue(
+    agentId: string,
+    options?: { resetAttempts?: boolean; emit?: boolean },
+  ): boolean {
+    const changed = this.clearArkOverloadWait(agentId, options?.resetAttempts !== false);
+    if (changed && options?.emit !== false) {
+      const agent = this.agents.get(agentId);
+      if (agent) this.emitState(agent, { persist: false });
+    }
+    return changed;
+  }
+
   /**
    * When a TRAE agent streams back the model-busy queue notice, send 「加速」 on the user's
    * behalf so the agent jumps the queue instead of waiting. The send is deferred out of the
@@ -10069,6 +10251,7 @@ export class AgentManager {
       "agent.manager.turn.completed",
     );
     if (terminalDisposition === "stale") return;
+    this.clearArkOverloadWait(agent.id, true);
     if (!options?.fromHistory) agent.lastTurnOutcome = "completed";
     if (event.usage) {
       agent.lastUsage = { ...agent.lastUsage, ...event.usage };
@@ -10105,6 +10288,28 @@ export class AgentManager {
       "handleStreamEvent: turn_failed",
     );
     if (terminalDisposition === "stale") return;
+    if (
+      !options?.fromHistory &&
+      this.isArkOverloadTurnFailure(agent, event) &&
+      this.scheduleArkOverloadAutoContinue(agent, event)
+    ) {
+      agent.lastTurnOutcome = "failed";
+      agent.lastError = agent.historySaveError;
+      if (!isForegroundEvent && !agent.activeForegroundTurnId) {
+        agent.lifecycle = agent.historySaveError ? "error" : "idle";
+      }
+      this.resolvePendingPermissionsForAgent(agent, event.provider, options, "Turn failed");
+      const detail = this.arkOverloadWaits.get(agent.id)?.detail;
+      if (detail) {
+        await this.recordAndDispatchTimelineItem(
+          agent.id,
+          { type: "notification", level: "warning", message: detail },
+          event.provider,
+        );
+      }
+      return;
+    }
+    this.clearArkOverloadWait(agent.id, true);
     if (!options?.fromHistory) agent.lastTurnOutcome = "failed";
     if (!isForegroundEvent && !agent.activeForegroundTurnId) {
       agent.lifecycle = "error";
@@ -10145,6 +10350,7 @@ export class AgentManager {
       "agent.manager.turn.canceled",
     );
     if (terminalDisposition === "stale") return;
+    this.clearArkOverloadWait(agent.id, true);
     if (!options?.fromHistory) agent.lastTurnOutcome = "canceled";
     if (!isForegroundEvent && !agent.activeForegroundTurnId && !agent.pendingReplacement) {
       agent.lifecycle = agent.historySaveError ? "error" : "idle";
@@ -10599,6 +10805,7 @@ export class AgentManager {
     syncAgentWaitState(
       agent,
       this.runLiveness.getConfig().enabled ? this.runLiveness.getTime() : undefined,
+      this.arkOverloadWaits.get(agent.id),
     );
     this.syncFeaturesFromSession(agent);
     // Keep attention as an edge-triggered unread signal, not a level signal.
@@ -10641,6 +10848,11 @@ export class AgentManager {
 
     // Track the new status
     this.previousStatuses.set(agent.id, currentStatus);
+
+    // A scheduled Ark overload retry is still working; do not announce a finished turn yet.
+    if (this.arkOverloadWaits.has(agent.id)) {
+      return;
+    }
 
     if (!raisesAttention(agent)) {
       return;
@@ -10728,6 +10940,7 @@ export class AgentManager {
    * either install them or close them.
    */
   async flushForShutdown(): Promise<void> {
+    this.clearAllArkOverloadAutoContinue();
     await this.flushTasks({ includeAgentRegistrations: true });
     const releases = await Promise.allSettled(
       [...this.originalRecoveryCandidates.keys()].map((agentId) => this.closeAgent(agentId)),

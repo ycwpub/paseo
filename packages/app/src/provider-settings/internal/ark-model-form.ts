@@ -99,6 +99,7 @@ export function parseArkModelValues(
     wire_api: connection.wire_api,
     addTerminal: connection.addTerminal,
     providerName: connection.providerName,
+    overloadAutoContinueSeconds: connection.overloadAutoContinueSeconds,
     proxy: connection.proxy,
     endpoint: projection?.endpoint ?? "",
     name: projection?.name,

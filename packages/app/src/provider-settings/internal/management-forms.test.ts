@@ -1,7 +1,11 @@
 import { expect, it, vi } from "vitest";
 import type { ArkConnection, ArkConnectionResult } from "@getpaseo/protocol/ark-models";
 import { createManagementForm } from "./management-form";
-import { createArkProviderForm } from "./ark-provider-form";
+import {
+  createArkProviderForm,
+  initialArkProviderValues,
+  parseArkProviderValues,
+} from "./ark-provider-form";
 import { createArkModelForm, initialArkModelValues, parseArkModelValues } from "./ark-model-form";
 
 const connection: ArkConnection = {
@@ -97,6 +101,30 @@ it("notifies success once for an active management form", async () => {
   const saved = vi.fn();
   await form.submit(async () => {}, String, saved);
   expect(saved).toHaveBeenCalledOnce();
+});
+it("round-trips the Ark overload auto-continue interval through provider and model forms", () => {
+  const parsed = parseArkProviderValues(
+    { ...initialArkProviderValues(connection), overloadAutoContinueSeconds: "120" },
+    connection,
+  );
+  expect(parsed.success).toBe(true);
+  if (!parsed.success) return;
+  expect(parsed.data.overloadAutoContinueSeconds).toBe(120);
+  expect(
+    parseArkModelValues(
+      { ...initialArkModelValues(connection.models!.one, connection.agents), endpoint: "ep-one" },
+      { ...parsed.data, id: connection.id },
+      "one",
+    ),
+  ).toMatchObject({ success: true, data: { overloadAutoContinueSeconds: 120 } });
+  const invalid = parseArkProviderValues(
+    { ...initialArkProviderValues(connection), overloadAutoContinueSeconds: "0" },
+    connection,
+  );
+  expect(invalid.success).toBe(false);
+  if (!invalid.success) expect(invalid.issues[0]?.path).toEqual(["overloadAutoContinueSeconds"]);
+  const blank = parseArkProviderValues(initialArkProviderValues(connection), connection);
+  expect(blank).toMatchObject({ success: true, data: { overloadAutoContinueSeconds: undefined } });
 });
 it("ignores late Ark results after close and preserves saved result identity", async () => {
   const form = createArkModelForm(connection);

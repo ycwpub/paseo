@@ -341,6 +341,15 @@ function mergeAgentSettings(model: ArkModel, existing: ArkModel) {
     : {};
 }
 
+function mergeOverloadAutoContinueSeconds(
+  canonical: NormalizedArkConnection,
+  source: NormalizedArkConnection,
+) {
+  if (canonical.overloadAutoContinueSeconds !== undefined) return {};
+  if (source.overloadAutoContinueSeconds === undefined) return {};
+  return { overloadAutoContinueSeconds: source.overloadAutoContinueSeconds };
+}
+
 function mergeConnection(
   canonical: NormalizedArkConnection,
   source: NormalizedArkConnection,
@@ -396,6 +405,7 @@ function mergeConnection(
     defaultModelId:
       canonical.defaultModelId ??
       (source.defaultModelId ? modelIds.get(source.defaultModelId) : undefined),
+    ...mergeOverloadAutoContinueSeconds(canonical, source),
     agents: orderedAgents([...canonical.agents, ...source.agents]),
     addTerminal: canonical.addTerminal || source.addTerminal,
     legacyAliases: {

@@ -11066,7 +11066,7 @@ export class LarkChannelService {
     const agent = this.agentManager.getAgent(agentId);
     if (!agent) return false;
     const waitReason = agent.waitState?.reason;
-    return waitReason === "question" || waitReason === "permission";
+    return waitReason === "question" || waitReason === "permission" || waitReason === "provider";
   }
 
   private async enqueueRelay(input: RelayToExistingAgentInput): Promise<void> {
@@ -11668,7 +11668,7 @@ export class LarkChannelService {
   private isRelayWaitingForUser(agent: ManagedAgent): boolean {
     return (
       this.agentManager.getPendingPermissions(agent.id).length > 0 ||
-      ["question", "permission"].includes(agent.waitState?.reason ?? "")
+      ["question", "permission", "provider"].includes(agent.waitState?.reason ?? "")
     );
   }
 
@@ -11695,7 +11695,8 @@ export class LarkChannelService {
     if (
       this.agentManager.getPendingPermissions(agent.id).length ||
       agent.waitState?.reason === "question" ||
-      agent.waitState?.reason === "permission"
+      agent.waitState?.reason === "permission" ||
+      agent.waitState?.reason === "provider"
     ) {
       relay.hasSeenRunning = false;
       return;

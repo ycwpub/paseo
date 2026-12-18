@@ -1235,6 +1235,29 @@ Claude 默认设置同步作为 Claude 的下级选项，先备份再合并，�
 共享 session、websocket、client 与 process service 仅作薄接线，预算保持 492、无 overlay。
 功能与迁移边界见 [独立模型代理](product-extensions/model-gateway.md)。
 
+### 内置透明模型聚合代理
+
+提供方页面“模型代理”旁新增“透明聚合”入口，与 LiteLLM 网关分别管理。运行时为
+零依赖独立 Node 服务，只做同协议转发（Responses、Chat Completions、Messages），
+不做协议转换、不自动切换模型、不重放或重试流；跨协议仍由 LiteLLM 承担。
+`packages/protocol/src/model-aggregator.ts` 定义目标、规则与状态 schema，新增受
+`modelAggregator` 能力门控的 `model_aggregator.manage.request/response`，
+权限为 `daemon.manage`，操作覆盖 status/save/install/start/stop/restart/logs/
+testRoute/testTarget/importExisting/writeCodexProfile/uninstallService。
+`server/model-aggregator/` 独立拥有纯路由核心、配置与 0600 密钥快照存储、
+内嵌 `aggregator-runner.mjs`（由生成脚本产出 `runner-source.ts`）、macOS
+LaunchAgent 与 Linux 用户 systemd 自启、Node 运行时探测、旧代理导入和 Codex
+`[model_providers.aggregator]` 写入与备份。默认监听 `127.0.0.1:8791`，
+端口 1024–65535，首期仅回环；目标支持无认证、Bearer 和自定义请求头，凭据只以
+引用名和 `secretConfigured` 暴露，状态与 RPC 不回传明文。规则支持精确、前缀和
+`*`/`?` 通配，按优先级降序、同级按列表顺序首个匹配；无模型映射按原始字节透传，
+映射仅改 `model` 字段；不替换 session/缓存身份字段；SSE 流式转发并支持取消与背压。
+保存为原子写入，路由热更新不重启 daemon，修改端口重启并失败回滚，不终止占用端口的
+其他进程。独立目录位于 `ModelGateways/aggregator/`，与 `local/` 分离，卸载 Paseo
+后代理与 Codex 配置仍可用；Linux 未开启 linger 时提示登录前不保证启动。
+共享 session、websocket、client 与权限表仅作薄接线。
+功能边界见 [内置透明模型聚合代理](product-extensions/model-aggregator.md)。
+
 ### 飞书自动语音消息
 
 机器人与两类任务编辑页通过 `lark-voice-message-field.tsx` 设置独立语音开关。

@@ -25,6 +25,8 @@ const state = vi.hoisted(() => ({
   push: vi.fn(),
   patch: vi.fn(),
   references: false,
+  bots: false,
+  secondCommand: false,
 }));
 const harnessStyle = {
   padding: 24,
@@ -117,10 +119,41 @@ vi.mock("@/runtime/host-runtime", () => {
       options: {},
       error: null,
     }),
-    getLarkChannelStatus: async () => ({ status: { bots: [] }, error: null }),
+    getLarkChannelStatus: async () => ({
+      status: {
+        bots: state.bots
+          ? [
+              {
+                id: "bot",
+                name: "结算助手机器人",
+                enabled: true,
+                target: { modelScenarioId: "scene" },
+              },
+            ]
+          : [],
+      },
+      error: null,
+    }),
     listLarkCommands: async () => ({
       configs: state.references
-        ? [{ id: "report", name: "日报任务", enabled: false, target: { modelScenarioId: "scene" } }]
+        ? [
+            {
+              id: "report",
+              name: "日报任务",
+              enabled: false,
+              target: { modelScenarioId: "scene" },
+            },
+            ...(state.secondCommand
+              ? [
+                  {
+                    id: "direct-ai",
+                    name: "直接发送ai指令",
+                    enabled: true,
+                    target: { modelScenarioId: "scene" },
+                  },
+                ]
+              : []),
+          ]
         : [],
       error: null,
     }),
@@ -186,6 +219,8 @@ beforeEach(async () => {
   await page.viewport(1100, 900);
   state.config = { modelScenarios: [] };
   state.references = false;
+  state.bots = false;
+  state.secondCommand = false;
   state.push.mockReset().mockImplementation((route) => {
     if (typeof route === "string") state.navigate?.(route);
   });
@@ -570,6 +605,31 @@ test("shows disabled associated tasks, blocks deletion and navigates to the task
       },
     }),
   );
+});
+
+test("association counts include bots so the badge matches every listed row", async () => {
+  state.references = true;
+  state.bots = true;
+  state.secondCommand = true;
+  state.config = {
+    modelScenarios: [
+      {
+        id: "scene",
+        name: "生产任务",
+        provider: "claude",
+        model: "m1",
+        thinkingOptionId: "medium",
+      },
+    ],
+  };
+  mount();
+  await expect.element(page.getByText(/3 个关联任务/)).toBeVisible();
+  await page.getByRole("button", { name: "编辑", exact: true }).click();
+  await expect.element(page.getByText("关联任务（3）", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("结算助手机器人", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("机器人 · 已启用", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("日报任务", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("直接发送ai指令", { exact: true })).toBeVisible();
 });
 
 test("task scene locks provider/model, allows intelligence override and reflects live changes", async () => {

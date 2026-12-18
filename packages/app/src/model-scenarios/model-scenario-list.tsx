@@ -45,7 +45,7 @@ function ScenarioRow({
         )
         .join(
           " → ",
-        )} · 智能等级 ${item.thinkingOptionId ?? "默认"} · ${ready ? `${associated.filter((reference) => reference.kind !== "bot").length} 个关联任务` : "关联任务加载中"}`}
+        )} · 智能等级 ${item.thinkingOptionId ?? "默认"} · ${ready ? `${associated.length} 个关联任务` : "关联任务加载中"}`}
     >
       <View style={actionsStyle}>
         <Button variant="secondary" size="sm" onPress={edit}>

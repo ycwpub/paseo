@@ -88,6 +88,28 @@ export function buildRuntimeSnapshot(config: AggregatorConfig, secrets: SecretMa
       };
     }),
     routes: config.routes,
+    quota: config.quota
+      ? {
+          enabled: config.quota.enabled,
+          maxWaitMs: config.quota.maxWaitMs,
+          safetyRatio: config.quota.safetyRatio,
+          outputReserveTokens: config.quota.outputReserveTokens,
+          groups: config.quota.groups,
+          coordinatorFallbackLocal: config.quota.coordinatorFallbackLocal ?? true,
+          ...(config.quota.coordinatorUrl
+            ? { coordinatorUrl: config.quota.coordinatorUrl.replace(/\/+$/u, "") }
+            : {}),
+          ...(config.quota.coordinatorServeHost
+            ? { coordinatorServeHost: config.quota.coordinatorServeHost }
+            : {}),
+          ...(config.quota.coordinatorServePort !== undefined
+            ? { coordinatorServePort: config.quota.coordinatorServePort }
+            : {}),
+          ...(config.quota.coordinatorSecretRef
+            ? { coordinatorSecret: secrets[config.quota.coordinatorSecretRef] ?? "" }
+            : {}),
+        }
+      : undefined,
   };
 }
 

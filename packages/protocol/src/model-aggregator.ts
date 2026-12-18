@@ -14,6 +14,11 @@ export const MODEL_AGGREGATOR_DEFAULT_PORT = 8791;
 export const MODEL_AGGREGATOR_MAX_RULES = 200;
 export const MODEL_AGGREGATOR_MAX_TARGETS = 50;
 export const MODEL_AGGREGATOR_MAX_BODY_BYTES = 128 * 1024 * 1024;
+export const MODEL_AGGREGATOR_DEFAULT_QUOTA_MAX_WAIT_MS = 60_000;
+export const MODEL_AGGREGATOR_MAX_QUOTA_WAIT_MS = 120_000;
+export const MODEL_AGGREGATOR_DEFAULT_QUOTA_SAFETY_RATIO = 0.85;
+export const MODEL_AGGREGATOR_DEFAULT_OUTPUT_RESERVE_TOKENS = 4096;
+export const MODEL_AGGREGATOR_MAX_QUOTA_GROUPS = 50;
 
 export const AggregatorAuthSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("none") }),
@@ -58,8 +63,46 @@ export const AggregatorRouteSchema = z.object({
   targetId: z.string().min(1).max(128),
   // Optional real upstream model id; when set only the JSON `model` field changes.
   modelOverride: z.string().min(1).max(256).optional(),
+  // Optional token quota group; only applied when quota.enabled is true.
+  quotaGroupId: z.string().trim().min(1).max(128).optional(),
 });
 export type AggregatorRoute = z.infer<typeof AggregatorRouteSchema>;
+
+export const AggregatorQuotaGroupSchema = z.object({
+  id: z.string().trim().min(1).max(128),
+  name: z.string().trim().min(1).max(128),
+  // Tokens per minute for the shared Ark API key + endpoint.
+  tpm: z.number().int().min(1).max(100_000_000),
+});
+export type AggregatorQuotaGroup = z.infer<typeof AggregatorQuotaGroupSchema>;
+
+export const AggregatorQuotaSchema = z.object({
+  enabled: z.boolean(),
+  maxWaitMs: z
+    .number()
+    .int()
+    .min(0)
+    .max(MODEL_AGGREGATOR_MAX_QUOTA_WAIT_MS)
+    .default(MODEL_AGGREGATOR_DEFAULT_QUOTA_MAX_WAIT_MS),
+  safetyRatio: z.number().min(0.1).max(1).default(MODEL_AGGREGATOR_DEFAULT_QUOTA_SAFETY_RATIO),
+  outputReserveTokens: z
+    .number()
+    .int()
+    .min(0)
+    .max(1_000_000)
+    .default(MODEL_AGGREGATOR_DEFAULT_OUTPUT_RESERVE_TOKENS),
+  groups: z.array(AggregatorQuotaGroupSchema).max(MODEL_AGGREGATOR_MAX_QUOTA_GROUPS),
+  // Client mode: call this shared coordinator base URL.
+  coordinatorUrl: z.string().trim().min(1).max(2048).optional(),
+  // Shared secret reference in the private secrets snapshot.
+  coordinatorSecretRef: z.string().trim().min(1).max(128).optional(),
+  // Host mode: serve the coordinator on a dedicated listener.
+  coordinatorServeHost: z.string().trim().min(1).max(253).optional(),
+  coordinatorServePort: z.number().int().min(1024).max(65535).optional(),
+  // Fall back to a local in-process ledger when the remote coordinator is unreachable.
+  coordinatorFallbackLocal: z.boolean().optional(),
+});
+export type AggregatorQuota = z.infer<typeof AggregatorQuotaSchema>;
 
 export const AggregatorConfigSchema = z.object({
   version: z.literal(1),
@@ -75,6 +118,7 @@ export const AggregatorConfigSchema = z.object({
   maxBodyBytes: z.number().int().min(1024).max(MODEL_AGGREGATOR_MAX_BODY_BYTES).optional(),
   targets: z.array(AggregatorTargetSchema).max(MODEL_AGGREGATOR_MAX_TARGETS),
   routes: z.array(AggregatorRouteSchema).max(MODEL_AGGREGATOR_MAX_RULES),
+  quota: AggregatorQuotaSchema.optional(),
 });
 export type AggregatorConfig = z.infer<typeof AggregatorConfigSchema>;
 
@@ -151,6 +195,7 @@ export const ModelAggregatorStatusSchema = z.object({
   nodePath: z.string().optional(),
   restartRequired: z.boolean().optional(),
   config: AggregatorConfigSchema.optional(),
+  quotaSecretConfigured: z.boolean().optional(),
   targets: z.array(AggregatorTargetStatusSchema).optional(),
   checks: z.array(AggregatorCheckSchema).optional(),
   logs: z.string().optional(),

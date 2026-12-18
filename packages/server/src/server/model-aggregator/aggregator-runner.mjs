@@ -20,6 +20,7 @@
 
 import http from "node:http";
 import https from "node:https";
+import { timingSafeEqual } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -46,7 +47,7 @@ function log(event) {
   }
 }
 
-function sendJson(res, status, payload) {
+function sendJson(res, status, payload, extraHeaders = {}) {
   if (res.headersSent) {
     res.destroy();
     return;
@@ -55,6 +56,7 @@ function sendJson(res, status, payload) {
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
     "content-length": Buffer.byteLength(body),
+    ...extraHeaders,
   });
   res.end(body);
 }
@@ -152,6 +154,841 @@ async function loadSnapshot(force = false) {
   }
 }
 
+/* --------------------------------- quota --------------------------------- */
+
+const QUOTA_WINDOW_MS = Number(process.env.AGGREGATOR_QUOTA_WINDOW_MS || 60_000);
+const QUOTA_LEASE_TTL_MS = Number(process.env.AGGREGATOR_QUOTA_LEASE_TTL_MS || 600_000);
+const QUOTA_COORDINATOR_PATHS = {
+  acquire: "/__paseo/quota/acquire",
+  settle: "/__paseo/quota/settle",
+  release: "/__paseo/quota/release",
+  health: "/__paseo/quota/health",
+};
+
+class QuotaLedger {
+  constructor() {
+    this.groups = new Map();
+    this.leaseIndex = new Map();
+    this.counter = 0;
+    this.timer = null;
+    this.closed = false;
+  }
+
+  _group(groupId) {
+    let group = this.groups.get(groupId);
+    if (!group) {
+      group = { entries: new Map(), waiters: [] };
+      this.groups.set(groupId, group);
+    }
+    return group;
+  }
+
+  _prune(group, now) {
+    for (const [leaseId, entry] of group.entries) {
+      if (entry.expiresAt <= now) {
+        group.entries.delete(leaseId);
+        this.leaseIndex.delete(leaseId);
+      }
+    }
+  }
+
+  _used(group) {
+    let used = 0;
+    for (const entry of group.entries.values()) used += entry.tokens;
+    return used;
+  }
+
+  _newLeaseId() {
+    this.counter += 1;
+    return `q_${Date.now().toString(36)}_${this.counter}_${Math.random().toString(36).slice(2, 8)}`;
+  }
+
+  _grant(group, groupId, tokens, now) {
+    const leaseId = this._newLeaseId();
+    const entry = { tokens, expiresAt: now + QUOTA_LEASE_TTL_MS, pending: true };
+    group.entries.set(leaseId, entry);
+    this.leaseIndex.set(leaseId, { groupId, leaseId, entry });
+    return leaseId;
+  }
+
+  acquire({ groupId, limitTokens, tokens, timeoutMs, signal }) {
+    const normalized = {
+      groupId: String(groupId || ""),
+      limit: Math.max(1, Math.floor(Number(limitTokens) || 0)),
+      tokens: Math.max(1, Math.ceil(Number(tokens) || 0)),
+      timeoutMs: Math.max(0, Math.floor(Number(timeoutMs) || 0)),
+    };
+    normalized.tokens = Math.min(normalized.tokens, normalized.limit);
+    if (!normalized.groupId) return Promise.resolve({ status: "invalid" });
+    if (signal?.aborted) return Promise.resolve({ status: "cancelled" });
+    const group = this._group(normalized.groupId);
+    const now = Date.now();
+    this._prune(group, now);
+    const available = Math.max(0, normalized.limit - this._used(group));
+    if (normalized.tokens <= available) {
+      const leaseId = this._grant(group, normalized.groupId, normalized.tokens, now);
+      return Promise.resolve({ status: "granted", leaseId, waitedMs: 0 });
+    }
+    if (normalized.timeoutMs <= 0) return Promise.resolve({ status: "timeout", waitedMs: 0 });
+    return new Promise((resolve) => {
+      const waiter = {
+        tokens: normalized.tokens,
+        limit: normalized.limit,
+        startedAt: now,
+        deadline: now + normalized.timeoutMs,
+        settled: false,
+        finish: (result) => {
+          if (waiter.settled) return;
+          waiter.settled = true;
+          waiter.cleanup?.();
+          const index = group.waiters.indexOf(waiter);
+          if (index >= 0) group.waiters.splice(index, 1);
+          resolve(result);
+        },
+      };
+      if (signal) {
+        const onAbort = () => {
+          waiter.finish({
+            status: "cancelled",
+            waitedMs: Date.now() - waiter.startedAt,
+          });
+          this._refresh();
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        waiter.cleanup = () => signal.removeEventListener("abort", onAbort);
+      }
+      group.waiters.push(waiter);
+      log({
+        level: "info",
+        msg: "quota wait",
+        groupId: normalized.groupId,
+        tokens: normalized.tokens,
+        limitTokens: normalized.limit,
+        timeoutMs: normalized.timeoutMs,
+      });
+      this._refresh();
+    });
+  }
+
+  settle(leaseId, actualTokens) {
+    const key = String(leaseId || "");
+    const record = this.leaseIndex.get(key);
+    if (!record) return false;
+    const now = Date.now();
+    const numeric = Number(actualTokens);
+    if (Number.isFinite(numeric)) {
+      record.entry.tokens = Math.max(0, Math.ceil(numeric));
+    }
+    record.entry.pending = false;
+    record.entry.expiresAt = now + QUOTA_WINDOW_MS;
+    const group = this.groups.get(record.groupId);
+    if (group && record.entry.tokens === 0) {
+      group.entries.delete(key);
+      this.leaseIndex.delete(key);
+    }
+    this._refresh();
+    return true;
+  }
+
+  release(leaseId) {
+    const key = String(leaseId || "");
+    const record = this.leaseIndex.get(key);
+    if (!record) return false;
+    const group = this.groups.get(record.groupId);
+    if (group) group.entries.delete(key);
+    this.leaseIndex.delete(key);
+    this._refresh();
+    return true;
+  }
+
+  _refresh() {
+    if (this.closed) return;
+    const now = Date.now();
+    for (const [groupId, group] of this.groups) {
+      this._prune(group, now);
+      for (let i = 0; i < group.waiters.length; ) {
+        const waiter = group.waiters[i];
+        if (waiter.deadline <= now) {
+          group.waiters.splice(i, 1);
+          waiter.finish({ status: "timeout", waitedMs: now - waiter.startedAt });
+          continue;
+        }
+        i += 1;
+      }
+      let used = this._used(group);
+      for (let i = 0; i < group.waiters.length; ) {
+        const waiter = group.waiters[i];
+        const available = Math.max(0, waiter.limit - used);
+        if (waiter.tokens <= available) {
+          group.waiters.splice(i, 1);
+          const leaseId = this._grant(group, groupId, waiter.tokens, now);
+          used += waiter.tokens;
+          waiter.finish({
+            status: "granted",
+            leaseId,
+            waitedMs: now - waiter.startedAt,
+          });
+          continue;
+        }
+        i += 1;
+      }
+    }
+    this._schedule(now);
+  }
+
+  _schedule(now) {
+    let next = Infinity;
+    for (const group of this.groups.values()) {
+      if (group.waiters.length === 0) continue;
+      for (const entry of group.entries.values()) {
+        if (entry.expiresAt < next) next = entry.expiresAt;
+      }
+      for (const waiter of group.waiters) {
+        if (waiter.deadline < next) next = waiter.deadline;
+      }
+    }
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    if (next === Infinity) return;
+    const delay = Math.max(0, Math.min(next - now, 2_147_483_647));
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this._refresh();
+    }, delay);
+    this.timer.unref?.();
+  }
+
+  close() {
+    this.closed = true;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    for (const group of this.groups.values()) {
+      for (const waiter of group.waiters) {
+        waiter.finish({ status: "cancelled" });
+      }
+    }
+  }
+}
+
+const quotaLedger = new QuotaLedger();
+
+function estimateRequestTokens(body, outputReserveTokens) {
+  const raw = body.toString("utf8");
+  // Image payloads can be huge but cost a bounded number of tokens; strip them
+  // so the estimator does not over-reserve the entire window for one image.
+  const stripped = raw
+    .replace(/data:[^"\\\s]+/g, "data:blob")
+    .replace(/[A-Za-z0-9+/=]{4096,}/g, "");
+  let cjk = 0;
+  let other = 0;
+  for (const char of stripped) {
+    const codePoint = char.codePointAt(0) || 0;
+    if (codePoint >= 0x2e80) cjk += 1;
+    else other += 1;
+  }
+  const inputTokens = Math.max(1, cjk + Math.ceil(other / 4));
+  const cap =
+    Number.isFinite(Number(outputReserveTokens)) && Number(outputReserveTokens) >= 0
+      ? Math.floor(Number(outputReserveTokens))
+      : 4096;
+  let requested;
+  try {
+    const json = JSON.parse(raw);
+    if (json && typeof json === "object") {
+      requested =
+        json.max_output_tokens ?? json.max_completion_tokens ?? json.max_tokens ?? undefined;
+    }
+  } catch {
+    /* non-JSON request: keep the configured reserve */
+  }
+  const outputReserveTokensResolved =
+    typeof requested === "number" && requested > 0 ? Math.min(Math.floor(requested), cap) : cap;
+  return { inputTokens, outputReserveTokens: outputReserveTokensResolved };
+}
+
+function numberOrZero(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+function extractUsageTotal(usage) {
+  if (!usage || typeof usage !== "object") return undefined;
+  const input =
+    numberOrZero(usage.input_tokens) +
+    numberOrZero(usage.cache_creation_input_tokens) +
+    numberOrZero(usage.cache_read_input_tokens);
+  const output = numberOrZero(usage.output_tokens);
+  const prompt = numberOrZero(usage.prompt_tokens);
+  const completion = numberOrZero(usage.completion_tokens);
+  const total = numberOrZero(usage.total_tokens);
+  if (total > 0) return total;
+  if (input > 0 || output > 0) return input + output;
+  if (prompt > 0 || completion > 0) return prompt + completion;
+  return undefined;
+}
+
+function messagesUsageFrom(usage) {
+  if (!usage || typeof usage !== "object") return undefined;
+  return {
+    input:
+      numberOrZero(usage.input_tokens) +
+      numberOrZero(usage.cache_creation_input_tokens) +
+      numberOrZero(usage.cache_read_input_tokens),
+    output: numberOrZero(usage.output_tokens),
+  };
+}
+
+function isResponseCompletionType(type) {
+  return (
+    type === "response.completed" || type === "response.incomplete" || type === "response.failed"
+  );
+}
+
+function recordResponseUsage(state, obj) {
+  let usage;
+  if (isResponseCompletionType(obj.type)) usage = obj.response?.usage ?? obj.usage;
+  if (obj.object === "response") usage = obj.usage;
+  if (!usage) return;
+  const total = extractUsageTotal(usage);
+  if (total !== undefined) state.responseTotal = total;
+}
+
+function recordMessagesUsage(state, obj) {
+  const type = obj.type;
+  if (type === "message_start" || type === "message") {
+    const usage = messagesUsageFrom(type === "message_start" ? obj.message?.usage : obj.usage);
+    if (!usage) return;
+    state.sawMessages = true;
+    state.messagesInput = usage.input;
+    state.messagesOutput = Math.max(state.messagesOutput, usage.output);
+    return;
+  }
+  if (type === "message_delta") {
+    const usage = messagesUsageFrom(obj.usage);
+    if (usage) state.messagesOutput = Math.max(state.messagesOutput, usage.output);
+  }
+}
+
+function isChatUsageObject(obj) {
+  if (!obj.usage || typeof obj.usage !== "object") return false;
+  return (
+    obj.object === "chat.completion" ||
+    obj.object === "chat.completion.chunk" ||
+    Array.isArray(obj.choices)
+  );
+}
+
+function recordChatUsage(state, obj) {
+  if (!isChatUsageObject(obj)) return;
+  const total = extractUsageTotal(obj.usage);
+  if (total !== undefined) state.chatTotal = total;
+}
+
+function inspectUsageFrame(state, obj) {
+  if (!obj || typeof obj !== "object") return;
+  recordResponseUsage(state, obj);
+  recordMessagesUsage(state, obj);
+  recordChatUsage(state, obj);
+}
+
+function createUsageCollector(contentType) {
+  const isSse = String(contentType || "")
+    .toLowerCase()
+    .includes("text/event-stream");
+  let buffer = "";
+  let jsonText = "";
+  const state = {
+    responseTotal: undefined,
+    chatTotal: undefined,
+    messagesInput: 0,
+    messagesOutput: 0,
+    sawMessages: false,
+  };
+
+  function inspectDataLine(line) {
+    const trimmed = line.endsWith("\r") ? line.slice(0, -1) : line;
+    if (!trimmed.startsWith("data:")) return;
+    const data = trimmed.slice(5).trim();
+    if (!data || data === "[DONE]") return;
+    try {
+      inspectUsageFrame(state, JSON.parse(data));
+    } catch {
+      /* ignore keepalive or malformed frames */
+    }
+  }
+
+  return {
+    feed(chunk) {
+      const text = chunk.toString("utf8");
+      if (!isSse) {
+        if (jsonText.length < 2_000_000) jsonText += text;
+        return;
+      }
+      buffer += text;
+      let newlineIndex = buffer.indexOf("\n");
+      while (newlineIndex >= 0) {
+        inspectDataLine(buffer.slice(0, newlineIndex));
+        buffer = buffer.slice(newlineIndex + 1);
+        newlineIndex = buffer.indexOf("\n");
+      }
+      if (buffer.length > 1_000_000) buffer = buffer.slice(-1000);
+    },
+    finish() {
+      if (isSse) {
+        if (buffer.trim()) inspectDataLine(buffer);
+      } else if (jsonText) {
+        try {
+          inspectUsageFrame(state, JSON.parse(jsonText));
+        } catch {
+          /* ignore non-JSON bodies */
+        }
+      }
+      if (state.sawMessages && (state.messagesInput > 0 || state.messagesOutput > 0)) {
+        return state.messagesInput + state.messagesOutput;
+      }
+      if (state.responseTotal !== undefined) return state.responseTotal;
+      if (state.chatTotal !== undefined) return state.chatTotal;
+      return undefined;
+    },
+  };
+}
+
+function resolveQuota(snapshot, resolved, body) {
+  const quota = snapshot.quota;
+  if (!quota?.enabled) return undefined;
+  const groupId = resolved.route?.quotaGroupId;
+  if (!groupId) return undefined;
+  const group = (quota.groups || []).find((item) => item && item.id === groupId);
+  if (!group) {
+    log({ level: "warn", msg: "quota group missing", groupId });
+    return undefined;
+  }
+  const tpm = Number(group.tpm);
+  if (!Number.isFinite(tpm) || tpm <= 0) return undefined;
+  const safetyRatio =
+    Number.isFinite(Number(quota.safetyRatio)) && Number(quota.safetyRatio) > 0
+      ? Number(quota.safetyRatio)
+      : 0.85;
+  const limitTokens = Math.max(1, Math.floor(tpm * safetyRatio));
+  const maxWaitMs =
+    Number.isFinite(Number(quota.maxWaitMs)) && Number(quota.maxWaitMs) >= 0
+      ? Math.floor(Number(quota.maxWaitMs))
+      : 60_000;
+  const outputReserveTokens = Number.isFinite(Number(quota.outputReserveTokens))
+    ? Math.max(0, Math.floor(Number(quota.outputReserveTokens)))
+    : 4096;
+  const estimate = estimateRequestTokens(body, outputReserveTokens);
+  const tokens = Math.min(
+    limitTokens,
+    Math.max(1, estimate.inputTokens + estimate.outputReserveTokens),
+  );
+  return { groupId, limitTokens, maxWaitMs, tokens, estimate };
+}
+
+function wrapLocalAcquire(result, groupId) {
+  if (result.status === "granted") {
+    return {
+      status: "granted",
+      lease: { remote: false, id: result.leaseId, groupId },
+      waitedMs: result.waitedMs ?? 0,
+    };
+  }
+  return result;
+}
+
+async function postQuotaCoordinator({ baseUrl, secret, requestPath, payload, timeoutMs, signal }) {
+  const url = `${String(baseUrl).replace(/\/+$/u, "")}${requestPath}`;
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(
+    () => {
+      timedOut = true;
+      controller.abort();
+    },
+    Math.max(1000, timeoutMs),
+  );
+  const onAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  }
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${secret}`,
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    const text = await response.text();
+    let json;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = undefined;
+    }
+    if (!response.ok) {
+      throw new Error(`quota coordinator HTTP ${response.status}: ${text.slice(0, 200)}`);
+    }
+    return json ?? {};
+  } catch (error) {
+    if (timedOut) {
+      const timeoutError = new Error("quota coordinator request timed out");
+      timeoutError.code = "QUOTA_COORDINATOR_TIMEOUT";
+      throw timeoutError;
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+function coordinatorOptions(snapshot) {
+  const quota = snapshot?.quota || {};
+  return {
+    coordinatorUrl: typeof quota.coordinatorUrl === "string" ? quota.coordinatorUrl : "",
+    secret: typeof quota.coordinatorSecret === "string" ? quota.coordinatorSecret : "",
+    fallbackLocal: quota.coordinatorFallbackLocal !== false,
+  };
+}
+
+async function acquireLocalQuota({ groupId, limitTokens, tokens, timeoutMs, signal }) {
+  const result = await quotaLedger.acquire({
+    groupId,
+    limitTokens,
+    tokens,
+    timeoutMs,
+    signal,
+  });
+  return wrapLocalAcquire(result, groupId);
+}
+
+function interpretCoordinatorGrant(json, context) {
+  const { groupId, coordinatorUrl, coordinatorSecret, startedAt } = context;
+  if (json.status === "granted" && typeof json.leaseId === "string") {
+    return {
+      status: "granted",
+      lease: {
+        remote: true,
+        id: json.leaseId,
+        groupId,
+        coordinatorUrl,
+        coordinatorSecret,
+      },
+      waitedMs: Date.now() - startedAt,
+    };
+  }
+  if (json.status === "timeout") {
+    return { status: "timeout", waitedMs: Date.now() - startedAt };
+  }
+  if (json.status === "cancelled") return { status: "cancelled" };
+  log({ level: "warn", msg: "quota coordinator invalid response", response: json });
+  return undefined;
+}
+
+function handleCoordinatorError(error, { fallbackLocal, startedAt }) {
+  if (error?.code === "QUOTA_COORDINATOR_TIMEOUT") {
+    log({
+      level: "warn",
+      msg: "quota coordinator timed out",
+      error: String(error?.message || error),
+    });
+    return { status: "timeout", waitedMs: Date.now() - startedAt };
+  }
+  log({
+    level: "warn",
+    msg: "quota coordinator unavailable",
+    error: String(error?.message || error),
+    fallbackLocal,
+  });
+  return fallbackLocal ? undefined : { status: "timeout", waitedMs: Date.now() - startedAt };
+}
+
+async function acquireFromCoordinator(options, args) {
+  const { coordinatorUrl, secret, fallbackLocal } = options;
+  const { groupId, limitTokens, tokens, timeoutMs, signal } = args;
+  const startedAt = Date.now();
+  if (secret) {
+    try {
+      const json = await postQuotaCoordinator({
+        baseUrl: coordinatorUrl,
+        secret,
+        requestPath: QUOTA_COORDINATOR_PATHS.acquire,
+        payload: { groupId, limitTokens, tokens, timeoutMs },
+        timeoutMs: timeoutMs + 5000,
+        signal,
+      });
+      const interpreted = interpretCoordinatorGrant(json, {
+        groupId,
+        coordinatorUrl,
+        coordinatorSecret: secret,
+        startedAt,
+      });
+      if (interpreted) return interpreted;
+    } catch (error) {
+      if (signal?.aborted) return { status: "cancelled" };
+      const failure = handleCoordinatorError(error, { fallbackLocal, startedAt });
+      if (failure) return failure;
+    }
+  } else {
+    log({ level: "warn", msg: "quota coordinator secret missing", fallbackLocal });
+    if (!fallbackLocal) return { status: "timeout", waitedMs: 0 };
+  }
+  const remaining = Math.max(0, timeoutMs - (Date.now() - startedAt));
+  return acquireLocalQuota({
+    groupId,
+    limitTokens,
+    tokens,
+    timeoutMs: remaining,
+    signal,
+  });
+}
+
+const quotaGate = {
+  async acquire(snapshot, args) {
+    const options = coordinatorOptions(snapshot);
+    if (!options.coordinatorUrl) return acquireLocalQuota(args);
+    return acquireFromCoordinator(options, args);
+  },
+
+  async settle(lease, actualTokens) {
+    if (!lease) return;
+    if (!lease.remote) {
+      quotaLedger.settle(lease.id, actualTokens);
+      return;
+    }
+    if (!lease.coordinatorUrl || !lease.coordinatorSecret) return;
+    try {
+      await postQuotaCoordinator({
+        baseUrl: lease.coordinatorUrl,
+        secret: lease.coordinatorSecret,
+        requestPath: QUOTA_COORDINATOR_PATHS.settle,
+        payload: { leaseId: lease.id, tokens: actualTokens },
+        timeoutMs: 5000,
+      });
+    } catch (error) {
+      log({
+        level: "warn",
+        msg: "quota coordinator settle failed",
+        error: String(error?.message || error),
+      });
+    }
+  },
+
+  async release(lease) {
+    if (!lease) return;
+    if (!lease.remote) {
+      quotaLedger.release(lease.id);
+      return;
+    }
+    if (!lease.coordinatorUrl || !lease.coordinatorSecret) return;
+    try {
+      await postQuotaCoordinator({
+        baseUrl: lease.coordinatorUrl,
+        secret: lease.coordinatorSecret,
+        requestPath: QUOTA_COORDINATOR_PATHS.release,
+        payload: { leaseId: lease.id },
+        timeoutMs: 5000,
+      });
+    } catch (error) {
+      log({
+        level: "warn",
+        msg: "quota coordinator release failed",
+        error: String(error?.message || error),
+      });
+    }
+  },
+};
+
+function sendQuotaTimeout(res, pathname, waitMs) {
+  const seconds = Math.max(1, Math.round(waitMs / 1000));
+  const message = `模型额度等待超过 ${seconds} 秒，请稍后重试（429 rate limit）`;
+  const retryHeaders = { "retry-after": String(seconds) };
+  if (pathname.includes("/messages")) {
+    sendJson(
+      res,
+      429,
+      { type: "error", error: { type: "rate_limit_error", message } },
+      retryHeaders,
+    );
+    return;
+  }
+  sendJson(
+    res,
+    429,
+    { error: { type: "rate_limit_error", code: "rate_limit_exceeded", message } },
+    retryHeaders,
+  );
+}
+
+function secretsMatch(provided, expected) {
+  const a = Buffer.from(String(provided || ""), "utf8");
+  const b = Buffer.from(String(expected || ""), "utf8");
+  if (a.length !== b.length || a.length === 0) return false;
+  return timingSafeEqual(a, b);
+}
+
+function isCoordinatorAuthorized(req, quota) {
+  if (!quota?.enabled) return false;
+  const expectedSecret = typeof quota.coordinatorSecret === "string" ? quota.coordinatorSecret : "";
+  if (!expectedSecret) return false;
+  const authHeader = String(req.headers.authorization || "");
+  const provided = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : "";
+  return secretsMatch(provided, expectedSecret);
+}
+
+async function readCoordinatorPayload(req, res) {
+  try {
+    const raw = await readBody(req, 64 * 1024);
+    const parsed = raw.length ? JSON.parse(raw.toString("utf8")) : {};
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    sendJson(res, 400, { error: { message: "invalid JSON body" } });
+    return undefined;
+  }
+}
+
+function isValidPositiveNumber(value) {
+  return Number.isFinite(value) && value > 0;
+}
+
+function isValidAcquirePayload(groupId, limitTokens, tokens, timeoutMs) {
+  if (!groupId || !isValidPositiveNumber(limitTokens) || !isValidPositiveNumber(tokens)) {
+    return false;
+  }
+  return Number.isFinite(timeoutMs) && timeoutMs >= 0 && timeoutMs <= 300_000;
+}
+
+async function handleCoordinatorAcquire(res, payload) {
+  const groupId = typeof payload.groupId === "string" ? payload.groupId.slice(0, 128) : "";
+  const limitTokens = Number(payload.limitTokens);
+  const tokens = Number(payload.tokens);
+  const timeoutMs = Number(payload.timeoutMs);
+  if (!isValidAcquirePayload(groupId, limitTokens, tokens, timeoutMs)) {
+    sendJson(res, 400, { error: { message: "invalid acquire payload" } });
+    return;
+  }
+  const controller = new AbortController();
+  res.on("close", () => {
+    if (!res.writableEnded) controller.abort();
+  });
+  const result = await quotaLedger.acquire({
+    groupId,
+    limitTokens,
+    tokens,
+    timeoutMs,
+    signal: controller.signal,
+  });
+  if (res.writableEnded || res.destroyed || controller.signal.aborted) return;
+  if (result.status === "granted") {
+    sendJson(res, 200, { status: "granted", leaseId: result.leaseId });
+    return;
+  }
+  if (result.status === "timeout") {
+    sendJson(res, 200, { status: "timeout" });
+    return;
+  }
+  sendJson(res, 400, { status: "invalid" });
+}
+
+function handleCoordinatorSettle(res, payload) {
+  const leaseId = typeof payload.leaseId === "string" ? payload.leaseId : "";
+  if (!leaseId) {
+    sendJson(res, 400, { error: { message: "missing leaseId" } });
+    return;
+  }
+  const tokens = Number(payload.tokens);
+  const ok = quotaLedger.settle(leaseId, Number.isFinite(tokens) ? tokens : undefined);
+  sendJson(res, 200, { ok });
+}
+
+function handleCoordinatorRelease(res, payload) {
+  const leaseId = typeof payload.leaseId === "string" ? payload.leaseId : "";
+  if (!leaseId) {
+    sendJson(res, 400, { error: { message: "missing leaseId" } });
+    return;
+  }
+  sendJson(res, 200, { ok: quotaLedger.release(leaseId) });
+}
+
+async function handleQuotaCoordinatorRequest(req, res) {
+  const snapshot = await loadSnapshot();
+  const quota = snapshot?.quota;
+  if (!isCoordinatorAuthorized(req, quota)) {
+    sendJson(res, 401, { error: { message: "unauthorized" } });
+    return;
+  }
+  const url = new URL(req.url || "/", "http://quota.local");
+  if (url.pathname === QUOTA_COORDINATOR_PATHS.health && req.method === "GET") {
+    sendJson(res, 200, { ok: true, service: "paseo-quota-coordinator" });
+    return;
+  }
+  if (req.method !== "POST") {
+    sendJson(res, 404, { error: { message: "not found" } });
+    return;
+  }
+  const payload = await readCoordinatorPayload(req, res);
+  if (!payload) return;
+  if (url.pathname === QUOTA_COORDINATOR_PATHS.acquire) {
+    await handleCoordinatorAcquire(res, payload);
+    return;
+  }
+  if (url.pathname === QUOTA_COORDINATOR_PATHS.settle) {
+    handleCoordinatorSettle(res, payload);
+    return;
+  }
+  if (url.pathname === QUOTA_COORDINATOR_PATHS.release) {
+    handleCoordinatorRelease(res, payload);
+    return;
+  }
+  sendJson(res, 404, { error: { message: "not found" } });
+}
+
+let quotaCoordinatorServer = null;
+
+function startQuotaCoordinatorServer(snapshot) {
+  const quota = snapshot?.quota;
+  if (!quota?.enabled || quota.coordinatorServePort === undefined || quotaCoordinatorServer) {
+    return;
+  }
+  const host = quota.coordinatorServeHost || "127.0.0.1";
+  const port = quota.coordinatorServePort;
+  const server = http.createServer((req, res) => {
+    void handleQuotaCoordinatorRequest(req, res).catch((error) => {
+      log({
+        level: "error",
+        msg: "quota coordinator request failed",
+        error: String(error?.message || error),
+      });
+      if (!res.headersSent) {
+        sendJson(res, 500, { error: { message: "quota coordinator error" } });
+      } else {
+        res.destroy();
+      }
+    });
+  });
+  server.requestTimeout = 0;
+  server.headersTimeout = 0;
+  server.timeout = 0;
+  server.on("error", (error) => {
+    log({
+      level: "error",
+      msg: "quota coordinator server error",
+      error: String(error?.message || error),
+    });
+  });
+  server.listen(port, host, () => {
+    log({ msg: "quota coordinator listening", host, port });
+  });
+  quotaCoordinatorServer = server;
+}
+
 /* ------------------------------- forwarding ------------------------------ */
 
 function readBody(req, maxBytes) {
@@ -182,7 +1019,7 @@ function applyAuth(headers, target) {
   }
 }
 
-function forward({ req, res, body, resolved }) {
+function forward({ req, res, body, resolved, quotaLease, quotaReservedTokens, quotaGroupId }) {
   const targetUrl = buildUpstreamUrl(
     resolved.target.baseUrl,
     new URL(req.url, "http://aggregator.local").pathname,
@@ -211,6 +1048,31 @@ function forward({ req, res, body, resolved }) {
   if (payload.length) headers["content-length"] = String(payload.length);
   applyAuth(headers, resolved.target);
 
+  let quotaSettled = false;
+  const settleQuota = (actualTokens) => {
+    if (!quotaLease || quotaSettled) return;
+    quotaSettled = true;
+    void quotaGate.settle(quotaLease, actualTokens);
+  };
+  const releaseQuota = (reason) => {
+    if (!quotaLease || quotaSettled) return;
+    quotaSettled = true;
+    log({ level: "info", msg: "quota release", reason, groupId: quotaGroupId });
+    void quotaGate.release(quotaLease);
+  };
+  const settleQuotaConservative = (reason) => {
+    if (!quotaLease || quotaSettled) return;
+    quotaSettled = true;
+    log({
+      level: "warn",
+      msg: "quota settle conservative",
+      reason,
+      groupId: quotaGroupId,
+      tokens: quotaReservedTokens,
+    });
+    void quotaGate.settle(quotaLease, quotaReservedTokens);
+  };
+
   const started = Date.now();
   const transport = targetUrl.protocol === "https:" ? https : http;
   const upstreamReq = transport.request(
@@ -223,14 +1085,52 @@ function forward({ req, res, body, resolved }) {
       headers,
     },
     (upstreamRes) => {
+      const statusCode = upstreamRes.statusCode || 502;
+      const okStatus = statusCode >= 200 && statusCode < 300;
       const outHeaders = {};
       for (const [key, value] of Object.entries(upstreamRes.headers)) {
         if (HOP_BY_HOP.has(key.toLowerCase())) continue;
         outHeaders[key] = value;
       }
-      res.writeHead(upstreamRes.statusCode || 502, outHeaders);
-      upstreamRes.pipe(res);
+      const collector = quotaLease ? createUsageCollector(outHeaders["content-type"] || "") : null;
+      if (collector) upstreamRes.on("data", (chunk) => collector.feed(chunk));
+      let upstreamCompleted = false;
+      upstreamRes.on("error", (error) => {
+        log({
+          level: "error",
+          msg: "upstream stream error",
+          target: resolved.target.id,
+          error: String(error?.message || error),
+        });
+        if (okStatus) settleQuotaConservative("upstream_stream_error");
+        else releaseQuota("upstream_stream_error");
+      });
+      upstreamRes.on("close", () => {
+        if (upstreamCompleted) return;
+        if (okStatus) settleQuotaConservative("upstream_stream_closed");
+        else releaseQuota("upstream_stream_closed");
+      });
       upstreamRes.on("end", () => {
+        upstreamCompleted = true;
+        if (quotaLease) {
+          if (okStatus) {
+            const actual = collector?.finish();
+            const tokens =
+              typeof actual === "number" && Number.isFinite(actual) && actual >= 0
+                ? actual
+                : quotaReservedTokens;
+            log({
+              level: "info",
+              msg: "quota settle",
+              groupId: quotaGroupId,
+              reserved: quotaReservedTokens,
+              actual: tokens,
+            });
+            settleQuota(tokens);
+          } else {
+            releaseQuota(`upstream_${statusCode}`);
+          }
+        }
         log({
           level: "info",
           msg: "forward",
@@ -240,6 +1140,8 @@ function forward({ req, res, body, resolved }) {
           stream: String(outHeaders["content-type"] || "").includes("text/event-stream"),
         });
       });
+      res.writeHead(statusCode, outHeaders);
+      upstreamRes.pipe(res);
     },
   );
 
@@ -250,6 +1152,8 @@ function forward({ req, res, body, resolved }) {
       target: resolved.target.id,
       error: String(error?.message || error),
     });
+    if (res.headersSent) settleQuotaConservative("upstream_request_error");
+    else releaseQuota("upstream_request_error");
     if (!res.headersSent) {
       sendJson(res, 502, {
         error: {
@@ -379,9 +1283,73 @@ async function dispatchForward(req, res, snap) {
     return;
   }
 
+  const quota = resolveQuota(snap, resolved, body);
+  let lease;
+  if (quota) {
+    const abortController = new AbortController();
+    const onClientClose = () => {
+      if (!res.writableEnded) abortController.abort();
+    };
+    res.on("close", onClientClose);
+    const startedAt = Date.now();
+    let result;
+    try {
+      result = await quotaGate.acquire(snap, {
+        groupId: quota.groupId,
+        limitTokens: quota.limitTokens,
+        tokens: quota.tokens,
+        timeoutMs: quota.maxWaitMs,
+        signal: abortController.signal,
+      });
+    } finally {
+      res.off("close", onClientClose);
+    }
+    if (result.status === "cancelled" || res.writableEnded || res.destroyed) {
+      if (result.lease) void quotaGate.release(result.lease);
+      return;
+    }
+    if (result.status !== "granted" || !result.lease) {
+      log({
+        level: "warn",
+        msg: "quota timeout",
+        routeId: resolved.route.id,
+        groupId: quota.groupId,
+        tokens: quota.tokens,
+        limitTokens: quota.limitTokens,
+        waitMs: Date.now() - startedAt,
+      });
+      sendQuotaTimeout(
+        res,
+        new URL(req.url || "/", "http://aggregator.local").pathname,
+        quota.maxWaitMs,
+      );
+      return;
+    }
+    lease = result.lease;
+    log({
+      level: "info",
+      msg: "quota granted",
+      routeId: resolved.route.id,
+      groupId: quota.groupId,
+      tokens: quota.tokens,
+      limitTokens: quota.limitTokens,
+      waitedMs: result.waitedMs ?? 0,
+      remote: Boolean(lease.remote),
+    });
+  }
+
   try {
-    forward({ req, res, body, resolved });
+    forward({
+      req,
+      res,
+      body,
+      resolved,
+      quotaLease: lease,
+      quotaReservedTokens: quota?.tokens,
+      quotaGroupId: quota?.groupId,
+    });
   } catch (error) {
+    if (lease) void quotaGate.release(lease);
     sendDispatchError(res, error);
   }
 }
@@ -426,6 +1394,7 @@ server.keepAliveTimeout = 65_000;
 
 // Load once before listen so a bad snapshot fails fast in tests/services.
 await loadSnapshot(true);
+startQuotaCoordinatorServer(currentSnapshot);
 
 const PORT = Number(process.env.AGGREGATOR_PORT || currentSnapshot?.port || 8791);
 const HOST = process.env.AGGREGATOR_HOST || currentSnapshot?.host || "127.0.0.1";
@@ -435,5 +1404,9 @@ server.listen(PORT, HOST, () => {
 });
 
 for (const signal of ["SIGTERM", "SIGINT"]) {
-  process.on(signal, () => server.close(() => process.exit(0)));
+  process.on(signal, () => {
+    quotaLedger.close();
+    quotaCoordinatorServer?.close();
+    server.close(() => process.exit(0));
+  });
 }

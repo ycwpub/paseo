@@ -1,0 +1,636 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { isArkOverloadError } from "../agent/ark-overload-auto-continue.js";
+
+const RUNNER = path.join(path.dirname(fileURLToPath(import.meta.url)), "aggregator-runner.mjs");
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.listen(0, "127.0.0.1", () => {
+      const port = (server.address() as { port: number }).port;
+      server.close(() => resolve(port));
+    });
+    server.on("error", reject);
+  });
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitUntil(
+  predicate: () => boolean | Promise<boolean>,
+  timeoutMs = 3000,
+  label = "condition",
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (await predicate()) return;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
+    await sleep(20);
+  }
+}
+
+function sse(events: Array<[string, Record<string, unknown>]>): string {
+  return events
+    .map(([type, data]) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`)
+    .join("");
+}
+
+function responsesSse(totalTokens: number): string {
+  const output = [
+    {
+      type: "message",
+      id: "message-test",
+      role: "assistant",
+      status: "completed",
+      content: [{ type: "output_text", text: "ok", annotations: [] }],
+    },
+  ];
+  return sse([
+    ["response.created", { response: { id: "resp-mock", status: "in_progress", output: [] } }],
+    ["response.output_item.added", { output_index: 0, item: output[0] }],
+    ["response.output_item.done", { output_index: 0, item: output[0] }],
+    [
+      "response.completed",
+      {
+        response: {
+          id: "resp-mock",
+          object: "response",
+          status: "completed",
+          output,
+          usage: {
+            input_tokens: Math.max(0, totalTokens - 4),
+            output_tokens: 4,
+            total_tokens: totalTokens,
+          },
+        },
+      },
+    ],
+  ]);
+}
+
+function messagesSse(totalInput: number, outputTokens: number): string {
+  return sse([
+    [
+      "message_start",
+      {
+        message: {
+          id: "msg-mock",
+          type: "message",
+          role: "assistant",
+          model: "ep-test",
+          content: [],
+          stop_reason: null,
+          usage: {
+            input_tokens: totalInput - 2,
+            cache_read_input_tokens: 2,
+            output_tokens: 1,
+          },
+        },
+      },
+    ],
+    ["content_block_start", { index: 0, content_block: { type: "text", text: "" } }],
+    ["content_block_delta", { index: 0, delta: { type: "text_delta", text: "ok" } }],
+    ["content_block_stop", { index: 0 }],
+    [
+      "message_delta",
+      {
+        delta: { stop_reason: "end_turn", stop_sequence: null },
+        usage: { output_tokens: outputTokens },
+      },
+    ],
+    ["message_stop", {}],
+  ]);
+}
+
+function chatSse(totalTokens: number): string {
+  const base = {
+    id: "chat-mock",
+    object: "chat.completion.chunk",
+    created: 1,
+    model: "ep-test",
+  };
+  return [
+    `data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { content: "ok" } }] })}\n\n`,
+    `data: ${JSON.stringify({
+      ...base,
+      choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+      usage: { prompt_tokens: totalTokens - 3, completion_tokens: 3, total_tokens: totalTokens },
+    })}\n\n`,
+    "data: [DONE]\n\n",
+  ].join("");
+}
+
+interface MockUpstream {
+  port: number;
+  captured: Array<{ url: string; body: string }>;
+  close: () => Promise<void>;
+}
+
+async function startMockUpstream(
+  respond: (req: IncomingMessage, res: ServerResponse, body: string) => void | Promise<void>,
+): Promise<MockUpstream> {
+  const captured: Array<{ url: string; body: string }> = [];
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => {
+      const body = Buffer.concat(chunks).toString("utf8");
+      captured.push({ url: req.url || "/", body });
+      void Promise.resolve(respond(req, res, body)).catch((error) => {
+        if (!res.headersSent) {
+          res.statusCode = 500;
+          res.end(String(error));
+        } else {
+          res.destroy();
+        }
+      });
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  return {
+    port,
+    captured,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+interface RunnerHandle {
+  baseUrl: string;
+  entries: () => Array<Record<string, unknown>>;
+  waitForLog: (
+    predicate: (entry: Record<string, unknown>) => boolean,
+    label: string,
+    timeoutMs?: number,
+  ) => Promise<Record<string, unknown>>;
+  logLines: () => string;
+  close: () => Promise<void>;
+}
+
+async function startRunner(input: {
+  runtime: Record<string, unknown>;
+  env?: Record<string, string>;
+}): Promise<RunnerHandle> {
+  const dir = await mkdtemp(path.join(tmpdir(), "agg-quota-"));
+  const runtimePath = path.join(dir, "runtime.json");
+  await writeFile(runtimePath, JSON.stringify(input.runtime), { mode: 0o600 });
+  const child: ChildProcess = spawn(process.execPath, [RUNNER], {
+    env: {
+      ...process.env,
+      AGGREGATOR_RUNTIME: runtimePath,
+      AGGREGATOR_PORT: String(input.runtime.port),
+      ...input.env,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout?.on("data", (chunk) => {
+    stdout += String(chunk);
+  });
+  child.stderr?.on("data", (chunk) => {
+    stderr += String(chunk);
+  });
+  const baseUrl = `http://127.0.0.1:${input.runtime.port}`;
+  const deadline = Date.now() + 10000;
+  for (;;) {
+    try {
+      const response = await fetch(`${baseUrl}/healthz`);
+      if (response.ok) break;
+    } catch {
+      /* not up yet */
+    }
+    if (Date.now() > deadline) {
+      child.kill("SIGTERM");
+      throw new Error(
+        `runner did not become healthy: ${stderr.slice(-1000)} ${stdout.slice(-1000)}`,
+      );
+    }
+    await sleep(50);
+  }
+  const entries = () =>
+    stdout
+      .split("\n")
+      .filter((line) => line.trim().length > 0)
+      .map((line) => {
+        try {
+          return JSON.parse(line) as Record<string, unknown>;
+        } catch {
+          return { raw: line };
+        }
+      });
+  return {
+    baseUrl,
+    entries,
+    logLines: () => stdout,
+    waitForLog: async (predicate, label, timeoutMs = 3000) => {
+      let found: Record<string, unknown> | undefined;
+      await waitUntil(
+        () => {
+          found = entries().find(predicate);
+          return found !== undefined;
+        },
+        timeoutMs,
+        label,
+      );
+      return found!;
+    },
+    close: async () => {
+      child.kill("SIGTERM");
+      await once(child, "exit").catch(() => {});
+      await rm(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+function quotaConfig(overrides: Record<string, unknown> = {}) {
+  return {
+    enabled: true,
+    maxWaitMs: 2000,
+    safetyRatio: 1,
+    outputReserveTokens: 80,
+    groups: [{ id: "g1", name: "Ark 额度", tpm: 100 }],
+    coordinatorFallbackLocal: true,
+    ...overrides,
+  };
+}
+
+function runtimeConfig(input: {
+  port: number;
+  targetPort: number;
+  quota: unknown;
+  routePattern?: string;
+}) {
+  return {
+    host: "127.0.0.1",
+    port: input.port,
+    maxBodyBytes: 1024 * 1024,
+    targets: [
+      {
+        id: "mock",
+        name: "Mock Ark",
+        baseUrl: `http://127.0.0.1:${input.targetPort}/v1`,
+        auth: { type: "bearer", secret: "upstream-key" },
+      },
+    ],
+    routes: [
+      {
+        id: "r1",
+        name: "all",
+        enabled: true,
+        match: "wildcard",
+        pattern: input.routePattern ?? "*",
+        priority: 100,
+        targetId: "mock",
+        quotaGroupId: "g1",
+      },
+    ],
+    defaultTargetId: "mock",
+    quota: input.quota,
+  };
+}
+
+const POST_JSON = (body: Record<string, unknown>) => ({
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+describe("aggregator runner quota", () => {
+  it("waits for quota and grants after the first request settles with lower usage", async () => {
+    const mock = await startMockUpstream(async (_req, res) => {
+      await sleep(350);
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(responsesSse(10));
+    });
+    const port = await freePort();
+    const runner = await startRunner({
+      runtime: runtimeConfig({ port, targetPort: mock.port, quota: quotaConfig() }),
+    });
+    try {
+      const first = fetch(
+        `${runner.baseUrl}/v1/responses`,
+        POST_JSON({ model: "ep-test", input: "hi" }),
+      );
+      await waitUntil(() => mock.captured.length === 1, 2000, "first upstream request");
+      await runner.waitForLog((entry) => entry.msg === "quota granted", "first grant");
+
+      const started = Date.now();
+      const secondResponse = await fetch(
+        `${runner.baseUrl}/v1/responses`,
+        POST_JSON({ model: "ep-test", input: "hi" }),
+      );
+      const elapsed = Date.now() - started;
+      const second = await first;
+      expect(second.status).toBe(200);
+      expect(secondResponse.status).toBe(200);
+      expect(elapsed).toBeGreaterThanOrEqual(250);
+      await runner.waitForLog((entry) => entry.msg === "quota settle", "settle");
+      await runner.waitForLog(
+        (entry) => entry.msg === "quota granted" && Number(entry.waitedMs) > 0,
+        "second grant",
+      );
+      expect(mock.captured).toHaveLength(2);
+    } finally {
+      await runner.close();
+      await mock.close();
+    }
+  }, 15000);
+
+  it("returns protocol-compatible 429 after the wait timeout without charging", async () => {
+    const mock = await startMockUpstream(async (_req, res) => {
+      await sleep(900);
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(responsesSse(10));
+    });
+    const port = await freePort();
+    const runner = await startRunner({
+      runtime: runtimeConfig({
+        port,
+        targetPort: mock.port,
+        quota: quotaConfig({ maxWaitMs: 150, outputReserveTokens: 99 }),
+      }),
+    });
+    try {
+      const first = fetch(
+        `${runner.baseUrl}/v1/responses`,
+        POST_JSON({ model: "ep-test", input: "hi" }),
+      );
+      await waitUntil(() => mock.captured.length === 1, 2000, "first upstream request");
+
+      const timedOut = await fetch(
+        `${runner.baseUrl}/v1/responses`,
+        POST_JSON({ model: "ep-test", input: "hi" }),
+      );
+      expect(timedOut.status).toBe(429);
+      expect(timedOut.headers.get("retry-after")).toBe("1");
+      const openaiBody = (await timedOut.json()) as {
+        error: { type: string; message: string };
+      };
+      expect(openaiBody.error.type).toBe("rate_limit_error");
+      expect(isArkOverloadError({ error: JSON.stringify(openaiBody) })).toBe(true);
+
+      const messagesTimedOut = await fetch(
+        `${runner.baseUrl}/v1/messages`,
+        POST_JSON({ model: "ep-test", messages: [{ role: "user", content: "hi" }] }),
+      );
+      expect(messagesTimedOut.status).toBe(429);
+      const anthropicBody = (await messagesTimedOut.json()) as {
+        type: string;
+        error: { type: string; message: string };
+      };
+      expect(anthropicBody.type).toBe("error");
+      expect(anthropicBody.error.type).toBe("rate_limit_error");
+
+      const firstResponse = await first;
+      expect(firstResponse.status).toBe(200);
+      expect(mock.captured).toHaveLength(1);
+      const entries = runner.entries();
+      expect(entries.filter((entry) => entry.msg === "quota timeout")).toHaveLength(2);
+      expect(entries.filter((entry) => entry.msg === "quota settle")).toHaveLength(1);
+    } finally {
+      await runner.close();
+      await mock.close();
+    }
+  }, 15000);
+
+  it("removes a cancelled waiter so it cannot consume a later grant", async () => {
+    const mock = await startMockUpstream(async (_req, res) => {
+      await sleep(350);
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(responsesSse(10));
+    });
+    const port = await freePort();
+    const runner = await startRunner({
+      runtime: runtimeConfig({
+        port,
+        targetPort: mock.port,
+        quota: quotaConfig({ maxWaitMs: 1200 }),
+      }),
+    });
+    try {
+      const first = fetch(
+        `${runner.baseUrl}/v1/responses`,
+        POST_JSON({ model: "ep-test", input: "hi" }),
+      );
+      await waitUntil(() => mock.captured.length === 1, 2000, "first upstream request");
+
+      const controller = new AbortController();
+      const cancelled = fetch(`${runner.baseUrl}/v1/responses`, {
+        ...POST_JSON({ model: "ep-test", input: "hi" }),
+        signal: controller.signal,
+      });
+      await runner.waitForLog((entry) => entry.msg === "quota wait", "queued waiter");
+      controller.abort();
+      await expect(cancelled).rejects.toThrow();
+
+      const firstResponse = await first;
+      expect(firstResponse.status).toBe(200);
+      await runner.waitForLog((entry) => entry.msg === "quota settle", "settle");
+
+      const third = await fetch(
+        `${runner.baseUrl}/v1/responses`,
+        POST_JSON({ model: "ep-test", input: "hi" }),
+      );
+      expect(third.status).toBe(200);
+      const grants = runner.entries().filter((entry) => entry.msg === "quota granted");
+      expect(grants).toHaveLength(2);
+      expect(grants.every((entry) => entry.waitedMs === 0)).toBe(true);
+    } finally {
+      await runner.close();
+      await mock.close();
+    }
+  }, 15000);
+
+  it("settles actual usage for Responses, Messages and Chat Completions streams", async () => {
+    const mock = await startMockUpstream(async (req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      if (req.url?.includes("/messages")) {
+        res.end(messagesSse(6, 5));
+        return;
+      }
+      if (req.url?.includes("/chat/completions")) {
+        res.end(chatSse(10));
+        return;
+      }
+      res.end(responsesSse(17));
+    });
+    const port = await freePort();
+    const runner = await startRunner({
+      runtime: runtimeConfig({
+        port,
+        targetPort: mock.port,
+        quota: quotaConfig({
+          maxWaitMs: 500,
+          outputReserveTokens: 10,
+          groups: [{ id: "g1", name: "Ark 额度", tpm: 100000 }],
+        }),
+      }),
+    });
+    try {
+      const responses = await fetch(
+        `${runner.baseUrl}/v1/responses`,
+        POST_JSON({ model: "ep-test", input: "hi" }),
+      );
+      expect(responses.status).toBe(200);
+      const messages = await fetch(
+        `${runner.baseUrl}/v1/messages`,
+        POST_JSON({ model: "ep-test", messages: [{ role: "user", content: "hi" }] }),
+      );
+      expect(messages.status).toBe(200);
+      const chat = await fetch(
+        `${runner.baseUrl}/v1/chat/completions`,
+        POST_JSON({ model: "ep-test", messages: [{ role: "user", content: "hi" }] }),
+      );
+      expect(chat.status).toBe(200);
+
+      const settles = runner
+        .entries()
+        .filter((entry) => entry.msg === "quota settle")
+        .map((entry) => entry.actual);
+      expect(settles).toEqual([17, 11, 10]);
+    } finally {
+      await runner.close();
+      await mock.close();
+    }
+  }, 15000);
+
+  it("releases the reservation when upstream returns 429", async () => {
+    let calls = 0;
+    const mock = await startMockUpstream(async (_req, res) => {
+      calls += 1;
+      if (calls === 1) {
+        res.writeHead(429, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { message: "too many requests" } }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(responsesSse(10));
+    });
+    const port = await freePort();
+    const runner = await startRunner({
+      runtime: runtimeConfig({
+        port,
+        targetPort: mock.port,
+        quota: quotaConfig({
+          maxWaitMs: 200,
+          outputReserveTokens: 99,
+          groups: [{ id: "g1", name: "Ark 额度", tpm: 100 }],
+        }),
+      }),
+    });
+    try {
+      const first = await fetch(
+        `${runner.baseUrl}/v1/responses`,
+        POST_JSON({ model: "ep-test", input: "hi" }),
+      );
+      expect(first.status).toBe(429);
+      await runner.waitForLog(
+        (entry) => entry.msg === "quota release" && entry.reason === "upstream_429",
+        "upstream release",
+      );
+      const started = Date.now();
+      const second = await fetch(
+        `${runner.baseUrl}/v1/responses`,
+        POST_JSON({ model: "ep-test", input: "hi" }),
+      );
+      expect(second.status).toBe(200);
+      expect(Date.now() - started).toBeLessThan(200);
+    } finally {
+      await runner.close();
+      await mock.close();
+    }
+  }, 15000);
+
+  it("shares one ledger across two aggregators through the coordinator endpoint", async () => {
+    const mockA = await startMockUpstream(async (_req, res) => {
+      await sleep(400);
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(responsesSse(10));
+    });
+    const mockB = await startMockUpstream(async (_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(responsesSse(10));
+    });
+    const portA = await freePort();
+    const portB = await freePort();
+    const coordinatorPort = await freePort();
+    const secret = "shared-quota-secret";
+    const runnerA = await startRunner({
+      runtime: runtimeConfig({
+        port: portA,
+        targetPort: mockA.port,
+        quota: quotaConfig({
+          maxWaitMs: 1500,
+          coordinatorSecret: secret,
+          coordinatorServeHost: "127.0.0.1",
+          coordinatorServePort: coordinatorPort,
+        }),
+      }),
+    });
+    const runnerB = await startRunner({
+      runtime: runtimeConfig({
+        port: portB,
+        targetPort: mockB.port,
+        quota: quotaConfig({
+          maxWaitMs: 1500,
+          coordinatorUrl: `http://127.0.0.1:${coordinatorPort}`,
+          coordinatorSecret: secret,
+        }),
+      }),
+    });
+    try {
+      await runnerA.waitForLog(
+        (entry) => entry.msg === "quota coordinator listening",
+        "coordinator listener",
+      );
+      const unauthorized = await fetch(`http://127.0.0.1:${coordinatorPort}/__paseo/quota/health`, {
+        headers: { authorization: "Bearer wrong" },
+      });
+      expect(unauthorized.status).toBe(401);
+      const authorized = await fetch(`http://127.0.0.1:${coordinatorPort}/__paseo/quota/health`, {
+        headers: { authorization: `Bearer ${secret}` },
+      });
+      expect(authorized.status).toBe(200);
+
+      const first = fetch(
+        `${runnerA.baseUrl}/v1/responses`,
+        POST_JSON({ model: "ep-test", input: "hi" }),
+      );
+      await waitUntil(() => mockA.captured.length === 1, 2000, "first upstream request");
+
+      const started = Date.now();
+      const second = await fetch(
+        `${runnerB.baseUrl}/v1/responses`,
+        POST_JSON({ model: "ep-test", input: "hi" }),
+      );
+      const elapsed = Date.now() - started;
+      const firstResponse = await first;
+      expect(firstResponse.status).toBe(200);
+      expect(second.status).toBe(200);
+      expect(elapsed).toBeGreaterThanOrEqual(250);
+      await runnerB.waitForLog(
+        (entry) => entry.msg === "quota granted" && entry.remote === true,
+        "remote grant",
+      );
+    } finally {
+      await runnerB.close();
+      await runnerA.close();
+      await mockB.close();
+      await mockA.close();
+    }
+  }, 20000);
+});

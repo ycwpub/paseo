@@ -68,6 +68,84 @@ describe("validateAggregatorConfig", () => {
   });
 });
 
+describe("validateAggregatorConfig quota", () => {
+  const quota = {
+    enabled: true,
+    maxWaitMs: 60_000,
+    safetyRatio: 0.85,
+    outputReserveTokens: 4096,
+    groups: [{ id: "g1", name: "Ark 额度", tpm: 100_000 }],
+  };
+  const withQuota = () => ({
+    ...base,
+    routes: [{ ...base.routes[0], quotaGroupId: "g1" }],
+    quota,
+  });
+
+  it("accepts a route bound to an existing quota group", () => {
+    expect(() => validateAggregatorConfig(withQuota())).not.toThrow();
+  });
+
+  it("fills quota defaults when omitted", () => {
+    const config = validateAggregatorConfig({
+      ...base,
+      quota: { enabled: true, groups: quota.groups },
+    });
+    expect(config.quota?.maxWaitMs).toBe(60_000);
+    expect(config.quota?.safetyRatio).toBe(0.85);
+    expect(config.quota?.outputReserveTokens).toBe(4096);
+  });
+
+  it("rejects duplicate quota group ids", () => {
+    const config = {
+      ...withQuota(),
+      quota: { ...quota, groups: [...quota.groups, { ...quota.groups[0] }] },
+    };
+    expect(() => validateAggregatorConfig(config)).toThrow(/额度组 ID 重复/);
+  });
+
+  it("rejects a route referencing a missing quota group or quota config", () => {
+    const missingGroup = {
+      ...withQuota(),
+      routes: [{ ...base.routes[0], quotaGroupId: "missing" }],
+    };
+    expect(() => validateAggregatorConfig(missingGroup)).toThrow(/额度组不存在/);
+    const withoutQuota = {
+      ...base,
+      routes: [{ ...base.routes[0], quotaGroupId: "g1" }],
+    };
+    expect(() => validateAggregatorConfig(withoutQuota)).toThrow(/尚未配置额度/);
+  });
+
+  it("requires a shared secret and rejects ambiguous coordinator modes", () => {
+    const urlOnly = withQuota();
+    (urlOnly.quota as Record<string, unknown>).coordinatorUrl = "http://10.0.0.2:8792";
+    expect(() => validateAggregatorConfig(urlOnly)).toThrow(/共享密钥引用/);
+
+    const both = withQuota();
+    Object.assign(both.quota as Record<string, unknown>, {
+      coordinatorUrl: "http://10.0.0.2:8792",
+      coordinatorSecretRef: "quota-secret",
+      coordinatorServePort: 8792,
+    });
+    expect(() => validateAggregatorConfig(both)).toThrow(/不能同时配置/);
+
+    const samePort = withQuota();
+    Object.assign(samePort.quota as Record<string, unknown>, {
+      coordinatorSecretRef: "quota-secret",
+      coordinatorServePort: base.port,
+    });
+    expect(() => validateAggregatorConfig(samePort)).toThrow(/不能与聚合代理监听端口相同/);
+
+    const badUrl = withQuota();
+    Object.assign(badUrl.quota as Record<string, unknown>, {
+      coordinatorSecretRef: "quota-secret",
+      coordinatorUrl: "ftp://10.0.0.2:8792",
+    });
+    expect(() => validateAggregatorConfig(badUrl)).toThrow(/http\/https/);
+  });
+});
+
 describe("matching", () => {
   it("matches exact, prefix and wildcard", () => {
     expect(

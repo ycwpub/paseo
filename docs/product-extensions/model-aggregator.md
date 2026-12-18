@@ -29,6 +29,27 @@ session/thread/conversation ID、`prompt_cache_key`、`previous_response_id` 等
 `~/.codex/config.toml` 的 `[model_providers.aggregator]`，可选设为默认并生成
 profile，修改前备份并保留其他 provider、注释与配置。
 
+## 额度令牌桶（TPM）
+
+聚合代理可选启用按“同一 API Key + 同一方舟接入点”划分的额度组，在路由规则上绑定
+`quotaGroupId`。额度以每分钟 token 数（TPM）配置，实际窗口限额按安全系数折算
+（默认 0.85）。请求进入代理后先按“输入估算 + 输出预留”预扣令牌，预留输出的上限由
+`outputReserveTokens` 配置（默认 4096，请求内 `max_output_tokens` /
+`max_completion_tokens` / `max_tokens` 更小时取小值）；令牌不足时在该额度组内按
+到达顺序排队，但能放下的后续请求可先通过。等待超过 `maxWaitMs`（默认 60000，最大
+120000）时返回协议兼容的 429（Responses/Chat 为 OpenAI error 体，Messages 为
+Anthropic error 体，带 `retry-after`），交给现有 Ark 过载自动续跑兜底。上游非 2xx
+或请求中断会释放预留；2xx 结束后按响应 usage 实际结算（Responses、Chat、Messages
+流式与 JSON 均可识别，多退少补），缺少 usage 时按预留值结算。账本仅保存在内存，
+重启后清零，不跨进程持久化。
+
+共享额度协调端是运行器内的可选独立监听端口（`coordinatorServeHost` /
+`coordinatorServePort`，需配置共享密钥引用），调用方配置 `coordinatorUrl` 与同一
+共享密钥，通过 Bearer 访问 `/__paseo/quota/acquire|settle|release|health`。双方共用
+同一账本，调用方远端不可达时默认退回本机账本（可用 `coordinatorFallbackLocal`
+关闭）。调用地址与监听端口互斥；修改监听地址/端口需要重启聚合服务。共享密钥只写入
+0600 私有快照，状态仅返回 `quotaSecretConfigured`。
+
 ## 独立运行与生命周期
 
 运行目录与 LiteLLM 的 `local/` 分离：
@@ -71,5 +92,7 @@ Linux 未开启 linger 时提示登录前不保证启动；其他平台明确提
 
 隔离测试使用模拟上游，覆盖路由优先级、规则开关、未匹配、请求透传、模型映射、
 SSE 增量与取消、密钥脱敏、文件权限、自启文件生成、旧配置导入、Codex 写入备份、
-配置存储与状态查询；App 侧覆盖表单校验、面板交互和 390px 窄屏布局。
+配置存储与状态查询；额度令牌桶覆盖排队放行、取消等待、60 秒窗口超时 429 与自动
+续跑特征匹配、三种协议 usage 结算、上游 429 释放以及跨实例共享协调端鉴权与共享
+账本；App 侧覆盖表单校验、面板交互和 390px 窄屏布局。
 真实 Ferry／方舟联调需避开本机既有独立代理占用的 8791 端口，并使用隔离端口。

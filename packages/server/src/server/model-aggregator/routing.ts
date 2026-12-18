@@ -1,6 +1,7 @@
 import {
   AggregatorConfigSchema,
   type AggregatorConfig,
+  type AggregatorQuotaGroup,
   type AggregatorRoute,
   type AggregatorRouteTest,
   type AggregatorTarget,
@@ -65,7 +66,83 @@ export function validateAggregatorConfig(input: unknown): AggregatorConfig {
     validatePattern(route);
   }
 
+  validateQuota(config);
+
   return config;
+}
+
+function assertUniqueQuotaGroups(groups: AggregatorQuotaGroup[]): Set<string> {
+  const groupIds = new Set<string>();
+  for (const group of groups) {
+    if (groupIds.has(group.id)) {
+      throw new AggregatorConfigError(`额度组 ID 重复：${group.id}`, "quota");
+    }
+    groupIds.add(group.id);
+  }
+  return groupIds;
+}
+
+function assertCoordinatorUrl(rawUrl: string): void {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    throw new AggregatorConfigError("共享额度协调端地址不是合法 URL。", "quota");
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new AggregatorConfigError("共享额度协调端地址仅支持 http/https。", "quota");
+  }
+  if (url.username || url.password) {
+    throw new AggregatorConfigError("共享额度协调端地址不能内嵌凭据。", "quota");
+  }
+}
+
+function validateCoordinatorSettings(
+  quota: NonNullable<AggregatorConfig["quota"]>,
+  listenPort: number,
+): void {
+  if (quota.coordinatorUrl) assertCoordinatorUrl(quota.coordinatorUrl);
+  if (
+    quota.coordinatorServeHost !== undefined &&
+    !/^[A-Za-z0-9.\-:[\]]+$/u.test(quota.coordinatorServeHost)
+  ) {
+    throw new AggregatorConfigError("共享额度协调端监听地址格式非法。", "quota");
+  }
+  if (quota.coordinatorServePort !== undefined && quota.coordinatorServePort === listenPort) {
+    throw new AggregatorConfigError("共享额度协调端端口不能与聚合代理监听端口相同。", "quota");
+  }
+  const hasCoordinator = Boolean(quota.coordinatorUrl) || quota.coordinatorServePort !== undefined;
+  if (hasCoordinator && !quota.coordinatorSecretRef) {
+    throw new AggregatorConfigError("配置共享额度协调端时必须填写共享密钥引用。", "quota");
+  }
+  if (quota.coordinatorUrl && quota.coordinatorServePort !== undefined) {
+    throw new AggregatorConfigError("共享额度协调端不能同时配置调用地址和监听端口。", "quota");
+  }
+}
+
+function validateRouteQuotaGroups(config: AggregatorConfig, groupIds: Set<string>): void {
+  for (const route of config.routes) {
+    if (!route.quotaGroupId) continue;
+    if (!config.quota) {
+      throw new AggregatorConfigError(
+        `路由「${route.name}」引用了额度组，但尚未配置额度。`,
+        "routes",
+      );
+    }
+    if (!groupIds.has(route.quotaGroupId)) {
+      throw new AggregatorConfigError(
+        `路由「${route.name}」引用的额度组不存在：${route.quotaGroupId}`,
+        "routes",
+      );
+    }
+  }
+}
+
+function validateQuota(config: AggregatorConfig): void {
+  const quota = config.quota;
+  const groupIds = quota ? assertUniqueQuotaGroups(quota.groups) : new Set<string>();
+  if (quota) validateCoordinatorSettings(quota, config.port);
+  validateRouteQuotaGroups(config, groupIds);
 }
 
 function assertSafeBaseUrl(target: AggregatorTarget, config: AggregatorConfig): void {

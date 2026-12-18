@@ -12,12 +12,15 @@ import type {
 } from "@getpaseo/protocol/model-aggregator";
 import {
   buildSavePayload,
+  createEmptyQuotaGroup,
   createEmptyRoute,
   createEmptyTarget,
   formFromStatus,
   moveDraft,
   validateForm,
   type AggregatorFormState,
+  type AggregatorQuotaCoordinatorMode,
+  type AggregatorQuotaGroupDraft,
   type AggregatorRouteDraft,
   type AggregatorTargetDraft,
 } from "./model-aggregator-form";
@@ -364,10 +367,27 @@ function TargetChoice({ targetId, label, active, onPick }: TargetChoiceProps) {
   );
 }
 
+interface QuotaGroupChoiceProps {
+  groupId: string;
+  label: string;
+  active: boolean;
+  onPick: (groupId: string) => void;
+}
+
+function QuotaGroupChoice({ groupId, label, active, onPick }: QuotaGroupChoiceProps) {
+  const handlePick = useCallback(() => onPick(groupId), [onPick, groupId]);
+  return (
+    <ChoiceButton active={active} onPress={handlePick}>
+      {label}
+    </ChoiceButton>
+  );
+}
+
 interface RouteRowProps {
   route: AggregatorRouteDraft;
   index: number;
   targets: AggregatorTargetDraft[];
+  quotaGroups: AggregatorQuotaGroupDraft[];
   atFirst: boolean;
   atLast: boolean;
   styles: AggregatorStyles;
@@ -380,6 +400,7 @@ function RouteRow({
   route,
   index,
   targets,
+  quotaGroups,
   atFirst,
   atLast,
   styles,
@@ -424,6 +445,10 @@ function RouteRow({
   const handleDelete = useCallback(() => onDelete(route.id), [onDelete, route.id]);
   const selectTarget = useCallback(
     (targetId: string) => onPatch(route.id, { targetId }),
+    [onPatch, route.id],
+  );
+  const handleQuotaGroup = useCallback(
+    (groupValue: string) => onPatch(route.id, { quotaGroupId: groupValue }),
     [onPatch, route.id],
   );
 
@@ -476,6 +501,26 @@ function RouteRow({
               label={target.name || target.id}
               active={route.targetId === target.id}
               onPick={selectTarget}
+            />
+          ))}
+        </View>
+      </View>
+      <View style={styles.field}>
+        <Text style={styles.label}>额度组（可选）</Text>
+        <View style={styles.row}>
+          <QuotaGroupChoice
+            groupId=""
+            label="不使用"
+            active={!route.quotaGroupId}
+            onPick={handleQuotaGroup}
+          />
+          {quotaGroups.map((group) => (
+            <QuotaGroupChoice
+              key={group.id}
+              groupId={group.id}
+              label={group.name || group.id}
+              active={route.quotaGroupId === group.id}
+              onPick={handleQuotaGroup}
             />
           ))}
         </View>
@@ -722,6 +767,7 @@ function TargetsCard({ targets, busyKey, onAdd, onPatch, onTest, onDelete }: Tar
 interface RoutesCardProps {
   routes: AggregatorRouteDraft[];
   targets: AggregatorTargetDraft[];
+  quotaGroups: AggregatorQuotaGroupDraft[];
   defaultTargetId: string;
   onAdd: () => void;
   onPatch: (id: string, patch: Partial<AggregatorRouteDraft>) => void;
@@ -733,6 +779,7 @@ interface RoutesCardProps {
 function RoutesCard({
   routes,
   targets,
+  quotaGroups,
   defaultTargetId,
   onAdd,
   onPatch,
@@ -756,6 +803,7 @@ function RoutesCard({
           route={route}
           index={index}
           targets={targets}
+          quotaGroups={quotaGroups}
           atFirst={index === 0}
           atLast={index === routes.length - 1}
           styles={styles}
@@ -781,6 +829,254 @@ function RoutesCard({
           ))}
         </View>
       </View>
+    </SettingsCard>
+  );
+}
+
+interface QuotaGroupRowProps {
+  group: AggregatorQuotaGroupDraft;
+  index: number;
+  onPatchGroup: (index: number, patchValue: Partial<AggregatorQuotaGroupDraft>) => void;
+  onDeleteGroup: (index: number) => void;
+}
+
+function QuotaGroupRow({ group, index, onPatchGroup, onDeleteGroup }: QuotaGroupRowProps) {
+  const styles = useAggregatorStyles();
+  const handleId = useCallback(
+    (value: string) => onPatchGroup(index, { id: value }),
+    [onPatchGroup, index],
+  );
+  const handleName = useCallback(
+    (value: string) => onPatchGroup(index, { name: value }),
+    [onPatchGroup, index],
+  );
+  const handleTpm = useCallback(
+    (value: string) => onPatchGroup(index, { tpm: value.replace(/[^0-9]/g, "") }),
+    [onPatchGroup, index],
+  );
+  const handleDelete = useCallback(() => onDeleteGroup(index), [onDeleteGroup, index]);
+
+  return (
+    <View style={styles.block} testID={`agg-quota-group-${index}`}>
+      <TextField
+        label="额度组 ID（跨机器需一致）"
+        value={group.id}
+        onChangeText={handleId}
+        testID={`agg-quota-group-id-${index}`}
+      />
+      <View style={styles.row}>
+        <View style={styles.flex1}>
+          <TextField label="名称" value={group.name} onChangeText={handleName} />
+        </View>
+        <View style={styles.flex1}>
+          <TextField
+            label="每分钟 token 数（TPM）"
+            value={group.tpm}
+            onChangeText={handleTpm}
+            testID={`agg-quota-tpm-${index}`}
+            keyboardType="numeric"
+          />
+        </View>
+        <Button size="sm" variant="ghost" onPress={handleDelete}>
+          删除
+        </Button>
+      </View>
+    </View>
+  );
+}
+
+interface QuotaCardProps {
+  form: AggregatorFormState;
+  onChange: (patchValue: Partial<AggregatorFormState>) => void;
+  onAddGroup: () => void;
+  onPatchGroup: (index: number, patchValue: Partial<AggregatorQuotaGroupDraft>) => void;
+  onDeleteGroup: (index: number) => void;
+}
+
+function QuotaCard({ form, onChange, onAddGroup, onPatchGroup, onDeleteGroup }: QuotaCardProps) {
+  const styles = useAggregatorStyles();
+  const handleEnabled = useCallback(
+    (value: boolean) => onChange({ quotaEnabled: value }),
+    [onChange],
+  );
+  const handleMaxWait = useCallback(
+    (value: string) => onChange({ quotaMaxWaitMs: value.replace(/[^0-9]/g, "") }),
+    [onChange],
+  );
+  const handleSafety = useCallback(
+    (value: string) => onChange({ quotaSafetyRatio: value.replace(/[^0-9.]/g, "") }),
+    [onChange],
+  );
+  const handleReserve = useCallback(
+    (value: string) => onChange({ quotaOutputReserveTokens: value.replace(/[^0-9]/g, "") }),
+    [onChange],
+  );
+  const handleUrl = useCallback(
+    (value: string) => onChange({ quotaCoordinatorUrl: value }),
+    [onChange],
+  );
+  const handleServeHost = useCallback(
+    (value: string) => onChange({ quotaCoordinatorServeHost: value }),
+    [onChange],
+  );
+  const handleServePort = useCallback(
+    (value: string) => onChange({ quotaCoordinatorServePort: value.replace(/[^0-9]/g, "") }),
+    [onChange],
+  );
+  const handleSecret = useCallback(
+    (value: string) => onChange({ quotaCoordinatorSecretInput: value }),
+    [onChange],
+  );
+  const handleFallback = useCallback(
+    (value: boolean) => onChange({ quotaCoordinatorFallbackLocal: value }),
+    [onChange],
+  );
+  const setModeLocal = useCallback(
+    () => onChange({ quotaCoordinatorMode: "local" as AggregatorQuotaCoordinatorMode }),
+    [onChange],
+  );
+  const setModeClient = useCallback(
+    () => onChange({ quotaCoordinatorMode: "client" as AggregatorQuotaCoordinatorMode }),
+    [onChange],
+  );
+  const setModeHost = useCallback(
+    () => onChange({ quotaCoordinatorMode: "host" as AggregatorQuotaCoordinatorMode }),
+    [onChange],
+  );
+
+  return (
+    <SettingsCard>
+      <View style={styles.row}>
+        <Text style={styles.cardTitle}>额度令牌桶（TPM）</Text>
+        <View style={styles.grow} />
+        <Switch value={form.quotaEnabled} onValueChange={handleEnabled} />
+      </View>
+      <Text style={styles.hint}>
+        请求前按「输入估算 + 输出预留」预扣；响应结束后按 usage
+        实际结算（多退少补）。额度不足时在代理内排队，超过等待上限返回 429，交由现有自动续跑兜底。
+      </Text>
+      <View style={styles.spacer} />
+      <View style={styles.row}>
+        <View style={styles.flex1}>
+          <TextField
+            label="等待上限（毫秒，最大 120000）"
+            value={form.quotaMaxWaitMs}
+            onChangeText={handleMaxWait}
+            testID="aggregator-quota-max-wait"
+            keyboardType="numeric"
+          />
+        </View>
+        <View style={styles.flex1}>
+          <TextField
+            label="安全系数（0.1–1）"
+            value={form.quotaSafetyRatio}
+            onChangeText={handleSafety}
+            testID="aggregator-quota-safety-ratio"
+          />
+        </View>
+        <View style={styles.flex1}>
+          <TextField
+            label="输出预留 token（上限）"
+            value={form.quotaOutputReserveTokens}
+            onChangeText={handleReserve}
+            testID="aggregator-quota-reserve"
+            keyboardType="numeric"
+          />
+        </View>
+      </View>
+      <View style={styles.row}>
+        <Text style={styles.cardTitle}>额度组（{form.quotaGroups.length}）</Text>
+        <View style={styles.grow} />
+        <Button size="sm" variant="outline" onPress={onAddGroup}>
+          添加额度组
+        </Button>
+      </View>
+      {form.quotaGroups.map((group, index) => (
+        <QuotaGroupRow
+          key={group.key ?? group.id}
+          group={group}
+          index={index}
+          onPatchGroup={onPatchGroup}
+          onDeleteGroup={onDeleteGroup}
+        />
+      ))}
+      {form.quotaGroups.length === 0 ? (
+        <Text style={styles.hint}>
+          还没有额度组。同一 API Key + 同一方舟接入点共用一个额度组，并在路由规则中绑定。
+        </Text>
+      ) : null}
+      <View style={styles.field}>
+        <Text style={styles.label}>共享额度协调</Text>
+        <View style={styles.row}>
+          <ChoiceButton active={form.quotaCoordinatorMode === "local"} onPress={setModeLocal}>
+            仅本机
+          </ChoiceButton>
+          <ChoiceButton active={form.quotaCoordinatorMode === "client"} onPress={setModeClient}>
+            调用共享端
+          </ChoiceButton>
+          <ChoiceButton active={form.quotaCoordinatorMode === "host"} onPress={setModeHost}>
+            开放共享端
+          </ChoiceButton>
+        </View>
+      </View>
+      {form.quotaCoordinatorMode === "client" ? (
+        <>
+          <TextField
+            label="共享协调端 URL"
+            value={form.quotaCoordinatorUrl}
+            onChangeText={handleUrl}
+            placeholder="http://10.0.0.2:8792"
+            testID="aggregator-quota-coordinator-url"
+          />
+          <View style={styles.row}>
+            <Text style={styles.label}>远端不可达时退回本机额度桶</Text>
+            <Switch value={form.quotaCoordinatorFallbackLocal} onValueChange={handleFallback} />
+          </View>
+          <Text style={styles.hint}>
+            开发机开放共享端后，Mac 在此填写其内网地址即可共用一个令牌桶。
+          </Text>
+        </>
+      ) : null}
+      {form.quotaCoordinatorMode === "host" ? (
+        <>
+          <View style={styles.row}>
+            <View style={styles.flex1}>
+              <TextField
+                label="共享协调端监听地址"
+                value={form.quotaCoordinatorServeHost}
+                onChangeText={handleServeHost}
+                testID="aggregator-quota-serve-host"
+              />
+            </View>
+            <View style={styles.width120}>
+              <TextField
+                label="端口"
+                value={form.quotaCoordinatorServePort}
+                onChangeText={handleServePort}
+                testID="aggregator-quota-serve-port"
+                keyboardType="numeric"
+              />
+            </View>
+          </View>
+          <Text style={styles.hint}>修改监听地址/端口并保存后，需安装或重启聚合服务才会生效。</Text>
+        </>
+      ) : null}
+      {form.quotaCoordinatorMode !== "local" ? (
+        <>
+          <TextField
+            label={form.quotaCoordinatorSecretConfigured ? "共享密钥（留空保持不变）" : "共享密钥"}
+            value={form.quotaCoordinatorSecretInput}
+            onChangeText={handleSecret}
+            secure
+            testID="aggregator-quota-coordinator-secret"
+          />
+          <Text style={styles.hint}>
+            {form.quotaCoordinatorSecretConfigured
+              ? "已保存共享密钥；输入新值可覆盖。"
+              : "共享密钥仅写入本机 0600 私有快照，调用方与开放方需保持一致。"}
+          </Text>
+        </>
+      ) : null}
     </SettingsCard>
   );
 }
@@ -924,6 +1220,44 @@ export function ModelAggregatorPanel({ serverId }: PanelProps) {
           }
         : current,
     );
+  }, []);
+
+  const patchQuotaGroup = useCallback(
+    (index: number, patchValue: Partial<AggregatorQuotaGroupDraft>) => {
+      setForm((current) =>
+        current
+          ? {
+              ...current,
+              quotaGroups: current.quotaGroups.map((group, i) =>
+                i === index ? { ...group, ...patchValue } : group,
+              ),
+            }
+          : current,
+      );
+    },
+    [],
+  );
+
+  const addQuotaGroup = useCallback(() => {
+    setForm((current) =>
+      current
+        ? { ...current, quotaGroups: [...current.quotaGroups, createEmptyQuotaGroup()] }
+        : current,
+    );
+  }, []);
+
+  const removeQuotaGroup = useCallback((index: number) => {
+    setForm((current) => {
+      if (!current) return current;
+      const removedId = current.quotaGroups[index]?.id;
+      return {
+        ...current,
+        quotaGroups: current.quotaGroups.filter((_, i) => i !== index),
+        routes: current.routes.map((route) =>
+          removedId && route.quotaGroupId === removedId ? { ...route, quotaGroupId: "" } : route,
+        ),
+      };
+    });
   }, []);
 
   const addTarget = useCallback(() => {
@@ -1115,12 +1449,20 @@ export function ModelAggregatorPanel({ serverId }: PanelProps) {
           <RoutesCard
             routes={form.routes}
             targets={form.targets}
+            quotaGroups={form.quotaGroups}
             defaultTargetId={form.defaultTargetId}
             onAdd={addRoute}
             onPatch={patchRoute}
             onMove={moveRoute}
             onDelete={removeRoute}
             onPickDefault={pickDefaultTarget}
+          />
+          <QuotaCard
+            form={form}
+            onChange={patch}
+            onAddGroup={addQuotaGroup}
+            onPatchGroup={patchQuotaGroup}
+            onDeleteGroup={removeQuotaGroup}
           />
           <RouteTestCard
             model={testModel}

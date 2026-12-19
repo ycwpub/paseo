@@ -1,5 +1,12 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 model-aggregator-ferry-model-name
+
+聚合代理 Ferry 源与方舟源模型字段统一为「模型名 / 展示名」：Ferry 显示「模型 ID、模型名、展示名」，方舟显示「接入点、模型名、展示名」。Ferry 模型列表接口返回的 `display_name` 无独立模型名字段，拉取时写入「模型名」并保持「展示名」留空，旧 Ferry 配置加载时把仅填写的展示名迁入模型名；`/v1/models` 返回的 `display_name` 优先取展示名、为空回退模型名，`model_name` 输出模型名。
+
+Owned：`packages/protocol/src/model-aggregator.ts`、`packages/app/src/provider-settings/internal/model-aggregator-{form,target-page}.ts(x)`、`model-aggregator-panel.browser.test.tsx`、`model-aggregator-form.test.ts`、`packages/server/src/server/model-aggregator/sources.integration.test.ts`；文档 `docs/product-extensions/model-aggregator.md`。
+验证：聚合面板 Chromium 浏览器 16 项、表单 22 项、server sources 集成 4 项通过；protocol/server typecheck 通过，app typecheck 仅剩既有 e2e 缺少 server dist 报错；改动文件 oxlint/oxfmt 通过。未提交、未合并，未重启共享 6767 daemon。
+
 ## 2026-12-19 model-aggregator-custom-source
 
 聚合代理转发目标来源类型新增 `custom`（自定义三方源），与内置 Ferry 源、方舟源并列：列表页新增「新增自定义三方源」入口，目标页支持在三种来源类型间切换并显示对应徽标与提示；自定义三方源使用标准 Wire API 路径（`/responses`、`/chat/completions`、`/messages`），Base URL 自填、模型前缀与匹配条件可自定义（默认 `custom-`），模型列表默认拉取 `baseUrl + /models` 且不附带 `User-Agent: codex`，也可手动添加模型；重复模型校验与表单标签按协议源区分为模型 ID 与方舟接入点。

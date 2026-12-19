@@ -70,9 +70,9 @@ export type AggregatorModelMapping = z.infer<typeof AggregatorModelMappingSchema
 export const AggregatorTargetModelSchema = z.object({
   // Upstream model id (Ark endpoint, Ferry model id, ...).
   endpoint: z.string().min(1).max(512),
-  // Model name returned by the upstream API, used as metadata/display fallback.
+  // Model name returned by the upstream API (Ark model name / Ferry display_name).
   modelName: z.string().min(1).max(512).optional(),
-  // Human-readable label shown by the catalog UI.
+  // Human-readable display name; overrides modelName in the model catalog when set.
   displayName: z.string().min(1).max(512).optional(),
   contextWindow: z.number().int().positive().optional(),
   // Optional per-model limits; blank/absent means unlimited.

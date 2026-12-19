@@ -599,6 +599,8 @@ it("target detail page edits ark manual models and match conditions", async () =
   expect((screen.getByTestId("agg-model-endpoint-0") as HTMLInputElement).value).toBe(
     "ep-20261214193227-fjkqw",
   );
+  expect(screen.getByText("接入点")).toBeTruthy();
+  expect(screen.getByText("模型名")).toBeTruthy();
   expect(screen.getByDisplayValue("DeepSeek V4.1 Flash")).toBeTruthy();
   await page.getByTestId("agg-model-priority-0").fill("120");
 
@@ -662,7 +664,12 @@ it("target detail page pulls Ferry models from the aggregator model list", async
   expect((screen.getByTestId("agg-model-endpoint-0") as HTMLInputElement).value).toBe(
     "ferry-alpha",
   );
-  expect(screen.getByText("模型 ID（Ferry 上游）")).toBeTruthy();
+  expect((screen.getByTestId("agg-model-model-name-0") as HTMLInputElement).value).toBe(
+    "Ferry Alpha",
+  );
+  expect((screen.getByTestId("agg-model-display-name-0") as HTMLInputElement).value).toBe("");
+  expect(screen.getByText("模型 ID")).toBeTruthy();
+  expect(screen.getByText("模型名")).toBeTruthy();
   expect((screen.getByTestId("agg-model-priority-0") as HTMLInputElement).placeholder).toBe("100");
 
   await page.getByTestId("agg-target-save").click();
@@ -674,7 +681,7 @@ it("target detail page pulls Ferry models from the aggregator model list", async
     (target: { id: string }) => target.id === "ferry",
   );
   expect(savedFerry.models).toEqual([
-    { endpoint: "ferry-alpha", displayName: "Ferry Alpha", contextWindow: 64_000 },
+    { endpoint: "ferry-alpha", modelName: "Ferry Alpha", contextWindow: 64_000 },
   ]);
 });
 

@@ -87,6 +87,9 @@ describe("aggregator runner source types (end-to-end)", () => {
           baseUrl: `http://127.0.0.1:${upstreamPort}/v1`,
           wireApis: ["responses", "chat_completions", "messages"],
           auth: { type: "none" },
+          modelConfigs: {
+            "ferry-codex-only": { modelName: "Ferry Codex Model" },
+          },
           match: { enabled: true, match: "prefix", pattern: "ferry-", priority: 100 },
         },
         {
@@ -203,6 +206,11 @@ describe("aggregator runner source types (end-to-end)", () => {
         { effort: "low", description: "low" },
         { effort: "high", description: "high" },
       ],
+    });
+    const ferryModel = json.data.find((entry) => entry.id === "ferry-codex-only")!;
+    expect(ferryModel).toMatchObject({
+      display_name: "Ferry Codex Model",
+      model_name: "Ferry Codex Model",
     });
     // Ark has no models API, so the runner must not probe `/api/models`.
     expect(captured.some((request) => request.url === "/api/models")).toBe(false);

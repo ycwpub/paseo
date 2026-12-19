@@ -959,7 +959,7 @@ function QuotaCard({ form, onChange, onAddGroup, onPatchGroup, onDeleteGroup }: 
       <View style={styles.row}>
         <View style={styles.flex1}>
           <TextField
-            label="等待上限（毫秒，最大 120000）"
+            label="等待上限（毫秒，默认 86400000，最大 604800000）"
             value={form.quotaMaxWaitMs}
             onChangeText={handleMaxWait}
             testID="aggregator-quota-max-wait"

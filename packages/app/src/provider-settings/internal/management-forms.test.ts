@@ -126,6 +126,43 @@ it("round-trips the Ark overload auto-continue interval through provider and mod
   const blank = parseArkProviderValues(initialArkProviderValues(connection), connection);
   expect(blank).toMatchObject({ success: true, data: { overloadAutoContinueSeconds: undefined } });
 });
+it("round-trips Ark model TPM and max concurrency limits and rejects invalid input", () => {
+  const values = {
+    ...initialArkModelValues(undefined, connection.agents),
+    endpoint: "ep-limited",
+    name: "Limited",
+    tokensPerMinute: "120000",
+    maxConcurrency: "3",
+  };
+  const parsed = parseArkModelValues(values, connection);
+  expect(parsed.success).toBe(true);
+  if (!parsed.success) return;
+  expect(parsed.data.models?.["ep-limited"]).toMatchObject({
+    tokensPerMinute: 120000,
+    maxConcurrency: 3,
+  });
+  const restored = initialArkModelValues(parsed.data.models?.["ep-limited"], connection.agents);
+  expect(restored).toMatchObject({ tokensPerMinute: "120000", maxConcurrency: "3" });
+  const blank = parseArkModelValues(
+    { ...values, tokensPerMinute: "", maxConcurrency: "" },
+    connection,
+  );
+  expect(blank).toMatchObject({
+    success: true,
+    data: {
+      models: {
+        "ep-limited": { tokensPerMinute: undefined, maxConcurrency: undefined },
+      },
+    },
+  });
+  const invalidConcurrency = parseArkModelValues({ ...values, maxConcurrency: "0" }, connection);
+  expect(invalidConcurrency.success).toBe(false);
+  if (!invalidConcurrency.success) {
+    expect(invalidConcurrency.issues.some((issue) => issue.path.includes("maxConcurrency"))).toBe(
+      true,
+    );
+  }
+});
 it("ignores late Ark results after close and preserves saved result identity", async () => {
   const form = createArkModelForm(connection);
   form.change("endpoint", "ep-three");

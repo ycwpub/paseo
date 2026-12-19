@@ -556,7 +556,71 @@ function createUsageCollector(contentType) {
   };
 }
 
-function resolveQuota(snapshot, resolved, body) {
+function quotaSettings(snapshot, source) {
+  const quota = snapshot?.quota || {};
+  const coordination = snapshot?.coordination || {};
+  const safetyRatio =
+    Number.isFinite(Number(quota.safetyRatio)) && Number(quota.safetyRatio) > 0
+      ? Number(quota.safetyRatio)
+      : 0.85;
+  const outputReserveTokens = Number.isFinite(Number(quota.outputReserveTokens))
+    ? Math.max(0, Math.floor(Number(quota.outputReserveTokens)))
+    : 4096;
+  const modelWaitMs = Number(coordination.tpmWaitMs);
+  const configuredWaitMs = Number(quota.maxWaitMs);
+  const maxWaitMs =
+    source === "model"
+      ? Number.isFinite(modelWaitMs) && modelWaitMs >= 0
+        ? Math.floor(modelWaitMs)
+        : Number.isFinite(configuredWaitMs) && configuredWaitMs >= 0
+          ? Math.floor(configuredWaitMs)
+          : 24 * 60 * 60 * 1000
+      : Number.isFinite(configuredWaitMs) && configuredWaitMs >= 0
+        ? Math.floor(configuredWaitMs)
+        : 24 * 60 * 60 * 1000;
+  return { safetyRatio, outputReserveTokens, maxWaitMs };
+}
+
+function resolveModelQuota(snapshot, resolved, body, incomingModel) {
+  const limits = Array.isArray(snapshot?.modelLimits) ? snapshot.modelLimits : [];
+  if (!limits.length) return undefined;
+  const names = new Set();
+  if (typeof resolved?.upstreamModel === "string" && resolved.upstreamModel)
+    names.add(resolved.upstreamModel);
+  if (typeof incomingModel === "string" && incomingModel) names.add(incomingModel);
+  if (!names.size) return undefined;
+  for (const limit of limits) {
+    if (!limit || typeof limit !== "object") continue;
+    const models = Array.isArray(limit.models) ? limit.models : [];
+    if (!models.some((name) => typeof name === "string" && names.has(name))) continue;
+    const tpm = Number(limit.tokensPerMinute);
+    if (!Number.isFinite(tpm) || tpm <= 0) continue;
+    const settings = quotaSettings(snapshot, "model");
+    const limitTokens = Math.max(1, Math.floor(tpm * settings.safetyRatio));
+    const maxWaitMs =
+      Number.isFinite(Number(limit.maxWaitMs)) && Number(limit.maxWaitMs) >= 0
+        ? Math.floor(Number(limit.maxWaitMs))
+        : settings.maxWaitMs;
+    const estimate = estimateRequestTokens(body, settings.outputReserveTokens);
+    const tokens = Math.min(
+      limitTokens,
+      Math.max(1, estimate.inputTokens + estimate.outputReserveTokens),
+    );
+    return {
+      source: "model",
+      groupId: String(limit.key || `model:${[...names][0]}`),
+      limitTokens,
+      maxWaitMs,
+      tokens,
+      estimate,
+    };
+  }
+  return undefined;
+}
+
+function resolveQuota(snapshot, resolved, body, incomingModel) {
+  const modelQuota = resolveModelQuota(snapshot, resolved, body, incomingModel);
+  if (modelQuota) return modelQuota;
   const quota = snapshot.quota;
   if (!quota?.enabled) return undefined;
   const groupId = resolved.route?.quotaGroupId;
@@ -568,24 +632,15 @@ function resolveQuota(snapshot, resolved, body) {
   }
   const tpm = Number(group.tpm);
   if (!Number.isFinite(tpm) || tpm <= 0) return undefined;
-  const safetyRatio =
-    Number.isFinite(Number(quota.safetyRatio)) && Number(quota.safetyRatio) > 0
-      ? Number(quota.safetyRatio)
-      : 0.85;
-  const limitTokens = Math.max(1, Math.floor(tpm * safetyRatio));
-  const maxWaitMs =
-    Number.isFinite(Number(quota.maxWaitMs)) && Number(quota.maxWaitMs) >= 0
-      ? Math.floor(Number(quota.maxWaitMs))
-      : 60_000;
-  const outputReserveTokens = Number.isFinite(Number(quota.outputReserveTokens))
-    ? Math.max(0, Math.floor(Number(quota.outputReserveTokens)))
-    : 4096;
-  const estimate = estimateRequestTokens(body, outputReserveTokens);
+  const settings = quotaSettings(snapshot, "group");
+  const limitTokens = Math.max(1, Math.floor(tpm * settings.safetyRatio));
+  const maxWaitMs = settings.maxWaitMs;
+  const estimate = estimateRequestTokens(body, settings.outputReserveTokens);
   const tokens = Math.min(
     limitTokens,
     Math.max(1, estimate.inputTokens + estimate.outputReserveTokens),
   );
-  return { groupId, limitTokens, maxWaitMs, tokens, estimate };
+  return { source: "group", groupId, limitTokens, maxWaitMs, tokens, estimate };
 }
 
 function wrapLocalAcquire(result, groupId) {
@@ -649,7 +704,16 @@ async function postQuotaCoordinator({ baseUrl, secret, requestPath, payload, tim
   }
 }
 
-function coordinatorOptions(snapshot) {
+function coordinatorOptions(snapshot, source) {
+  if (source === "model") {
+    const coordination = snapshot?.coordination || {};
+    return {
+      coordinatorUrl:
+        typeof coordination.url === "string" ? coordination.url.replace(/\/+$/u, "") : "",
+      secret: typeof coordination.secret === "string" ? coordination.secret : "",
+      fallbackLocal: coordination.fallbackLocal !== false,
+    };
+  }
   const quota = snapshot?.quota || {};
   return {
     coordinatorUrl: typeof quota.coordinatorUrl === "string" ? quota.coordinatorUrl : "",
@@ -714,33 +778,61 @@ async function acquireFromCoordinator(options, args) {
   const { coordinatorUrl, secret, fallbackLocal } = options;
   const { groupId, limitTokens, tokens, timeoutMs, signal } = args;
   const startedAt = Date.now();
+  const deadline = startedAt + timeoutMs;
+  const sliceMs = Math.max(
+    1,
+    Math.min(300_000, Number(process.env.AGGREGATOR_QUOTA_SLICE_MS || 60_000)),
+  );
   if (secret) {
-    try {
-      const json = await postQuotaCoordinator({
-        baseUrl: coordinatorUrl,
-        secret,
-        requestPath: QUOTA_COORDINATOR_PATHS.acquire,
-        payload: { groupId, limitTokens, tokens, timeoutMs },
-        timeoutMs: timeoutMs + 5000,
-        signal,
-      });
-      const interpreted = interpretCoordinatorGrant(json, {
-        groupId,
-        coordinatorUrl,
-        coordinatorSecret: secret,
-        startedAt,
-      });
-      if (interpreted) return interpreted;
-    } catch (error) {
+    let lastError;
+    for (;;) {
       if (signal?.aborted) return { status: "cancelled" };
-      const failure = handleCoordinatorError(error, { fallbackLocal, startedAt });
-      if (failure) return failure;
+      const remaining = timeoutMs <= 0 ? 0 : deadline - Date.now();
+      if (timeoutMs > 0 && remaining <= 0) {
+        return { status: "timeout", waitedMs: Date.now() - startedAt };
+      }
+      const slice = timeoutMs <= 0 ? 0 : Math.max(1, Math.min(sliceMs, remaining));
+      try {
+        const json = await postQuotaCoordinator({
+          baseUrl: coordinatorUrl,
+          secret,
+          requestPath: QUOTA_COORDINATOR_PATHS.acquire,
+          payload: { groupId, limitTokens, tokens, timeoutMs: slice },
+          timeoutMs: slice + 5000,
+          signal,
+        });
+        const interpreted = interpretCoordinatorGrant(json, {
+          groupId,
+          coordinatorUrl,
+          coordinatorSecret: secret,
+          startedAt,
+        });
+        if (!interpreted) throw new Error("invalid quota coordinator response");
+        if (interpreted.status === "timeout") {
+          if (timeoutMs <= 0 || Date.now() >= deadline) {
+            return { status: "timeout", waitedMs: Date.now() - startedAt };
+          }
+          continue;
+        }
+        return interpreted;
+      } catch (error) {
+        if (signal?.aborted) return { status: "cancelled" };
+        lastError = error;
+        break;
+      }
     }
+    log({
+      level: "warn",
+      msg: "quota coordinator unavailable",
+      error: String(lastError?.message || lastError),
+      fallbackLocal,
+    });
+    if (!fallbackLocal) return { status: "timeout", waitedMs: Date.now() - startedAt };
   } else {
     log({ level: "warn", msg: "quota coordinator secret missing", fallbackLocal });
     if (!fallbackLocal) return { status: "timeout", waitedMs: 0 };
   }
-  const remaining = Math.max(0, timeoutMs - (Date.now() - startedAt));
+  const remaining = timeoutMs <= 0 ? 0 : Math.max(0, timeoutMs - (Date.now() - startedAt));
   return acquireLocalQuota({
     groupId,
     limitTokens,
@@ -751,8 +843,8 @@ async function acquireFromCoordinator(options, args) {
 }
 
 const quotaGate = {
-  async acquire(snapshot, args) {
-    const options = coordinatorOptions(snapshot);
+  async acquire(snapshot, args, source) {
+    const options = coordinatorOptions(snapshot, source);
     if (!options.coordinatorUrl) return acquireLocalQuota(args);
     return acquireFromCoordinator(options, args);
   },
@@ -1283,7 +1375,7 @@ async function dispatchForward(req, res, snap) {
     return;
   }
 
-  const quota = resolveQuota(snap, resolved, body);
+  const quota = resolveQuota(snap, resolved, body, model);
   let lease;
   if (quota) {
     const abortController = new AbortController();
@@ -1294,13 +1386,17 @@ async function dispatchForward(req, res, snap) {
     const startedAt = Date.now();
     let result;
     try {
-      result = await quotaGate.acquire(snap, {
-        groupId: quota.groupId,
-        limitTokens: quota.limitTokens,
-        tokens: quota.tokens,
-        timeoutMs: quota.maxWaitMs,
-        signal: abortController.signal,
-      });
+      result = await quotaGate.acquire(
+        snap,
+        {
+          groupId: quota.groupId,
+          limitTokens: quota.limitTokens,
+          tokens: quota.tokens,
+          timeoutMs: quota.maxWaitMs,
+          signal: abortController.signal,
+        },
+        quota.source,
+      );
     } finally {
       res.off("close", onClientClose);
     }

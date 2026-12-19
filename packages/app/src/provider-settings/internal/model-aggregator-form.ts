@@ -444,7 +444,10 @@ function validateQuotaLimits(form: AggregatorFormState): FormIssue[] {
   const issues: FormIssue[] = [];
   const maxWait = Number.parseInt(form.quotaMaxWaitMs, 10);
   if (!Number.isInteger(maxWait) || maxWait < 0 || maxWait > MODEL_AGGREGATOR_MAX_QUOTA_WAIT_MS) {
-    issues.push({ field: "quotaMaxWaitMs", message: "等待上限需为 0–120000 毫秒的整数。" });
+    issues.push({
+      field: "quotaMaxWaitMs",
+      message: `等待上限需为 0–${MODEL_AGGREGATOR_MAX_QUOTA_WAIT_MS} 毫秒的整数。`,
+    });
   }
   const ratio = Number(form.quotaSafetyRatio);
   if (!Number.isFinite(ratio) || ratio < 0.1 || ratio > 1) {

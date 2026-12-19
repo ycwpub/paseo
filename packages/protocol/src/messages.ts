@@ -2,6 +2,10 @@ import { AgentMessageSchema } from "./agent-message.js";
 import { ModelGatewayRequestSchema, ModelGatewayResponseSchema } from "./model-gateway.js";
 import { ModelAggregatorRequestSchema, ModelAggregatorResponseSchema } from "./model-aggregator.js";
 import {
+  ModelCoordinationRequestSchema,
+  ModelCoordinationResponseSchema,
+} from "./model-coordination.js";
+import {
   ArkConnectionsSchema,
   ArkConnectionsPatchSchema,
   ArkConnectionIdSchema,
@@ -4222,6 +4226,7 @@ export type SessionInboundSchemaOptions = [
   typeof ProcessManagementRequestSchema,
   typeof ModelGatewayRequestSchema,
   typeof ModelAggregatorRequestSchema,
+  typeof ModelCoordinationRequestSchema,
   typeof CliToolsListRequestSchema,
   typeof CliLoginProfilesListRequestSchema,
   typeof HelperInstallStatusRequestSchema,
@@ -4509,6 +4514,7 @@ export const SessionInboundMessageSchema: z.ZodDiscriminatedUnion<
   ProcessManagementRequestSchema,
   ModelGatewayRequestSchema,
   ModelAggregatorRequestSchema,
+  ModelCoordinationRequestSchema,
   CliToolsListRequestSchema,
   CliLoginProfilesListRequestSchema,
   HelperInstallStatusRequestSchema,
@@ -9291,6 +9297,7 @@ type SessionOutboundSchemaTuple = [
   typeof ProcessManagementResponseSchema,
   typeof ModelGatewayResponseSchema,
   typeof ModelAggregatorResponseSchema,
+  typeof ModelCoordinationResponseSchema,
   typeof ProcessManagementChangedSchema,
   typeof CliToolsListResponseSchema,
   typeof CliLoginProfilesListResponseSchema,
@@ -9609,6 +9616,7 @@ export const SessionOutboundMessageSchema: z.ZodDiscriminatedUnion<
   ProcessManagementResponseSchema,
   ModelGatewayResponseSchema,
   ModelAggregatorResponseSchema,
+  ModelCoordinationResponseSchema,
   ProcessManagementChangedSchema,
   CliToolsListResponseSchema,
   CliLoginProfilesListResponseSchema,

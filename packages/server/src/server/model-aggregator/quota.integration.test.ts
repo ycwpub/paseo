@@ -634,3 +634,158 @@ describe("aggregator runner quota", () => {
     }
   }, 20000);
 });
+
+describe("aggregator model TPM limits", () => {
+  it("waits for a model TPM rule and settles actual usage even when group quota is disabled", async () => {
+    const mock = await startMockUpstream(async (_req, res) => {
+      await sleep(300);
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(responsesSse(10));
+    });
+    const port = await freePort();
+    const runtime = runtimeConfig({
+      port,
+      targetPort: mock.port,
+      quota: quotaConfig({ enabled: false, maxWaitMs: 50, groups: [] }),
+    });
+    delete runtime.routes[0]!.quotaGroupId;
+    Object.assign(runtime, {
+      modelLimits: [
+        {
+          key: "model:ark-main:ep-test",
+          models: ["ep-test", "ark-main/ep-test"],
+          tokensPerMinute: 100,
+        },
+      ],
+      coordination: { fallbackLocal: true, tpmWaitMs: 2000 },
+    });
+    const runner = await startRunner({ runtime });
+    try {
+      const first = fetch(
+        `${runner.baseUrl}/v1/responses`,
+        POST_JSON({ model: "ark-main/ep-test", input: "hi" }),
+      );
+      await waitUntil(() => mock.captured.length === 1, 2000, "first upstream request");
+      await runner.waitForLog(
+        (entry) => entry.msg === "quota granted" && entry.groupId === "model:ark-main:ep-test",
+        "first model grant",
+      );
+
+      const started = Date.now();
+      const second = await fetch(
+        `${runner.baseUrl}/v1/responses`,
+        POST_JSON({ model: "ep-test", input: "hi" }),
+      );
+      const elapsed = Date.now() - started;
+      const firstResponse = await first;
+      expect(firstResponse.status).toBe(200);
+      expect(second.status).toBe(200);
+      expect(elapsed).toBeGreaterThanOrEqual(200);
+      await runner.waitForLog(
+        (entry) =>
+          entry.msg === "quota granted" &&
+          entry.groupId === "model:ark-main:ep-test" &&
+          Number(entry.waitedMs) > 0,
+        "second model grant after settle",
+      );
+    } finally {
+      await runner.close();
+      await mock.close();
+    }
+  }, 15000);
+});
+
+describe("aggregator model TPM coordination", () => {
+  it("uses the configured coordination service and honors local fallback", async () => {
+    const mock = await startMockUpstream(async (_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(responsesSse(10));
+    });
+    const coordinatorPort = await freePort();
+    const secret = "model-coordination-secret";
+    const coordinatorRunner = await startRunner({
+      runtime: runtimeConfig({
+        port: await freePort(),
+        targetPort: mock.port,
+        quota: quotaConfig({
+          groups: [],
+          coordinatorServeHost: "127.0.0.1",
+          coordinatorServePort: coordinatorPort,
+          coordinatorSecret: secret,
+        }),
+      }),
+    });
+    const remotePort = await freePort();
+    const remoteRuntime = runtimeConfig({
+      port: remotePort,
+      targetPort: mock.port,
+      quota: quotaConfig({ enabled: false, groups: [] }),
+    });
+    delete remoteRuntime.routes[0]!.quotaGroupId;
+    Object.assign(remoteRuntime, {
+      modelLimits: [{ key: "model:ark-main:ep-test", models: ["ep-test"], tokensPerMinute: 100 }],
+      coordination: {
+        url: `http://127.0.0.1:${coordinatorPort}`,
+        secret,
+        fallbackLocal: false,
+        tpmWaitMs: 1000,
+      },
+    });
+    const remoteRunner = await startRunner({ runtime: remoteRuntime });
+    try {
+      await coordinatorRunner.waitForLog(
+        (entry) => entry.msg === "quota coordinator listening",
+        "model coordinator listener",
+      );
+      const response = await fetch(
+        `${remoteRunner.baseUrl}/v1/responses`,
+        POST_JSON({ model: "ep-test", input: "hi" }),
+      );
+      expect(response.status).toBe(200);
+      await remoteRunner.waitForLog(
+        (entry) =>
+          entry.msg === "quota granted" &&
+          entry.groupId === "model:ark-main:ep-test" &&
+          entry.remote === true,
+        "remote model grant",
+      );
+    } finally {
+      await remoteRunner.close();
+      await coordinatorRunner.close();
+      await mock.close();
+    }
+
+    const fallbackMock = await startMockUpstream(async (_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(responsesSse(10));
+    });
+    const unavailablePort = await freePort();
+    const fallbackRuntime = runtimeConfig({
+      port: await freePort(),
+      targetPort: fallbackMock.port,
+      quota: quotaConfig({ enabled: false, groups: [] }),
+    });
+    delete fallbackRuntime.routes[0]!.quotaGroupId;
+    Object.assign(fallbackRuntime, {
+      modelLimits: [{ key: "model:ark-main:ep-test", models: ["ep-test"], tokensPerMinute: 100 }],
+      coordination: {
+        url: `http://127.0.0.1:${unavailablePort}`,
+        secret,
+        fallbackLocal: false,
+        tpmWaitMs: 100,
+      },
+    });
+    const deniedRunner = await startRunner({ runtime: fallbackRuntime });
+    try {
+      const denied = await fetch(
+        `${deniedRunner.baseUrl}/v1/responses`,
+        POST_JSON({ model: "ep-test", input: "hi" }),
+      );
+      expect(denied.status).toBe(429);
+      expect(fallbackMock.captured).toHaveLength(0);
+    } finally {
+      await deniedRunner.close();
+      await fallbackMock.close();
+    }
+  }, 20000);
+});

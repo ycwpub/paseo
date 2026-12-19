@@ -5,9 +5,18 @@ import {
   ensurePrivateDirectory,
 } from "../private-files.js";
 import type { AggregatorConfig } from "@getpaseo/protocol/model-aggregator";
+import type {
+  AggregatorCoordinationSnapshot,
+  AggregatorModelLimit,
+} from "@getpaseo/protocol/model-coordination";
 import { aggregatorPaths } from "./paths.js";
 
 export type SecretMap = Record<string, string>;
+
+export interface AggregatorRuntimeExtras {
+  modelLimits?: AggregatorModelLimit[];
+  coordination?: AggregatorCoordinationSnapshot;
+}
 
 async function readJson<T>(file: string): Promise<T | undefined> {
   try {
@@ -51,7 +60,11 @@ export function mergeSecrets(existing: SecretMap, incoming?: SecretMap): SecretM
  * Build the private runtime snapshot consumed by the standalone runner.
  * Credential material is resolved here and embedded only in runtime.json (0600).
  */
-export function buildRuntimeSnapshot(config: AggregatorConfig, secrets: SecretMap) {
+export function buildRuntimeSnapshot(
+  config: AggregatorConfig,
+  secrets: SecretMap,
+  extras?: AggregatorRuntimeExtras,
+) {
   return {
     host: config.host,
     port: config.port,
@@ -110,6 +123,8 @@ export function buildRuntimeSnapshot(config: AggregatorConfig, secrets: SecretMa
             : {}),
         }
       : undefined,
+    ...(extras?.modelLimits?.length ? { modelLimits: extras.modelLimits } : {}),
+    ...(extras?.coordination ? { coordination: extras.coordination } : {}),
   };
 }
 
@@ -117,8 +132,9 @@ export async function writeRuntimeSnapshot(
   directory: string,
   config: AggregatorConfig,
   secrets: SecretMap,
+  extras?: AggregatorRuntimeExtras,
 ): Promise<void> {
-  const snapshot = buildRuntimeSnapshot(config, secrets);
+  const snapshot = buildRuntimeSnapshot(config, secrets, extras);
   await writePrivateFileAtomic(
     aggregatorPaths(directory).runtime,
     JSON.stringify(snapshot, null, 2),

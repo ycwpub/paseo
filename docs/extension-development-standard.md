@@ -2691,3 +2691,31 @@ initial-value behavior so an empty prompt regression cannot be hidden by a contr
   covers more than 100 chats, overlapping pages, time filters, private counterpart names, failure
   without a partial result or completeness marker, and unchanged private storage. Current-account
   live acceptance reads the full directory without starting WS, triggering tasks, or sending messages.
+
+## Model rate coordination
+
+- Ark model entries accept optional `tokensPerMinute` and `maxConcurrency`. Empty values stay
+  unrestricted. The daemon injects the resolved limits into aggregator runtime snapshots instead of
+  extending the persisted aggregator configuration payload.
+- The standalone coordinator is a dependency-free Node HTTP runner embedded from
+  `model-coordination/runner.mjs` through `generate-model-coordination-runner-source.mjs`. It owns
+  the shared quota ledger and counted model locks under `/__paseo/quota/*` and `/__paseo/locks/*`
+  with Bearer authentication. macOS LaunchAgent and Linux systemd user units both run it from
+  `ModelGateways/coordination`, with runtime secrets stored in private files.
+- Quota waits use bounded long-poll slices up to 300 seconds, while clients allow a configurable
+  total wait with a 24-hour default and 7-day ceiling. Model locks acquire per
+  `model:<connectionId>:<endpoint>`, renew at one third of their TTL, and release on lease end.
+  Agent turns wait for the lease before starting the provider turn; foreground manual turns hold it
+  for one turn, and queued waits abort without starting the provider.
+- Coordinator clients support `enabled` and `fallbackLocal`. Disabled coordination bypasses remote
+  calls and uses the in-process limiter. Unreachable coordinators either fall back locally or fail
+  closed according to `fallbackLocal`. Model TPM waits use `coordination.tpmWaitMs`; ordinary quota
+  groups keep their own `maxWaitMs`.
+- App surfaces expose Ark model limit fields and the coordination service panel (status, endpoint,
+  shared secret, wait policy, fallback, install/start/stop/restart/logs/uninstall).
+- Targeted verification covers protocol schemas, coordinator quota/lock runner integration, local
+  fallback client behavior, Ark limit injection, aggregator model TPM integration with remote
+  coordination, agent-manager single-turn lock lifecycle, and provider settings forms. Run
+  protocol/client/server/app typechecks, oxlint, and oxfmt on the touched files. Shared upstream
+  files remain within the frozen `494` legacy budget; new functionality stays in feature-owned
+  coordination modules.

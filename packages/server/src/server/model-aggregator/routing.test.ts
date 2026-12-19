@@ -91,7 +91,7 @@ describe("validateAggregatorConfig quota", () => {
       ...base,
       quota: { enabled: true, groups: quota.groups },
     });
-    expect(config.quota?.maxWaitMs).toBe(60_000);
+    expect(config.quota?.maxWaitMs).toBe(86_400_000);
     expect(config.quota?.safetyRatio).toBe(0.85);
     expect(config.quota?.outputReserveTokens).toBe(4096);
   });

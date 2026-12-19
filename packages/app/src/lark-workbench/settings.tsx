@@ -55,7 +55,9 @@ export function WorkbenchSettings({ serverId }: { serverId: string }) {
       ) : null}
       {identity.error || workbench.error ? (
         <Text accessibilityRole="alert" style={styles.error}>
-          {String(identity.error ?? workbench.error)}
+          {(identity.error ?? workbench.error) instanceof Error
+            ? (identity.error ?? workbench.error)!.message
+            : String(identity.error ?? workbench.error)}
         </Text>
       ) : null}
       {accountId && workbench.supported && !workbench.loading ? (
@@ -104,6 +106,8 @@ export function ConfigEditor({
   const [mentionMax, setMentionMax] = useState(String(config.mentionAllRule?.maxMemberCount ?? ""));
   const [users, setUsers] = useState((config.watchedUserIds ?? []).join(", "));
   const [chats, setChats] = useState((config.watchedChatIds ?? []).join(", "));
+  const [ignoredChats, setIgnoredChats] = useState((config.ignoredChatIds ?? []).join(", "));
+  const [ignoredBots, setIgnoredBots] = useState((config.ignoredBotIds ?? []).join(", "));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -126,6 +130,8 @@ export function ConfigEditor({
           excludedWatchedChatIds: (draft.excludedWatchedChatIds ?? []).filter(
             (id) => !watchedChatIds.includes(id),
           ),
+          ignoredChatIds: ids(ignoredChats),
+          ignoredBotIds: ids(ignoredBots),
           watchedGroupRule: { userIds: ids(groupUsers), maxMemberCount: threshold(groupMax) },
           mentionAllRule: { senderIds: ids(senders), maxMemberCount: threshold(mentionMax) },
         },
@@ -170,6 +176,26 @@ export function ConfigEditor({
       </Field>
       <Field label="关注群聊" hint="当前个人身份可访问的群聊 ID，多个用逗号分隔。">
         <FormTextInput accessibilityLabel="关注群聊 ID" value={chats} onChangeText={setChats} />
+      </Field>
+      <Field
+        label="不关注的群聊"
+        hint="不关注群聊的群聊 ID，多个用逗号分隔。这些群的消息不会落本地缓存，也不会送给 AI 总结为事项。"
+      >
+        <FormTextInput
+          accessibilityLabel="不关注的群聊 ID"
+          value={ignoredChats}
+          onChangeText={setIgnoredChats}
+        />
+      </Field>
+      <Field
+        label="忽略的机器人"
+        hint="忽略机器人的数字用户 ID，多个用逗号分隔。这些机器人发送的消息会自动过滤，不落本地缓存，也不参与 AI 事项总结。"
+      >
+        <FormTextInput
+          accessibilityLabel="忽略的机器人 ID"
+          value={ignoredBots}
+          onChangeText={setIgnoredBots}
+        />
       </Field>
       <Text style={styles.title}>群成员关注规则</Text>
       <Text style={styles.muted}>

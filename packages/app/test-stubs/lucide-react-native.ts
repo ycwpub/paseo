@@ -28,6 +28,7 @@ export const Brain = StubIcon;
 export const CalendarClock = StubIcon;
 export const ChartNoAxesColumn = StubIcon;
 export const Check = StubIcon;
+export const ClipboardList = StubIcon;
 export const CheckCircle = StubIcon;
 export const CheckCircle2 = StubIcon;
 export const ChevronDown = StubIcon;

@@ -6,6 +6,10 @@ import { page } from "vitest/browser";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type {
   LarkWorkbenchAction,
+  LarkWorkbenchConfig,
+  LarkWorkbenchConversation,
+  LarkWorkbenchCounts,
+  LarkWorkbenchMatter,
   LarkWorkbenchMessage,
   LarkWorkbenchResponse,
 } from "@getpaseo/protocol/channel/lark/workbench-types";
@@ -87,6 +91,104 @@ function mountPeople(accountId = "account", senderId = "person") {
     ),
   );
 }
+const linkedTarget: LarkWorkbenchMessage = {
+  ...message,
+  id: "source-one-id",
+  messageId: "source-one",
+  content: "请确认会议时间",
+  createTime: 1_760_000_000_000,
+};
+const linkedReply: LarkWorkbenchMessage = {
+  ...message,
+  id: "source-two-id",
+  messageId: "source-two",
+  content: "周五前确认",
+  createTime: 1_760_000_100_000,
+};
+function matterFixture(overrides: Partial<LarkWorkbenchMatter> = {}): LarkWorkbenchMatter {
+  return {
+    id: "matter-one",
+    accountId: "account",
+    accountVersion: 1,
+    chatId: "chat",
+    chatType: "group",
+    chatName: "项目群",
+    categories: ["meeting", "watched_group"],
+    messageIds: ["source-one", "source-two"],
+    messageCount: 2,
+    senderIds: ["person"],
+    preview: "周五前确认",
+    previewSenderId: "person",
+    previewSenderName: "小王",
+    firstMessageAt: linkedTarget.createTime,
+    lastMessageAt: linkedReply.createTime,
+    completed: false,
+    completedAt: null,
+    summary: "确认会议时间并周五前回复",
+    summaryStatus: "ready",
+    summaryUpdatedAt: "2026-12-19T02:00:00.000Z",
+    summarySourceMessageIds: ["source-one", "source-two"],
+    summaryRevision: 1,
+    subMatters: [
+      {
+        id: "sub-one",
+        title: "确认会议时间",
+        summary: "周五前回复",
+        status: "open",
+        messageIds: ["source-one"],
+        updatedAt: "2026-12-19T02:00:00.000Z",
+      },
+    ],
+    ...overrides,
+  };
+}
+function mountWorkbench(
+  options: {
+    accountId?: string;
+    config?: Partial<LarkWorkbenchConfig>;
+    matters?: LarkWorkbenchMatter[];
+    messages?: LarkWorkbenchMessage[];
+    conversations?: LarkWorkbenchConversation[];
+    counts?: LarkWorkbenchCounts;
+    modes?: readonly { id: string; name: string }[];
+    onQueryChange?: (query: unknown) => void;
+    onRefresh?: () => void;
+  } = {},
+) {
+  const accountId = options.accountId ?? "account";
+  if (!container) {
+    container = document.createElement("div");
+    container.style.height = "100vh";
+    container.style.display = "flex";
+    container.style.flexDirection = "column";
+    document.body.style.margin = "0";
+    document.body.appendChild(container);
+    root = createRoot(container);
+  }
+  flushSync(() =>
+    root?.render(
+      <WorkbenchInbox
+        serverId="host"
+        accountId={accountId}
+        config={{ accountId, enabled: true, ...options.config }}
+        modes={options.modes}
+        messages={options.messages ?? [message]}
+        matters={options.matters}
+        conversations={
+          options.conversations ?? [
+            { accountId, chatId: "chat", chatType: "group", name: "项目群" },
+          ]
+        }
+        profiles={[{ accountId, userId: "person", name: "小王" }]}
+        counts={options.counts}
+        request={request}
+        onRefresh={options.onRefresh ?? vi.fn()}
+        onOpenAgent={vi.fn()}
+        onQueryChange={options.onQueryChange}
+      />,
+    ),
+  );
+}
 beforeEach(() => {
   useWorkbenchLocalState.setState({
     drafts: {},
@@ -94,6 +196,7 @@ beforeEach(() => {
     accounts: {},
     ai: {},
     aiPending: {},
+    handoffs: {},
   });
   request.mockImplementation(async () => ({ requestId: "test", error: null, agentId: "agent" }));
 });
@@ -688,10 +791,7 @@ test("事项视图展示关联消息并按事项完成", async () => {
   );
   await expect
     .element(page.getByTestId("workbench-matter-matter-one"))
-    .toHaveTextContent("2 条消息");
-  await expect
-    .element(page.getByTestId("workbench-matter-matter-one"))
-    .toHaveTextContent("1 个子事项");
+    .toHaveTextContent("第二条消息");
   await page.getByTestId("workbench-matter-matter-one").click();
   expect(request).toHaveBeenCalledWith({
     op: "messages",
@@ -713,7 +813,7 @@ test("事项视图展示关联消息并按事项完成", async () => {
     matterId: "matter-one",
   });
   await expect.poll(() => onRefresh.mock.calls.length).toBe(1);
-  await expect.element(page.getByText("事项关联消息", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("原始飞书消息", { exact: true })).toBeVisible();
   await expect
     .element(page.getByText("本事项由 2 条消息组成，已与事项一同保存在本机。", { exact: true }))
     .toBeVisible();
@@ -1033,4 +1133,204 @@ test("关注项仅展示最多四个字，消息头部默认单行且搜索排�
     .toBeVisible();
   await page.getByRole("button", { name: "展开搜索与排序", exact: true }).click();
   await expect.element(page.getByRole("textbox", { name: "搜索事项和消息" })).toBeVisible();
+});
+
+test("事项与子事项在右侧，头像行提供关注与替身快捷操作", async () => {
+  await page.viewport(1500, 950);
+  mountWorkbench({
+    config: { watchedChatIds: ["chat"], watchedUserIds: [] },
+    modes: [{ id: "mode-1", name: "客服替身" }],
+    matters: [matterFixture()],
+    messages: [linkedTarget, linkedReply],
+  });
+  await page.getByTestId("workbench-matter-matter-one").click();
+  await expect.element(page.getByText("原始飞书消息", { exact: true })).toBeVisible();
+  const sourcePanel = document.querySelector('[data-testid="workbench-source-panel"]')!;
+  const aiPanel = document.querySelector('[data-testid="workbench-ai-panel"]')!;
+  expect(sourcePanel.textContent).not.toContain("事项总结");
+  expect(aiPanel.textContent).toContain("事项总结");
+  expect(aiPanel.textContent).toContain("子事项 · 1");
+  expect(aiPanel.textContent).toContain("确认会议时间并周五前回复");
+  await page.getByRole("button", { name: "设置替身", exact: true }).click();
+  expect(request).toHaveBeenCalledWith({
+    op: "conversation",
+    accountId: "account",
+    chatId: "chat",
+    settings: expect.objectContaining({
+      substituteModeId: "mode-1",
+      substitute: expect.objectContaining({ enabled: true }),
+    }),
+  });
+  await page.getByRole("button", { name: "取消关注群聊", exact: true }).click();
+  expect(request).toHaveBeenCalledWith(
+    expect.objectContaining({
+      op: "configure",
+      config: expect.objectContaining({ excludedWatchedChatIds: expect.arrayContaining(["chat"]) }),
+    }),
+  );
+  await page.getByRole("button", { name: "关注用户", exact: true }).click();
+  expect(request).toHaveBeenCalledWith(
+    expect.objectContaining({
+      op: "configure",
+      config: expect.objectContaining({ watchedUserIds: expect.arrayContaining(["person"]) }),
+    }),
+  );
+});
+
+test("AI 对话内可指派处理并审核或直接发送", async () => {
+  await page.viewport(1500, 950);
+  mountWorkbench({
+    config: { defaultProjectId: "project-a" },
+    matters: [matterFixture()],
+    messages: [linkedTarget, linkedReply],
+  });
+  request.mockImplementation(async (action) => {
+    if (action.op === "handle_matter")
+      return {
+        requestId: "test",
+        error: null,
+        handoff: {
+          matterId: action.matterId,
+          chatId: "chat",
+          text: action.sendMode === "auto" ? "直接处理结果" : "待审核处理结果",
+          sendMode: action.sendMode,
+          clientRequestId: action.sendMode === "auto" ? "handoff-auto" : "handoff-review",
+        },
+        ...(action.sendMode === "auto"
+          ? {
+              receipt: {
+                accountId: "account",
+                chatId: "chat",
+                clientRequestId: "handoff-auto",
+                state: "sent" as const,
+                messageId: "sent-auto",
+              },
+            }
+          : {}),
+      };
+    if (action.op === "send")
+      return {
+        requestId: "test",
+        error: null,
+        receipt: {
+          accountId: action.accountId,
+          chatId: action.chatId,
+          threadId: action.threadId,
+          clientRequestId: action.clientRequestId,
+          state: "sent" as const,
+          messageId: "sent-review",
+        },
+      };
+    return { requestId: "test", error: null };
+  });
+  await page.getByTestId("workbench-matter-matter-one").click();
+  await expect.element(page.getByTestId("workbench-handoff")).toHaveTextContent("指派 AI 处理");
+  await page.getByRole("button", { name: "指派 AI 处理", exact: true }).click();
+  expect(request).toHaveBeenCalledWith({
+    op: "handle_matter",
+    accountId: "account",
+    matterId: "matter-one",
+    sendMode: "review",
+  });
+  await expect
+    .element(page.getByRole("textbox", { name: "AI 处理结果" }))
+    .toHaveValue("待审核处理结果");
+  await page.getByRole("textbox", { name: "AI 处理结果" }).fill("审核修改结果");
+  await page.getByRole("button", { name: "审核并发送给用户", exact: true }).click();
+  expect(request).toHaveBeenCalledWith({
+    op: "send",
+    accountId: "account",
+    chatId: "chat",
+    threadId: undefined,
+    text: "审核修改结果",
+    clientRequestId: "handoff-review",
+  });
+  await expect.element(page.getByText("已发送给用户", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "直接发送", exact: true }).click();
+  await page.getByRole("button", { name: "指派 AI 处理", exact: true }).click();
+  expect(request).toHaveBeenCalledWith({
+    op: "handle_matter",
+    accountId: "account",
+    matterId: "matter-one",
+    sendMode: "auto",
+  });
+  await expect.element(page.getByText("直接处理结果", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("已发送给用户", { exact: true })).toBeVisible();
+});
+
+test("事项看板仅展示 AI 已总结事项并支持完成与委派处理", async () => {
+  await page.viewport(1500, 950);
+  const onQueryChange = vi.fn();
+  const pending = matterFixture({
+    id: "matter-pending",
+    chatId: "chat-pending",
+    chatName: "未总结群",
+    summary: "",
+    summaryStatus: "pending",
+    subMatters: [],
+  });
+  mountWorkbench({
+    config: { defaultProjectId: "project-a" },
+    matters: [matterFixture(), pending],
+    messages: [],
+    conversations: [],
+    counts: {
+      all: 2,
+      messages: 0,
+      private: 0,
+      bot_private: 0,
+      mention: 1,
+      meeting: 0,
+      watched_group: 1,
+      watched_user: 0,
+      completed: 0,
+      summarized: 1,
+    },
+    onQueryChange,
+  });
+  request.mockImplementation(async (action) => {
+    if (action.op === "handle_matter")
+      return {
+        requestId: "test",
+        error: null,
+        handoff: {
+          matterId: action.matterId,
+          chatId: "chat",
+          text: "看板处理结果",
+          sendMode: "auto",
+          clientRequestId: "handoff-board",
+        },
+        receipt: {
+          accountId: "account",
+          chatId: "chat",
+          clientRequestId: "handoff-board",
+          state: "sent" as const,
+          messageId: "sent-board",
+        },
+      };
+    return { requestId: "test", error: null };
+  });
+  await page.getByRole("button", { name: "事项看板", exact: true }).click();
+  await expect
+    .poll(() => onQueryChange.mock.calls.at(-1)?.[0])
+    .toEqual({ filter: "all", completed: undefined, search: undefined, summarized: true });
+  await expect.element(page.getByTestId("workbench-matter-matter-one")).toBeVisible();
+  expect(document.querySelector('[data-testid="workbench-matter-matter-pending"]')).toBeNull();
+  expect(page.getByTestId("workbench-nav-board").element().textContent).toContain("1");
+  await page.getByRole("button", { name: "直接发送", exact: true }).click();
+  await page.getByRole("button", { name: "委派 AI 处理", exact: true }).click();
+  expect(request).toHaveBeenCalledWith({
+    op: "handle_matter",
+    accountId: "account",
+    matterId: "matter-one",
+    sendMode: "auto",
+  });
+  await expect.element(page.getByText("AI 处理结果已发送给用户", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "标记已完成", exact: true }).click();
+  expect(request).toHaveBeenCalledWith({
+    op: "complete_matter",
+    accountId: "account",
+    matterIds: ["matter-one"],
+    completed: true,
+  });
 });

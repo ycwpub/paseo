@@ -16,6 +16,8 @@ export interface LarkWorkbenchConfig {
   defaultModelScenarioId?: string | null;
   watchedChatIds?: string[];
   excludedWatchedChatIds?: string[];
+  ignoredChatIds?: string[];
+  ignoredBotIds?: string[];
   watchedUserIds?: string[];
   watchedGroupRule?: { userIds: string[]; maxMemberCount: number | null };
   mentionAllRule?: { senderIds: string[]; maxMemberCount: number | null };
@@ -106,6 +108,22 @@ export interface LarkWorkbenchMatter {
   subMatters: LarkWorkbenchSubMatter[];
 }
 
+export interface LarkWorkbenchImage {
+  key: string;
+  url?: string;
+}
+
+export interface LarkWorkbenchSendImage {
+  fileName?: string;
+  mimeType?: string;
+  dataBase64: string;
+}
+
+export interface LarkWorkbenchResource {
+  mimeType: string;
+  dataBase64: string;
+}
+
 export interface LarkWorkbenchMessage {
   id: string;
   accountId: string;
@@ -121,6 +139,7 @@ export interface LarkWorkbenchMessage {
   senderAvatarUrl?: string;
   senderType?: "human" | "bot" | "unknown";
   content: string;
+  images?: LarkWorkbenchImage[];
   raw?: Record<string, unknown>;
   createTime: number;
   position?: number;
@@ -137,6 +156,7 @@ export interface LarkWorkbenchMessage {
 /** Category counts refer to pending matters; messages includes all stored messages. */
 export type LarkWorkbenchCounts = Record<LarkWorkbenchFilter, number> & {
   completed: number;
+  summarized?: number;
 };
 
 export interface LarkWorkbenchSourceScope {
@@ -170,6 +190,15 @@ export interface LarkWorkbenchSendReceipt {
   error?: string | null;
 }
 
+export interface LarkWorkbenchHandoff {
+  matterId: string;
+  chatId: string;
+  threadId?: string;
+  text: string;
+  sendMode: "review" | "auto";
+  clientRequestId: string;
+}
+
 export type LarkWorkbenchAction =
   | { op: "list"; accountId?: string }
   | { op: "profile"; accountId: string; userId: string }
@@ -196,6 +225,7 @@ export type LarkWorkbenchAction =
       filter?: LarkWorkbenchFilter;
       completed?: boolean;
       search?: string;
+      summarized?: boolean;
       cursor?: string;
       limit?: number;
     }
@@ -221,9 +251,12 @@ export type LarkWorkbenchAction =
       accountId: string;
       chatId: string;
       threadId?: string;
-      text: string;
+      text?: string;
+      mentions?: string[];
+      images?: LarkWorkbenchSendImage[];
       clientRequestId: string;
     }
+  | { op: "image"; accountId: string; messageId: string; key: string }
   | {
       op: "conversation";
       accountId: string;
@@ -238,6 +271,13 @@ export type LarkWorkbenchAction =
       prompt?: string;
       kind: "summary" | "reply";
       agentId?: string;
+    }
+  | {
+      op: "handle_matter";
+      accountId: string;
+      matterId: string;
+      sendMode: "review" | "auto";
+      prompt?: string;
     };
 
 export interface LarkWorkbenchResponse {
@@ -255,6 +295,8 @@ export interface LarkWorkbenchResponse {
   agentId?: string;
   summary?: string;
   sourceScope?: LarkWorkbenchSourceScope;
+  resource?: LarkWorkbenchResource;
+  handoff?: LarkWorkbenchHandoff;
   receipt?: LarkWorkbenchSendReceipt;
   tasks?: LarkWorkbenchTask[];
   error: string | null;

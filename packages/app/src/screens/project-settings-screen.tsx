@@ -28,6 +28,7 @@ import { Alert } from "@/components/ui/alert";
 import { ExternalLink } from "@/components/ui/external-link";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Switch } from "@/components/ui/switch";
+import { CheckboxRow } from "@/components/ui/checkbox";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { ProjectEditSheet } from "@/components/project-edit-sheet";
 import { FormTextInput } from "@/components/ui/form-field";
@@ -124,6 +125,11 @@ const METADATA_PROMPT_FIELDS: Record<MetadataPromptKey, MetadataPromptField> = {
 };
 
 const WORKTREE_DOCS_URL = "https://paseo.sh/docs/worktrees";
+const QUIET_COMPLETION_ROW_STYLE = {
+  flexDirection: "row" as const,
+  alignItems: "center" as const,
+  gap: 12,
+};
 
 type ReadProjectConfigData = Awaited<ReturnType<DaemonClient["readProjectConfig"]>>;
 
@@ -702,6 +708,14 @@ function ProjectConfigForm({
     (projectAutoArchive: AutoArchiveDraft) => updateDraft((d) => ({ ...d, projectAutoArchive })),
     [updateDraft],
   );
+  const handleQuietCompletionToggle = useCallback(
+    () =>
+      updateDraft((current) => ({
+        ...current,
+        projectQuietCompletion: !current.projectQuietCompletion,
+      })),
+    [updateDraft],
+  );
   const handleTeardownChange = useCallback(
     (text: string) => updateDraft((d) => ({ ...d, teardownText: text })),
     [updateDraft],
@@ -1024,6 +1038,25 @@ function ProjectConfigForm({
         onChange={handleAutoArchiveChange}
         disabled={saveMutation.isPending}
       />
+      <SettingsGroup title="任务完成提醒" testID="project-quiet-completion-group">
+        <View style={settingsStyles.card}>
+          <CheckboxRow
+            checked={draft.projectQuietCompletion}
+            onToggle={handleQuietCompletionToggle}
+            accessibilityLabel="任务完成时静默"
+            disabled={saveMutation.isPending}
+            style={QUIET_COMPLETION_ROW_STYLE}
+          >
+            <View style={settingsStyles.rowContent}>
+              <Text style={settingsStyles.rowTitle}>任务完成时静默</Text>
+              <Text style={settingsStyles.rowHint}>
+                开启后，本 Project 的会话完成或失败时 Paseo
+                不抖动，也不显示感叹号提醒。飞书事项总结任务建议在对应 Project 开启。
+              </Text>
+            </View>
+          </CheckboxRow>
+        </View>
+      </SettingsGroup>
       <ProjectCallPermissionsEditor
         value={draft.projectCallPermissions}
         onChange={handleProjectCallPermissionsChange}

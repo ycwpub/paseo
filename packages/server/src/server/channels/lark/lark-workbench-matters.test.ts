@@ -37,7 +37,7 @@ function rebuild(messages: LarkWorkbenchMessage[], existing?: LarkWorkbenchMatte
 }
 
 describe("飞书工作台会话级事项", () => {
-  it("同一群聊跨时间、跨话题和普通消息都归入同一个事项", () => {
+  it("同一群聊跨时间、跨话题的命中消息与出站回复归入同一个事项，普通噪声不进入事项", () => {
     const messages = [
       message({ id: "i1", messageId: "m1", createTime: base }),
       message({
@@ -68,8 +68,8 @@ describe("飞书工作台会话级事项", () => {
     expect(matters).toHaveLength(1);
     expect(matters[0]).toMatchObject({
       chatId: "chat",
-      messageCount: 4,
-      messageIds: ["m1", "m2", "m3", "m4"],
+      messageCount: 3,
+      messageIds: ["m1", "m2", "m4"],
       categories: ["mention", "meeting"],
       preview: "消息",
       summary: "",
@@ -114,14 +114,14 @@ describe("飞书工作台会话级事项", () => {
     const matters = rebuild(messages);
     expect(matters.map((matter) => matter.chatId).sort()).toEqual(["group-a", "private-a"]);
   });
-  it("先有普通消息后命中规则时，历史普通消息一并归入事项", () => {
+  it("先有普通消息不落缓存，命中规则后只为命中消息建立事项", () => {
     const first = message({ id: "i1", messageId: "m1", content: "背景", categories: [] });
     expect(rebuild([first])).toHaveLength(0);
     const matters = rebuild([
       first,
       message({ id: "i2", messageId: "m2", content: "@我处理", createTime: base + 60_000 }),
     ]);
-    expect(matters[0]!.messageIds).toEqual(["m1", "m2"]);
+    expect(matters[0]!.messageIds).toEqual(["m2"]);
     expect(matters[0]!.preview).toBe("@我处理");
   });
   it("新消息会更新原事项、递增总结版本并重新打开已完成事项", () => {

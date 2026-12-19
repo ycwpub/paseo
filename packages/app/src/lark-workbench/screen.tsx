@@ -23,6 +23,12 @@ import { useWorkbenchLocalState } from "./local-state";
 import { WorkbenchAgentOutput } from "./agent-output";
 import type { WorkbenchMessageQuery } from "./model";
 
+function workbenchErrorText(error: unknown): string {
+  if (error instanceof Error)
+    return error.message.replace(/^Error:\s*/u, "") || "飞书工作台操作失败，请重试。";
+  return String(error).replace(/^Error:\s*/u, "");
+}
+
 export function WorkbenchScreen() {
   const styles = useWorkbenchStyles();
   const hosts = useHosts();
@@ -144,7 +150,7 @@ function HostWorkbench({ serverId }: { serverId: string }) {
         </Text>
         {workbench.error ? (
           <Text accessibilityRole="alert" style={styles.error}>
-            {String(workbench.error)}
+            {workbenchErrorText(workbench.error)}
           </Text>
         ) : null}
       </View>
@@ -163,9 +169,15 @@ function AccountWorkbench({ serverId, config }: { serverId: string; config: Lark
   useEffect(() => {
     if (!supported || !connected) return;
     let active = true;
-    void request({ op: "sync", accountId: config.accountId }).catch((reason) => {
-      if (active) setSyncError(String(reason));
-    });
+    void request({ op: "sync", accountId: config.accountId })
+      .then(() => {
+        if (active) setSyncError(null);
+        return null;
+      })
+      .catch((reason) => {
+        if (active) setSyncError(workbenchErrorText(reason));
+        return null;
+      });
     return () => {
       active = false;
     };
@@ -184,13 +196,14 @@ function AccountWorkbench({ serverId, config }: { serverId: string; config: Lark
     <View style={styles.root}>
       {syncError || workbench.error ? (
         <Text accessibilityRole="alert" style={styles.error}>
-          {syncError ?? String(workbench.error)}
+          {syncError ?? workbenchErrorText(workbench.error)}
         </Text>
       ) : null}
       <WorkbenchInbox
         serverId={serverId}
         accountId={config.accountId}
         config={workbench.configs.find((entry) => entry.accountId === config.accountId) ?? config}
+        modes={identity.modes}
         messages={workbench.messages}
         matters={workbench.matters}
         conversations={workbench.conversations}

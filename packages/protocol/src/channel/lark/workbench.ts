@@ -34,6 +34,8 @@ const configFields = {
   watchedChatIds: z.array(id).max(1000).optional(),
   watchedUserIds: z.array(id).max(1000).optional(),
   excludedWatchedChatIds: z.array(id).max(1000).optional(),
+  ignoredChatIds: z.array(id).max(1000).optional(),
+  ignoredBotIds: z.array(id).max(1000).optional(),
   watchedGroupRule: z
     .object({
       userIds: z.array(id).max(200),
@@ -94,6 +96,10 @@ export const LarkWorkbenchMessageSchema: z.ZodType<LarkWorkbenchMessage> = z.obj
   senderName: z.string().optional(),
   senderAvatarUrl: z.string().optional(),
   content: z.string(),
+  images: z
+    .array(z.object({ key: id, url: z.string().optional() }))
+    .max(50)
+    .optional(),
   raw: z.record(z.string(), z.unknown()).optional(),
   senderType: z.enum(["human", "bot", "unknown"]).optional(),
   createTime: z.number(),
@@ -184,6 +190,7 @@ export const LarkWorkbenchActionSchema: z.ZodType<LarkWorkbenchAction> = z.discr
       filter: filter.optional(),
       completed: z.boolean().optional(),
       search: z.string().max(1000).optional(),
+      summarized: z.boolean().optional(),
       ...page,
     }),
     z.object({
@@ -216,8 +223,25 @@ export const LarkWorkbenchActionSchema: z.ZodType<LarkWorkbenchAction> = z.discr
       accountId: id,
       chatId: id,
       threadId: id.optional(),
-      text: z.string().min(1).max(64000),
+      text: z.string().min(1).max(64000).optional(),
+      mentions: z.array(id).max(50).optional(),
+      images: z
+        .array(
+          z.object({
+            fileName: z.string().max(255).optional(),
+            mimeType: z.string().max(100).optional(),
+            dataBase64: z.string().min(1).max(15_000_000),
+          }),
+        )
+        .max(9)
+        .optional(),
       clientRequestId: id,
+    }),
+    z.object({
+      op: z.literal("image"),
+      accountId: id,
+      messageId: id,
+      key: id,
     }),
     z.object({
       op: z.literal("conversation"),
@@ -233,6 +257,13 @@ export const LarkWorkbenchActionSchema: z.ZodType<LarkWorkbenchAction> = z.discr
       prompt: z.string().max(64000).optional(),
       kind: z.enum(["summary", "reply"]),
       agentId: id.optional(),
+    }),
+    z.object({
+      op: z.literal("handle_matter"),
+      accountId: id,
+      matterId: id,
+      sendMode: z.enum(["review", "auto"]),
+      prompt: z.string().max(64000).optional(),
     }),
   ],
 );
@@ -271,6 +302,7 @@ export const LarkWorkbenchResponsePayloadSchema: z.ZodType<LarkWorkbenchResponse
       watched_group: z.number(),
       watched_user: z.number(),
       completed: z.number(),
+      summarized: z.number().optional(),
     })
     .optional(),
   sync: z
@@ -294,6 +326,17 @@ export const LarkWorkbenchResponsePayloadSchema: z.ZodType<LarkWorkbenchResponse
   summary: z.string().optional(),
   sourceScope: z
     .object({ accountId: id, chatId: id, threadId: id.optional(), messageIds: z.array(id) })
+    .optional(),
+  resource: z.object({ mimeType: z.string().min(1), dataBase64: z.string() }).optional(),
+  handoff: z
+    .object({
+      matterId: id,
+      chatId: id,
+      threadId: id.optional(),
+      text: z.string(),
+      sendMode: z.enum(["review", "auto"]),
+      clientRequestId: id,
+    })
     .optional(),
   receipt: z
     .object({

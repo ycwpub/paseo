@@ -24,6 +24,15 @@ export function workbenchSenderType(raw: Record<string, unknown>): "human" | "bo
   if (raw.senderChatterType === 1 || raw.fromType === 1) return "human";
   return "unknown";
 }
+export function isIgnoredWorkbenchMessage(
+  config: LarkWorkbenchConfig,
+  message: Pick<LarkIncomingMessage, "chatId" | "fromId">,
+): boolean {
+  return (
+    config.ignoredChatIds?.includes(message.chatId) === true ||
+    config.ignoredBotIds?.includes(message.fromId) === true
+  );
+}
 function belowMemberLimit(count: number | undefined, limit: number | null) {
   return limit !== null && count !== undefined && count < limit;
 }

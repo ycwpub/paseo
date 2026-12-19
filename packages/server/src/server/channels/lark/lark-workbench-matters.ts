@@ -49,6 +49,10 @@ function isMatchedMessage(message: LarkWorkbenchMessage): boolean {
   return !message.outbound && message.categories.length > 0;
 }
 
+function isMatterContextMessage(message: LarkWorkbenchMessage): boolean {
+  return message.outbound || message.categories.length > 0;
+}
+
 export function chatSourceDigest(messages: readonly LarkWorkbenchMessage[]): string {
   return sha256(
     sortMessages(messages).map((message) => [
@@ -75,7 +79,10 @@ export function buildChatMatter(input: {
 }): LarkWorkbenchMatter | null {
   const sorted = sortMessages(
     input.messages.filter(
-      (message) => message.accountId === input.accountId && message.chatId === input.chatId,
+      (message) =>
+        message.accountId === input.accountId &&
+        message.chatId === input.chatId &&
+        isMatterContextMessage(message),
     ),
   );
   if (!sorted.some(isMatchedMessage)) return null;

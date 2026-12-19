@@ -30,11 +30,12 @@ const message = (overrides: Partial<LarkWorkbenchMessage> = {}): LarkWorkbenchMe
 });
 
 describe("飞书工作台状态", () => {
-  it("保留会议事项和机器人私聊导航", () => {
+  it("保留会议事项、机器人私聊与事项看板导航", () => {
     expect(navigationItems.map((item) => item.label)).toContain("会议事项");
     expect(navigationItems.map((item) => item.label)).toContain("机器人私聊消息");
     expect(navigationItems.map((item) => item.label)).toContain("历史事项");
-    expect(navigationItems).toHaveLength(9);
+    expect(navigationItems.map((item) => item.label)).toContain("事项看板");
+    expect(navigationItems).toHaveLength(10);
   });
   it("合并重复分类消息为同一个事项并采用服务端最新完成状态", () => {
     const merged = mergeWorkbenchMessages([message()], [message({ completed: true })]);

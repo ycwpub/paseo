@@ -24,7 +24,12 @@ import {
 } from "@getpaseo/protocol/channel/lark/workbench";
 import type { LarkIncomingMessage } from "./user-session/protocol/proto.js";
 import { writePrivateFileAtomic } from "../../private-files.js";
-import { evaluateWorkbenchGroupRules, workbenchSenderType } from "./lark-workbench-rules.js";
+import {
+  evaluateWorkbenchGroupRules,
+  isIgnoredWorkbenchMessage,
+  workbenchSenderType,
+} from "./lark-workbench-rules.js";
+import { personalCommandResources } from "./lark-user-command-source.js";
 import {
   buildChatMatter,
   rebuildMattersFromMessages,
@@ -519,6 +524,8 @@ export class LarkWorkbenchStore {
       throw new Error("Stale account credential version");
     const outbound = m.fromId === input.userId || input.source === "outbound";
     const senderType = workbenchSenderType(m.raw);
+    if (!outbound && isIgnoredWorkbenchMessage(config, m))
+      return { result: undefined, changed: false };
     const conversation = state.conversations.find(
       (c) => c.accountId === input.accountId && c.chatId === m.chatId,
     );
@@ -526,7 +533,7 @@ export class LarkWorkbenchStore {
     const info = meeting(m.raw);
     const categories: LarkWorkbenchMessage["categories"] = old?.categories.slice() ?? [];
     if (!outbound && !old) {
-      if (m.chatType === 1 && senderType === "human" && !categories.includes("private"))
+      if (m.chatType === 1 && senderType !== "bot" && !categories.includes("private"))
         categories.push("private");
       if (
         m.chatType !== 1 &&
@@ -540,6 +547,15 @@ export class LarkWorkbenchStore {
       if (config.watchedUserIds?.includes(m.fromId) && !categories.includes("watched_user"))
         categories.push("watched_user");
     }
+    const botPrivate = m.chatType === 1 && senderType === "bot";
+    if (!outbound && !old && categories.length === 0 && !botPrivate)
+      return { result: undefined, changed: false };
+    const images = personalCommandResources(m)
+      .filter((resource) => resource.type === "image")
+      .map((resource) =>
+        resource.url ? { key: resource.key, url: resource.url } : { key: resource.key },
+      );
+    const resolvedImages = images.length ? images : old?.images;
     const value: LarkWorkbenchMessage = {
       id:
         old?.id ??
@@ -562,6 +578,7 @@ export class LarkWorkbenchStore {
           : old?.senderAvatarUrl,
       chatName: conversation?.name,
       content: m.content,
+      ...(resolvedImages?.length ? { images: resolvedImages } : {}),
       raw: compactStoredRaw(m.raw),
       createTime: old?.createTime ?? millis(m.createTime),
       position: m.position,
@@ -648,13 +665,17 @@ export class LarkWorkbenchStore {
       watched_group: 0,
       watched_user: 0,
       completed: 0,
+      summarized: 0,
     };
     for (const matter of this.state.matters.filter((m) => m.accountId === accountId)) {
       if (matter.completed) {
         counts.completed++;
         continue;
       }
-      if (matter.categories.length) counts.all++;
+      if (matter.categories.length) {
+        counts.all++;
+        if (matter.summary.trim()) counts.summarized = (counts.summarized ?? 0) + 1;
+      }
       for (const category of matter.categories) counts[category]++;
     }
     return counts;
@@ -750,7 +771,10 @@ export class LarkWorkbenchStore {
   matterMessages(accountId: string, chatId: string) {
     return structuredClone(
       this.state.messages.filter(
-        (message) => message.accountId === accountId && message.chatId === chatId,
+        (message) =>
+          message.accountId === accountId &&
+          message.chatId === chatId &&
+          (message.outbound || message.categories.length > 0),
       ),
     );
   }
@@ -842,6 +866,7 @@ export class LarkWorkbenchStore {
           matter.accountId === action.accountId &&
           matchesCategory(matter) &&
           matchesSearch(matter) &&
+          (!action.summarized || matter.summary.trim().length > 0) &&
           (action.completed === undefined || matter.completed === action.completed),
       )
       .sort((a, b) => b.lastMessageAt - a.lastMessageAt || b.id.localeCompare(a.id));

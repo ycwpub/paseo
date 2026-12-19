@@ -1,8 +1,11 @@
+import { randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import type {
   LarkWorkbenchAction,
   LarkWorkbenchConversation,
   LarkWorkbenchConversationSettings,
+  LarkWorkbenchHandoff,
   LarkWorkbenchMessage,
   LarkWorkbenchResponse,
   LarkWorkbenchSourceScope,
@@ -10,6 +13,7 @@ import type {
 import { LarkWorkbenchActionSchema } from "@getpaseo/protocol/channel/lark/workbench";
 import type { LarkUserIdentityService } from "./user-session/service.js";
 import { personalErrorCode, safePersonalError, LarkUserError } from "./user-session/errors.js";
+import { isIgnoredWorkbenchMessage } from "./lark-workbench-rules.js";
 import { LarkWorkbenchStore, type LarkWorkbenchIngestEntry } from "./lark-workbench-store.js";
 import { effectiveWorkbenchModel } from "./lark-workbench-model.js";
 import { LarkWorkbenchProfiles } from "./lark-workbench-profiles.js";
@@ -32,7 +36,7 @@ export interface WorkbenchAIInput extends LarkWorkbenchSourceScope {
   model?: string | null;
   modelScenarioId?: string | null;
   prompt: string;
-  kind: "summary" | "reply" | "matter";
+  kind: "summary" | "reply" | "matter" | "handle";
   messages: LarkWorkbenchMessage[];
   awaitResult?: boolean;
   agentId?: string;
@@ -46,6 +50,37 @@ const cursorSchema = z.object({
   token: z.string().optional(),
   processedChatIds: z.array(z.string().min(1)).optional(),
 });
+const MAX_WORKBENCH_RESOURCE_BYTES = 10 * 1024 * 1024;
+const SYNC_REQUEST_TIMEOUT_MS = 30_000;
+const SYNC_CHAT_TIMEOUT_MS = 20_000;
+const SYNC_CHATS_PER_BATCH = 5;
+
+function imageMimeType(bytes: Uint8Array): string {
+  const head = Buffer.from(bytes.subarray(0, 12)).toString("hex");
+  if (head.startsWith("89504e47")) return "image/png";
+  if (head.startsWith("ffd8ff")) return "image/jpeg";
+  if (head.startsWith("47494638")) return "image/gif";
+  if (head.startsWith("52494646") && head.slice(16, 24) === "57454250") return "image/webp";
+  return "application/octet-stream";
+}
+function imageExtension(mimeType: string): string {
+  if (mimeType === "image/png") return "png";
+  if (mimeType === "image/jpeg") return "jpg";
+  if (mimeType === "image/gif") return "gif";
+  if (mimeType === "image/webp") return "webp";
+  return "bin";
+}
+async function readStreamBytes(stream: NodeJS.ReadableStream, limit: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of stream) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string | Uint8Array);
+    total += buffer.length;
+    if (total > limit) throw new LarkUserError("图片过大，无法在工作台展示。");
+    chunks.push(buffer);
+  }
+  return Buffer.concat(chunks);
+}
 
 export class LarkWorkbenchService {
   readonly store: LarkWorkbenchStore;
@@ -66,6 +101,7 @@ export class LarkWorkbenchService {
     string,
     { fingerprint: string; operation: Promise<LarkWorkbenchResponse> }
   >();
+  private readonly syncing = new Map<string, Promise<LarkWorkbenchResponse>>();
   private readonly warming = new Map<string, Promise<void>>();
   private readonly warmed = new Map<string, number>();
   private readonly warmRevision = new Map<string, number>();
@@ -210,6 +246,7 @@ export class LarkWorkbenchService {
     message: import("./user-session/protocol/proto.js").LarkIncomingMessage,
     source: "history" | "realtime",
   ) {
+    if (isIgnoredWorkbenchMessage(this.store.config(accountId), message)) return undefined;
     const entry = await this.prepareIngest(accountId, version, message, source);
     const stored = (await this.store.ingestBatch([entry]))[0];
     if (stored && this.started && !this.stopped)
@@ -448,14 +485,16 @@ export class LarkWorkbenchService {
             Math.min(MATTER_SUMMARY_MAX_RADIUS, parsed.after ?? after),
           );
           if (nextBefore === before && nextAfter === after)
-            throw new Error("总结模型请求更多上下文，但已达到扩展上限。");
+            throw new LarkUserError(
+              "总结模型请求更多上下文，但已达到扩展上限，请检查事项上下文后重试。",
+            );
           const expanded = selectMatterSummaryContext(messages, {
             before: nextBefore,
             after: nextAfter,
           });
           pendingMessages = expanded.messages.filter((message) => !sentIds.has(message.messageId));
           if (!pendingMessages.length)
-            throw new Error("总结模型需要更多上下文，但没有新增可提供的消息。");
+            throw new LarkUserError("总结模型需要更多上下文，但没有新增可提供的消息。");
           for (const message of pendingMessages) sentIds.add(message.messageId);
           before = nextBefore;
           after = nextAfter;
@@ -463,10 +502,11 @@ export class LarkWorkbenchService {
           continue;
         }
         if (parsed.kind === "need_context")
-          throw new Error("总结模型请求更多上下文，但已达到扩展上限。");
+          throw new LarkUserError("总结模型请求更多上下文，但已达到扩展上限。");
         break;
       }
-      if (!parsed || parsed.kind !== "final") throw new Error("总结模型未返回最终结果。");
+      if (!parsed || parsed.kind !== "final")
+        throw new LarkUserError("总结模型未返回最终结果，请重试。");
       const now = new Date().toISOString();
       const subMatters = normalizeSubMatters(parsed.subMatters, matter, now);
       const applied = await this.store.updateMatterSummary({
@@ -562,7 +602,17 @@ export class LarkWorkbenchService {
       const action = LarkWorkbenchActionSchema.parse(input);
       if (action.op === "send") {
         const key = JSON.stringify([action.accountId, action.clientRequestId]);
-        const fingerprint = JSON.stringify([action.chatId, action.threadId ?? "", action.text]);
+        const fingerprint = JSON.stringify([
+          action.chatId,
+          action.threadId ?? "",
+          action.text ?? "",
+          action.mentions ?? [],
+          (action.images ?? []).map((image) => [
+            image.fileName ?? "",
+            image.mimeType ?? "",
+            createHash("sha256").update(image.dataBase64).digest("hex"),
+          ]),
+        ]);
         const current = this.pending.get(key);
         // Join only identical requests; mismatched keys must be rejected even while in flight.
         if (current) {
@@ -779,19 +829,210 @@ export class LarkWorkbenchService {
         await this.store.bind(key, ai.agentId);
         return { ...result, ...ai, sourceScope: scope };
       }
+      case "image": {
+        const { client } = this.enabled(action.accountId);
+        const message = this.store.messages({
+          op: "messages",
+          accountId: action.accountId,
+          messageIds: [action.messageId],
+          filter: "messages",
+          limit: 1,
+        }).messages[0];
+        if (!message || message.deleted) throw new LarkUserError("原消息不存在或已撤回。");
+        if (!message.images?.some((image) => image.key === action.key))
+          throw new LarkUserError("图片不属于该消息。");
+        if (!client.downloadResource)
+          throw new LarkUserError("当前个人连接不支持图片读取，请重新连接账号。");
+        const stream = await client.downloadResource({
+          messageId: action.messageId,
+          key: action.key,
+          type: "image",
+          signal: AbortSignal.timeout(SYNC_REQUEST_TIMEOUT_MS),
+        });
+        const bytes = await readStreamBytes(stream, MAX_WORKBENCH_RESOURCE_BYTES);
+        if (!bytes.length) throw new LarkUserError("图片内容为空，无法展示。");
+        result.resource = {
+          mimeType: imageMimeType(bytes),
+          dataBase64: bytes.toString("base64"),
+        };
+        return result;
+      }
+      case "handle_matter":
+        return this.handleMatter(requestId, action);
     }
   }
+  // oxlint-disable-next-line complexity -- Matter handling builds source scope, routes the Agent and either drafts or delivers the result.
+  private async handleMatter(
+    requestId: string,
+    action: Extract<LarkWorkbenchAction, { op: "handle_matter" }>,
+  ): Promise<LarkWorkbenchResponse> {
+    const { account } = this.enabled(action.accountId);
+    const matter = this.store.matter(action.accountId, action.matterId);
+    if (!matter) throw new LarkUserError("事项不存在。");
+    const config = this.store.config(action.accountId);
+    const settings = this.store
+      .conversations(action.accountId)
+      .find((conversation) => conversation.chatId === matter.chatId)?.settings;
+    const projectId = settings?.projectId ?? config.defaultProjectId;
+    if (!projectId) throw new LarkUserError("指派 AI 处理前请先选择可用的 Project。");
+    const linked = this.store
+      .matterMessages(action.accountId, matter.chatId)
+      .filter((message) => matter.messageIds.includes(message.messageId))
+      .sort((left, right) => left.createTime - right.createTime || left.id.localeCompare(right.id));
+    const messages = linked.slice(-500);
+    const threadId = messages.at(-1)?.threadId;
+    const scope: LarkWorkbenchSourceScope = {
+      accountId: action.accountId,
+      chatId: matter.chatId,
+      threadId,
+      messageIds: messages.map((message) => message.messageId),
+    };
+    const { provider, model, modelScenarioId } = effectiveWorkbenchModel(config, settings);
+    const key = JSON.stringify([
+      "matter-handle",
+      action.accountId,
+      matter.chatId,
+      threadId ?? "",
+      projectId,
+      provider,
+      model,
+      modelScenarioId,
+    ]);
+    const prompt = JSON.stringify({
+      task: "你是当前飞书用户的 AI 助手。请根据事项总结、子事项和源消息处理该事项，并输出一段可以直接发送给会话用户的简体中文结果。只输出要发送的正文，不要解释分析过程，不要编造未确认的信息。",
+      matter: {
+        id: matter.id,
+        chatType: matter.chatType,
+        chatName: matter.chatName,
+        categories: matter.categories,
+        summary: matter.summary,
+        subMatters: matter.subMatters.map((subMatter) => ({
+          title: subMatter.title,
+          summary: subMatter.summary,
+          status: subMatter.status,
+        })),
+      },
+      instruction: action.prompt?.trim() || undefined,
+    });
+    const ai = await this.options.runAI({
+      ...scope,
+      projectId,
+      provider,
+      model,
+      modelScenarioId,
+      kind: "handle",
+      messages,
+      awaitResult: true,
+      agentId: this.store.binding(key),
+      prompt,
+      onAgent: async (agentId) => {
+        this.options.identity.runtime.requireConnection(action.accountId, account.version);
+        await this.store.bind(key, agentId);
+      },
+    });
+    this.options.identity.runtime.requireConnection(action.accountId, account.version);
+    const text = ai.summary?.trim();
+    if (!text) throw new LarkUserError("AI 未返回处理结果。");
+    await this.store.bind(key, ai.agentId);
+    const handoff: LarkWorkbenchHandoff = {
+      matterId: matter.id,
+      chatId: matter.chatId,
+      threadId,
+      text,
+      sendMode: action.sendMode,
+      clientRequestId: `workbench-handoff-${matter.id}-${randomUUID()}`,
+    };
+    if (action.sendMode === "review")
+      return {
+        requestId,
+        error: null,
+        agentId: ai.agentId,
+        summary: text,
+        sourceScope: scope,
+        handoff,
+      };
+    const delivered = await this.send(requestId, {
+      op: "send",
+      accountId: action.accountId,
+      chatId: matter.chatId,
+      threadId,
+      text,
+      clientRequestId: handoff.clientRequestId,
+    });
+    return {
+      requestId,
+      error: null,
+      agentId: ai.agentId,
+      summary: text,
+      sourceScope: scope,
+      handoff,
+      receipt: delivered.receipt,
+      sync: delivered.sync,
+    };
+  }
+  // oxlint-disable-next-line complexity -- Sending joins text, @ mentions and images under one idempotent receipt.
   private async send(
     requestId: string,
     action: Extract<LarkWorkbenchAction, { op: "send" }>,
   ): Promise<LarkWorkbenchResponse> {
     const { account, client } = this.enabled(action.accountId);
+    const rawText = action.text ?? "";
+    const mentionIds = [...new Set(action.mentions ?? [])];
+    const imageInputs = action.images ?? [];
     const old = this.store.receipt(action.accountId, action.clientRequestId);
+    if (old) {
+      const unchangedPlain =
+        mentionIds.length === 0 && imageInputs.length === 0 && old.text === rawText;
+      if (!unchangedPlain && old.chatId === action.chatId && old.threadId === action.threadId) {
+        // Retried rich sends resolve the canonical text below before comparing.
+      } else if (
+        old.chatId !== action.chatId ||
+        old.threadId !== action.threadId ||
+        old.text !== rawText
+      )
+        throw new LarkUserError("发送幂等 ID 已用于其他内容或目标，禁止重复使用。");
+      else return { requestId, receipt: old, error: old.error ?? null };
+    }
+    const decodedImages = imageInputs.map((image, index) => {
+      const bytes = Buffer.from(image.dataBase64, "base64");
+      if (!bytes.length) throw new LarkUserError(`第 ${index + 1} 张图片内容为空。`);
+      if (bytes.length > MAX_WORKBENCH_RESOURCE_BYTES)
+        throw new LarkUserError(`第 ${index + 1} 张图片超过 10MB，无法发送。`);
+      const mimeType = image.mimeType?.trim() || imageMimeType(bytes);
+      return {
+        bytes,
+        mimeType,
+        fileName: image.fileName?.trim() || `image-${index + 1}.${imageExtension(mimeType)}`,
+      };
+    });
+    if (decodedImages.length && (!client.uploadImage || !client.sendImage))
+      throw new LarkUserError("当前个人连接不支持发送图片，请重新连接账号。");
+    let outgoingText = rawText;
+    const outgoingMentions: Array<{ userId: string; content: string; offset: number }> = [];
+    if (mentionIds.length) {
+      const resolved = await this.profiles.resolve(action.accountId, mentionIds);
+      let cursor = 0;
+      for (const userId of mentionIds) {
+        if (!/^\d+$/u.test(userId)) throw new LarkUserError("请选择有效的飞书用户作为 @ 对象。");
+        const profile = resolved.find((entry) => entry.userId === userId);
+        const content = (profile?.name || userId).replace(/^@+/u, "").trim() || userId;
+        const token = `@${content}`;
+        let offset = outgoingText.indexOf(token, cursor);
+        if (offset < 0) {
+          outgoingText = `${outgoingText}${outgoingText ? " " : ""}${token}`;
+          offset = outgoingText.length - token.length;
+        }
+        outgoingMentions.push({ userId, content, offset });
+        cursor = offset + token.length;
+      }
+    }
+    if (!outgoingText.trim() && !decodedImages.length)
+      throw new LarkUserError("请输入消息内容或选择图片。");
     if (old) {
       if (
         old.chatId !== action.chatId ||
         old.threadId !== action.threadId ||
-        old.text !== action.text
+        old.text !== outgoingText
       )
         throw new LarkUserError("发送幂等 ID 已用于其他内容或目标，禁止重复使用。");
       return { requestId, receipt: old, error: old.error ?? null };
@@ -802,78 +1043,172 @@ export class LarkWorkbenchService {
       threadId: action.threadId,
       clientRequestId: action.clientRequestId,
       state: "sending" as const,
-      text: action.text,
+      text: outgoingText,
     };
     await this.store.putReceipt(receipt);
-    let sent: { messageId: string };
+    const sent: Array<{
+      messageId: string;
+      content: string;
+      kind: "text" | "image";
+      imageKey?: string;
+    }> = [];
     try {
       this.options.identity.runtime.requireConnection(action.accountId, account.version);
-      sent = await client.sendText({
-        chatId: action.chatId,
-        text: action.text,
-        requestId: action.clientRequestId,
-        rootId: action.threadId,
-        threadChat: Boolean(action.threadId),
-      });
+      if (outgoingText.trim() || outgoingMentions.length)
+        sent.push({
+          ...(await client.sendText({
+            chatId: action.chatId,
+            text: outgoingText,
+            mentions: outgoingMentions.length ? outgoingMentions : undefined,
+            requestId: action.clientRequestId,
+            rootId: action.threadId,
+            threadChat: Boolean(action.threadId),
+          })),
+          content: outgoingText,
+          kind: "text",
+        });
+      for (const image of decodedImages) {
+        const uploaded = await client.uploadImage!({
+          bytes: image.bytes,
+          fileName: image.fileName,
+          mimeType: image.mimeType,
+        });
+        const result = await client.sendImage!({
+          chatId: action.chatId,
+          imageKey: uploaded.imageKey,
+          rootId: action.threadId,
+          threadChat: Boolean(action.threadId),
+        });
+        sent.push({
+          messageId: result.messageId,
+          content: "[图片]",
+          kind: "image",
+          imageKey: uploaded.imageKey,
+        });
+      }
     } catch (error) {
       this.logPersonalError("飞书工作台消息发送失败", error, {
         op: "send",
         accountId: action.accountId,
         chatId: action.chatId,
       });
-      const final = { ...receipt, state: "unknown" as const, error: safePersonalError(error) };
+      const final =
+        sent.length > 0
+          ? {
+              ...receipt,
+              state: "sent" as const,
+              messageId: sent[0]!.messageId,
+              error: `部分消息发送失败：${safePersonalError(error)}`,
+            }
+          : { ...receipt, state: "unknown" as const, error: safePersonalError(error) };
       await this.store.putReceipt(final);
+      if (sent.length > 0) await this.ingestOutboundMessages(account, action, sent);
       return { requestId, receipt: final, error: final.error };
     }
-    const final = { ...receipt, state: "sent" as const, messageId: sent.messageId, error: null };
+    const final = {
+      ...receipt,
+      state: "sent" as const,
+      messageId: sent[0]?.messageId ?? null,
+      error: null,
+    };
     // Confirmation is independent of cache import and credential changes after dispatch.
     await this.store.putReceipt(final);
-    try {
-      await this.store.ingest({
-        accountId: account.id,
-        accountVersion: account.version,
-        userId: account.userId,
-        source: "outbound",
-        message: {
-          messageId: sent.messageId,
+    const sync = await this.ingestOutboundMessages(account, action, sent);
+    return sync
+      ? { requestId, receipt: final, sync, error: null }
+      : { requestId, receipt: final, error: null };
+  }
+  private async ingestOutboundMessages(
+    account: { id: string; version: number; userId: string; name?: string },
+    action: Extract<LarkWorkbenchAction, { op: "send" }>,
+    sent: Array<{ messageId: string; content: string; kind: "text" | "image"; imageKey?: string }>,
+  ): Promise<NonNullable<LarkWorkbenchResponse["sync"]> | undefined> {
+    const chatType =
+      this.store.conversations(account.id).find((c) => c.chatId === action.chatId)?.chatType ===
+      "private"
+        ? 1
+        : 2;
+    for (const message of sent) {
+      try {
+        await this.store.ingest({
+          accountId: account.id,
+          accountVersion: account.version,
+          userId: account.userId,
+          source: "outbound",
+          message: {
+            messageId: message.messageId,
+            chatId: action.chatId,
+            fromId: account.userId,
+            content: message.content,
+            type: message.kind === "image" ? 5 : 2,
+            chatType,
+            threadId: action.threadId ?? "",
+            rootId: action.threadId ?? "",
+            parentId: "",
+            createTime: Date.now(),
+            position: 0,
+            cid: action.clientRequestId,
+            atUserIds: [],
+            atMe: false,
+            raw:
+              message.kind === "image"
+                ? {
+                    type: 5,
+                    senderChatterType: 1,
+                    ...(account.name ? { senderName: account.name } : {}),
+                    content: JSON.stringify({ imageKey: message.imageKey }),
+                  }
+                : {
+                    type: 2,
+                    senderChatterType: 1,
+                    ...(account.name ? { senderName: account.name } : {}),
+                    content: { text: message.content },
+                  },
+          },
+        });
+      } catch (error) {
+        const sync: NonNullable<LarkWorkbenchResponse["sync"]> = {
+          accountId: account.id,
           chatId: action.chatId,
-          fromId: account.userId,
-          content: action.text,
-          type: 2,
-          chatType:
-            this.store.conversations(account.id).find((c) => c.chatId === action.chatId)
-              ?.chatType === "private"
-              ? 1
-              : 2,
-          threadId: action.threadId ?? "",
-          rootId: action.threadId ?? "",
-          parentId: "",
-          createTime: Date.now(),
-          position: 0,
-          cid: action.clientRequestId,
-          atUserIds: [],
-          atMe: false,
-          raw: { type: 2, content: { text: action.text } },
-        },
-      });
-    } catch (error) {
-      const sync: NonNullable<LarkWorkbenchResponse["sync"]> = {
-        accountId: account.id,
-        chatId: action.chatId,
-        threadId: action.threadId,
-        state: "partial",
-        coverage: "range",
-        updatedAt: new Date().toISOString(),
-        error: `消息已发送，本地缓存同步失败，请读取此会话历史补拉。${safePersonalError(error)}`,
-      };
-      // Even a second local write failure must leave the confirmed receipt and response intact.
-      await this.store.setSync(sync).catch(() => undefined);
-      return { requestId, receipt: final, sync, error: null };
+          threadId: action.threadId,
+          state: "partial",
+          coverage: "range",
+          updatedAt: new Date().toISOString(),
+          error: `消息已发送，本地缓存同步失败，请读取此会话历史补拉。${safePersonalError(error)}`,
+        };
+        await this.store.setSync(sync).catch(() => undefined);
+        return sync;
+      }
     }
-    return { requestId, receipt: final, error: null };
+    return undefined;
+  }
+  private async sync(
+    requestId: string,
+    action: Extract<LarkWorkbenchAction, { op: "sync" }>,
+  ): Promise<LarkWorkbenchResponse> {
+    const key = JSON.stringify([
+      action.accountId,
+      action.chatId ?? "",
+      action.threadId ?? "",
+      action.cursor ?? "",
+      action.before ?? "",
+      action.limit ?? "",
+    ]);
+    const current = this.syncing.get(key);
+    if (current) {
+      const result = await current;
+      return { ...result, requestId };
+    }
+    const operation = this.runSync(requestId, action);
+    this.syncing.set(key, operation);
+    try {
+      return await operation;
+    } finally {
+      if (this.syncing.get(key) === operation) this.syncing.delete(key);
+    }
   }
   // oxlint-disable-next-line complexity -- Keep account-scoped pagination, coverage and terminal errors correlated in one request.
-  private async sync(
+  private async runSync(
     requestId: string,
     action: Extract<LarkWorkbenchAction, { op: "sync" }>,
   ): Promise<LarkWorkbenchResponse> {
@@ -903,18 +1238,23 @@ export class LarkWorkbenchService {
       let token: string | null = null;
       const processedChatIds = new Set(saved?.processedChatIds ?? []);
       const messages: LarkWorkbenchMessage[] = [];
-      const signal = AbortSignal.timeout(120000);
       const ingest = async (
         entries: import("./user-session/protocol/proto.js").LarkIncomingMessage[],
         conversation?: LarkWorkbenchConversation,
       ) => {
         this.enabled(account.id);
         this.options.identity.runtime.requireConnection(account.id, account.version);
-        const batch: LarkWorkbenchIngestEntry[] = conversation ? [{ conversation }] : [];
+        const config = this.store.config(account.id);
+        const ignoredConversation =
+          conversation !== undefined &&
+          isIgnoredWorkbenchMessage(config, { chatId: conversation.chatId, fromId: "" });
+        const batch: LarkWorkbenchIngestEntry[] =
+          conversation && !ignoredConversation ? [{ conversation }] : [];
         for (const message of entries) {
           if (action.chatId && message.chatId !== action.chatId)
             throw new LarkUserError("历史响应不属于当前会话，已拒绝导入。");
           if (action.before && message.createTime > action.before) continue;
+          if (isIgnoredWorkbenchMessage(config, message)) continue;
           batch.push(await this.prepareIngest(account.id, account.version, message, "history"));
         }
         if (!batch.length) return;
@@ -934,13 +1274,13 @@ export class LarkWorkbenchService {
               threadId: action.threadId,
               limit: Math.min(100, action.limit ?? 100),
               token: saved?.token,
-              signal,
+              signal: AbortSignal.timeout(SYNC_REQUEST_TIMEOUT_MS * 2),
             })
           : await client.groupHistoryPage?.({
               chatId: action.chatId,
               limit: Math.min(100, action.limit ?? 100),
               token: saved?.token,
-              signal,
+              signal: AbortSignal.timeout(SYNC_REQUEST_TIMEOUT_MS * 2),
             });
         if (!page) throw new LarkUserError("当前个人连接不支持历史分页。");
         await ingest(page.messages);
@@ -948,10 +1288,18 @@ export class LarkWorkbenchService {
       } else {
         if (!client.listChats || !client.recentHistory)
           throw new LarkUserError("当前个人连接不支持近期历史同步。");
-        const chats = await client.listChats(undefined, { signal });
+        const chats = await client.listChats(undefined, {
+          signal: AbortSignal.timeout(SYNC_REQUEST_TIMEOUT_MS),
+        });
         const since = Date.now() - 7 * 86400000;
+        const config = this.store.config(account.id);
         const remaining = chats.filter((chat) => !processedChatIds.has(chat.id));
-        for (const chat of remaining.slice(0, 5)) {
+        let failedChats = 0;
+        for (const chat of remaining.slice(0, SYNC_CHATS_PER_BATCH)) {
+          if (isIgnoredWorkbenchMessage(config, { chatId: chat.id, fromId: "" })) {
+            processedChatIds.add(chat.id);
+            continue;
+          }
           const conversation: LarkWorkbenchConversation = {
             accountId: account.id,
             chatId: chat.id,
@@ -963,10 +1311,24 @@ export class LarkWorkbenchService {
             membersComplete: chat.type === 1,
             directoryError: chat.type === 1 ? null : "群成员尚未完整读取，成员规则未执行。",
           };
-          await ingest(await client.recentHistory(chat.id, since, signal), conversation);
-          processedChatIds.add(chat.id);
+          try {
+            const history = await client.recentHistory(
+              chat.id,
+              since,
+              AbortSignal.timeout(SYNC_CHAT_TIMEOUT_MS),
+            );
+            await ingest(history, conversation);
+            processedChatIds.add(chat.id);
+          } catch (error) {
+            failedChats++;
+            this.logPersonalError("飞书工作台会话历史同步超时，已跳过并保留进度", error, {
+              op: "sync",
+              accountId: account.id,
+              chatId: chat.id,
+            });
+          }
         }
-        if (remaining.length > 5) token = "directory";
+        if (remaining.length > SYNC_CHATS_PER_BATCH || failedChats > 0) token = "directory";
       }
       this.options.identity.runtime.requireConnection(account.id, account.version);
       const cursor = token

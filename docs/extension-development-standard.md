@@ -1,5 +1,12 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 lark-workbench-optimization
+
+飞书工作台优化：切换分类和导航时保留上一份消息与事项数据，避免列表闪烁；事项列表卡片压缩为两行高度（会话与时间、最新消息预览）。消息过滤前移到接收与补拉阶段，支持配置不关注的群聊和忽略的机器人，只有私聊人类、@我、满足条件的 @全体、会议、关注群/关注人及本人出站消息进入本地缓存、事项与 AI 上下文，其他群消息直接丢弃且不落缓存。发送消息支持 @用户、文字与图片（含纯图片），原始和关联消息支持图片展示与链接外部打开。事项总结宽松解析模型输出变体并区分可读错误与泛化异常；同步按会话拆分超时、保留进度并合并同范围并发请求。Project 设置新增任务完成静默（`project.quietCompletion`），开启后完成、失败与权限提醒不抖动、不显示感叹号并清除已有提醒。
+
+Owned：`packages/protocol/src/channel/lark/workbench.ts`、`workbench-types.ts`、`packages/protocol/src/paseo-config-schema.ts`、`packages/server/src/server/channels/lark/lark-workbench-{service,store,matters,rules,matter-summary,agent}.ts` 及定向测试、`packages/server/src/server/project/project-config-storage.ts`、`project-quiet-completion.ts`、`packages/server/src/server/agent/agent-manager.ts`、`bootstrap.ts`、`packages/app/src/lark-workbench/{inbox,screen,settings,styles,use-workbench,workbench-media,workbench-message-content}.ts(x)`、`packages/app/src/projects/config/project-config-editor-model.ts`、`packages/app/src/screens/project-settings-screen.tsx`、`packages/app/src/data/query.ts`、`packages/app/e2e/browser/lark-workbench.browser.test.tsx`；文档 `docs/lark-workbench.md`。
+验证：server lark-workbench 定向 74 项与 Project 静默解析 1 项、protocol 14 项、app model/quality/search-query 10 项、lark-workbench Chromium 浏览器 23 项通过；protocol/server/app typecheck、改动文件 oxlint、全仓 oxfmt 通过；未重启共享 6767 daemon。
+
 ## 2026-12-19 model-aggregator-sources
 
 聚合代理每个转发目标成为独立三级页面，路由匹配条件下沉为 `target.match`（含启用、精确/前缀/通配、优先级、真实模型覆盖与兜底额度）；上游使用聚合代理返回的模型名请求代理，Ferry 源默认 `ferry-` 前缀、方舟源默认统一 `ark-` 前缀。方舟源 Base URL 只保存公共前缀（如 `/api`），不同 Wire API 后缀统一映射为 `/v3/responses`、`/v3/chat/completions`、`/compatible/v1/messages`，Ferry 源为 `/responses`、`/chat/completions`、`/messages`，旧 `/api/v3` 地址自动归一化并在保存时拒绝。Ferry 源通过模型列表接口拉取，方舟源手动接入模型（Endpoint、模型名称、展示名、可选上下文窗口）；两类源每个模型均可设置可选 TPM、任务并发度与推理级别。Agent 接入卡片统一到目标三级页面，提供独立配置/替换配置、模型建议与高级路径。API 模型提供方前端独立管理入口移除，旧配置可通过聚合页「导入 API 模型提供方」迁移为方舟源目标；旧后端兼容与导入保留。

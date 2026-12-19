@@ -268,6 +268,8 @@ export const PaseoProjectConfigSchema = z
     variables: z.record(z.string(), z.string()).optional(),
     instructionTemplates: z.array(PaseoInstructionTemplateSchema).optional(),
     larkGroups: z.array(PaseoProjectLarkGroupSchema).optional(),
+    // Project-level quiet completion: finished/error agents do not raise attention (Dock bounce or badges).
+    quietCompletion: z.boolean().optional(),
     permissions: ProjectCallPermissionsSchema.optional(),
     // COMPAT(projectLarkDocuments): legacy Project links are migrated into
     // knowledge.general cloud documents when saved. Keep old configs parseable

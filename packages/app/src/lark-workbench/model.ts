@@ -7,14 +7,15 @@ import type {
   LarkWorkbenchConversation,
 } from "@getpaseo/protocol/channel/lark/workbench-types";
 
-export type WorkbenchView = LarkWorkbenchFilter | "history";
+export type WorkbenchView = LarkWorkbenchFilter | "history" | "board";
 export type WorkbenchMessageQuery = Pick<
   Extract<LarkWorkbenchAction, { op: "messages" }>,
   "filter" | "completed" | "search"
->;
+> & { summarized?: boolean };
 
 export const navigationItems = [
   { id: "all", label: "全部事项" },
+  { id: "board", label: "事项看板" },
   { id: "history", label: "历史事项" },
   { id: "private", label: "私聊事项" },
   { id: "mention", label: "@群聊事项" },

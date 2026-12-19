@@ -759,3 +759,77 @@ it("does not inherit an account scenario over an explicit conversation model", a
     expect.objectContaining({ model: "explicit", modelScenarioId: undefined }),
   );
 });
+it("lists followed and blocked contacts and pins followed messages and matters", async () => {
+  const s = await setup();
+  s.client.resolveUsers = async (ids) =>
+    ids.map((id) => ({
+      id,
+      name: id === "2" ? "小王" : `联系 ${id}`,
+      avatarUrl: "",
+      email: "",
+      type: id === "9" || id === "8" ? 2 : 1,
+    }));
+  await s.service.manage("cfg", {
+    op: "configure",
+    accountId: s.account.id,
+    config: {
+      watchedUserIds: ["2"],
+      watchedChatIds: ["50"],
+      watchedBotIds: ["9"],
+      blockedBotIds: ["8"],
+    },
+  });
+  await s.identity.runtime.receive(
+    s.account.id,
+    s.account.version,
+    { ...message("301"), fromId: "2", raw: { fromType: 1, senderName: "小王" } },
+    "realtime",
+  );
+  const listed = await s.service.manage("list", { op: "list", accountId: s.account.id });
+  expect(listed.error).toBeNull();
+  const contacts = listed.contacts ?? [];
+  expect(contacts.some((contact) => contact.id === "1")).toBe(false);
+  expect(contacts.find((contact) => contact.kind === "person" && contact.id === "2")).toMatchObject(
+    { followed: true, blocked: false, name: "小王" },
+  );
+  expect(contacts.find((contact) => contact.kind === "group" && contact.id === "50")).toMatchObject(
+    { followed: true, blocked: false },
+  );
+  expect(contacts.find((contact) => contact.kind === "bot" && contact.id === "9")).toMatchObject({
+    followed: true,
+    blocked: false,
+  });
+  expect(contacts.find((contact) => contact.kind === "bot" && contact.id === "8")).toMatchObject({
+    followed: false,
+    blocked: true,
+  });
+  const pinnedMessages = await s.service.manage("followed-messages", {
+    op: "messages",
+    accountId: s.account.id,
+    filter: "messages",
+  });
+  expect(pinnedMessages.followedMessages?.map((m) => m.messageId)).toEqual(["301"]);
+  const pinnedMatters = await s.service.manage("followed-matters", {
+    op: "matters",
+    accountId: s.account.id,
+  });
+  expect(pinnedMatters.followedMatters?.map((m) => m.chatId)).toEqual(["10"]);
+  await s.service.manage("block-chat", {
+    op: "configure",
+    accountId: s.account.id,
+    config: { blockedChatIds: ["10"] },
+  });
+  const hiddenMessages = await s.service.manage("hidden-messages", {
+    op: "messages",
+    accountId: s.account.id,
+    filter: "messages",
+  });
+  expect(hiddenMessages.messages).toEqual([]);
+  expect(hiddenMessages.followedMessages).toEqual([]);
+  const hiddenMatters = await s.service.manage("hidden-matters", {
+    op: "matters",
+    accountId: s.account.id,
+  });
+  expect(hiddenMatters.matters).toEqual([]);
+  expect(hiddenMatters.counts).toMatchObject({ all: 0, messages: 0 });
+});

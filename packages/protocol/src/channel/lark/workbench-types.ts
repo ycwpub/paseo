@@ -17,6 +17,9 @@ export interface LarkWorkbenchConfig {
   watchedChatIds?: string[];
   excludedWatchedChatIds?: string[];
   watchedUserIds?: string[];
+  watchedBotIds?: string[];
+  blockedChatIds?: string[];
+  blockedBotIds?: string[];
   watchedGroupRule?: { userIds: string[]; maxMemberCount: number | null };
   mentionAllRule?: { senderIds: string[]; maxMemberCount: number | null };
 }
@@ -249,6 +252,9 @@ export interface LarkWorkbenchResponse {
   conversations?: LarkWorkbenchConversation[];
   profile?: LarkWorkbenchProfile;
   profiles?: LarkWorkbenchProfile[];
+  contacts?: LarkWorkbenchContact[];
+  followedMatters?: LarkWorkbenchMatter[];
+  followedMessages?: LarkWorkbenchMessage[];
   sync?: LarkWorkbenchSyncStatus;
   cursor?: string | null;
   hasMore?: boolean;
@@ -258,6 +264,19 @@ export interface LarkWorkbenchResponse {
   receipt?: LarkWorkbenchSendReceipt;
   tasks?: LarkWorkbenchTask[];
   error: string | null;
+}
+
+export type LarkWorkbenchContactKind = "person" | "group" | "bot";
+
+export interface LarkWorkbenchContact {
+  accountId: string;
+  kind: LarkWorkbenchContactKind;
+  id: string;
+  name: string;
+  avatarUrl?: string;
+  chatId?: string;
+  followed: boolean;
+  blocked: boolean;
 }
 
 export interface LarkWorkbenchProfile {

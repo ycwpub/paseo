@@ -148,6 +148,7 @@ export function useWorkbench(
     refresh,
     loadMore,
     configs: list.data?.configs ?? [],
+    contacts: list.data?.contacts ?? [],
     conversations: list.data?.conversations ?? [],
     profiles: [
       ...new Map(
@@ -162,7 +163,9 @@ export function useWorkbench(
     counts: matters.data?.counts ?? messages.data?.counts ?? list.data?.counts,
     tasks: list.data?.tasks ?? [],
     messages: messageView ? (messages.data?.messages ?? []) : [],
+    followedMessages: messageView ? (messages.data?.followedMessages ?? []) : [],
     matters: messageView ? undefined : (matters.data?.matters ?? []),
+    followedMatters: messageView ? [] : (matters.data?.followedMatters ?? []),
     hasMore: messageView ? messages.data?.hasMore : matters.data?.hasMore,
     loading: list.isLoading || (messageView ? messages.isLoading : matters.isLoading),
     fetching: list.isFetching || (messageView ? messages.isFetching : matters.isFetching),

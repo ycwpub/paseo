@@ -1,5 +1,18 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 lark-workbench-contacts
+
+飞书工作台导航新增「联系人」，按「关注」「仅联系人」「拉黑」分组展示来自本地会话与资料的人、群、机器人（拉黑分组仅群与机器人）。支持关注/取消关注、拉黑/取消拉黑（群、机器人）以及快捷查看该联系人的事项或消息；拉黑群、机器人后其新消息不入库、不建事项、不触发自动总结，并从查询、计数和待总结列表隐藏，取消拉黑后恢复已缓存内容。新增账号配置 `watchedBotIds`、`blockedChatIds`、`blockedBotIds`，列表响应新增可选 `contacts`、`followedMatters`、`followedMessages`（最多五条），关注联系人的事项和消息在列表顶部固定分组展示并从主列表去重。沿用本地联系人来源，不调用飞书平台级关注/黑名单接口；协议新增字段均为可选并由校验产物生成脚本同步。
+
+Owned：`packages/protocol/src/channel/lark/workbench-types.ts`、`workbench.ts`、
+`packages/server/src/server/channels/lark/lark-workbench-contacts.ts`、`lark-workbench-store.ts`、
+`lark-workbench-service.ts` 及 `lark-workbench-contacts*.test.ts`、`lark-workbench-service.test.ts`、
+`packages/app/src/lark-workbench/contacts.tsx`、`inbox.tsx`、`model.ts`、`screen.tsx`、
+`use-workbench.ts`、`styles.ts`、`model.test.ts`、`packages/app/test-stubs/lucide-react-native.ts`、
+`packages/app/e2e/browser/lark-workbench.browser.test.tsx`；文档 `docs/lark-workbench.md`。
+验证：contacts 单测 4 项、store 3 项、service 21 项、app model 7 项及 lark-workbench Chromium 浏览器
+23 项通过；protocol/server/app typecheck 通过。未重启共享 6767 daemon。
+
 ## 2026-12-19 model-aggregator-sources
 
 聚合代理每个转发目标成为独立三级页面，路由匹配条件下沉为 `target.match`（含启用、精确/前缀/通配、优先级、真实模型覆盖与兜底额度）；上游使用聚合代理返回的模型名请求代理，Ferry 源默认 `ferry-` 前缀、方舟源默认统一 `ark-` 前缀。方舟源 Base URL 只保存公共前缀（如 `/api`），不同 Wire API 后缀统一映射为 `/v3/responses`、`/v3/chat/completions`、`/compatible/v1/messages`，Ferry 源为 `/responses`、`/chat/completions`、`/messages`，旧 `/api/v3` 地址自动归一化并在保存时拒绝。Ferry 源通过模型列表接口拉取，方舟源手动接入模型（Endpoint、模型名称、展示名、可选上下文窗口）；两类源每个模型均可设置可选 TPM、任务并发度与推理级别。Agent 接入卡片统一到目标三级页面，提供独立配置/替换配置、模型建议与高级路径。API 模型提供方前端独立管理入口移除，旧配置可通过聚合页「导入 API 模型提供方」迁移为方舟源目标；旧后端兼容与导入保留。

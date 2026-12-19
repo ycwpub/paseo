@@ -192,7 +192,10 @@ function AccountWorkbench({ serverId, config }: { serverId: string; config: Lark
         accountId={config.accountId}
         config={workbench.configs.find((entry) => entry.accountId === config.accountId) ?? config}
         messages={workbench.messages}
+        followedMessages={workbench.followedMessages}
         matters={workbench.matters}
+        followedMatters={workbench.followedMatters}
+        contacts={workbench.contacts}
         conversations={workbench.conversations}
         profiles={workbench.profiles}
         counts={workbench.counts}

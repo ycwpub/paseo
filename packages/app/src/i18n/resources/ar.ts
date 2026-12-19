@@ -2844,7 +2844,7 @@ export const ar: TranslationResources = {
       workspaces: "Workspaces",
       providers: "مقدمي الخدمات",
       usage: "الاستخدام",
-      modelApi: "Model API",
+      modelApi: "Agent API",
       processes: "进程管理",
       systemProcesses: "进程与端口",
       executionProfile: "Execution profile",

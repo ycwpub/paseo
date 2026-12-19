@@ -2837,7 +2837,7 @@ export const ja: TranslationResources = {
       workspaces: "ワークスペース",
       providers: "プロバイダー",
       usage: "使用状況",
-      modelApi: "Model API",
+      modelApi: "Agent API",
       processes: "进程管理",
       systemProcesses: "进程与端口",
       executionProfile: "Execution profile",

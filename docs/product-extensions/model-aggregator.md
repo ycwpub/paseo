@@ -2,9 +2,10 @@
 
 Paseo 内置透明模型聚合代理，在“Agent 与模型”主页面展示多个聚合来源与“配置”入口，
 配置表单位于二级页面。
-代理运行时是与 daemon 分离的零依赖 Node 服务，只做同协议 HTTP 转发
-（Responses、Chat Completions、Messages），不做协议转换，也不自动切换模型、
-重放任务或重试已开始返回的流；跨协议转换仍由独立 LiteLLM 网关承担。
+代理运行时是与 daemon 分离的零依赖 Node 服务，默认保持同协议 HTTP 转发，
+也可按目标声明的上游协议（`wireApi`：Responses、Chat Completions、Messages）
+在代理内置完成三种协议之间的请求与响应/SSE 互转；不自动切换模型、重放任务或
+重试已开始返回的流。独立 LiteLLM 协议转换代理保留用于旧配置兼容。
 关闭或卸载 Paseo 后，已安装的代理与 Codex 配置继续可用。
 
 ## 配置与路由
@@ -56,6 +57,9 @@ Agent 接入支持 Codex、Claude、TRAE CLI 与 OpenCode，可生成独立配�
 `quotaGroupId` 仍可由运行器兼容读取，页面加载时会按精确路由迁移为模型额度，通配路由
 迁移为兜底 TPM；新保存的配置不再写入独立额度组。
 
+令牌桶只在匹配到已配置的模型 TPM（目标 `modelQuotas`、路由兜底 `quotaTpm` 或注入的
+模型限流规则）时生效；未配置模型 TPM 时，即使开启额度令牌桶也不会限流。
+
 实际窗口限额按安全系数折算（默认 0.85）。请求进入代理后先按“输入估算 + 输出预留”
 预扣令牌，预留输出的上限由 `outputReserveTokens` 配置（默认 4096，请求内
 `max_output_tokens` / `max_completion_tokens` / `max_tokens` 更小时取小值）；令牌不足
@@ -66,12 +70,36 @@ Agent 接入支持 Codex、Claude、TRAE CLI 与 OpenCode，可生成独立配�
 识别，多退少补），缺少 usage 时按预留值结算。账本仅保存在内存，重启后清零，不跨进程
 持久化。
 
-共享额度协调端是运行器内的可选独立监听端口（`coordinatorServeHost` /
-`coordinatorServePort`，需配置共享密钥引用），调用方配置 `coordinatorUrl` 与同一
-共享密钥，通过 Bearer 访问 `/__paseo/quota/acquire|settle|release|health`。双方共用
-同一账本，调用方远端不可达时默认退回本机账本（可用 `coordinatorFallbackLocal`
-关闭）。调用地址与监听端口互斥；修改监听地址/端口需要重启聚合服务。共享密钥只写入
-0600 私有快照，状态仅返回 `quotaSecretConfigured`。
+## 模型任务并发度
+
+聚合代理支持按「转发目标 + 上游模型」限制同时执行的任务数：目标配置
+`modelConcurrency`（键为上游模型 ID，值为最大并发数），路由可用可选
+`quotaMaxConcurrency` 作为未配置模型并发度时的兜底。并发锁 key 与 TPM 桶同由
+目标、目标 Base URL 与上游模型派生，同一上游模型的多个对外别名共享并发槽位，
+不同目标或不同上游模型相互独立；未配置模型并发度或兜底并发度时，即使开启
+`quota.concurrencyEnabled` 也不会生效。
+
+开启并发度控制后，请求进入代理并取得 TPM 令牌后申请模型并发锁，等待超过统一协调服务
+配置的 `lockWaitMs`（默认 24 小时，0 表示一直等待）返回协议兼容 429；响应完成、
+上游失败或客户端断开时释放锁。并发锁通过统一协调服务跨主机共享，聚合进程内本地使用
+`LockManager`，指向远端协调服务时使用 `/__paseo/locks/acquire|renew|release`，并在
+任务进行期间按 TTL 三分之一自动续租。
+
+模型协议转换在聚合代理运行器内完成：每个转发目标可设置 `wireApi` 为
+`responses`、`chat_completions` 或 `messages`，未设置时按入站协议原样透传。
+入站协议与目标协议不同时，运行器转换 JSON 请求体中的消息、系统提示、工具调用、
+图像、token/温度等字段，并把上游 JSON 或 SSE 响应转换回入站协议格式；请求路径
+改写为目标协议标准路径（`/responses`、`/chat/completions`、`/messages`）。
+
+统一模型协调服务已整合进聚合代理运行器，统一提供模型 TPM 令牌桶与任务并发锁：
+主监听端口与可选协调监听端口（`coordination.listenHost` / `coordination.listenPort`，
+默认 `127.0.0.1:8792`）均提供 Bearer 鉴权的
+`/__paseo/quota/acquire|settle|release|health` 与
+`/__paseo/locks/acquire|renew|release|health`，健康检查 `/healthz` 无需鉴权。
+本机协调密钥由 Paseo 自动生成并保存于私有 `secrets.json`，请求本机协调服务时使用
+本机密钥；指向其他主机时按 `remoteHosts` 中对应主机 ID 保存并使用该主机密钥。
+旧配置的 `quota.coordinatorServeHost` / `coordinatorServePort` / `coordinatorSecret`
+及 `quota.coordinatorUrl` 仍兼容读取。修改监听地址/端口需要重启聚合服务。
 
 ## 独立运行与生命周期
 
@@ -117,6 +145,8 @@ Linux 未开启 linger 时提示登录前不保证启动；其他平台明确提
 隔离测试使用模拟上游，覆盖路由优先级、规则开关、未匹配、请求透传、模型映射、
 SSE 增量与取消、密钥脱敏、文件权限、自启文件生成、旧配置导入、Codex 写入备份、
 配置存储与状态查询；额度令牌桶覆盖排队放行、取消等待、60 秒窗口超时 429 与自动
-续跑特征匹配、三种协议 usage 结算、上游 429 释放以及跨实例共享协调端鉴权与共享
-账本；App 侧覆盖表单校验、面板交互和 390px 窄屏布局。
+续跑特征匹配、三种协议 usage 结算、上游 429 释放、未配置模型 TPM 时开启开关不限流
+以及跨实例共享协调端鉴权与共享账本；模型任务并发度覆盖目标+模型隔离、别名共享、
+路由兜底、远端协调锁及未配置并发度时开启开关不生效；App 侧覆盖表单校验、面板交互
+和 390px 窄屏布局。
 真实 Ferry／方舟联调需避开本机既有独立代理占用的 8791 端口，并使用隔离端口。

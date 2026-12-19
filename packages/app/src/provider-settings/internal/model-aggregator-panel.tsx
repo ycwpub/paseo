@@ -296,6 +296,26 @@ function TargetRow({ target, index, busy, styles, onPatch, onTest, onDelete }: T
     (v: string) => onPatch(target.id, { modelQuotasText: v }),
     [onPatch, target.id],
   );
+  const handleModelConcurrencyText = useCallback(
+    (v: string) => onPatch(target.id, { modelConcurrencyText: v }),
+    [onPatch, target.id],
+  );
+  const handleWireTransparent = useCallback(
+    () => onPatch(target.id, { wireApi: "" }),
+    [onPatch, target.id],
+  );
+  const handleWireResponses = useCallback(
+    () => onPatch(target.id, { wireApi: "responses" }),
+    [onPatch, target.id],
+  );
+  const handleWireChat = useCallback(
+    () => onPatch(target.id, { wireApi: "chat_completions" }),
+    [onPatch, target.id],
+  );
+  const handleWireMessages = useCallback(
+    () => onPatch(target.id, { wireApi: "messages" }),
+    [onPatch, target.id],
+  );
   const handleAuthNone = useCallback(
     () => onPatch(target.id, { authKind: "none" }),
     [onPatch, target.id],
@@ -330,6 +350,26 @@ function TargetRow({ target, index, busy, styles, onPatch, onTest, onDelete }: T
         onChangeText={handleBaseUrl}
         placeholder="https://ark.cn-beijing.volces.com/api/v3"
       />
+      <View style={styles.field}>
+        <Text style={styles.label}>上游模型协议</Text>
+        <View style={styles.row}>
+          <ChoiceButton active={target.wireApi === ""} onPress={handleWireTransparent}>
+            透明透传
+          </ChoiceButton>
+          <ChoiceButton active={target.wireApi === "responses"} onPress={handleWireResponses}>
+            Responses
+          </ChoiceButton>
+          <ChoiceButton active={target.wireApi === "chat_completions"} onPress={handleWireChat}>
+            Chat Completions
+          </ChoiceButton>
+          <ChoiceButton active={target.wireApi === "messages"} onPress={handleWireMessages}>
+            Messages
+          </ChoiceButton>
+        </View>
+        <Text style={styles.hint}>
+          选择上游协议后，来自其他协议的请求与流式响应会由聚合代理自动转换；选择透明透传则保持同协议原样转发。
+        </Text>
+      </View>
       <View style={styles.field}>
         <Text style={styles.label}>认证方式</Text>
         <View style={styles.row}>
@@ -424,6 +464,14 @@ function TargetRow({ target, index, busy, styles, onPatch, onTest, onDelete }: T
         placeholder="ep-2026-xxx=120000"
         testID={`agg-target-quotas-${index}`}
       />
+      <TextField
+        label="模型任务并发度（可空，每行上游模型=并发数）"
+        value={target.modelConcurrencyText}
+        onChangeText={handleModelConcurrencyText}
+        multiline
+        placeholder="ep-2026-xxx=4"
+        testID={`agg-target-concurrency-${index}`}
+      />
     </View>
   );
 }
@@ -510,6 +558,10 @@ function RouteRow({
     (value: string) => onPatch(route.id, { quotaTpm: value.replace(/[^0-9]/g, "") }),
     [onPatch, route.id],
   );
+  const handleQuotaMaxConcurrency = useCallback(
+    (value: string) => onPatch(route.id, { quotaMaxConcurrency: value.replace(/[^0-9]/g, "") }),
+    [onPatch, route.id],
+  );
 
   return (
     <View style={styles.block} testID={`agg-route-${index}`}>
@@ -570,6 +622,14 @@ function RouteRow({
         onChangeText={handleQuotaTpm}
         placeholder="仅缺少目标模型额度时生效"
         testID={`agg-route-quota-tpm-${index}`}
+        keyboardType="numeric"
+      />
+      <TextField
+        label="兜底并发度（可空，未配置模型并发度时使用）"
+        value={route.quotaMaxConcurrency}
+        onChangeText={handleQuotaMaxConcurrency}
+        placeholder="仅缺少目标模型并发度时生效"
+        testID={`agg-route-quota-concurrency-${index}`}
         keyboardType="numeric"
       />
       <TextField
@@ -941,6 +1001,10 @@ function QuotaCard({ form, onChange }: QuotaCardProps) {
     (value: boolean) => onChange({ quotaCoordinatorFallbackLocal: value }),
     [onChange],
   );
+  const handleConcurrencyEnabled = useCallback(
+    (value: boolean) => onChange({ quotaConcurrencyEnabled: value }),
+    [onChange],
+  );
   const setModeLocal = useCallback(
     () => onChange({ quotaCoordinatorMode: "local" as AggregatorQuotaCoordinatorMode }),
     [onChange],
@@ -997,10 +1061,29 @@ function QuotaCard({ form, onChange }: QuotaCardProps) {
       <Text style={styles.hint}>
         额度按模型配置：在「转发目标」中按上游模型填写
         TPM；同一上游模型的多个别名自动共用一个令牌桶，路由只负责选择目标与模型。未配置模型 TPM
-        时使用路由上的兜底 TPM。
+        时使用路由上的兜底 TPM；两者都未配置时，即使开启额度令牌桶也不会限流。
       </Text>
       <View style={styles.field}>
+        <View style={styles.row}>
+          <View style={styles.grow}>
+            <Text style={styles.cardTitle}>任务并发度控制</Text>
+            <Text style={styles.hint}>
+              按「转发目标 + 上游模型」限制同时进行的任务数；同一上游模型的多个别名共用并发槽位。
+              未配置模型并发度或路由兜底并发度时，即使开启也不会生效。
+            </Text>
+          </View>
+          <Switch
+            value={form.quotaConcurrencyEnabled}
+            onValueChange={handleConcurrencyEnabled}
+            testID="aggregator-concurrency-enabled"
+          />
+        </View>
+      </View>
+      <View style={styles.field}>
         <Text style={styles.label}>共享额度协调</Text>
+        <Text style={styles.hint}>
+          推荐使用「统一模型协调服务」配置；以下为旧版共享额度配置，仅用于兼容已有设置。
+        </Text>
         <View style={styles.row}>
           <ChoiceButton active={form.quotaCoordinatorMode === "local"} onPress={setModeLocal}>
             仅本机

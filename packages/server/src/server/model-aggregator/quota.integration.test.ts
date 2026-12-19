@@ -594,7 +594,7 @@ describe("aggregator runner quota", () => {
     });
     try {
       await runnerA.waitForLog(
-        (entry) => entry.msg === "quota coordinator listening",
+        (entry) => entry.msg === "coordination listening",
         "coordinator listener",
       );
       const unauthorized = await fetch(`http://127.0.0.1:${coordinatorPort}/__paseo/quota/health`, {
@@ -703,18 +703,23 @@ describe("aggregator model TPM coordination", () => {
     });
     const coordinatorPort = await freePort();
     const secret = "model-coordination-secret";
-    const coordinatorRunner = await startRunner({
-      runtime: runtimeConfig({
-        port: await freePort(),
-        targetPort: mock.port,
-        quota: quotaConfig({
-          groups: [],
-          coordinatorServeHost: "127.0.0.1",
-          coordinatorServePort: coordinatorPort,
-          coordinatorSecret: secret,
-        }),
-      }),
+    const coordinatorRuntime = runtimeConfig({
+      port: await freePort(),
+      targetPort: mock.port,
+      quota: quotaConfig({ enabled: false, groups: [] }),
     });
+    delete coordinatorRuntime.routes[0]!.quotaGroupId;
+    Object.assign(coordinatorRuntime, {
+      coordination: {
+        enabled: true,
+        secret,
+        listenHost: "127.0.0.1",
+        listenPort: coordinatorPort,
+        fallbackLocal: true,
+        tpmWaitMs: 1000,
+      },
+    });
+    const coordinatorRunner = await startRunner({ runtime: coordinatorRuntime });
     const remotePort = await freePort();
     const remoteRuntime = runtimeConfig({
       port: remotePort,
@@ -726,7 +731,7 @@ describe("aggregator model TPM coordination", () => {
       modelLimits: [{ key: "model:ark-main:ep-test", models: ["ep-test"], tokensPerMinute: 100 }],
       coordination: {
         url: `http://127.0.0.1:${coordinatorPort}`,
-        secret,
+        clientSecret: secret,
         fallbackLocal: false,
         tpmWaitMs: 1000,
       },
@@ -734,7 +739,7 @@ describe("aggregator model TPM coordination", () => {
     const remoteRunner = await startRunner({ runtime: remoteRuntime });
     try {
       await coordinatorRunner.waitForLog(
-        (entry) => entry.msg === "quota coordinator listening",
+        (entry) => entry.msg === "coordination listening",
         "model coordinator listener",
       );
       const response = await fetch(
@@ -770,7 +775,7 @@ describe("aggregator model TPM coordination", () => {
       modelLimits: [{ key: "model:ark-main:ep-test", models: ["ep-test"], tokensPerMinute: 100 }],
       coordination: {
         url: `http://127.0.0.1:${unavailablePort}`,
-        secret,
+        clientSecret: secret,
         fallbackLocal: false,
         tpmWaitMs: 100,
       },
@@ -868,6 +873,270 @@ describe("aggregator model TPM coordination", () => {
       expect(byRoute.get("fallback")?.limitTokens).toBe(50);
     } finally {
       await runner.close();
+      await mock.close();
+    }
+  }, 20000);
+
+  it("does not throttle when quota or concurrency control is enabled without model limits", async () => {
+    const mock = await startMockUpstream(async (_req, res) => {
+      await sleep(250);
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(responsesSse(10));
+    });
+    const port = await freePort();
+    const runtime = runtimeConfig({
+      port,
+      targetPort: mock.port,
+      quota: quotaConfig({
+        enabled: true,
+        concurrencyEnabled: true,
+        maxWaitMs: 50,
+        groups: [],
+      }),
+    });
+    delete runtime.routes[0]!.quotaGroupId;
+    const runner = await startRunner({ runtime });
+    try {
+      const started = Date.now();
+      const responses = await Promise.all([
+        fetch(`${runner.baseUrl}/v1/responses`, POST_JSON({ model: "ep-unlimited", input: "hi" })),
+        fetch(`${runner.baseUrl}/v1/responses`, POST_JSON({ model: "ep-unlimited", input: "hi" })),
+      ]);
+      expect(responses.map((response) => response.status)).toEqual([200, 200]);
+      expect(Date.now() - started).toBeLessThan(450);
+      await sleep(50);
+      const entries = runner.entries();
+      expect(entries.some((entry) => entry.msg === "quota granted")).toBe(false);
+      expect(entries.some((entry) => entry.msg === "concurrency granted")).toBe(false);
+    } finally {
+      await runner.close();
+      await mock.close();
+    }
+  }, 15000);
+});
+
+describe("aggregator model task concurrency", () => {
+  it("enforces target+model concurrency, shares aliases and isolates targets", async () => {
+    let active = 0;
+    let maxActive = 0;
+    const mock = await startMockUpstream(async (_req, res) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await sleep(300);
+      active -= 1;
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(responsesSse(10));
+    });
+    const port = await freePort();
+    const runtime = {
+      host: "127.0.0.1",
+      port,
+      maxBodyBytes: 1024 * 1024,
+      targets: [
+        {
+          id: "mock",
+          name: "Mock Ark",
+          baseUrl: `http://127.0.0.1:${mock.port}/v1`,
+          auth: { type: "bearer", secret: "upstream-key" },
+          modelConcurrency: { "ep-one": 1, "ep-two": 1 },
+        },
+        {
+          id: "mock-b",
+          name: "Mock B",
+          baseUrl: `http://127.0.0.1:${mock.port}/v1b`,
+          auth: { type: "bearer", secret: "upstream-key" },
+          modelConcurrency: { "ep-one": 1 },
+        },
+      ],
+      routes: [
+        {
+          id: "team-main",
+          name: "team main",
+          enabled: true,
+          match: "exact",
+          pattern: "team/main",
+          priority: 100,
+          targetId: "mock",
+          modelOverride: "ep-one",
+        },
+        {
+          id: "other-main",
+          name: "other main",
+          enabled: true,
+          match: "exact",
+          pattern: "other/main",
+          priority: 100,
+          targetId: "mock",
+          modelOverride: "ep-one",
+        },
+        {
+          id: "other-target",
+          name: "other target",
+          enabled: true,
+          match: "exact",
+          pattern: "other/target",
+          priority: 100,
+          targetId: "mock-b",
+          modelOverride: "ep-one",
+        },
+        {
+          id: "fallback",
+          name: "fallback",
+          enabled: true,
+          match: "exact",
+          pattern: "ep-two",
+          priority: 100,
+          targetId: "mock",
+          modelOverride: "ep-two",
+        },
+      ],
+      defaultTargetId: "mock",
+      quota: quotaConfig({ enabled: false, concurrencyEnabled: true, groups: [] }),
+    };
+    const runner = await startRunner({ runtime });
+    try {
+      const first = fetch(
+        `${runner.baseUrl}/v1/responses`,
+        POST_JSON({ model: "team/main", input: "hi" }),
+      );
+      await waitUntil(() => mock.captured.length === 1, 2000, "first upstream request");
+      const second = fetch(
+        `${runner.baseUrl}/v1/responses`,
+        POST_JSON({ model: "other/main", input: "hi" }),
+      );
+      await sleep(100);
+      expect(mock.captured).toHaveLength(1);
+      expect(active).toBe(1);
+      const third = fetch(
+        `${runner.baseUrl}/v1/responses`,
+        POST_JSON({ model: "other/target", input: "hi" }),
+      );
+      await waitUntil(() => mock.captured.length === 2, 2000, "other target request");
+      expect(active).toBe(2);
+      const fourth = fetch(
+        `${runner.baseUrl}/v1/responses`,
+        POST_JSON({ model: "ep-two", input: "hi" }),
+      );
+      await waitUntil(() => mock.captured.length === 3, 2000, "other model request");
+      expect(active).toBe(3);
+      const responses = await Promise.all([first, second, third, fourth]);
+      expect(responses.map((response) => response.status)).toEqual([200, 200, 200, 200]);
+      expect(maxActive).toBe(3);
+      const grants = runner.entries().filter((entry) => entry.msg === "concurrency granted");
+      expect(grants).toHaveLength(4);
+      const byRoute = new Map(grants.map((entry) => [String(entry.routeId), entry]));
+      expect(byRoute.get("team-main")?.key).toBe(byRoute.get("other-main")?.key);
+      expect(byRoute.get("team-main")?.key).not.toBe(byRoute.get("other-target")?.key);
+      expect(byRoute.get("team-main")?.key).not.toBe(byRoute.get("fallback")?.key);
+      expect(Number(byRoute.get("other-main")?.waitedMs)).toBeGreaterThan(0);
+      expect(Number(byRoute.get("other-target")?.waitedMs)).toBeLessThan(100);
+      expect(Number(byRoute.get("fallback")?.waitedMs)).toBeLessThan(100);
+    } finally {
+      await runner.close();
+      await mock.close();
+    }
+  }, 20000);
+
+  it("uses route fallback concurrency and remote coordination locks", async () => {
+    const mock = await startMockUpstream(async (_req, res) => {
+      await sleep(250);
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(responsesSse(10));
+    });
+    const coordinatorPort = await freePort();
+    const secret = "model-coordination-secret";
+    const coordinatorRuntime = runtimeConfig({
+      port: await freePort(),
+      targetPort: mock.port,
+      quota: quotaConfig({ enabled: false, concurrencyEnabled: true, groups: [] }),
+    });
+    delete coordinatorRuntime.routes[0]!.quotaGroupId;
+    Object.assign(coordinatorRuntime, {
+      coordination: {
+        enabled: true,
+        secret,
+        listenHost: "127.0.0.1",
+        listenPort: coordinatorPort,
+        fallbackLocal: true,
+        tpmWaitMs: 1000,
+        lockWaitMs: 2000,
+      },
+    });
+    const coordinatorRunner = await startRunner({ runtime: coordinatorRuntime });
+    const remotePort = await freePort();
+    const remoteRuntime = {
+      ...runtimeConfig({
+        port: remotePort,
+        targetPort: mock.port,
+        quota: quotaConfig({ enabled: false, concurrencyEnabled: true, groups: [] }),
+      }),
+      targets: [
+        {
+          id: "mock",
+          name: "Mock Ark",
+          baseUrl: `http://127.0.0.1:${mock.port}/v1`,
+          auth: { type: "bearer", secret: "upstream-key" },
+        },
+      ],
+      routes: [
+        {
+          id: "remote-team",
+          name: "remote team",
+          enabled: true,
+          match: "exact",
+          pattern: "team/main",
+          priority: 100,
+          targetId: "mock",
+          modelOverride: "ep-one",
+          quotaMaxConcurrency: 1,
+        },
+        {
+          id: "remote-other",
+          name: "remote other",
+          enabled: true,
+          match: "exact",
+          pattern: "other/alias",
+          priority: 100,
+          targetId: "mock",
+          modelOverride: "ep-one",
+          quotaMaxConcurrency: 1,
+        },
+      ],
+      coordination: {
+        url: `http://127.0.0.1:${coordinatorPort}`,
+        clientSecret: secret,
+        fallbackLocal: false,
+        tpmWaitMs: 1000,
+        lockWaitMs: 2000,
+      },
+    };
+    const remoteRunner = await startRunner({ runtime: remoteRuntime });
+    try {
+      await coordinatorRunner.waitForLog(
+        (entry) => entry.msg === "coordination listening",
+        "lock coordinator listener",
+      );
+      const first = fetch(
+        `${remoteRunner.baseUrl}/v1/responses`,
+        POST_JSON({ model: "team/main", input: "hi" }),
+      );
+      await waitUntil(() => mock.captured.length === 1, 2000, "first remote lock request");
+      const started = Date.now();
+      const second = await fetch(
+        `${remoteRunner.baseUrl}/v1/responses`,
+        POST_JSON({ model: "other/alias", input: "hi" }),
+      );
+      expect(second.status).toBe(200);
+      expect(Date.now() - started).toBeGreaterThanOrEqual(150);
+      expect((await first).status).toBe(200);
+      const grants = remoteRunner.entries().filter((entry) => entry.msg === "concurrency granted");
+      expect(grants).toHaveLength(2);
+      expect(grants[0]?.key).toBe(grants[1]?.key);
+      expect(grants.every((entry) => entry.remote === true)).toBe(true);
+      expect(Number(grants[1]?.waitedMs)).toBeGreaterThan(0);
+    } finally {
+      await remoteRunner.close();
+      await coordinatorRunner.close();
       await mock.close();
     }
   }, 20000);

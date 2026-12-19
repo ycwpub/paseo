@@ -173,6 +173,7 @@ import { createAgentInvocationAccounting } from "./usage/agent-invocation-accoun
 import { registerUsageLedger } from "./usage/usage-runtime.js";
 import type { ProviderRuntimeSettings } from "./agent/provider-launch-config.js";
 import {
+  AGENT_API_CHAT_COMPLETIONS_PATH,
   createModelApiRoute,
   createModelApiStatusRoute,
   MODEL_API_CHAT_COMPLETIONS_PATH,
@@ -1570,17 +1571,20 @@ async function assemblePaseoDaemon({
   });
   const modelApiNativeInfer: NativeInfer = (request, model, signal) =>
     modelApiManager.infer(request, model, signal);
-  app.post(
-    MODEL_API_CHAT_COMPLETIONS_PATH,
-    createModelApiRoute({
-      config: () => modelApiManager.getConfig(),
-      service: modelApiService,
-      nativeInfer: modelApiNativeInfer,
-      logger,
-    }),
-  );
-  app.get("/api/model/:id", createModelApiStatusRoute({ service: modelApiService }));
-  app.post("/api/model/:id/cancel", createModelApiStatusRoute({ service: modelApiService }));
+  const agentApiRoute = createModelApiRoute({
+    config: () => modelApiManager.getConfig(),
+    service: modelApiService,
+    nativeInfer: modelApiNativeInfer,
+    logger,
+  });
+  app.post(AGENT_API_CHAT_COMPLETIONS_PATH, agentApiRoute);
+  // Keep the legacy model route as an alias for existing Chat Completions clients.
+  app.post(MODEL_API_CHAT_COMPLETIONS_PATH, agentApiRoute);
+  const agentApiStatusRoute = createModelApiStatusRoute({ service: modelApiService });
+  app.get("/api/agent/:id", agentApiStatusRoute);
+  app.post("/api/agent/:id/cancel", agentApiStatusRoute);
+  app.get("/api/model/:id", agentApiStatusRoute);
+  app.post("/api/model/:id/cancel", agentApiStatusRoute);
 
   // Serve the bundled browser web UI when enabled. Mounted after service-proxy
   // classification and host/CORS handling, but before daemon bearer auth, so

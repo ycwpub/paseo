@@ -1422,9 +1422,9 @@ const SIMPLE_HOST_DETAIL_HEADERS: Partial<
   Record<SettingsView["kind"], Pick<SettingsDetailHeader, "title" | "Icon">>
 > = {
   project: { title: "项目设置", Icon: FolderGit2 },
-  "model-gateway": { title: "模型协议转换代理", Icon: Network },
+  "model-gateway": { title: "模型协议转换代理（旧版 LiteLLM 兼容）", Icon: Network },
   "model-aggregator": { title: "模型聚合透明代理", Icon: Boxes },
-  "model-api": { title: "对外提供模型能力", Icon: Cpu },
+  "model-api": { title: "对外提供 Agent 能力", Icon: Cpu },
 };
 
 function resolveSettingsDetailHeader(input: {

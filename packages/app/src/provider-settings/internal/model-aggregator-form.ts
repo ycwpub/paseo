@@ -4,6 +4,7 @@ import {
   MODEL_AGGREGATOR_DEFAULT_QUOTA_MAX_WAIT_MS,
   MODEL_AGGREGATOR_DEFAULT_QUOTA_SAFETY_RATIO,
   MODEL_AGGREGATOR_MAX_BODY_BYTES,
+  MODEL_AGGREGATOR_MAX_MODEL_CONCURRENCY,
   MODEL_AGGREGATOR_MAX_QUOTA_WAIT_MS,
   type AggregatorAuth,
   type AggregatorConfig,
@@ -16,6 +17,8 @@ export interface AggregatorTargetDraft {
   id: string;
   name: string;
   baseUrl: string;
+  /** Empty means transparent pass-through using the incoming endpoint protocol. */
+  wireApi: "" | "responses" | "chat_completions" | "messages";
   authKind: "none" | "bearer" | "header";
   headerName: string;
   valuePrefix: string;
@@ -33,6 +36,8 @@ export interface AggregatorTargetDraft {
   renamesText: string;
   /** One `upstreamModel=tpm` entry per line (or a JSON object). */
   modelQuotasText: string;
+  /** One `upstreamModel=maxConcurrency` entry per line (or a JSON object). */
+  modelConcurrencyText: string;
 }
 
 export type AggregatorQuotaCoordinatorMode = "local" | "client" | "host";
@@ -47,6 +52,8 @@ export interface AggregatorRouteDraft {
   modelOverride: string;
   /** Fallback TPM for models without a target modelQuotas entry. */
   quotaTpm: string;
+  /** Fallback max concurrency for models without a target modelConcurrency entry. */
+  quotaMaxConcurrency: string;
   enabled: boolean;
 }
 
@@ -61,6 +68,7 @@ export interface AggregatorFormState {
   targets: AggregatorTargetDraft[];
   routes: AggregatorRouteDraft[];
   quotaEnabled: boolean;
+  quotaConcurrencyEnabled: boolean;
   quotaMaxWaitMs: string;
   quotaSafetyRatio: string;
   quotaOutputReserveTokens: string;
@@ -93,6 +101,7 @@ export function createEmptyTarget(): AggregatorTargetDraft {
     id,
     name: "",
     baseUrl: "",
+    wireApi: "",
     authKind: "bearer",
     headerName: "",
     valuePrefix: "Bearer ",
@@ -105,6 +114,7 @@ export function createEmptyTarget(): AggregatorTargetDraft {
     modelPrefix: "",
     renamesText: "",
     modelQuotasText: "",
+    modelConcurrencyText: "",
   };
 }
 
@@ -118,6 +128,7 @@ export function createEmptyRoute(targetId = ""): AggregatorRouteDraft {
     targetId,
     modelOverride: "",
     quotaTpm: "",
+    quotaMaxConcurrency: "",
     enabled: true,
   };
 }
@@ -134,6 +145,7 @@ export function createDefaultFormState(): AggregatorFormState {
     targets: [],
     routes: [],
     quotaEnabled: false,
+    quotaConcurrencyEnabled: false,
     quotaMaxWaitMs: String(MODEL_AGGREGATOR_DEFAULT_QUOTA_MAX_WAIT_MS),
     quotaSafetyRatio: String(MODEL_AGGREGATOR_DEFAULT_QUOTA_SAFETY_RATIO),
     quotaOutputReserveTokens: String(MODEL_AGGREGATOR_DEFAULT_OUTPUT_RESERVE_TOKENS),
@@ -246,9 +258,58 @@ export function parseModelQuotas(text: string): {
   return { quotas, errors };
 }
 
-function formatModelQuotas(quotas: Record<string, number> | undefined): string {
-  return Object.entries(quotas ?? {})
-    .map(([model, tpm]) => `${model}=${tpm}`)
+export function parseModelConcurrency(text: string): {
+  limits: Record<string, number>;
+  errors: string[];
+} {
+  const trimmed = text.trim();
+  if (!trimmed) return { limits: {}, errors: [] };
+  const entries: Array<[unknown, unknown]> = [];
+  const errors: string[] = [];
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return { limits: {}, errors: ["模型并发度需为 JSON 对象或每行 上游模型=并发度。"] };
+      }
+      entries.push(...Object.entries(parsed));
+    } catch {
+      return { limits: {}, errors: ["模型并发度 JSON 解析失败。"] };
+    }
+  } else {
+    for (const line of trimmed.split(/\r?\n/)) {
+      const item = line.trim();
+      if (!item) continue;
+      const index = item.indexOf("=");
+      if (index <= 0 || index === item.length - 1) {
+        errors.push(`模型并发度需写成 上游模型=并发度：${item}`);
+        continue;
+      }
+      entries.push([item.slice(0, index).trim(), item.slice(index + 1).trim()]);
+    }
+  }
+  const limits: Record<string, number> = {};
+  for (const [rawModel, rawLimit] of entries) {
+    const model = typeof rawModel === "string" ? rawModel.trim() : "";
+    const limit = typeof rawLimit === "number" ? rawLimit : Number.parseInt(String(rawLimit), 10);
+    if (!model) {
+      errors.push("模型并发度缺少上游模型名。");
+      continue;
+    }
+    if (!Number.isInteger(limit) || limit < 1 || limit > MODEL_AGGREGATOR_MAX_MODEL_CONCURRENCY) {
+      errors.push(
+        `模型 ${model} 的任务并发度需为 1–${MODEL_AGGREGATOR_MAX_MODEL_CONCURRENCY} 的整数。`,
+      );
+      continue;
+    }
+    limits[model] = limit;
+  }
+  return { limits, errors };
+}
+
+function formatModelNumberMap(values: Record<string, number> | undefined): string {
+  return Object.entries(values ?? {})
+    .map(([model, value]) => `${model}=${value}`)
     .join("\n");
 }
 
@@ -302,20 +363,24 @@ export function buildSavePayload(form: AggregatorFormState): {
         : undefined;
     const models = parseStaticModels(draft.modelsText);
     const modelQuotas = parseModelQuotas(draft.modelQuotasText).quotas;
+    const modelConcurrency = parseModelConcurrency(draft.modelConcurrencyText).limits;
     return {
       id: draft.id,
       name: draft.name.trim() || draft.id,
       baseUrl: draft.baseUrl.trim(),
+      ...(draft.wireApi ? { wireApi: draft.wireApi } : {}),
       auth,
       ...(draft.modelsUrl.trim() ? { modelsUrl: draft.modelsUrl.trim() } : {}),
       ...(models.length > 0 ? { models } : {}),
       ...(mapping ? { modelMapping: mapping } : {}),
       ...(Object.keys(modelQuotas).length > 0 ? { modelQuotas } : {}),
+      ...(Object.keys(modelConcurrency).length > 0 ? { modelConcurrency } : {}),
     };
   });
 
   const routes: AggregatorRoute[] = form.routes.map((draft) => {
     const quotaTpm = Number.parseInt(draft.quotaTpm, 10);
+    const quotaMaxConcurrency = Number.parseInt(draft.quotaMaxConcurrency, 10);
     return {
       id: draft.id,
       name: draft.name.trim(),
@@ -325,6 +390,9 @@ export function buildSavePayload(form: AggregatorFormState): {
       targetId: draft.targetId,
       ...(draft.modelOverride.trim() ? { modelOverride: draft.modelOverride.trim() } : {}),
       ...(Number.isInteger(quotaTpm) && quotaTpm > 0 ? { quotaTpm } : {}),
+      ...(Number.isInteger(quotaMaxConcurrency) && quotaMaxConcurrency > 0
+        ? { quotaMaxConcurrency }
+        : {}),
       enabled: draft.enabled,
     };
   });
@@ -341,6 +409,7 @@ export function buildSavePayload(form: AggregatorFormState): {
   const servePort = Number.parseInt(form.quotaCoordinatorServePort, 10);
   const quota: NonNullable<AggregatorConfig["quota"]> = {
     enabled: form.quotaEnabled,
+    concurrencyEnabled: form.quotaConcurrencyEnabled,
     maxWaitMs: Number.isFinite(maxWaitMs) ? maxWaitMs : MODEL_AGGREGATOR_DEFAULT_QUOTA_MAX_WAIT_MS,
     safetyRatio: Number.isFinite(safetyRatio)
       ? safetyRatio
@@ -393,6 +462,7 @@ function coordinatorModeFromQuota(
 function quotaLimitsDraftFromStatus(quota: AggregatorConfig["quota"]) {
   return {
     quotaEnabled: quota?.enabled ?? false,
+    quotaConcurrencyEnabled: quota?.concurrencyEnabled ?? false,
     quotaMaxWaitMs: String(quota?.maxWaitMs ?? MODEL_AGGREGATOR_DEFAULT_QUOTA_MAX_WAIT_MS),
     quotaSafetyRatio: String(quota?.safetyRatio ?? MODEL_AGGREGATOR_DEFAULT_QUOTA_SAFETY_RATIO),
     quotaOutputReserveTokens: String(
@@ -479,6 +549,7 @@ export function formFromStatus(status: ModelAggregatorStatus | null): Aggregator
       id: pub.id,
       name: pub.name,
       baseUrl: pub.baseUrl,
+      wireApi: pub.wireApi ?? "",
       authKind: auth.type,
       headerName: auth.type === "header" ? auth.headerName : "",
       valuePrefix: auth.type === "header" ? (auth.valuePrefix ?? "") : "Bearer ",
@@ -495,7 +566,8 @@ export function formFromStatus(status: ModelAggregatorStatus | null): Aggregator
       renamesText: Object.entries(pub.modelMapping?.renames ?? {})
         .map(([upstream, exposed]) => `${upstream}=${exposed}`)
         .join("\n"),
-      modelQuotasText: formatModelQuotas(quotas),
+      modelQuotasText: formatModelNumberMap(quotas),
+      modelConcurrencyText: formatModelNumberMap(pub.modelConcurrency),
     };
     return base;
   });
@@ -513,6 +585,7 @@ export function formFromStatus(status: ModelAggregatorStatus | null): Aggregator
       targetId: r.targetId,
       modelOverride: r.modelOverride ?? "",
       quotaTpm: String(r.quotaTpm ?? legacyTpm ?? ""),
+      quotaMaxConcurrency: String(r.quotaMaxConcurrency ?? ""),
       enabled: r.enabled,
     };
   });
@@ -562,6 +635,8 @@ function validateTargetExtras(target: AggregatorTargetDraft): FormIssue[] {
   for (const error of errors) issues.push({ field, message: error });
   const quotaResult = parseModelQuotas(target.modelQuotasText);
   for (const error of quotaResult.errors) issues.push({ field, message: error });
+  const concurrencyResult = parseModelConcurrency(target.modelConcurrencyText);
+  for (const error of concurrencyResult.errors) issues.push({ field, message: error });
   const prefix = target.modelPrefix.trim();
   const exposed = new Map<string, string>();
   for (const [upstream, renamed] of Object.entries(renames)) {
@@ -623,6 +698,19 @@ function validateRoutes(form: AggregatorFormState, targetIds: Set<string>): Form
         issues.push({
           field: `route:${route.id}`,
           message: `路由 ${route.name || route.pattern} 的兜底 TPM 需为 1–100000000 的整数。`,
+        });
+      }
+    }
+    if (route.quotaMaxConcurrency.trim()) {
+      const concurrency = Number.parseInt(route.quotaMaxConcurrency, 10);
+      if (
+        !Number.isInteger(concurrency) ||
+        concurrency < 1 ||
+        concurrency > MODEL_AGGREGATOR_MAX_MODEL_CONCURRENCY
+      ) {
+        issues.push({
+          field: `route:${route.id}`,
+          message: `路由 ${route.name || route.pattern} 的兜底并发度需为 1–${MODEL_AGGREGATOR_MAX_MODEL_CONCURRENCY} 的整数。`,
         });
       }
     }

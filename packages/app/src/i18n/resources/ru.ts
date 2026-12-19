@@ -2854,7 +2854,7 @@ export const ru: TranslationResources = {
       workspaces: "Рабочие пространства",
       providers: "Провайдеры",
       usage: "Использование",
-      modelApi: "Model API",
+      modelApi: "Agent API",
       processes: "进程管理",
       systemProcesses: "进程与端口",
       executionProfile: "Execution profile",

@@ -7,6 +7,7 @@ const d0: DefaultsNode = {
     quota: {
       k: "o",
       p: {
+        concurrencyEnabled: { k: "d", v: false },
         maxWaitMs: { k: "d", v: 86400000 },
         safetyRatio: { k: "d", v: 0.85 },
         outputReserveTokens: { k: "d", v: 4096 },
@@ -26,6 +27,7 @@ const d2: DefaultsNode = {
         host: { k: "d", v: "127.0.0.1" },
         port: { k: "d", v: 8792 },
         autostart: { k: "d", v: true },
+        remoteHosts: { k: "d", v: [] },
         fallbackLocal: { k: "d", v: true },
         tpmWaitMs: { k: "d", v: 86400000 },
         lockWaitMs: { k: "d", v: 86400000 },

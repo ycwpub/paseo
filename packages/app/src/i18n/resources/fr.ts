@@ -2870,7 +2870,7 @@ export const fr: TranslationResources = {
       workspaces: "Espaces de travail",
       providers: "Fournisseurs",
       usage: "Utilisation",
-      modelApi: "Model API",
+      modelApi: "Agent API",
       processes: "进程管理",
       systemProcesses: "进程与端口",
       executionProfile: "Execution profile",

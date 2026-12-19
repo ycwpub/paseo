@@ -84,7 +84,7 @@ describe("model-api CLI status 命令", () => {
 
     const result = single(await runModelApiStatus("/tmp/paseo-home"));
     expect(result.schema.renderHuman?.(result, options)).toContain(
-      "请在设置 → Agent 与模型 → 对外提供模型能力中配置",
+      "请在设置 → Agent 与模型 → 对外提供 Agent 能力中配置",
     );
   });
 

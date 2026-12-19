@@ -364,6 +364,15 @@ export class ModelAggregatorService {
       (config
         ? await readCodexStatus(this.userHome, config.port).catch(() => undefined)
         : undefined);
+    let coordinationSecretConfigured = false;
+    if (this.extrasProvider) {
+      try {
+        const extras = await this.extrasProvider();
+        coordinationSecretConfigured = Boolean(extras?.coordination?.secret);
+      } catch {
+        coordinationSecretConfigured = false;
+      }
+    }
 
     const status: ModelAggregatorStatus = {
       supported: PLATFORM_SUPPORTED,
@@ -380,6 +389,7 @@ export class ModelAggregatorService {
       nodePath,
       config,
       quotaSecretConfigured: isQuotaSecretConfigured(config, secrets),
+      coordinationSecretConfigured,
       targets: config ? publicTargets(config, secrets) : undefined,
       logs,
       codex,

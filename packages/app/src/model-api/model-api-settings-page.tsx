@@ -83,11 +83,11 @@ function parseDraft(draft: Draft): { config?: ModelApiEditableConfig; error?: st
   const grants = draft.grants
     .map((grant) => ({ alias: grant.alias.trim(), model: grant.model.trim() }))
     .filter((grant) => grant.alias || grant.model);
-  if (grants.length === 0) return { error: "至少需要一个模型别名授权" };
+  if (grants.length === 0) return { error: "至少需要一个 Agent 别名授权" };
   const aliases = new Set<string>();
   for (const grant of grants) {
-    if (!grant.alias || !grant.model) return { error: "模型别名和真实模型 ID 都需要填写" };
-    if (aliases.has(grant.alias)) return { error: `模型别名重复：${grant.alias}` };
+    if (!grant.alias || !grant.model) return { error: "Agent 别名和本机模型 ID 都需要填写" };
+    if (aliases.has(grant.alias)) return { error: `Agent 别名重复：${grant.alias}` };
     aliases.add(grant.alias);
   }
   if (!MODEL_API_PROVIDER_IDS.includes(draft.provider as never)) {
@@ -191,18 +191,18 @@ function StatusCard({
   const tokenHint = config ? ` · Token ${config.clientTokenSet ? "已设置" : "未设置"}` : "";
   const providerHint = statusView ? ` · Provider ${statusView.provider}` : "";
   return (
-    <SettingsSection title="对外提供模型能力" testID="model-api-config">
+    <SettingsSection title="对外提供 Agent 能力" testID="model-api-config">
       <SettingsCard>
         <View style={styles.card}>
           <SettingsRow
-            label="开启对外模型能力"
-            hint="开启后本机其他程序可通过 loopback 模型 API 调用本机 Agent 模型；无需环境变量，保存后即时生效。"
+            label="开启对外 Agent 能力"
+            hint="开启后本机其他程序可通过 loopback Agent API（兼容 Chat Completions）调用本机 Agent 能力；无需环境变量，保存后即时生效。"
           >
             <Switch
               value={draftEnabled}
               onValueChange={onToggle}
               disabled={saving}
-              accessibilityLabel="开启对外模型能力"
+              accessibilityLabel="开启对外 Agent 能力"
               testID="model-api-enabled"
             />
           </SettingsRow>
@@ -249,7 +249,7 @@ function GrantRow({
   return (
     <View style={styles.grantRow}>
       <View style={styles.grow}>
-        <Field label={`别名 ${index + 1}`}>
+        <Field label={`Agent 别名 ${index + 1}`}>
           <FormTextInput
             value={grant.alias}
             onChangeText={changeAlias}
@@ -261,7 +261,7 @@ function GrantRow({
         </Field>
       </View>
       <View style={styles.grow}>
-        <Field label="真实模型 ID">
+        <Field label="本机 Agent 模型 ID">
           <FormTextInput
             value={grant.model}
             onChangeText={changeModel}
@@ -343,7 +343,7 @@ function BasicConfigSection({
     <SettingsSection title="基础配置">
       <SettingsCard>
         <View style={styles.card}>
-          <Field label="Provider">
+          <Field label="本机 Agent / Provider">
             <SelectField
               value={draft.provider}
               selectedDisplay={providerDisplay}
@@ -377,8 +377,10 @@ function BasicConfigSection({
               </Button>
             </View>
           </Field>
-          <Text style={styles.title}>模型别名授权</Text>
-          <Text style={styles.hint}>调用方使用别名请求模型，服务端映射成真实模型 ID。</Text>
+          <Text style={styles.title}>Agent 别名授权</Text>
+          <Text style={styles.hint}>
+            调用方使用 Agent 别名发起请求，服务端映射到本机 Agent/Provider 配置中的模型。
+          </Text>
           {draft.grants.map((grant, index) => (
             <GrantRow
               key={grant.id}
@@ -396,7 +398,7 @@ function BasicConfigSection({
               disabled={saving}
               testID="model-api-grant-add"
             >
-              添加模型别名
+              添加 Agent 别名
             </Button>
           </View>
           <Field label="请求体上限（字节）">
@@ -448,8 +450,9 @@ function BasicConfigSection({
             </Button>
           </View>
           <Text style={styles.hint}>
-            调用地址：POST /api/model/chat/completions（仅 loopback；需携带 Authorization: Bearer
-            Token 和 loopback Origin）
+            调用地址：POST /api/agent/chat/completions（兼容旧路径 POST
+            /api/model/chat/completions；仅 loopback；需携带 Authorization: Bearer Token 和 loopback
+            Origin）
           </Text>
           {token ? (
             <Text selectable style={styles.mono} testID="model-api-generated-token">
@@ -558,7 +561,9 @@ export function ModelApiSettingsPage({ serverId }: { serverId: string }) {
           initialized.current = true;
           setDraft(draftFromConfig(result.config));
         }
-        setFeedback(nextDraft.enabled ? "已保存并开启对外模型能力" : "已保存，对外模型能力已关闭");
+        setFeedback(
+          nextDraft.enabled ? "已保存并开启对外 Agent 能力" : "已保存，对外 Agent 能力已关闭",
+        );
       } catch (cause) {
         setError(errorMessage(cause));
       } finally {
@@ -605,7 +610,9 @@ export function ModelApiSettingsPage({ serverId }: { serverId: string }) {
 
   if (!supported) {
     return (
-      <Text style={styles.mutedText}>当前主机不支持对外模型能力 (modelApi)，请升级 daemon。</Text>
+      <Text style={styles.mutedText}>
+        当前主机不支持对外 Agent 能力 (modelApi)，请升级 daemon。
+      </Text>
     );
   }
   if (!connected) {

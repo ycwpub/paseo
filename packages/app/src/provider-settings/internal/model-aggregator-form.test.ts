@@ -157,18 +157,24 @@ describe("aggregator form model", () => {
   it("builds per-model quotas, route fallback TPM and shared coordinator config", () => {
     const form = validForm();
     form.quotaEnabled = true;
+    form.quotaConcurrencyEnabled = true;
     form.targets[0]!.modelQuotasText = "ep-one=120000\nep-two=80000";
+    form.targets[0]!.modelConcurrencyText = "ep-one=4\nep-two=2";
     form.routes[0]!.quotaTpm = "50000";
+    form.routes[0]!.quotaMaxConcurrency = "3";
     form.quotaCoordinatorMode = "client";
     form.quotaCoordinatorUrl = "http://10.0.0.2:8792";
     form.quotaCoordinatorSecretInput = "shared-secret";
     form.quotaCoordinatorFallbackLocal = false;
     const { config, secrets } = buildSavePayload(form);
     expect(config.targets[0]!.modelQuotas).toEqual({ "ep-one": 120000, "ep-two": 80000 });
+    expect(config.targets[0]!.modelConcurrency).toEqual({ "ep-one": 4, "ep-two": 2 });
     expect(config.routes[0]!.quotaTpm).toBe(50000);
+    expect(config.routes[0]!.quotaMaxConcurrency).toBe(3);
     expect(config.routes[0]!.quotaGroupId).toBeUndefined();
     expect(config.quota).toMatchObject({
       enabled: true,
+      concurrencyEnabled: true,
       maxWaitMs: 86_400_000,
       safetyRatio: 0.85,
       outputReserveTokens: 4096,
@@ -184,8 +190,11 @@ describe("aggregator form model", () => {
   it("validates model quotas, route fallback TPM and quota settings", () => {
     const form = validForm();
     form.quotaEnabled = true;
+    form.quotaConcurrencyEnabled = true;
     form.targets[0]!.modelQuotasText = "ep-one=0\nbad-line";
+    form.targets[0]!.modelConcurrencyText = "ep-one=0\nbad-line";
     form.routes[0]!.quotaTpm = "0";
+    form.routes[0]!.quotaMaxConcurrency = "0";
     form.quotaMaxWaitMs = "604800001";
     form.quotaSafetyRatio = "1.5";
     form.quotaOutputReserveTokens = "-1";
@@ -214,8 +223,11 @@ describe("aggregator form model", () => {
   it("round-trips model quotas and migrates legacy quota groups", () => {
     const form = validForm();
     form.quotaEnabled = true;
+    form.quotaConcurrencyEnabled = true;
     form.targets[0]!.modelQuotasText = "ep-one=1000";
+    form.targets[0]!.modelConcurrencyText = "ep-one=2";
     form.routes[0]!.quotaTpm = "500";
+    form.routes[0]!.quotaMaxConcurrency = "5";
     form.quotaCoordinatorMode = "host";
     form.quotaCoordinatorServePort = "8792";
     form.quotaCoordinatorSecretConfigured = true;
@@ -226,8 +238,11 @@ describe("aggregator form model", () => {
       quotaSecretConfigured: true,
     } as unknown as ModelAggregatorStatus);
     expect(roundTripped.quotaEnabled).toBe(true);
+    expect(roundTripped.quotaConcurrencyEnabled).toBe(true);
     expect(roundTripped.targets[0]!.modelQuotasText).toBe("ep-one=1000");
+    expect(roundTripped.targets[0]!.modelConcurrencyText).toBe("ep-one=2");
     expect(roundTripped.routes[0]!.quotaTpm).toBe("500");
+    expect(roundTripped.routes[0]!.quotaMaxConcurrency).toBe("5");
     expect(roundTripped.quotaCoordinatorMode).toBe("host");
     expect(roundTripped.quotaCoordinatorServePort).toBe("8792");
     expect(roundTripped.quotaCoordinatorSecretConfigured).toBe(true);

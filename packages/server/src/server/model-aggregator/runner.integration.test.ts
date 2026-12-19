@@ -343,3 +343,311 @@ describe("aggregator runner (end-to-end)", () => {
     expect(mapped).toMatchObject({ target_id: "mapped", upstream_id: "ep-abc" });
   });
 });
+
+describe("aggregator runner protocol conversion and embedded coordination", () => {
+  let upstream: Awaited<ReturnType<typeof startMockUpstream>>;
+  let runnerPort: number;
+  let coordinationPort: number;
+  let dir: string;
+  let child: ReturnType<typeof spawn>;
+  let baseUrl: string;
+  const coordinationSecret = "embedded-coordination-secret";
+
+  beforeAll(async () => {
+    upstream = await startMockUpstream((req, res, rawBody) => {
+      const body = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
+      if (req.url === "/v1/chat/completions") {
+        if (body.stream === true) {
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.write(
+            `data: ${JSON.stringify({
+              id: "chat-stream-1",
+              object: "chat.completion.chunk",
+              choices: [{ index: 0, delta: { content: "chat-" } }],
+            })}\n\n`,
+          );
+          res.write(
+            `data: ${JSON.stringify({
+              id: "chat-stream-1",
+              object: "chat.completion.chunk",
+              choices: [{ index: 0, delta: { content: "stream-ok" }, finish_reason: "stop" }],
+              usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
+            })}\n\n`,
+          );
+          res.end("data: [DONE]\n\n");
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            id: "chat-1",
+            object: "chat.completion",
+            model: body.model,
+            choices: [
+              {
+                index: 0,
+                message: { role: "assistant", content: "chat-json-ok" },
+                finish_reason: "stop",
+              },
+            ],
+            usage: { prompt_tokens: 4, completion_tokens: 3, total_tokens: 7 },
+          }),
+        );
+        return;
+      }
+      if (req.url === "/v1/messages") {
+        if (body.stream === true) {
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.write(
+            `event: message_start\ndata: ${JSON.stringify({
+              type: "message_start",
+              message: { id: "msg-stream-1", usage: { input_tokens: 4, output_tokens: 1 } },
+            })}\n\n`,
+          );
+          res.write(
+            `event: content_block_start\ndata: ${JSON.stringify({
+              type: "content_block_start",
+              index: 0,
+              content_block: { type: "text", text: "" },
+            })}\n\n`,
+          );
+          res.write(
+            `event: content_block_delta\ndata: ${JSON.stringify({
+              type: "content_block_delta",
+              index: 0,
+              delta: { type: "text_delta", text: "messages-stream-ok" },
+            })}\n\n`,
+          );
+          res.write(
+            `event: message_delta\ndata: ${JSON.stringify({
+              type: "message_delta",
+              delta: { stop_reason: "end_turn" },
+              usage: { output_tokens: 3 },
+            })}\n\n`,
+          );
+          res.end(`event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`);
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            id: "msg-1",
+            type: "message",
+            role: "assistant",
+            model: body.model,
+            content: [{ type: "text", text: "messages-json-ok" }],
+            stop_reason: "end_turn",
+            usage: { input_tokens: 5, output_tokens: 2 },
+          }),
+        );
+        return;
+      }
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: `unexpected ${req.url}` } }));
+    });
+    runnerPort = await freePort();
+    coordinationPort = await freePort();
+    dir = await mkdtemp(path.join(tmpdir(), "agg-convert-"));
+    const runtime = {
+      host: "127.0.0.1",
+      port: runnerPort,
+      maxBodyBytes: 1024 * 1024,
+      targets: [
+        {
+          id: "chat-target",
+          name: "Chat Target",
+          baseUrl: `http://127.0.0.1:${upstream.port}/v1`,
+          wireApi: "chat_completions",
+          auth: { type: "none" },
+        },
+        {
+          id: "messages-target",
+          name: "Messages Target",
+          baseUrl: `http://127.0.0.1:${upstream.port}/v1`,
+          wireApi: "messages",
+          auth: { type: "none" },
+        },
+      ],
+      routes: [
+        {
+          id: "r-chat",
+          name: "chat",
+          enabled: true,
+          match: "prefix",
+          pattern: "chat-",
+          priority: 100,
+          targetId: "chat-target",
+        },
+        {
+          id: "r-messages",
+          name: "messages",
+          enabled: true,
+          match: "prefix",
+          pattern: "msg-",
+          priority: 100,
+          targetId: "messages-target",
+        },
+      ],
+      coordination: {
+        enabled: true,
+        secret: coordinationSecret,
+        listenHost: "127.0.0.1",
+        listenPort: coordinationPort,
+        fallbackLocal: true,
+        tpmWaitMs: 1000,
+        lockWaitMs: 1000,
+      },
+    };
+    await writeFile(path.join(dir, "runtime.json"), JSON.stringify(runtime), { mode: 0o600 });
+    child = spawn(process.execPath, [RUNNER], {
+      env: {
+        ...process.env,
+        AGGREGATOR_RUNTIME: path.join(dir, "runtime.json"),
+        AGGREGATOR_PORT: String(runnerPort),
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    child.stderr?.on("data", () => {});
+    baseUrl = `http://127.0.0.1:${runnerPort}`;
+    const deadline = Date.now() + 10000;
+    for (;;) {
+      try {
+        const res = await fetch(`${baseUrl}/healthz`);
+        if (res.ok) break;
+      } catch {
+        /* not up yet */
+      }
+      if (Date.now() > deadline) throw new Error("conversion runner did not become healthy");
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }, 30000);
+
+  afterAll(async () => {
+    child?.kill("SIGTERM");
+    await once(child!, "exit").catch(() => {});
+    await upstream?.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("converts Responses requests to Chat Completions targets and back to Responses JSON", async () => {
+    const res = await fetch(`${baseUrl}/v1/responses`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "chat-model", input: "hello", max_output_tokens: 50 }),
+    });
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      object: string;
+      output: Array<{ type: string; content: Array<{ text: string }> }>;
+      usage: { input_tokens: number; output_tokens: number };
+    };
+    expect(json.object).toBe("response");
+    expect(json.output[0]?.content[0]?.text).toBe("chat-json-ok");
+    expect(json.usage).toMatchObject({ input_tokens: 4, output_tokens: 3 });
+    const upstreamBody = JSON.parse(upstream.captured.at(-1)!.body) as Record<string, unknown>;
+    expect(upstream.captured.at(-1)!.url).toBe("/v1/chat/completions");
+    expect(upstreamBody).toMatchObject({ model: "chat-model", max_tokens: 50 });
+    expect((upstreamBody.messages as Array<{ content: string }>)[0]?.content).toBe("hello");
+  });
+
+  it("converts Chat Completions SSE requests to Messages targets and streams Chat chunks back", async () => {
+    const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "msg-model",
+        stream: true,
+        messages: [{ role: "user", content: "hello" }],
+      }),
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("text/event-stream");
+    const text = await res.text();
+    expect(text).toContain("messages-stream-ok");
+    expect(text).toContain("[DONE]");
+    const upstreamBody = JSON.parse(upstream.captured.at(-1)!.body) as Record<string, unknown>;
+    expect(upstream.captured.at(-1)!.url).toBe("/v1/messages");
+    expect(upstreamBody.stream).toBe(true);
+  });
+
+  it("converts Messages JSON requests to Chat Completions targets and back to Messages JSON", async () => {
+    const res = await fetch(`${baseUrl}/v1/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "chat-model",
+        max_tokens: 64,
+        messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
+      }),
+    });
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      type: string;
+      content: Array<{ type: string; text: string }>;
+      usage: { input_tokens: number; output_tokens: number };
+    };
+    expect(json.type).toBe("message");
+    expect(json.content[0]?.text).toBe("chat-json-ok");
+    expect(json.usage).toMatchObject({ input_tokens: 4, output_tokens: 3 });
+    const upstreamBody = JSON.parse(upstream.captured.at(-1)!.body) as Record<string, unknown>;
+    expect(upstream.captured.at(-1)!.url).toBe("/v1/chat/completions");
+    expect(upstreamBody.model).toBe("chat-model");
+  });
+
+  it("serves authenticated quota and lock coordination endpoints from the aggregator process", async () => {
+    const coordinatorBase = `http://127.0.0.1:${coordinationPort}`;
+    const health = await fetch(`${coordinatorBase}/healthz`);
+    expect(health.status).toBe(200);
+
+    const unauthorized = await fetch(`${coordinatorBase}/__paseo/locks/health`, {
+      headers: { authorization: "Bearer wrong" },
+    });
+    expect(unauthorized.status).toBe(401);
+
+    const lock = await fetch(`${coordinatorBase}/__paseo/locks/acquire`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${coordinationSecret}`,
+      },
+      body: JSON.stringify({ key: "agent:model-x", limit: 1, ttlMs: 5000, timeoutMs: 0 }),
+    });
+    expect(lock.status).toBe(200);
+    const lockBody = (await lock.json()) as { status: string; token: string };
+    expect(lockBody.status).toBe("granted");
+    const release = await fetch(`${coordinatorBase}/__paseo/locks/release`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${coordinationSecret}`,
+      },
+      body: JSON.stringify({ key: "agent:model-x", token: lockBody.token }),
+    });
+    expect(await release.json()).toEqual({ ok: true });
+
+    const quota = await fetch(`${coordinatorBase}/__paseo/quota/acquire`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${coordinationSecret}`,
+      },
+      body: JSON.stringify({
+        groupId: "model:chat-model",
+        limitTokens: 100,
+        tokens: 50,
+        timeoutMs: 0,
+      }),
+    });
+    const quotaBody = (await quota.json()) as { status: string; leaseId: string };
+    expect(quotaBody.status).toBe("granted");
+    const settle = await fetch(`${coordinatorBase}/__paseo/quota/settle`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${coordinationSecret}`,
+      },
+      body: JSON.stringify({ leaseId: quotaBody.leaseId, tokens: 10 }),
+    });
+    expect(await settle.json()).toEqual({ ok: true });
+  });
+});

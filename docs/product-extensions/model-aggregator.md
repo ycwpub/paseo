@@ -8,7 +8,10 @@ Paseo 内置模型聚合代理，在“Agent 与模型”主页面展示多个�
 `/model/control` 路径区分，二者均在聚合代理二级配置页展示，不再作为独立顶层入口或独立监听端口。
 代理运行时是与 daemon 分离的零依赖 Node 服务，对上游提供 Responses、Chat Completions、
 Messages 三种协议；每个目标通过 `wireApis` 声明下游原生支持的协议数组，入站协议在数组内时
-直接透传请求与响应/SSE，不在数组内时自动转换为数组首个协议（请求 JSON、响应 JSON 与 SSE 流均转换）；
+直接透传请求与响应/SSE，不在数组内时自动转换为数组首个协议。协议转换不在 Paseo 或 Node
+运行器内实现：聚合代理沿用旧版 LiteLLM 的独立安装目录与安装计划流程，按需检测本机
+Python、venv 与 LiteLLM（已有环境直接复用），缺失时由配置页“检查环境 → 确认安装”下载安装；
+需要转换时在同一监听端口内托管按需启动的 LiteLLM 子进程完成请求 JSON、响应 JSON 与 SSE 转换。
 不自动切换模型、重放任务或重试已开始返回的流。
 关闭或卸载 Paseo 后，已安装的代理与 Codex 配置继续可用。
 
@@ -232,18 +235,20 @@ Linux 未开启 linger 时提示登录前不保证启动；其他平台明确提
   Wire API 后缀映射与方舟 Base URL 归一化位于
   `packages/protocol/src/model-aggregator-endpoint.ts`。新增受
   `modelAggregator` 能力门控的 `model_aggregator.manage.request/response`，
-  操作包括 `status/save/install/start/stop/restart/logs/testRoute/testTarget/importExisting/writeCodexProfile/writeAgentProfile/listModels/importApiProviders/uninstallService`，
+  操作包括 `status/save/install/start/stop/restart/logs/testRoute/testTarget/importExisting/writeCodexProfile/writeAgentProfile/listModels/importApiProviders/uninstallService/inspectConversionRuntime/installConversionRuntime`，
   权限为 `daemon.manage`。`writeCodexProfile` 仅保留兼容旧客户端，新界面统一使用
   `writeAgentProfile`。
 - 服务端位于 `packages/server/src/server/model-aggregator/`：纯路由核心 `routing.ts`、
-  配置与密钥存储 `store.ts`、独立运行器 `aggregator-runner.mjs`、OS 服务
+  配置与密钥存储 `store.ts`、协议转换运行环境检测/安装 `conversion-runtime.ts`（复用
+  `model-gateway/installation-plan.ts` 与 `installer.ts`）、独立运行器 `aggregator-runner.mjs`、OS 服务
   `autostart.ts`、Codex 配置写入 `codex-profile.ts`、多 Agent 配置生成 `agent-profile.ts`、
   API 模型提供方导入 `import-api-providers.ts`、旧代理导入 `import-existing.ts`、
   进程管理投影 `process.ts`、路径与 Node 运行时探测 `paths.ts` / `node-runtime.ts`，
   以及会话薄接线 `session.ts`。
 - App 主页面概览位于 `model-aggregator-overview.tsx`，二级配置页位于
   `model-aggregator-panel.tsx` 与 `model-aggregator-form.ts`（同时内嵌
-  `model-coordination-panel.tsx` 与内置协议转换说明，不再展示旧版 LiteLLM 独立端口管理），每个转发目标的
+  `model-coordination-panel.tsx` 与协议转换运行环境面板 `model-conversion-runtime-panel.tsx`：展示并校验
+  Python/venv/LiteLLM 路径、检查环境与确认安装，不提供旧版 LiteLLM 独立端口管理），每个转发目标的
   三级配置页位于
   `model-aggregator-target-page.tsx`（路由
   `packages/app/src/app/settings/hosts/[serverId]/model-aggregator/[targetId].tsx`），
@@ -256,13 +261,14 @@ Linux 未开启 linger 时提示登录前不保证启动；其他平台明确提
 
 隔离测试使用模拟上游，覆盖路由优先级、目标匹配条件、规则开关、未匹配、请求透传、模型映射、
 Ferry/方舟/自定义三方源协议后缀映射、方舟无 `/v3` Base URL 校验、自定义三方源模型列表与手动模型、手动模型元数据与每模型额度/并发/推理级别、
-SSE 增量与取消、三协议请求/响应/SSE 转换、密钥脱敏、文件权限、自启文件生成、旧配置导入、Codex 写入备份、
+SSE 增量与取消、按需 LiteLLM 子进程桥接（同一聚合端口、配置映射、认证替换、缺运行环境 503 提示）、
+Python/venv/LiteLLM 已有环境复用与缺失安装计划及确认校验、密钥脱敏、文件权限、自启文件生成、旧配置导入、Codex 写入备份、
 配置存储与状态查询；额度令牌桶覆盖排队放行、取消等待、60 秒窗口超时 429 与自动
 续跑特征匹配、三种协议 usage 结算、上游 429 释放、未配置模型 TPM 时开启开关不限流
 以及跨实例共享协调端鉴权与共享账本；模型任务并发度覆盖目标+模型隔离、别名共享、
 路由兜底、远端协调锁及未配置并发度时开启开关不生效；进程管理投影覆盖
 `model-aggregator-local` 快照与启停/日志委托；App 侧覆盖表单校验、二级面板内嵌
-协调服务与内置协议转换说明、聚合模型全量字段展示、复制本机密钥、其他主机密钥必填校验、
+协调服务与协议转换运行环境检查/确认安装、聚合模型全量字段展示、复制本机密钥、其他主机密钥必填校验、
 三级目标页交互、Ferry 模型拉取与过期模型同步清理、方舟目标隐藏拉取按钮、Agent 接入和
 390px 窄屏布局。
 真实 Ferry／方舟联调需避开本机既有独立代理占用的 8791 端口，并使用隔离端口。

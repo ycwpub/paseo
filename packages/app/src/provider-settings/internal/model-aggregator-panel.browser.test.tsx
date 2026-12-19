@@ -152,6 +152,15 @@ const statusFixture: ModelAggregatorStatus = {
     isDefault: false,
     profilePresent: false,
   },
+  conversionRuntime: {
+    paths: {
+      python: "/tmp/python3",
+      venv: "/tmp/venv",
+      litellm: "/tmp/site-packages",
+    },
+    ready: false,
+    state: "missing",
+  },
 };
 
 function mount(element: React.ReactElement) {
@@ -523,17 +532,101 @@ it("paginates pulled models ten per page and searches across all metadata", asyn
   expect(screen.queryByText(/仅显示前 60 个/u)).toBeNull();
 });
 
-it("embeds coordination and built-in protocol conversion inside the aggregator page", async () => {
+it("embeds coordination and LiteLLM conversion runtime checks inside the aggregator page", async () => {
   mountPanel();
   await waitFor(() => {
     expect(screen.getByTestId("model-coordination-panel")).toBeTruthy();
-    expect(screen.getByText("协议转换（内置）")).toBeTruthy();
+    expect(screen.getByText("协议转换（按需安装 LiteLLM）")).toBeTruthy();
+    expect(screen.getByTestId("agg-conversion-runtime")).toBeTruthy();
   });
-  expect(screen.queryByText("协议转换（旧版 LiteLLM 兼容）")).toBeNull();
+  expect(screen.queryByText("协议转换（内置）")).toBeNull();
   expect(screen.queryByTestId("coordination-port")).toBeNull();
   expect(screen.queryByTestId("coordination-host")).toBeNull();
   expect(screen.getAllByText(/模型聚合代理/).length).toBeGreaterThan(0);
   expect(screen.queryByText("模型聚合透明代理")).toBeNull();
+});
+
+it("checks Python/venv/LiteLLM paths and confirms on-demand installation", async () => {
+  mountPanel();
+  await waitFor(() =>
+    expect((screen.getByTestId("agg-conversion-python") as HTMLInputElement).value).toBe(
+      "/tmp/python3",
+    ),
+  );
+  const plan = {
+    paths: {
+      python: "/tmp/python3",
+      venv: "/tmp/venv",
+      litellm: "/tmp/site-packages",
+    },
+    pythonVersion: "3.12.12",
+    items: [
+      { component: "python", operation: "reuse", path: "/tmp/python3", version: "3.12.12" },
+      { component: "venv", operation: "create", path: "/tmp/venv" },
+      {
+        component: "litellm",
+        operation: "install",
+        path: "/tmp/site-packages",
+        version: "1.113.5",
+      },
+    ],
+    pip: { operation: "create" as const },
+    canInstall: true,
+    confirmationId: "confirm-1",
+  };
+  fixture.request.mockImplementation(async (action: { type: string }) => {
+    if (action.type === "inspectConversionRuntime") {
+      return {
+        result: {
+          ...statusFixture,
+          conversionRuntime: {
+            ...statusFixture.conversionRuntime!,
+            installation: plan,
+          },
+        },
+        error: null,
+      };
+    }
+    if (action.type === "installConversionRuntime") {
+      return {
+        result: {
+          ...statusFixture,
+          conversionRuntime: {
+            ...statusFixture.conversionRuntime!,
+            state: "installing",
+          },
+        },
+        error: null,
+      };
+    }
+    return { result: statusFixture, error: null };
+  });
+
+  await page.getByTestId("agg-conversion-check").click();
+  await waitFor(() =>
+    expect(fixture.request).toHaveBeenCalledWith({
+      type: "inspectConversionRuntime",
+      paths: {
+        python: "/tmp/python3",
+        venv: "/tmp/venv",
+        litellm: "/tmp/site-packages",
+      },
+    }),
+  );
+  await waitFor(() => expect(screen.getByTestId("agg-conversion-plan")).toBeTruthy());
+  expect(screen.getByText(/venv · 创建/u)).toBeTruthy();
+  expect(screen.getByText(/LiteLLM · 安装 · 1.113.5/u)).toBeTruthy();
+
+  await page.getByTestId("agg-conversion-install").click();
+  await waitFor(() =>
+    expect(fixture.request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "installConversionRuntime",
+        paths: plan.paths,
+        confirmationId: "confirm-1",
+      }),
+    ),
+  );
 });
 
 it("copies the local coordination secret and requires a pasted secret for remote hosts", async () => {

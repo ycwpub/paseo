@@ -36,6 +36,7 @@ import { ChoiceButton, SourceTypeBadge, StatusBadge, TextField } from "./model-a
 import { AggregatorAgentCard } from "./model-aggregator-agent-card";
 import { ModelCoordinationPanel } from "./model-coordination-panel";
 import { MODEL_LIST_PAGE_SIZE, ModelListPager, paginateModelList } from "./model-list-pagination";
+import { ProtocolConversionRuntimePanel } from "./model-conversion-runtime-panel";
 import { buildModelAggregatorTargetSettingsRoute } from "@/utils/host-feature-routes";
 
 function matchTypeLabel(matchType: AggregatorTargetDraft["matchType"]): string {
@@ -909,14 +910,7 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
             onWrite={handleWriteAgentProfile}
           />
         ) : null}
-        <SettingsCard>
-          <Text style={styles.cardTitle}>协议转换（内置）</Text>
-          <Text style={styles.hint}>
-            聚合代理在同一个入口内置协议转换：下游目标 Wire API
-            数组包含入站协议时直接透传，不包含时自动转换为数组首个支持的协议，并同步转换请求体、响应
-            JSON 与 SSE 流式事件。不再需要独立的 LiteLLM 监听端口。
-          </Text>
-        </SettingsCard>
+        <ProtocolConversionRuntimePanel host={host} />
         <View style={styles.spacer} />
       </View>
     </ScrollView>

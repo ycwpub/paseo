@@ -55,6 +55,7 @@ import { AGGREGATOR_RUNNER_SOURCE } from "./runner-source.js";
 import { writePrivateFileAtomic } from "../private-files.js";
 import { resolveArkCredential } from "../ark/ark-credentials.js";
 import { probeArkModelIdentity } from "../model-gateway/verification.js";
+import { ConversionRuntimeManager, type ConversionRuntimeOptions } from "./conversion-runtime.js";
 
 const execFileAsync = promisify(execFile);
 const PLATFORM_SUPPORTED = process.platform === "darwin" || process.platform === "linux";
@@ -99,16 +100,27 @@ export class ModelAggregatorService {
   private apiProvidersProvider?: () => Record<string, ArkConnection>;
   private catalogTimer?: NodeJS.Timeout;
   private readonly resolveCredential: CredentialResolver;
+  private readonly conversionRuntime: ConversionRuntimeManager;
 
   constructor(
     userHome: string = os.homedir(),
     directory?: string,
-    options: { resolveCredential?: CredentialResolver } = {},
+    options: {
+      resolveCredential?: CredentialResolver;
+      conversionRuntime?: ConversionRuntimeOptions;
+    } = {},
   ) {
     this.userHome = userHome;
     this.directory = directory ?? aggregatorDirectory(userHome);
     this.autostart = new AggregatorAutostart(userHome);
     this.resolveCredential = options.resolveCredential ?? resolveArkCredential;
+    this.conversionRuntime = new ConversionRuntimeManager(this.userHome, this.directory, {
+      ...options.conversionRuntime,
+      onInstalled: async () => {
+        await options.conversionRuntime?.onInstalled?.();
+        await this.refreshRuntime().catch(() => undefined);
+      },
+    });
   }
 
   private paths() {
@@ -169,6 +181,7 @@ export class ModelAggregatorService {
     await this.writeRuntime(config, secrets, extras);
   }
 
+  // oxlint-disable-next-line complexity -- Manage dispatches every aggregator action from one stable entry point.
   async manage(action: ModelAggregatorAction): Promise<ModelAggregatorStatus> {
     switch (action.type) {
       case "status":
@@ -269,6 +282,10 @@ export class ModelAggregatorService {
       case "uninstallService":
         await this.autostart.disableAndRemove();
         return this.status();
+      case "inspectConversionRuntime":
+        return this.inspectConversionRuntime(action.paths);
+      case "installConversionRuntime":
+        return this.installConversionRuntime(action.confirmationId, action.paths);
       default:
         throw new Error("不支持的聚合代理操作。");
     }
@@ -343,6 +360,21 @@ export class ModelAggregatorService {
     }
   }
 
+  private async inspectConversionRuntime(
+    paths?: Partial<{ python: string; venv: string; litellm: string }>,
+  ): Promise<ModelAggregatorStatus> {
+    await this.conversionRuntime.inspect(paths);
+    return this.status();
+  }
+
+  private async installConversionRuntime(
+    confirmationId: string,
+    paths?: Partial<{ python: string; venv: string; litellm: string }>,
+  ): Promise<ModelAggregatorStatus> {
+    await this.conversionRuntime.install(confirmationId, paths);
+    return this.status();
+  }
+
   private async save(
     rawConfig: unknown,
     incomingSecrets?: SecretMap,
@@ -412,7 +444,15 @@ export class ModelAggregatorService {
     }
     const envValues =
       presetEnv ?? (await resolveTargetEnvValues(config.targets, this.resolveCredential));
-    await writeRuntimeSnapshot(this.directory, config, secrets, extras, envValues);
+    const conversionRuntime = await this.conversionRuntime.snapshotPaths().catch(() => undefined);
+    await writeRuntimeSnapshot(
+      this.directory,
+      config,
+      secrets,
+      extras,
+      envValues,
+      conversionRuntime,
+    );
   }
 
   private async requireConfig(): Promise<AggregatorConfig> {
@@ -513,6 +553,7 @@ export class ModelAggregatorService {
       modelConflicts: extra.modelConflicts,
       agentProfile: extra.agentProfile,
       apiImport: extra.apiImport,
+      conversionRuntime: await this.conversionRuntime.summary().catch(() => undefined),
       checks: this.buildChecks({
         config,
         unitExists,

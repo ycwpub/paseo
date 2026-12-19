@@ -1,12 +1,13 @@
 import { z } from "zod";
+import { ModelGatewayInstallationSchema, ModelGatewayInstallPathsSchema } from "./model-gateway.js";
 
 /**
  * Built-in transparent model aggregator.
  *
- * Unlike the LiteLLM model gateway this module is a protocol-preserving HTTP
- * reverse proxy. The runtime is an independent Node process installed into a
- * private directory and managed through the OS service manager, so it keeps
- * working after Paseo is quit or uninstalled.
+ * The aggregator runtime is an independent Node process installed into a
+ * private directory and managed through the OS service manager. Protocol
+ * conversion is delegated to a locally installed LiteLLM environment that is
+ * detected or downloaded on demand, never bundled with Paseo.
  */
 
 export const MODEL_AGGREGATOR_PROVIDER_ID = "aggregator";
@@ -373,6 +374,16 @@ export const AggregatorImportPreviewSchema = z.object({
 });
 export type AggregatorImportPreview = z.infer<typeof AggregatorImportPreviewSchema>;
 
+export const AggregatorConversionRuntimeSchema = z.object({
+  paths: ModelGatewayInstallPathsSchema,
+  interpreter: z.string().optional(),
+  ready: z.boolean(),
+  state: z.enum(["ready", "missing", "installing", "failed"]),
+  error: z.string().optional(),
+  installation: ModelGatewayInstallationSchema.optional(),
+});
+export type AggregatorConversionRuntime = z.infer<typeof AggregatorConversionRuntimeSchema>;
+
 export const ModelAggregatorStatusSchema = z.object({
   supported: z.boolean(),
   platform: z.enum(["darwin", "linux", "other"]),
@@ -404,6 +415,7 @@ export const ModelAggregatorStatusSchema = z.object({
   modelConflicts: z.array(AggregatorModelConflictSchema).optional(),
   agentProfile: AggregatorAgentProfileResultSchema.optional(),
   apiImport: AggregatorApiImportSchema.optional(),
+  conversionRuntime: AggregatorConversionRuntimeSchema.optional(),
 });
 export type ModelAggregatorStatus = z.infer<typeof ModelAggregatorStatusSchema>;
 
@@ -462,6 +474,15 @@ export const ModelAggregatorActionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("listModels") }),
   z.object({ type: z.literal("importApiProviders") }),
   z.object({ type: z.literal("uninstallService") }),
+  z.object({
+    type: z.literal("inspectConversionRuntime"),
+    paths: ModelGatewayInstallPathsSchema.partial().optional(),
+  }),
+  z.object({
+    type: z.literal("installConversionRuntime"),
+    paths: ModelGatewayInstallPathsSchema.partial().optional(),
+    confirmationId: z.string().min(1).max(128),
+  }),
 ]);
 export type ModelAggregatorAction = z.infer<typeof ModelAggregatorActionSchema>;
 

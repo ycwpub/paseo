@@ -19,6 +19,7 @@ import {
   AGGREGATOR_DEFAULT_WIRE_API,
   normalizeAggregatorWireApis,
 } from "@getpaseo/protocol/model-aggregator-endpoint";
+import type { ConversionRuntimeSnapshot } from "./conversion-runtime.js";
 
 export type SecretMap = Record<string, string>;
 
@@ -144,6 +145,7 @@ export function buildRuntimeSnapshot(
   secrets: SecretMap,
   extras?: AggregatorRuntimeExtras,
   resolvedEnv?: Readonly<Record<string, string>>,
+  conversionRuntime?: ConversionRuntimeSnapshot,
 ) {
   return {
     host: config.host,
@@ -224,6 +226,7 @@ export function buildRuntimeSnapshot(
       : undefined,
     ...(extras?.modelLimits?.length ? { modelLimits: extras.modelLimits } : {}),
     ...(extras?.coordination ? { coordination: extras.coordination } : {}),
+    ...(conversionRuntime ? { conversionRuntime } : {}),
   };
 }
 
@@ -233,8 +236,9 @@ export async function writeRuntimeSnapshot(
   secrets: SecretMap,
   extras?: AggregatorRuntimeExtras,
   resolvedEnv?: Readonly<Record<string, string>>,
+  conversionRuntime?: ConversionRuntimeSnapshot,
 ): Promise<void> {
-  const snapshot = buildRuntimeSnapshot(config, secrets, extras, resolvedEnv);
+  const snapshot = buildRuntimeSnapshot(config, secrets, extras, resolvedEnv, conversionRuntime);
   await writePrivateFileAtomic(
     aggregatorPaths(directory).runtime,
     JSON.stringify(snapshot, null, 2),

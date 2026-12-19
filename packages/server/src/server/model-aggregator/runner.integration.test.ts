@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { once } from "node:events";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -384,38 +384,194 @@ describe("aggregator runner (end-to-end)", () => {
   });
 });
 
+const FAKE_LITELLM_SOURCE = `#!/usr/bin/env node
+import http from "node:http";
+import { readFileSync, writeFileSync } from "node:fs";
+
+const args = process.argv.slice(2);
+const configPath = args[args.indexOf("--config") + 1];
+const port = Number(args[args.indexOf("--port") + 1]);
+const capturePath = process.env.FAKE_LITELLM_CAPTURE;
+const token = process.env.AGGREGATOR_CONVERSION_TOKEN;
+const config = JSON.parse(readFileSync(configPath, "utf8"));
+const server = http.createServer((req, res) => {
+  if (req.url.startsWith("/health/liveliness")) {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ status: "ok" }));
+    return;
+  }
+  const chunks = [];
+  req.on("data", (chunk) => chunks.push(chunk));
+  req.on("end", () => {
+    const raw = Buffer.concat(chunks).toString("utf8");
+    let body = {};
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      body = {};
+    }
+    writeFileSync(
+      capturePath,
+      JSON.stringify({
+        url: req.url,
+        auth: req.headers.authorization,
+        xApiKey: req.headers["x-api-key"],
+        body,
+        config,
+        token,
+        pythonPath: process.env.PYTHONPATH,
+        costMap: process.env.LITELLM_LOCAL_MODEL_COST_MAP,
+      }),
+    );
+    if (req.headers.authorization !== "Bearer " + token) {
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "unauthorized" } }));
+      return;
+    }
+    const pathname = new URL(req.url, "http://fake").pathname;
+    if (pathname === "/v1/chat/completions") {
+      if (body.stream === true) {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(
+          "data: " +
+            JSON.stringify({
+              id: "chat-stream-1",
+              object: "chat.completion.chunk",
+              choices: [
+                {
+                  index: 0,
+                  delta: { content: "litellm-chat-stream-ok" },
+                  finish_reason: "stop",
+                },
+              ],
+              usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
+            }) +
+            "\\n\\n",
+        );
+        res.end("data: [DONE]\\n\\n");
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          id: "chat-1",
+          object: "chat.completion",
+          model: body.model,
+          choices: [
+            {
+              index: 0,
+              message: { role: "assistant", content: "litellm-chat-ok" },
+              finish_reason: "stop",
+            },
+          ],
+          usage: { prompt_tokens: 4, completion_tokens: 3, total_tokens: 7 },
+        }),
+      );
+      return;
+    }
+    if (pathname === "/v1/responses") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          id: "resp-1",
+          object: "response",
+          status: "completed",
+          model: body.model,
+          output: [
+            {
+              type: "message",
+              role: "assistant",
+              content: [{ type: "output_text", text: "litellm-responses-ok" }],
+            },
+          ],
+          usage: { input_tokens: 5, output_tokens: 2, total_tokens: 7 },
+        }),
+      );
+      return;
+    }
+    if (pathname === "/v1/messages") {
+      if (body.stream === true) {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(
+          "event: message_start\\ndata: " +
+            JSON.stringify({
+              type: "message_start",
+              message: { id: "msg-stream-1", usage: { input_tokens: 4, output_tokens: 1 } },
+            }) +
+            "\\n\\n",
+        );
+        res.write(
+          "event: content_block_delta\\ndata: " +
+            JSON.stringify({
+              type: "content_block_delta",
+              index: 0,
+              delta: { type: "text_delta", text: "litellm-messages-stream-ok" },
+            }) +
+            "\\n\\n",
+        );
+        res.end(
+          "event: message_stop\\ndata: " +
+            JSON.stringify({ type: "message_stop" }) +
+            "\\n\\n",
+        );
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          id: "msg-1",
+          type: "message",
+          role: "assistant",
+          model: body.model,
+          content: [{ type: "text", text: "litellm-messages-ok" }],
+          stop_reason: "end_turn",
+          usage: { input_tokens: 5, output_tokens: 2 },
+        }),
+      );
+      return;
+    }
+    res.writeHead(404, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: { message: "unexpected " + req.url } }));
+  });
+});
+server.listen(port, "127.0.0.1");
+process.on("SIGTERM", () => server.close(() => process.exit(0)));
+`;
+
 describe("aggregator runner protocol conversion and embedded coordination", () => {
   let upstream: Awaited<ReturnType<typeof startMockUpstream>>;
   let runnerPort: number;
   let dir: string;
   let child: ReturnType<typeof spawn>;
   let baseUrl: string;
+  let capturePath: string;
+  let fakeInterpreter: string;
+  let runtimeConfig: Record<string, unknown>;
   const coordinationSecret = "embedded-coordination-secret";
+
+  async function readCapture() {
+    return JSON.parse(await readFile(capturePath, "utf8")) as {
+      url: string;
+      auth: string;
+      xApiKey: string;
+      body: Record<string, unknown>;
+      config: {
+        model_list: Array<{
+          model_name: string;
+          litellm_params: Record<string, unknown>;
+          model_info: Record<string, unknown>;
+        }>;
+      };
+      token: string;
+      pythonPath: string;
+      costMap: string;
+    };
+  }
 
   beforeAll(async () => {
     upstream = await startMockUpstream((req, res, rawBody) => {
       const body = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
       if (req.url === "/v1/chat/completions") {
-        if (body.stream === true) {
-          res.writeHead(200, { "content-type": "text/event-stream" });
-          res.write(
-            `data: ${JSON.stringify({
-              id: "chat-stream-1",
-              object: "chat.completion.chunk",
-              choices: [{ index: 0, delta: { content: "chat-" } }],
-            })}\n\n`,
-          );
-          res.write(
-            `data: ${JSON.stringify({
-              id: "chat-stream-1",
-              object: "chat.completion.chunk",
-              choices: [{ index: 0, delta: { content: "stream-ok" }, finish_reason: "stop" }],
-              usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
-            })}\n\n`,
-          );
-          res.end("data: [DONE]\n\n");
-          return;
-        }
         res.writeHead(200, { "content-type": "application/json" });
         res.end(
           JSON.stringify({
@@ -464,65 +620,51 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
             })}\n\n`,
           );
           res.write(
-            `event: content_block_start\ndata: ${JSON.stringify({
-              type: "content_block_start",
-              index: 0,
-              content_block: { type: "text", text: "" },
-            })}\n\n`,
-          );
-          res.write(
             `event: content_block_delta\ndata: ${JSON.stringify({
               type: "content_block_delta",
               index: 0,
               delta: { type: "text_delta", text: "messages-stream-ok" },
             })}\n\n`,
           );
-          res.write(
-            `event: message_delta\ndata: ${JSON.stringify({
-              type: "message_delta",
-              delta: { stop_reason: "end_turn" },
-              usage: { output_tokens: 3 },
-            })}\n\n`,
-          );
           res.end(`event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`);
           return;
         }
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(
-          JSON.stringify({
-            id: "msg-1",
-            type: "message",
-            role: "assistant",
-            model: body.model,
-            content: [{ type: "text", text: "messages-json-ok" }],
-            stop_reason: "end_turn",
-            usage: { input_tokens: 5, output_tokens: 2 },
-          }),
-        );
-        return;
       }
       res.writeHead(404, { "content-type": "application/json" });
       res.end(JSON.stringify({ error: { message: `unexpected ${req.url}` } }));
     });
     runnerPort = await freePort();
     dir = await mkdtemp(path.join(tmpdir(), "agg-convert-"));
-    const runtime = {
+    fakeInterpreter = path.join(dir, "fake-litellm.mjs");
+    capturePath = path.join(dir, "fake-litellm-capture.json");
+    await writeFile(fakeInterpreter, FAKE_LITELLM_SOURCE, { mode: 0o755 });
+    await chmod(fakeInterpreter, 0o755);
+    await mkdir(path.join(dir, "litellm-site", "litellm"), { recursive: true });
+    runtimeConfig = {
       host: "127.0.0.1",
       port: runnerPort,
       maxBodyBytes: 1024 * 1024,
+      conversionRuntime: {
+        interpreter: fakeInterpreter,
+        litellm: path.join(dir, "litellm-site"),
+        python: process.execPath,
+        venv: path.join(dir, "venv"),
+      },
       targets: [
         {
           id: "chat-target",
           name: "Chat Target",
           baseUrl: `http://127.0.0.1:${upstream.port}/v1`,
           wireApis: ["chat_completions"],
-          auth: { type: "none" },
+          models: ["chat-listed"],
+          auth: { type: "bearer", secret: "shared-secret" },
         },
         {
           id: "messages-target",
           name: "Messages Target",
           baseUrl: `http://127.0.0.1:${upstream.port}/v1`,
           wireApis: ["messages"],
+          models: ["msg-listed"],
           auth: { type: "none" },
         },
         {
@@ -569,12 +711,13 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
         lockWaitMs: 1000,
       },
     };
-    await writeFile(path.join(dir, "runtime.json"), JSON.stringify(runtime), { mode: 0o600 });
+    await writeFile(path.join(dir, "runtime.json"), JSON.stringify(runtimeConfig), { mode: 0o600 });
     child = spawn(process.execPath, [RUNNER], {
       env: {
         ...process.env,
         AGGREGATOR_RUNTIME: path.join(dir, "runtime.json"),
         AGGREGATOR_PORT: String(runnerPort),
+        FAKE_LITELLM_CAPTURE: capturePath,
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -621,7 +764,7 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
     expect(captured.body).toBe(body);
   });
 
-  it("converts Responses requests to a Chat Completions-only target and back to Responses JSON", async () => {
+  it("delegates cross-protocol requests to the on-demand LiteLLM child on the same port", async () => {
     const res = await fetch(`${baseUrl}/v1/responses`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -634,12 +777,39 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
       usage: { input_tokens: number; output_tokens: number };
     };
     expect(json.object).toBe("response");
-    expect(json.output[0]?.content[0]?.text).toBe("chat-json-ok");
-    expect(json.usage).toMatchObject({ input_tokens: 4, output_tokens: 3 });
-    const upstreamBody = JSON.parse(upstream.captured.at(-1)!.body) as Record<string, unknown>;
-    expect(upstream.captured.at(-1)!.url).toBe("/v1/chat/completions");
-    expect(upstreamBody).toMatchObject({ model: "chat-model", max_tokens: 50 });
-    expect((upstreamBody.messages as Array<{ content: string }>)[0]?.content).toBe("hello");
+    expect(json.output[0]?.content[0]?.text).toBe("litellm-responses-ok");
+    expect(json.usage).toMatchObject({ input_tokens: 5, output_tokens: 2 });
+
+    const capture = await readCapture();
+    expect(capture.url).toBe("/v1/responses");
+    expect(capture.auth).toBe(`Bearer ${capture.token}`);
+    expect(capture.xApiKey).toBe(capture.token);
+    expect(capture.body).toMatchObject({
+      model: "chat-model",
+      input: "hello",
+      max_output_tokens: 50,
+    });
+    expect(capture.pythonPath).toBe(path.join(dir, "litellm-site"));
+    expect(capture.costMap).toBe("True");
+    const listed = capture.config.model_list.find((entry) => entry.model_name === "chat-listed");
+    expect(listed).toMatchObject({
+      litellm_params: {
+        model: "openai/chat-listed",
+        api_base: `http://127.0.0.1:${upstream.port}/v1`,
+        api_key: expect.stringMatching(/^os\.environ\/AGGREGATOR_CONV_KEY_/),
+        use_chat_completions_api: true,
+      },
+      model_info: { mode: "chat" },
+    });
+    const dynamic = capture.config.model_list.find((entry) => entry.model_name === "chat-model");
+    expect(dynamic).toMatchObject({
+      litellm_params: {
+        model: "openai/chat-model",
+        api_base: `http://127.0.0.1:${upstream.port}/v1`,
+      },
+      model_info: { mode: "chat" },
+    });
+    expect(JSON.stringify(capture.config)).not.toContain("shared-secret");
   });
 
   it("passes a supported Messages SSE stream through unchanged", async () => {
@@ -664,7 +834,7 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
     expect(captured.body).toBe(body);
   });
 
-  it("converts Chat Completions SSE requests to Messages targets and streams Chat chunks back", async () => {
+  it("streams converted Chat SSE through LiteLLM and maps Anthropic providers for Messages targets", async () => {
     const res = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -677,14 +847,22 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("text/event-stream");
     const text = await res.text();
-    expect(text).toContain("messages-stream-ok");
+    expect(text).toContain("litellm-chat-stream-ok");
     expect(text).toContain("[DONE]");
-    const upstreamBody = JSON.parse(upstream.captured.at(-1)!.body) as Record<string, unknown>;
-    expect(upstream.captured.at(-1)!.url).toBe("/v1/messages");
-    expect(upstreamBody.stream).toBe(true);
+    const capture = await readCapture();
+    expect(capture.url).toBe("/v1/chat/completions");
+    expect(capture.body).toMatchObject({ model: "msg-model", stream: true });
+    const entry = capture.config.model_list.find((item) => item.model_name === "msg-model");
+    expect(entry).toMatchObject({
+      litellm_params: {
+        model: "anthropic/msg-model",
+        api_base: `http://127.0.0.1:${upstream.port}`,
+      },
+      model_info: { mode: "chat" },
+    });
   });
 
-  it("defaults a legacy target without wireApis/wireApi to Responses and converts other protocols", async () => {
+  it("defaults a legacy target without wireApis/wireApi to Responses and configures LiteLLM responses mode", async () => {
     const body = JSON.stringify({ model: "default-model", input: "hello" });
     const res = await fetch(`${baseUrl}/v1/responses`, {
       method: "POST",
@@ -712,12 +890,40 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
     const convertedJson = (await converted.json()) as {
       choices: Array<{ message: { content: string } }>;
     };
-    expect(convertedJson.choices[0]?.message.content).toBe("responses-json-ok");
-    const convertedCaptured = upstream.captured.at(-1)!;
-    expect(convertedCaptured.url).toBe("/v1/responses");
-    expect(JSON.parse(convertedCaptured.body)).toMatchObject({
-      model: "default-model",
+    expect(convertedJson.choices[0]?.message.content).toBe("litellm-chat-ok");
+    const capture = await readCapture();
+    expect(capture.url).toBe("/v1/chat/completions");
+    const entry = capture.config.model_list.find((item) => item.model_name === "default-model");
+    expect(entry).toMatchObject({
+      litellm_params: {
+        model: "openai/default-model",
+        api_base: `http://127.0.0.1:${upstream.port}/v1`,
+      },
+      model_info: { mode: "responses" },
     });
+  });
+
+  it("returns a clear error when Python/venv/LiteLLM is not installed", async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const missingConfig = {
+      ...runtimeConfig,
+      conversionRuntime: {
+        interpreter: path.join(dir, "missing-python"),
+        litellm: path.join(dir, "missing-site"),
+        python: path.join(dir, "missing-python"),
+        venv: path.join(dir, "missing-venv"),
+      },
+    };
+    await writeFile(path.join(dir, "runtime.json"), JSON.stringify(missingConfig), { mode: 0o600 });
+    const res = await fetch(`${baseUrl}/v1/responses`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "chat-model", input: "hello" }),
+    });
+    expect(res.status).toBe(503);
+    const json = (await res.json()) as { error: { type: string; message: string } };
+    expect(json.error.type).toBe("aggregator_conversion_unavailable");
+    expect(json.error.message).toContain("Python");
   });
 
   it("serves authenticated quota and lock coordination endpoints on the aggregator /model/control path", async () => {

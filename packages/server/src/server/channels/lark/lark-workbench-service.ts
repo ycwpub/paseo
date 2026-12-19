@@ -15,6 +15,7 @@ import type { LarkUserIdentityService } from "./user-session/service.js";
 import { personalErrorCode, safePersonalError, LarkUserError } from "./user-session/errors.js";
 import { isIgnoredWorkbenchMessage } from "./lark-workbench-rules.js";
 import { LarkWorkbenchStore, type LarkWorkbenchIngestEntry } from "./lark-workbench-store.js";
+import { buildWorkbenchContacts } from "./lark-workbench-contacts.js";
 import { effectiveWorkbenchModel } from "./lark-workbench-model.js";
 import { LarkWorkbenchProfiles } from "./lark-workbench-profiles.js";
 import {
@@ -582,6 +583,8 @@ export class LarkWorkbenchService {
           .map((c) => c.counterpartId!);
         const ids = [
           ...(this.store.config(accountId).watchedUserIds ?? []),
+          ...(this.store.config(accountId).watchedBotIds ?? []),
+          ...(this.store.config(accountId).blockedBotIds ?? []),
           ...messages.map((m) => m.senderId),
           ...counterpartIds,
         ];
@@ -591,8 +594,21 @@ export class LarkWorkbenchService {
         }
         result.profiles.push(...(await this.profiles.resolve(accountId, ids)));
       }
+      if (input.op === "list") result.contacts = this.contactsFor(accounts);
     }
     return { ...result, tasks: this.options.tasks?.(input.accountId) };
+  }
+  private contactsFor(accounts: readonly string[]) {
+    return accounts.flatMap((accountId) => {
+      const account = this.options.identity.store.account(accountId);
+      return buildWorkbenchContacts({
+        accountId,
+        selfUserId: account?.userId,
+        config: this.store.config(accountId),
+        conversations: this.store.conversations(accountId),
+        profiles: this.store.profileSummaries(accountId, account?.version),
+      });
+    });
   }
   private async manageResult(
     requestId: string,

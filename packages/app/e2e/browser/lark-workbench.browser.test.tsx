@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type {
   LarkWorkbenchAction,
   LarkWorkbenchConfig,
+  LarkWorkbenchContact,
   LarkWorkbenchConversation,
   LarkWorkbenchCounts,
   LarkWorkbenchMatter,
@@ -1102,6 +1103,239 @@ test("点击旧事项时自动分页并滚动定位到该事项位置", async ()
           ?.scrollTop ?? 0,
     )
     .toBeGreaterThan(0);
+});
+
+test("联系人导航按关注、仅联系人和拉黑分组，可关注、拉黑和查看事项", async () => {
+  await page.viewport(1500, 950);
+  mount();
+  const contacts: LarkWorkbenchContact[] = [
+    {
+      accountId: "account",
+      kind: "person",
+      id: "p1",
+      name: "张三",
+      followed: true,
+      blocked: false,
+    },
+    {
+      accountId: "account",
+      kind: "person",
+      id: "p2",
+      name: "李四",
+      followed: false,
+      blocked: false,
+    },
+    {
+      accountId: "account",
+      kind: "group",
+      id: "g1",
+      name: "项目群",
+      chatId: "g1",
+      followed: true,
+      blocked: false,
+    },
+    {
+      accountId: "account",
+      kind: "group",
+      id: "g2",
+      name: "通知群",
+      chatId: "g2",
+      followed: false,
+      blocked: false,
+    },
+    {
+      accountId: "account",
+      kind: "bot",
+      id: "b1",
+      name: "机器人甲",
+      chatId: "dm-b1",
+      followed: false,
+      blocked: false,
+    },
+    {
+      accountId: "account",
+      kind: "group",
+      id: "g3",
+      name: "已拉黑群",
+      chatId: "g3",
+      followed: false,
+      blocked: true,
+    },
+  ];
+  flushSync(() =>
+    root?.render(
+      <WorkbenchInbox
+        serverId="host"
+        accountId="account"
+        config={{
+          accountId: "account",
+          enabled: true,
+          watchedUserIds: ["p1"],
+          watchedChatIds: ["g1"],
+        }}
+        messages={[
+          message,
+          {
+            ...message,
+            id: "person-message",
+            messageId: "person-message",
+            chatId: "dm-p2",
+            chatType: "private",
+            senderId: "p2",
+            senderName: "李四",
+            content: "李四的消息",
+          },
+        ]}
+        conversations={[
+          { accountId: "account", chatId: "chat", chatType: "group", name: "项目群" },
+          {
+            accountId: "account",
+            chatId: "dm-p2",
+            chatType: "private",
+            name: "李四",
+            counterpartId: "p2",
+          },
+        ]}
+        contacts={contacts}
+        request={request}
+        onRefresh={vi.fn()}
+        onOpenAgent={vi.fn()}
+      />,
+    ),
+  );
+  await page.getByTestId("workbench-nav-contacts").click();
+  await expect.element(page.getByTestId("workbench-contacts")).toBeVisible();
+  await expect.element(page.getByTestId("workbench-contacts-followed")).toHaveTextContent("张三");
+  await expect.element(page.getByTestId("workbench-contacts-contact")).toHaveTextContent("李四");
+  await expect
+    .element(page.getByTestId("workbench-contacts-blocked"))
+    .toHaveTextContent("已拉黑群");
+  await page.getByRole("button", { name: "关注 李四", exact: true }).click();
+  expect(request).toHaveBeenCalledWith({
+    op: "configure",
+    accountId: "account",
+    config: expect.objectContaining({ watchedUserIds: ["p1", "p2"] }),
+  });
+  await page.getByRole("button", { name: "拉黑 机器人甲", exact: true }).click();
+  expect(request).toHaveBeenCalledWith({
+    op: "configure",
+    accountId: "account",
+    config: expect.objectContaining({ blockedBotIds: ["b1"] }),
+  });
+  await page.getByRole("button", { name: "取消拉黑 已拉黑群", exact: true }).click();
+  expect(request).toHaveBeenCalledWith({
+    op: "configure",
+    accountId: "account",
+    config: expect.objectContaining({ blockedChatIds: [] }),
+  });
+  await page.getByRole("button", { name: "查看 李四 的事项", exact: true }).click();
+  await expect.element(page.getByTestId("workbench-contacts")).not.toBeInTheDocument();
+  await expect.element(page.getByTestId("workbench-message-person-message")).toBeVisible();
+  await expect.element(page.getByTestId("workbench-message-one")).not.toBeInTheDocument();
+});
+
+test("关注联系人的事项和消息固定在列表上方且不重复展示", async () => {
+  await page.viewport(1500, 950);
+  mount();
+  const followed: LarkWorkbenchMatter = {
+    id: "followed-matter",
+    accountId: "account",
+    accountVersion: 1,
+    chatId: "chat",
+    chatType: "group",
+    chatName: "项目群",
+    categories: ["watched_group"],
+    messageIds: ["one"],
+    messageCount: 1,
+    senderIds: ["person"],
+    preview: "关注事项内容",
+    firstMessageAt: 1,
+    lastMessageAt: 2,
+    completed: false,
+    summary: "",
+    summaryStatus: "pending",
+    summarySourceMessageIds: [],
+    summaryRevision: 0,
+    subMatters: [],
+  };
+  const other: LarkWorkbenchMatter = {
+    ...followed,
+    id: "other-matter",
+    chatId: "other",
+    chatName: "其他群",
+    categories: ["mention"],
+    preview: "其他事项内容",
+  };
+  flushSync(() =>
+    root?.render(
+      <WorkbenchInbox
+        serverId="host"
+        accountId="account"
+        config={{ accountId: "account", enabled: true }}
+        messages={[]}
+        matters={[followed, other]}
+        followedMatters={[followed]}
+        conversations={[
+          { accountId: "account", chatId: "chat", chatType: "group", name: "项目群" },
+          { accountId: "account", chatId: "other", chatType: "group", name: "其他群" },
+        ]}
+        request={request}
+        onRefresh={vi.fn()}
+        onOpenAgent={vi.fn()}
+      />,
+    ),
+  );
+  await expect
+    .element(page.getByTestId("workbench-followed-matters"))
+    .toHaveTextContent("关注事项内容");
+  await expect.element(page.getByTestId("workbench-followed-matter-followed-matter")).toBeVisible();
+  await expect.element(page.getByTestId("workbench-matter-other-matter")).toBeVisible();
+  await expect
+    .element(page.getByTestId("workbench-matter-followed-matter"))
+    .not.toBeInTheDocument();
+});
+
+test("关注联系人的消息固定在消息列表上方", async () => {
+  await page.viewport(1500, 950);
+  mount();
+  const followedMessage = { ...message, id: "followed-message", content: "关注消息内容" };
+  const otherMessage = {
+    ...message,
+    id: "other-message",
+    messageId: "other-message",
+    chatId: "other",
+    chatName: "其他群",
+    content: "其他消息内容",
+  };
+  flushSync(() =>
+    root?.render(
+      <WorkbenchInbox
+        serverId="host"
+        accountId="account"
+        config={{ accountId: "account", enabled: true }}
+        messages={[followedMessage, otherMessage]}
+        followedMessages={[followedMessage]}
+        conversations={[
+          { accountId: "account", chatId: "chat", chatType: "group", name: "项目群" },
+          { accountId: "account", chatId: "other", chatType: "group", name: "其他群" },
+        ]}
+        request={request}
+        onRefresh={vi.fn()}
+        onOpenAgent={vi.fn()}
+      />,
+    ),
+  );
+  await page.getByTestId("workbench-nav-messages").click();
+  await expect
+    .element(page.getByTestId("workbench-followed-messages"))
+    .toHaveTextContent("关注消息内容");
+  await expect
+    .element(page.getByTestId("workbench-followed-message-followed-message"))
+    .toBeVisible();
+  await expect.element(page.getByTestId("workbench-message-other-message")).toBeVisible();
+  await expect
+    .element(page.getByTestId("workbench-message-followed-message"))
+    .not.toBeInTheDocument();
 });
 
 test("关注项仅展示最多四个字，消息头部默认单行且搜索排序可折叠", async () => {

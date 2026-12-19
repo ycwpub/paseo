@@ -15,6 +15,7 @@ import {
   ChevronDown,
   ChevronUp,
   ClipboardList,
+  Contact,
   History,
   Inbox,
   MessageCircle,
@@ -28,6 +29,7 @@ import { withUnistyles } from "react-native-unistyles";
 import type {
   LarkWorkbenchAction,
   LarkWorkbenchConfig,
+  LarkWorkbenchContact,
   LarkWorkbenchConversation,
   LarkWorkbenchCounts,
   LarkWorkbenchFilter,
@@ -57,6 +59,7 @@ import { useWorkbenchStyles } from "./styles";
 import { useWorkbenchLocalReady, useWorkbenchLocalState } from "./local-state";
 import { WorkbenchResizeHandle } from "./resize-handle";
 import { WorkbenchAvatar, WorkbenchIdentity, WorkbenchProfileCard } from "./people";
+import { WorkbenchContacts } from "./contacts";
 import { WorkbenchMessageContent } from "./workbench-message-content";
 import { pickedImageToSendImage } from "./workbench-media";
 import { useImageAttachmentPicker } from "@/hooks/use-image-attachment-picker";
@@ -68,6 +71,7 @@ const navigationIconIdle = (theme: Theme) => ({ color: theme.colors.foregroundMu
 const NAVIGATION_ICONS = {
   all: withUnistyles(Inbox),
   board: withUnistyles(ClipboardList),
+  contacts: withUnistyles(Contact),
   history: withUnistyles(History),
   private: withUnistyles(MessageCircle),
   mention: withUnistyles(AtSign),
@@ -105,6 +109,7 @@ function navigationCount(id: WorkbenchView, counts?: LarkWorkbenchCounts) {
   if (!counts) return undefined;
   if (id === "history") return counts.completed;
   if (id === "board") return counts.summarized;
+  if (id === "contacts") return undefined;
   return counts[id as LarkWorkbenchFilter];
 }
 
@@ -145,7 +150,7 @@ function NavigationItem({
   onPress: () => void;
 }) {
   const styles = useWorkbenchStyles();
-  const Icon = NAVIGATION_ICONS[id];
+  const Icon = NAVIGATION_ICONS[id] ?? NAVIGATION_ICONS.all;
   return (
     <Pressable
       highlightStyle={styles.selected}
@@ -173,8 +178,11 @@ interface InboxProps {
   config: LarkWorkbenchConfig;
   modes?: readonly { id: string; name: string }[];
   messages: LarkWorkbenchMessage[];
+  followedMessages?: LarkWorkbenchMessage[];
   matters?: LarkWorkbenchMatter[];
+  followedMatters?: LarkWorkbenchMatter[];
   meetings?: LarkWorkbenchMeetingItem[];
+  contacts?: LarkWorkbenchContact[];
   conversations: LarkWorkbenchConversation[];
   profiles?: LarkWorkbenchProfile[];
   counts?: LarkWorkbenchCounts;
@@ -209,6 +217,7 @@ function AccountInbox(props: InboxProps) {
   const [substitutePicker, setSubstitutePicker] = useState(false);
   const onQueryChange = props.onQueryChange;
   useEffect(() => {
+    if (filter === "contacts") return;
     let completed: boolean | undefined;
     let summarized: boolean | undefined;
     if (filter === "history") completed = true;
@@ -339,6 +348,7 @@ function AccountInbox(props: InboxProps) {
         .sort((a, b) => a.createTime - b.createTime)
     : undefined;
   const conversation = props.conversations.find((chat) => chat.chatId === selected?.chatId);
+  const cutoff = range ? Date.now() - range * 86400000 : 0;
   const visible = filterWorkbenchMessages(props.messages, {
     accountId: props.accountId,
     ...follow,
@@ -346,7 +356,8 @@ function AccountInbox(props: InboxProps) {
     profiles: props.profiles,
     conversations: props.conversations,
   }).filter((message) => {
-    if (range && message.createTime < Date.now() - range * 86400000) return false;
+    if (cutoff && message.createTime < cutoff) return false;
+    if (filter === "contacts") return false;
     if (filter === "bot_private")
       return !message.outbound && message.chatType === "private" && message.senderType === "bot";
     if (filter === "messages") return true;
@@ -360,7 +371,8 @@ function AccountInbox(props: InboxProps) {
     accountId: props.accountId,
     ...follow,
   }).filter((matter) => {
-    if (range && matter.lastMessageAt < Date.now() - range * 86400000) return false;
+    if (cutoff && matter.lastMessageAt < cutoff) return false;
+    if (filter === "contacts") return false;
     if (filter === "board") return matter.categories.length > 0 && matter.summary.trim().length > 0;
     if (filter === "history") return matter.completed && matter.categories.length > 0;
     if (filter === "all") return matter.categories.length > 0;
@@ -368,16 +380,58 @@ function AccountInbox(props: InboxProps) {
     if (!matter.categories.includes(filter)) return false;
     return status === "any" || matter.completed === (status === "completed");
   });
+  const topGroupVisible =
+    filter !== "contacts" &&
+    filter !== "meeting" &&
+    !boardMode &&
+    !follow.chatId &&
+    !follow.senderId &&
+    !search.trim();
+  const topMatters =
+    topGroupVisible && matterMode
+      ? (props.followedMatters ?? []).filter((matter) => {
+          if (matter.accountId !== props.accountId) return false;
+          if (cutoff && matter.lastMessageAt < cutoff) return false;
+          if (filter === "history") return matter.completed && matter.categories.length > 0;
+          if (filter === "all") return matter.categories.length > 0;
+          if (!matter.categories.includes(filter)) return false;
+          return status === "any" || matter.completed === (status === "completed");
+        })
+      : [];
+  const topMessages =
+    topGroupVisible && !matterMode
+      ? (props.followedMessages ?? []).filter((message) => {
+          if (message.accountId !== props.accountId) return false;
+          if (cutoff && message.createTime < cutoff) return false;
+          if (filter === "bot_private")
+            return (
+              !message.outbound && message.chatType === "private" && message.senderType === "bot"
+            );
+          if (filter === "messages") return true;
+          if (filter === "history") return message.completed && message.categories.length > 0;
+          if (
+            !(filter === "all"
+              ? message.categories.length > 0
+              : message.categories.includes(filter))
+          )
+            return false;
+          return status === "any" || message.completed === (status === "completed");
+        })
+      : [];
+  const topMatterIds = new Set(topMatters.map((matter) => matter.id));
+  const topMessageIds = new Set(topMessages.map((message) => message.id));
+  const mainMessages = visible.filter((message) => !topMessageIds.has(message.id));
+  const mainMatters = visibleMatters.filter((matter) => !topMatterIds.has(matter.id));
   const rows = grouped
-    ? visible
+    ? mainMessages
         .slice()
         .sort((a, b) => a.chatId.localeCompare(b.chatId) || b.createTime - a.createTime)
-    : visible;
+    : mainMessages;
   const matterRows = grouped
-    ? visibleMatters
+    ? mainMatters
         .slice()
         .sort((a, b) => a.chatId.localeCompare(b.chatId) || b.lastMessageAt - a.lastMessageAt)
-    : visibleMatters;
+    : mainMatters;
   const meetingSearch = search.trim().toLocaleLowerCase();
   const visibleMeetings = (props.meetings ?? []).filter(
     (meeting) =>
@@ -393,10 +447,10 @@ function AccountInbox(props: InboxProps) {
   );
   const upcomingMeetings = visibleMeetings.filter((meeting) => meeting.status !== "completed");
   const completedMeetings = visibleMeetings.filter((meeting) => meeting.status === "completed");
-  const selectedMessages = visible.filter(
+  const selectedMessages = mainMessages.filter(
     (message) => checked.includes(message.id) && message.categories.length > 0,
   );
-  const selectedMatters = visibleMatters.filter((matter) => checkedMatters.includes(matter.id));
+  const selectedMatters = mainMatters.filter((matter) => checkedMatters.includes(matter.id));
   const users = new Map<string, { id: string; value: string; label: string }>();
   const addUser = (userId: string, name?: string) => {
     if (!/^\d+$/u.test(userId)) return;
@@ -542,6 +596,24 @@ function AccountInbox(props: InboxProps) {
         (message) => message.accountId === props.accountId && message.senderId === id,
       )?.senderAvatarUrl,
   }));
+  const watchedBots = (props.contacts ?? [])
+    .filter(
+      (contact) =>
+        contact.accountId === props.accountId && contact.kind === "bot" && contact.followed,
+    )
+    .map((contact) => ({
+      id: contact.id,
+      name: contact.name,
+      avatarUrl: contact.avatarUrl,
+    }));
+  for (const id of props.config.watchedBotIds ?? []) {
+    if (!watchedBots.some((bot) => bot.id === id))
+      watchedBots.push({
+        id,
+        name: profiles.get(id)?.name || id,
+        avatarUrl: profiles.get(id)?.avatarUrl,
+      });
+  }
   const watchedGroups = props.conversations
     .filter(
       (chat) =>
@@ -981,769 +1053,912 @@ function AccountInbox(props: InboxProps) {
                 ))}
               </ScrollView>
             ) : null}
-            <View
-              style={styles.toolbar}
-              testID={boardMode ? "workbench-board-toolbar" : "workbench-followed"}
-            >
-              {boardMode ? (
-                <>
-                  <View style={styles.sectionHeader}>
-                    <Text style={styles.title}>事项看板</Text>
-                    <Text style={styles.muted}>仅展示 AI 已总结事项</Text>
-                  </View>
-                  <View style={styles.row}>
-                    <Text style={styles.muted}>AI 处理结果：</Text>
-                    <Button
-                      size="sm"
-                      variant={handoffMode === "review" ? "secondary" : "ghost"}
-                      onPress={() => setHandoffMode("review")}
-                    >
-                      审核后发送
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant={handoffMode === "auto" ? "secondary" : "ghost"}
-                      onPress={() => setHandoffMode("auto")}
-                    >
-                      直接发送
-                    </Button>
-                  </View>
-                </>
-              ) : null}
-              {!boardMode ? (
-                <>
-                  <View style={styles.sectionHeader}>
-                    <Text style={styles.title}>关注用户和群聊</Text>
-                    <View style={styles.row}>
-                      <Button
-                        size="sm"
-                        variant={follow.chatId || follow.senderId ? "secondary" : "ghost"}
-                        onPress={() => setFollow({})}
-                      >
-                        全部
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onPress={() => setAddFollow((value) => !value)}
-                      >
-                        添加关注
-                      </Button>
-                    </View>
-                  </View>
-                  {addFollow ? (
+            {filter === "contacts" ? (
+              <WorkbenchContacts
+                config={props.config}
+                contacts={props.contacts ?? []}
+                busy={busy}
+                onConfigure={(patch) =>
+                  void act({ op: "configure", accountId: props.accountId, config: patch })
+                }
+                onViewMatters={(contact) => {
+                  setFollow(
+                    contact.kind === "group"
+                      ? { chatId: contact.chatId ?? contact.id }
+                      : { senderId: contact.id },
+                  );
+                  setFilter("all");
+                  setSelectedId(null);
+                  setSelectedMatterId(null);
+                }}
+                onViewMessages={(contact) => {
+                  setFollow(
+                    contact.kind === "group"
+                      ? { chatId: contact.chatId ?? contact.id }
+                      : { senderId: contact.id },
+                  );
+                  setFilter(contact.kind === "bot" ? "bot_private" : "messages");
+                  setSelectedId(null);
+                  setSelectedMatterId(null);
+                }}
+              />
+            ) : (
+              <>
+                <View
+                  style={styles.toolbar}
+                  testID={boardMode ? "workbench-board-toolbar" : "workbench-followed"}
+                >
+                  {boardMode ? (
                     <>
-                      <Text style={styles.muted}>选择当前已加载消息中的用户或当前账号群聊</Text>
-                      <ScrollView style={styles.chooser}>
-                        {availableUsers
-                          .filter((user) => !(props.config.watchedUserIds ?? []).includes(user.id))
-                          .map((user) => (
-                            <Button
-                              key={user.id}
-                              variant="ghost"
-                              disabled={busy}
-                              onPress={() =>
-                                void act({
-                                  op: "configure",
-                                  accountId: props.accountId,
-                                  config: {
-                                    watchedUserIds: [
-                                      ...(props.config.watchedUserIds ?? []),
-                                      user.id,
-                                    ],
-                                  },
-                                })
-                              }
-                            >
-                              添加用户 · {user.label}
-                            </Button>
-                          ))}
-                        {props.conversations
-                          .filter(
-                            (chat) =>
-                              chat.accountId === props.accountId &&
-                              chat.chatType === "group" &&
-                              !(props.config.watchedChatIds ?? []).includes(chat.chatId),
-                          )
-                          .map((chat) => (
-                            <Button
-                              key={chat.chatId}
-                              variant="ghost"
-                              disabled={busy}
-                              onPress={() =>
-                                void act({
-                                  op: "configure",
-                                  accountId: props.accountId,
-                                  config: {
-                                    watchedChatIds: [
-                                      ...(props.config.watchedChatIds ?? []),
-                                      chat.chatId,
-                                    ],
-                                    excludedWatchedChatIds: (
-                                      props.config.excludedWatchedChatIds ?? []
-                                    ).filter((id) => id !== chat.chatId),
-                                  },
-                                })
-                              }
-                            >
-                              添加群聊 · {chat.name}
-                            </Button>
-                          ))}
-                      </ScrollView>
+                      <View style={styles.sectionHeader}>
+                        <Text style={styles.title}>事项看板</Text>
+                        <Text style={styles.muted}>仅展示 AI 已总结事项</Text>
+                      </View>
+                      <View style={styles.row}>
+                        <Text style={styles.muted}>AI 处理结果：</Text>
+                        <Button
+                          size="sm"
+                          variant={handoffMode === "review" ? "secondary" : "ghost"}
+                          onPress={() => setHandoffMode("review")}
+                        >
+                          审核后发送
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant={handoffMode === "auto" ? "secondary" : "ghost"}
+                          onPress={() => setHandoffMode("auto")}
+                        >
+                          直接发送
+                        </Button>
+                      </View>
                     </>
                   ) : null}
-                  <View style={styles.followGrid}>
-                    {watchedUsers.map((user) => (
-                      <View key={`user:${user.id}`} style={styles.followTile}>
-                        <Pressable
-                          highlightStyle={styles.selected}
-                          accessibilityRole="button"
-                          accessibilityLabel={`关注用户 ${user.name}`}
-                          onPress={() => setFollow({ senderId: user.id })}
-                          style={styles.followTileBody}
-                        >
-                          <WorkbenchAvatar name={user.name} url={user.avatarUrl} size={40} />
-                          <Text numberOfLines={1} style={styles.followTileLabel}>
-                            {shortFollowLabel(user.name)}
-                          </Text>
-                        </Pressable>
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={`取消关注用户 ${user.name}`}
-                          disabled={busy}
-                          onPress={() =>
-                            void act({
-                              op: "configure",
-                              accountId: props.accountId,
-                              config: {
-                                watchedUserIds: (props.config.watchedUserIds ?? []).filter(
-                                  (id) => id !== user.id,
-                                ),
-                              },
-                            })
-                          }
-                          style={styles.followCancel}
-                        >
-                          <ThemedX size={10} uniProps={navigationIconIdle} />
-                        </Pressable>
+                  {!boardMode ? (
+                    <>
+                      <View style={styles.sectionHeader}>
+                        <Text style={styles.title}>关注用户和群聊</Text>
+                        <View style={styles.row}>
+                          <Button
+                            size="sm"
+                            variant={follow.chatId || follow.senderId ? "secondary" : "ghost"}
+                            onPress={() => setFollow({})}
+                          >
+                            全部
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onPress={() => setAddFollow((value) => !value)}
+                          >
+                            添加关注
+                          </Button>
+                        </View>
                       </View>
-                    ))}
-                    {watchedGroups.map((chat) => (
-                      <View key={`chat:${chat.chatId}`} style={styles.followTile}>
-                        <Pressable
-                          highlightStyle={styles.selected}
-                          accessibilityRole="button"
-                          accessibilityLabel={`关注群聊 ${chat.name}`}
-                          onPress={() => setFollow({ chatId: chat.chatId })}
-                          style={styles.followTileBody}
-                        >
-                          <WorkbenchAvatar name={chat.name} url={chat.avatarUrl} size={40} />
-                          <Text numberOfLines={1} style={styles.followTileLabel}>
-                            {shortFollowLabel(chat.name)}
-                          </Text>
-                        </Pressable>
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={`取消关注群聊 ${chat.name}`}
-                          disabled={busy}
-                          onPress={() =>
-                            void act({
-                              op: "configure",
-                              accountId: props.accountId,
-                              config: {
-                                watchedChatIds: (props.config.watchedChatIds ?? []).filter(
-                                  (id) => id !== chat.chatId,
-                                ),
-                                excludedWatchedChatIds: [
-                                  ...new Set([
-                                    ...(props.config.excludedWatchedChatIds ?? []),
-                                    chat.chatId,
-                                  ]),
-                                ],
-                              },
-                            })
-                          }
-                          style={styles.followCancel}
-                        >
-                          <ThemedX size={10} uniProps={navigationIconIdle} />
-                        </Pressable>
+                      {addFollow ? (
+                        <>
+                          <Text style={styles.muted}>选择当前已加载消息中的用户或当前账号群聊</Text>
+                          <ScrollView style={styles.chooser}>
+                            {availableUsers
+                              .filter(
+                                (user) => !(props.config.watchedUserIds ?? []).includes(user.id),
+                              )
+                              .map((user) => (
+                                <Button
+                                  key={user.id}
+                                  variant="ghost"
+                                  disabled={busy}
+                                  onPress={() =>
+                                    void act({
+                                      op: "configure",
+                                      accountId: props.accountId,
+                                      config: {
+                                        watchedUserIds: [
+                                          ...(props.config.watchedUserIds ?? []),
+                                          user.id,
+                                        ],
+                                      },
+                                    })
+                                  }
+                                >
+                                  添加用户 · {user.label}
+                                </Button>
+                              ))}
+                            {props.conversations
+                              .filter(
+                                (chat) =>
+                                  chat.accountId === props.accountId &&
+                                  chat.chatType === "group" &&
+                                  !(props.config.watchedChatIds ?? []).includes(chat.chatId),
+                              )
+                              .map((chat) => (
+                                <Button
+                                  key={chat.chatId}
+                                  variant="ghost"
+                                  disabled={busy}
+                                  onPress={() =>
+                                    void act({
+                                      op: "configure",
+                                      accountId: props.accountId,
+                                      config: {
+                                        watchedChatIds: [
+                                          ...(props.config.watchedChatIds ?? []),
+                                          chat.chatId,
+                                        ],
+                                        excludedWatchedChatIds: (
+                                          props.config.excludedWatchedChatIds ?? []
+                                        ).filter((id) => id !== chat.chatId),
+                                      },
+                                    })
+                                  }
+                                >
+                                  添加群聊 · {chat.name}
+                                </Button>
+                              ))}
+                          </ScrollView>
+                        </>
+                      ) : null}
+                      <View style={styles.followGrid}>
+                        {watchedUsers.map((user) => (
+                          <View key={`user:${user.id}`} style={styles.followTile}>
+                            <Pressable
+                              highlightStyle={styles.selected}
+                              accessibilityRole="button"
+                              accessibilityLabel={`关注用户 ${user.name}`}
+                              onPress={() => setFollow({ senderId: user.id })}
+                              style={styles.followTileBody}
+                            >
+                              <WorkbenchAvatar name={user.name} url={user.avatarUrl} size={40} />
+                              <Text numberOfLines={1} style={styles.followTileLabel}>
+                                {shortFollowLabel(user.name)}
+                              </Text>
+                            </Pressable>
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={`取消关注用户 ${user.name}`}
+                              disabled={busy}
+                              onPress={() =>
+                                void act({
+                                  op: "configure",
+                                  accountId: props.accountId,
+                                  config: {
+                                    watchedUserIds: (props.config.watchedUserIds ?? []).filter(
+                                      (id) => id !== user.id,
+                                    ),
+                                  },
+                                })
+                              }
+                              style={styles.followCancel}
+                            >
+                              <ThemedX size={10} uniProps={navigationIconIdle} />
+                            </Pressable>
+                          </View>
+                        ))}
+                        {watchedBots.map((bot) => (
+                          <View key={`bot:${bot.id}`} style={styles.followTile}>
+                            <Pressable
+                              highlightStyle={styles.selected}
+                              accessibilityRole="button"
+                              accessibilityLabel={`关注机器人 ${bot.name}`}
+                              onPress={() => setFollow({ senderId: bot.id })}
+                              style={styles.followTileBody}
+                            >
+                              <WorkbenchAvatar name={bot.name} url={bot.avatarUrl} size={40} />
+                              <Text numberOfLines={1} style={styles.followTileLabel}>
+                                {shortFollowLabel(bot.name)}
+                              </Text>
+                            </Pressable>
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={`取消关注机器人 ${bot.name}`}
+                              disabled={busy}
+                              onPress={() =>
+                                void act({
+                                  op: "configure",
+                                  accountId: props.accountId,
+                                  config: {
+                                    watchedBotIds: (props.config.watchedBotIds ?? []).filter(
+                                      (id) => id !== bot.id,
+                                    ),
+                                    watchedUserIds: (props.config.watchedUserIds ?? []).filter(
+                                      (id) => id !== bot.id,
+                                    ),
+                                  },
+                                })
+                              }
+                              style={styles.followCancel}
+                            >
+                              <ThemedX size={10} uniProps={navigationIconIdle} />
+                            </Pressable>
+                          </View>
+                        ))}
+                        {watchedGroups.map((chat) => (
+                          <View key={`chat:${chat.chatId}`} style={styles.followTile}>
+                            <Pressable
+                              highlightStyle={styles.selected}
+                              accessibilityRole="button"
+                              accessibilityLabel={`关注群聊 ${chat.name}`}
+                              onPress={() => setFollow({ chatId: chat.chatId })}
+                              style={styles.followTileBody}
+                            >
+                              <WorkbenchAvatar name={chat.name} url={chat.avatarUrl} size={40} />
+                              <Text numberOfLines={1} style={styles.followTileLabel}>
+                                {shortFollowLabel(chat.name)}
+                              </Text>
+                            </Pressable>
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={`取消关注群聊 ${chat.name}`}
+                              disabled={busy}
+                              onPress={() =>
+                                void act({
+                                  op: "configure",
+                                  accountId: props.accountId,
+                                  config: {
+                                    watchedChatIds: (props.config.watchedChatIds ?? []).filter(
+                                      (id) => id !== chat.chatId,
+                                    ),
+                                    excludedWatchedChatIds: [
+                                      ...new Set([
+                                        ...(props.config.excludedWatchedChatIds ?? []),
+                                        chat.chatId,
+                                      ]),
+                                    ],
+                                  },
+                                })
+                              }
+                              style={styles.followCancel}
+                            >
+                              <ThemedX size={10} uniProps={navigationIconIdle} />
+                            </Pressable>
+                          </View>
+                        ))}
                       </View>
-                    ))}
-                  </View>
-                </>
-              ) : null}
-              <Button
-                size="sm"
-                variant="ghost"
-                leftIcon={filtersOpen ? ChevronUp : SlidersHorizontal}
-                accessibilityLabel={filtersOpen ? "收起搜索与排序" : "展开搜索与排序"}
-                accessibilityState={{ expanded: filtersOpen }}
-                testID="workbench-toggle-filters"
-                onPress={() => setFiltersOpen((value) => !value)}
-              >
-                {filtersOpen ? "收起搜索与排序" : "搜索与排序"}
-              </Button>
-              {!filtersOpen ? (
-                <Text style={styles.muted} numberOfLines={1}>
-                  {filterSummary({ search, filter, status, range, grouped })}
-                </Text>
-              ) : null}
-              {filtersOpen ? (
-                <View style={styles.controlsPanel} testID="workbench-filter-panel">
-                  <FormTextInput
-                    accessibilityLabel="搜索事项和消息"
-                    placeholder="搜索事项、消息、用户、会话或会议"
-                    maxLength={1000}
-                    value={search}
-                    onChangeText={setSearch}
-                  />
-                  {search ? (
-                    <Button variant="ghost" onPress={() => setSearch("")}>
-                      清除搜索
-                    </Button>
-                  ) : null}
-                  <Text style={styles.muted}>
-                    搜索当前账号全部已缓存记录，可读取会话历史补充范围。
-                  </Text>
-                  {viewHintText(filter) ? (
-                    <Text style={styles.muted}>{viewHintText(filter)}</Text>
-                  ) : (
-                    <View style={styles.row}>
-                      {(["pending", "completed", "any"] as const).map((value, index) => (
-                        <Button
-                          key={value}
-                          variant={value === status ? "secondary" : "ghost"}
-                          onPress={() => setStatus(value)}
-                        >
-                          {["未完成", "已完成", "所有状态"][index]}
-                        </Button>
-                      ))}
-                    </View>
-                  )}
-                  <View style={styles.row}>
-                    {[0, 7, 30].map((days) => (
-                      <Button
-                        key={days}
-                        variant={range === days ? "secondary" : "ghost"}
-                        onPress={() => setRange(days)}
-                      >
-                        {days ? `最近 ${days} 天` : "全部时间"}
-                      </Button>
-                    ))}
-                    <Button variant="ghost" onPress={() => setGrouped((value) => !value)}>
-                      {grouped ? "按时间排列" : "按会话分组"}
-                    </Button>
-                  </View>
-                  {matterMode ? (
-                    <View style={styles.row}>
-                      <Button
-                        variant="ghost"
-                        onPress={() => setCheckedMatters(visibleMatters.map((matter) => matter.id))}
-                      >
-                        选择当前已加载事项
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        onPress={() => {
-                          setChecked([]);
-                          setCheckedMatters([]);
-                        }}
-                      >
-                        清除选择
-                      </Button>
-                      <Text style={styles.muted}>已选 {selectedMatters.length} 个事项</Text>
-                      <Button
-                        variant="outline"
-                        disabled={busy || !selectedMatters.length}
-                        onPress={() =>
-                          void act({
-                            op: "complete_matter",
-                            accountId: props.accountId,
-                            matterIds: selectedMatters.map((matter) => matter.id),
-                            completed: true,
-                          })
-                        }
-                      >
-                        完成所选事项
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        disabled={busy || !selectedMatters.length}
-                        onPress={() =>
-                          void act({
-                            op: "complete_matter",
-                            accountId: props.accountId,
-                            matterIds: selectedMatters.map((matter) => matter.id),
-                            completed: false,
-                          })
-                        }
-                      >
-                        恢复所选事项
-                      </Button>
-                    </View>
-                  ) : null}
-                  {!matterMode && meetingView ? (
-                    <Text style={styles.muted}>
-                      无事项会议默认需要手动标记完成；可在工作台设置中改为自动完成。
-                    </Text>
-                  ) : null}
-                  {!matterMode && !meetingView ? (
-                    <View style={styles.row}>
-                      <Button
-                        variant="ghost"
-                        onPress={() =>
-                          setChecked(
-                            visible
-                              .filter((message) => message.categories.length > 0)
-                              .map((message) => message.id),
-                          )
-                        }
-                      >
-                        选择当前已加载消息
-                      </Button>
-                      <Button variant="ghost" onPress={() => setChecked([])}>
-                        清除选择
-                      </Button>
-                      <Text style={styles.muted}>已选 {selectedMessages.length} 条事项</Text>
-                      <Button
-                        variant="outline"
-                        disabled={busy || !selectedMessages.length}
-                        onPress={() =>
-                          void act({
-                            op: "complete",
-                            accountId: props.accountId,
-                            messageIds: selectedMessages.map((message) => message.messageId),
-                            completed: true,
-                          })
-                        }
-                      >
-                        完成所选事项
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        disabled={busy || !selectedMessages.length}
-                        onPress={() =>
-                          void act({
-                            op: "complete",
-                            accountId: props.accountId,
-                            messageIds: selectedMessages.map((message) => message.messageId),
-                            completed: false,
-                          })
-                        }
-                      >
-                        恢复所选事项
-                      </Button>
-                    </View>
+                    </>
                   ) : null}
                   <Button
-                    variant="outline"
-                    disabled={busy || props.busy}
-                    onPress={() => void act({ op: "sync", accountId: props.accountId })}
+                    size="sm"
+                    variant="ghost"
+                    leftIcon={filtersOpen ? ChevronUp : SlidersHorizontal}
+                    accessibilityLabel={filtersOpen ? "收起搜索与排序" : "展开搜索与排序"}
+                    accessibilityState={{ expanded: filtersOpen }}
+                    testID="workbench-toggle-filters"
+                    onPress={() => setFiltersOpen((value) => !value)}
                   >
-                    同步消息
+                    {filtersOpen ? "收起搜索与排序" : "搜索与排序"}
                   </Button>
-                  <Text style={styles.muted}>
-                    {props.sync
-                      ? `${props.sync.state === "complete" ? "已读取当前区间" : "历史可能尚未加载完整"} · ${props.sync.updatedAt ?? "尚未同步"}`
-                      : "当前为已缓存消息，历史尚未完整读取"}
-                  </Text>
-                  {props.sync?.error ? <Text style={styles.error}>{props.sync.error}</Text> : null}
-                </View>
-              ) : null}
-            </View>
-            <ScrollView>
-              {meetingView ? (
-                <>
-                  <Text style={[styles.title, styles.card]}>
-                    即将开始的会议 · {upcomingMeetings.length}
-                  </Text>
-                  {upcomingMeetings.map((meeting) => (
-                    <View
-                      key={meeting.id}
-                      style={styles.card}
-                      testID={`workbench-meeting-${meeting.id}`}
-                    >
-                      <Text style={styles.title}>{meeting.title}</Text>
-                      <Text style={styles.muted}>
-                        {meetingStatusLabel(meeting)} · {meetingTimeLabel(meeting)}
-                        {meeting.chatName ? ` · ${meeting.chatName}` : ""}
-                      </Text>
-                      <Text style={styles.muted}>会前准备</Text>
-                      <MeetingPreparation meeting={meeting} styles={styles} />
-                      {meeting.summaryError ? (
-                        <Text style={styles.error}>{meeting.summaryError}</Text>
-                      ) : null}
-                      <View style={styles.row}>
-                        {meeting.matterId ? (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            disabled={busy}
-                            onPress={() =>
-                              void act({
-                                op: "refresh_matter",
-                                accountId: props.accountId,
-                                matterId: meeting.matterId!,
-                              })
-                            }
-                          >
-                            更新会前准备
-                          </Button>
-                        ) : null}
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={busy}
-                          onPress={() =>
-                            void act({
-                              op: "complete_meeting",
-                              accountId: props.accountId,
-                              meetingIds: [meeting.id],
-                              completed: true,
-                            })
-                          }
-                        >
-                          标记会议已完成
+                  {!filtersOpen ? (
+                    <Text style={styles.muted} numberOfLines={1}>
+                      {filterSummary({ search, filter, status, range, grouped })}
+                    </Text>
+                  ) : null}
+                  {filtersOpen ? (
+                    <View style={styles.controlsPanel} testID="workbench-filter-panel">
+                      <FormTextInput
+                        accessibilityLabel="搜索事项和消息"
+                        placeholder="搜索事项、消息、用户、会话或会议"
+                        maxLength={1000}
+                        value={search}
+                        onChangeText={setSearch}
+                      />
+                      {search ? (
+                        <Button variant="ghost" onPress={() => setSearch("")}>
+                          清除搜索
                         </Button>
-                      </View>
-                    </View>
-                  ))}
-                  {!upcomingMeetings.length ? (
-                    <Text style={[styles.muted, styles.content]}>暂无即将开始的会议</Text>
-                  ) : null}
-                  <Text style={[styles.title, styles.card]}>
-                    已完成的会议 · {completedMeetings.length}
-                  </Text>
-                  {completedMeetings.map((meeting) => (
-                    <View
-                      key={meeting.id}
-                      style={styles.card}
-                      testID={`workbench-meeting-${meeting.id}`}
-                    >
-                      <Text style={styles.title}>{meeting.title}</Text>
+                      ) : null}
                       <Text style={styles.muted}>
-                        {meetingStatusLabel(meeting)} · {meetingTimeLabel(meeting)}
-                        {meeting.chatName ? ` · ${meeting.chatName}` : ""}
+                        搜索当前账号全部已缓存记录，可读取会话历史补充范围。
                       </Text>
-                      <View style={styles.row}>
-                        {meeting.minutesUrl ? (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onPress={() => void openExternalUrl(meeting.minutesUrl!)}
-                          >
-                            申请会议纪要权限
-                          </Button>
-                        ) : (
-                          <Text style={styles.muted}>暂无会议纪要链接</Text>
-                        )}
-                        {meeting.hasMinutes ? (
-                          <Text style={styles.muted}>已收到纪要消息</Text>
-                        ) : null}
-                      </View>
-                      {meeting.noMatters ? (
-                        <Text
-                          style={styles.text}
-                          testID={`workbench-meeting-no-matters-${meeting.id}`}
-                        >
-                          无事项
-                        </Text>
-                      ) : null}
-                      {meeting.summaryError ? (
-                        <Text style={styles.error}>{meeting.summaryError}</Text>
-                      ) : null}
-                      <MeetingMatters meeting={meeting} styles={styles} />
-                      <View style={styles.row}>
-                        {meeting.matterId ? (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            disabled={busy}
-                            onPress={() =>
-                              void act({
-                                op: "refresh_matter",
-                                accountId: props.accountId,
-                                matterId: meeting.matterId!,
-                              })
-                            }
-                          >
-                            更新会议总结
-                          </Button>
-                        ) : null}
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={busy}
-                          onPress={() =>
-                            void act({
-                              op: "complete_meeting",
-                              accountId: props.accountId,
-                              meetingIds: [meeting.id],
-                              completed: !meeting.completed,
-                            })
-                          }
-                        >
-                          {meeting.completed ? "恢复为未完成" : "标记已完成"}
-                        </Button>
-                        {meeting.autoCompleted ? (
-                          <Text style={styles.muted}>已按设置自动完成</Text>
-                        ) : null}
-                      </View>
-                    </View>
-                  ))}
-                  {!completedMeetings.length ? (
-                    <Text style={[styles.muted, styles.content]}>暂无已完成的会议</Text>
-                  ) : null}
-                  {props.hasMore ? (
-                    <Button variant="ghost" disabled={props.busy} onPress={props.onLoadMore}>
-                      加载更多会议
-                    </Button>
-                  ) : null}
-                </>
-              ) : null}
-              {!meetingView && matterMode ? (
-                <>
-                  {matterRows.map(
-                    // oxlint-disable-next-line complexity -- Matter row keeps compact card, selection, grouping and board actions together.
-                    (matter, index) => {
-                      const previewSenderId = matter.previewSenderId;
-                      const previewSender = previewSenderId
-                        ? profiles.get(previewSenderId)
-                        : undefined;
-                      const previewSenderName =
-                        previewSender?.name || matter.previewSenderName || previewSenderId || "";
-                      const matterChat = props.conversations.find(
-                        (entry) =>
-                          entry.accountId === matter.accountId && entry.chatId === matter.chatId,
-                      );
-                      const matterChatName = matterChat?.name ?? matter.chatName ?? matter.chatId;
-                      const matterChecked = checkedMatters.includes(matter.id);
-                      return (
-                        <View key={matter.id}>
-                          {grouped && matterRows[index - 1]?.chatId !== matter.chatId ? (
-                            <Text style={[styles.title, styles.card]}>{matterChatName}</Text>
-                          ) : null}
-                          <View
-                            style={[
-                              styles.compactMatterCard,
-                              selectedMatterId === matter.id && styles.selected,
-                            ]}
-                          >
-                            <View style={styles.compactMatterRow}>
-                              <Pressable
-                                highlightStyle={styles.selected}
-                                accessibilityRole="checkbox"
-                                accessibilityLabel={`选择事项 ${matter.id}`}
-                                accessibilityState={{ checked: matterChecked }}
-                                onPress={() =>
-                                  setCheckedMatters((value) =>
-                                    value.includes(matter.id)
-                                      ? value.filter((id) => id !== matter.id)
-                                      : [...value, matter.id],
-                                  )
-                                }
-                                style={[
-                                  styles.compactMatterCheck,
-                                  matterChecked && styles.compactMatterCheckActive,
-                                ]}
-                              >
-                                {matterChecked ? (
-                                  <Text style={styles.compactMatterCheckText}>✓</Text>
-                                ) : null}
-                              </Pressable>
-                              <Pressable
-                                highlightStyle={styles.selected}
-                                accessibilityRole="button"
-                                testID={`workbench-matter-${matter.id}`}
-                                onPress={() => void selectMatter(matter)}
-                                style={{ flex: 1, minWidth: 0, gap: 2 }}
-                              >
-                                <View style={styles.compactMatterRow}>
-                                  <WorkbenchAvatar
-                                    name={matterChatName}
-                                    url={matterChat?.avatarUrl}
-                                    size={18}
-                                  />
-                                  <Text numberOfLines={1} style={styles.compactMatterName}>
-                                    {matterChatName}
-                                    {matter.chatType === "group" && previewSenderName
-                                      ? ` · ${previewSenderName}`
-                                      : ""}
-                                  </Text>
-                                  <Text style={styles.compactMatterTime}>
-                                    {formatSystemDateTime(matter.lastMessageAt, {
-                                      month: "numeric",
-                                      day: "numeric",
-                                      hour: "numeric",
-                                      minute: "2-digit",
-                                      ...(new Date(matter.lastMessageAt).getFullYear() !==
-                                      new Date().getFullYear()
-                                        ? { year: "numeric" }
-                                        : {}),
-                                    })}
-                                  </Text>
-                                </View>
-                                <Text numberOfLines={1} style={styles.compactMatterPreview}>
-                                  {matter.preview}
-                                </Text>
-                              </Pressable>
-                            </View>
-                            {boardMode ? (
-                              <>
-                                <Text selectable style={styles.text}>
-                                  {matter.summary}
-                                </Text>
-                                {matter.subMatters.slice(0, 3).map((subMatter) => (
-                                  <Text key={subMatter.id} style={styles.muted}>
-                                    · {subMatter.title}
-                                  </Text>
-                                ))}
-                                <View style={styles.row}>
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    disabled={busy}
-                                    onPress={() =>
-                                      void act({
-                                        op: "complete_matter",
-                                        accountId: props.accountId,
-                                        matterIds: [matter.id],
-                                        completed: !matter.completed,
-                                      })
-                                    }
-                                  >
-                                    {matter.completed ? "恢复未完成" : "标记已完成"}
-                                  </Button>
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    disabled={handoffBusy === matter.id}
-                                    onPress={() => void delegateMatter(matter)}
-                                  >
-                                    {handoffBusy === matter.id ? "AI 处理中…" : "委派 AI 处理"}
-                                  </Button>
-                                </View>
-                                {handoffs[matter.id] ? (
-                                  <Text
-                                    style={
-                                      handoffs[matter.id]!.receipt?.state === "failed" ||
-                                      handoffs[matter.id]!.receipt?.state === "unknown"
-                                        ? styles.error
-                                        : styles.muted
-                                    }
-                                  >
-                                    {handoffStatusText(handoffs[matter.id]!)}
-                                  </Text>
-                                ) : null}
-                              </>
-                            ) : null}
-                          </View>
+                      {viewHintText(filter) ? (
+                        <Text style={styles.muted}>{viewHintText(filter)}</Text>
+                      ) : (
+                        <View style={styles.row}>
+                          {(["pending", "completed", "any"] as const).map((value, index) => (
+                            <Button
+                              key={value}
+                              variant={value === status ? "secondary" : "ghost"}
+                              onPress={() => setStatus(value)}
+                            >
+                              {["未完成", "已完成", "所有状态"][index]}
+                            </Button>
+                          ))}
                         </View>
-                      );
-                    },
-                  )}
-                  {!visibleMatters.length ? (
-                    <Text style={[styles.muted, styles.content]}>当前范围没有事项</Text>
-                  ) : null}
-                  {props.hasMore ? (
-                    <Button variant="ghost" disabled={props.busy} onPress={props.onLoadMore}>
-                      加载更多事项
-                    </Button>
-                  ) : null}
-                </>
-              ) : null}
-              {!meetingView && !matterMode ? (
-                <>
-                  {rows.map((message, index) => (
-                    <View key={message.id}>
-                      {grouped && rows[index - 1]?.chatId !== message.chatId ? (
-                        <Text style={[styles.title, styles.card]}>
-                          {message.chatName ?? message.chatId}
+                      )}
+                      <View style={styles.row}>
+                        {[0, 7, 30].map((days) => (
+                          <Button
+                            key={days}
+                            variant={range === days ? "secondary" : "ghost"}
+                            onPress={() => setRange(days)}
+                          >
+                            {days ? `最近 ${days} 天` : "全部时间"}
+                          </Button>
+                        ))}
+                        <Button variant="ghost" onPress={() => setGrouped((value) => !value)}>
+                          {grouped ? "按时间排列" : "按会话分组"}
+                        </Button>
+                      </View>
+                      {matterMode ? (
+                        <View style={styles.row}>
+                          <Button
+                            variant="ghost"
+                            onPress={() =>
+                              setCheckedMatters(visibleMatters.map((matter) => matter.id))
+                            }
+                          >
+                            选择当前已加载事项
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            onPress={() => {
+                              setChecked([]);
+                              setCheckedMatters([]);
+                            }}
+                          >
+                            清除选择
+                          </Button>
+                          <Text style={styles.muted}>已选 {selectedMatters.length} 个事项</Text>
+                          <Button
+                            variant="outline"
+                            disabled={busy || !selectedMatters.length}
+                            onPress={() =>
+                              void act({
+                                op: "complete_matter",
+                                accountId: props.accountId,
+                                matterIds: selectedMatters.map((matter) => matter.id),
+                                completed: true,
+                              })
+                            }
+                          >
+                            完成所选事项
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            disabled={busy || !selectedMatters.length}
+                            onPress={() =>
+                              void act({
+                                op: "complete_matter",
+                                accountId: props.accountId,
+                                matterIds: selectedMatters.map((matter) => matter.id),
+                                completed: false,
+                              })
+                            }
+                          >
+                            恢复所选事项
+                          </Button>
+                        </View>
+                      ) : null}
+                      {!matterMode && meetingView ? (
+                        <Text style={styles.muted}>
+                          无事项会议默认需要手动标记完成；可在工作台设置中改为自动完成。
                         </Text>
                       ) : null}
-                      {message.categories.length > 0 ? (
-                        <Button
-                          variant="ghost"
-                          accessibilityLabel={`选择事项 ${message.id}`}
-                          onPress={() =>
-                            setChecked((value) =>
-                              value.includes(message.id)
-                                ? value.filter((id) => id !== message.id)
-                                : [...value, message.id],
-                            )
-                          }
-                        >
-                          {checked.includes(message.id) ? "已选择" : "选择"}
-                        </Button>
-                      ) : null}
-                      <View style={[styles.card, selectedId === message.id && styles.selected]}>
-                        {chatIdentity(message)}
-                        {message.chatType === "group" ? (
-                          <WorkbenchIdentity
-                            name={sender(message).name}
-                            avatarUrl={sender(message).avatarUrl}
-                            size={24}
-                            secondary
+                      {!matterMode && !meetingView ? (
+                        <View style={styles.row}>
+                          <Button
+                            variant="ghost"
                             onPress={() =>
-                              openProfile(
-                                message.senderId,
-                                sender(message).name,
-                                sender(message).avatarUrl,
+                              setChecked(
+                                visible
+                                  .filter((message) => message.categories.length > 0)
+                                  .map((message) => message.id),
                               )
                             }
-                          />
-                        ) : null}
+                          >
+                            选择当前已加载消息
+                          </Button>
+                          <Button variant="ghost" onPress={() => setChecked([])}>
+                            清除选择
+                          </Button>
+                          <Text style={styles.muted}>已选 {selectedMessages.length} 条事项</Text>
+                          <Button
+                            variant="outline"
+                            disabled={busy || !selectedMessages.length}
+                            onPress={() =>
+                              void act({
+                                op: "complete",
+                                accountId: props.accountId,
+                                messageIds: selectedMessages.map((message) => message.messageId),
+                                completed: true,
+                              })
+                            }
+                          >
+                            完成所选事项
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            disabled={busy || !selectedMessages.length}
+                            onPress={() =>
+                              void act({
+                                op: "complete",
+                                accountId: props.accountId,
+                                messageIds: selectedMessages.map((message) => message.messageId),
+                                completed: false,
+                              })
+                            }
+                          >
+                            恢复所选事项
+                          </Button>
+                        </View>
+                      ) : null}
+                      <Button
+                        variant="outline"
+                        disabled={busy || props.busy}
+                        onPress={() => void act({ op: "sync", accountId: props.accountId })}
+                      >
+                        同步消息
+                      </Button>
+                      <Text style={styles.muted}>
+                        {props.sync
+                          ? `${props.sync.state === "complete" ? "已读取当前区间" : "历史可能尚未加载完整"} · ${props.sync.updatedAt ?? "尚未同步"}`
+                          : "当前为已缓存消息，历史尚未完整读取"}
+                      </Text>
+                      {props.sync?.error ? (
+                        <Text style={styles.error}>{props.sync.error}</Text>
+                      ) : null}
+                    </View>
+                  ) : null}
+                </View>
+                <ScrollView>
+                  {matterMode && topMatters.length ? (
+                    <View testID="workbench-followed-matters">
+                      <Text style={[styles.title, styles.card]}>关注事项</Text>
+                      {topMatters.map((matter) => (
                         <Pressable
+                          key={matter.id}
                           highlightStyle={styles.selected}
                           accessibilityRole="button"
-                          testID={`workbench-message-${message.id}`}
+                          accessibilityLabel={`关注事项 ${matter.chatName ?? matter.chatId}`}
+                          testID={`workbench-followed-matter-${matter.id}`}
+                          onPress={() => void selectMatter(matter)}
+                          style={styles.card}
+                        >
+                          <Text style={styles.muted}>
+                            {matter.chatName ?? matter.chatId} · 关注 ·{" "}
+                            {formatSystemDateTime(matter.lastMessageAt, {
+                              month: "numeric",
+                              day: "numeric",
+                              hour: "numeric",
+                              minute: "2-digit",
+                            })}
+                          </Text>
+                          <Text numberOfLines={2} style={styles.text}>
+                            {matter.preview}
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                  ) : null}
+                  {!matterMode && topMessages.length ? (
+                    <View testID="workbench-followed-messages">
+                      <Text style={[styles.title, styles.card]}>关注消息</Text>
+                      {topMessages.map((message) => (
+                        <Pressable
+                          key={message.id}
+                          highlightStyle={styles.selected}
+                          accessibilityRole="button"
+                          accessibilityLabel={`关注消息 ${message.chatName ?? message.chatId}`}
+                          testID={`workbench-followed-message-${message.id}`}
                           onPress={() => {
                             setSelectedMatterId(null);
                             setSelectedId(message.id);
                           }}
-                          style={styles.messageBody}
+                          style={styles.card}
                         >
                           <Text style={styles.muted}>
-                            {message.chatName ?? message.chatId} ·{" "}
+                            {message.chatName ?? message.chatId} · {sender(message).name} · 关注 ·{" "}
                             {formatSystemDateTime(message.createTime, {
                               month: "numeric",
                               day: "numeric",
                               hour: "numeric",
                               minute: "2-digit",
-                              ...(new Date(message.createTime).getFullYear() !==
-                              new Date().getFullYear()
-                                ? { year: "numeric" }
-                                : {}),
                             })}
                           </Text>
-                          <Text numberOfLines={3} style={styles.text}>
+                          <Text numberOfLines={2} style={styles.text}>
                             {message.deleted ? "消息已撤回" : message.content}
                           </Text>
-                          <Text style={styles.muted}>
-                            {message.categories
-                              .map(
-                                (category) =>
-                                  navigationItems.find((item) => item.id === category)?.label,
-                              )
-                              .join(" · ")}
-                            {message.completed ? " · 已完成" : ""}
-                            {message.edited ? " · 已更新" : ""}
-                          </Text>
                         </Pressable>
-                      </View>
+                      ))}
                     </View>
-                  ))}
-                  {!visible.length ? (
-                    <Text style={[styles.muted, styles.content]}>当前范围没有消息</Text>
                   ) : null}
-                  {props.hasMore ? (
-                    <Button variant="ghost" disabled={props.busy} onPress={props.onLoadMore}>
-                      加载更多消息
-                    </Button>
+                  {meetingView ? (
+                    <>
+                      <Text style={[styles.title, styles.card]}>
+                        即将开始的会议 · {upcomingMeetings.length}
+                      </Text>
+                      {upcomingMeetings.map((meeting) => (
+                        <View
+                          key={meeting.id}
+                          style={styles.card}
+                          testID={`workbench-meeting-${meeting.id}`}
+                        >
+                          <Text style={styles.title}>{meeting.title}</Text>
+                          <Text style={styles.muted}>
+                            {meetingStatusLabel(meeting)} · {meetingTimeLabel(meeting)}
+                            {meeting.chatName ? ` · ${meeting.chatName}` : ""}
+                          </Text>
+                          <Text style={styles.muted}>会前准备</Text>
+                          <MeetingPreparation meeting={meeting} styles={styles} />
+                          {meeting.summaryError ? (
+                            <Text style={styles.error}>{meeting.summaryError}</Text>
+                          ) : null}
+                          <View style={styles.row}>
+                            {meeting.matterId ? (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                disabled={busy}
+                                onPress={() =>
+                                  void act({
+                                    op: "refresh_matter",
+                                    accountId: props.accountId,
+                                    matterId: meeting.matterId!,
+                                  })
+                                }
+                              >
+                                更新会前准备
+                              </Button>
+                            ) : null}
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={busy}
+                              onPress={() =>
+                                void act({
+                                  op: "complete_meeting",
+                                  accountId: props.accountId,
+                                  meetingIds: [meeting.id],
+                                  completed: true,
+                                })
+                              }
+                            >
+                              标记会议已完成
+                            </Button>
+                          </View>
+                        </View>
+                      ))}
+                      {!upcomingMeetings.length ? (
+                        <Text style={[styles.muted, styles.content]}>暂无即将开始的会议</Text>
+                      ) : null}
+                      <Text style={[styles.title, styles.card]}>
+                        已完成的会议 · {completedMeetings.length}
+                      </Text>
+                      {completedMeetings.map((meeting) => (
+                        <View
+                          key={meeting.id}
+                          style={styles.card}
+                          testID={`workbench-meeting-${meeting.id}`}
+                        >
+                          <Text style={styles.title}>{meeting.title}</Text>
+                          <Text style={styles.muted}>
+                            {meetingStatusLabel(meeting)} · {meetingTimeLabel(meeting)}
+                            {meeting.chatName ? ` · ${meeting.chatName}` : ""}
+                          </Text>
+                          <View style={styles.row}>
+                            {meeting.minutesUrl ? (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onPress={() => void openExternalUrl(meeting.minutesUrl!)}
+                              >
+                                申请会议纪要权限
+                              </Button>
+                            ) : (
+                              <Text style={styles.muted}>暂无会议纪要链接</Text>
+                            )}
+                            {meeting.hasMinutes ? (
+                              <Text style={styles.muted}>已收到纪要消息</Text>
+                            ) : null}
+                          </View>
+                          {meeting.noMatters ? (
+                            <Text
+                              style={styles.text}
+                              testID={`workbench-meeting-no-matters-${meeting.id}`}
+                            >
+                              无事项
+                            </Text>
+                          ) : null}
+                          {meeting.summaryError ? (
+                            <Text style={styles.error}>{meeting.summaryError}</Text>
+                          ) : null}
+                          <MeetingMatters meeting={meeting} styles={styles} />
+                          <View style={styles.row}>
+                            {meeting.matterId ? (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                disabled={busy}
+                                onPress={() =>
+                                  void act({
+                                    op: "refresh_matter",
+                                    accountId: props.accountId,
+                                    matterId: meeting.matterId!,
+                                  })
+                                }
+                              >
+                                更新会议总结
+                              </Button>
+                            ) : null}
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={busy}
+                              onPress={() =>
+                                void act({
+                                  op: "complete_meeting",
+                                  accountId: props.accountId,
+                                  meetingIds: [meeting.id],
+                                  completed: !meeting.completed,
+                                })
+                              }
+                            >
+                              {meeting.completed ? "恢复为未完成" : "标记已完成"}
+                            </Button>
+                            {meeting.autoCompleted ? (
+                              <Text style={styles.muted}>已按设置自动完成</Text>
+                            ) : null}
+                          </View>
+                        </View>
+                      ))}
+                      {!completedMeetings.length ? (
+                        <Text style={[styles.muted, styles.content]}>暂无已完成的会议</Text>
+                      ) : null}
+                      {props.hasMore ? (
+                        <Button variant="ghost" disabled={props.busy} onPress={props.onLoadMore}>
+                          加载更多会议
+                        </Button>
+                      ) : null}
+                    </>
                   ) : null}
-                </>
-              ) : null}
-            </ScrollView>
+                  {!meetingView && matterMode ? (
+                    <>
+                      {matterRows.map(
+                        // oxlint-disable-next-line complexity -- Matter row keeps compact card, selection, grouping and board actions together.
+                        (matter, index) => {
+                          const previewSenderId = matter.previewSenderId;
+                          const previewSender = previewSenderId
+                            ? profiles.get(previewSenderId)
+                            : undefined;
+                          const previewSenderName =
+                            previewSender?.name ||
+                            matter.previewSenderName ||
+                            previewSenderId ||
+                            "";
+                          const matterChat = props.conversations.find(
+                            (entry) =>
+                              entry.accountId === matter.accountId &&
+                              entry.chatId === matter.chatId,
+                          );
+                          const matterChatName =
+                            matterChat?.name ?? matter.chatName ?? matter.chatId;
+                          const matterChecked = checkedMatters.includes(matter.id);
+                          return (
+                            <View key={matter.id}>
+                              {grouped && matterRows[index - 1]?.chatId !== matter.chatId ? (
+                                <Text style={[styles.title, styles.card]}>{matterChatName}</Text>
+                              ) : null}
+                              <View
+                                style={[
+                                  styles.compactMatterCard,
+                                  selectedMatterId === matter.id && styles.selected,
+                                ]}
+                              >
+                                <View style={styles.compactMatterRow}>
+                                  <Pressable
+                                    highlightStyle={styles.selected}
+                                    accessibilityRole="checkbox"
+                                    accessibilityLabel={`选择事项 ${matter.id}`}
+                                    accessibilityState={{ checked: matterChecked }}
+                                    onPress={() =>
+                                      setCheckedMatters((value) =>
+                                        value.includes(matter.id)
+                                          ? value.filter((id) => id !== matter.id)
+                                          : [...value, matter.id],
+                                      )
+                                    }
+                                    style={[
+                                      styles.compactMatterCheck,
+                                      matterChecked && styles.compactMatterCheckActive,
+                                    ]}
+                                  >
+                                    {matterChecked ? (
+                                      <Text style={styles.compactMatterCheckText}>✓</Text>
+                                    ) : null}
+                                  </Pressable>
+                                  <Pressable
+                                    highlightStyle={styles.selected}
+                                    accessibilityRole="button"
+                                    testID={`workbench-matter-${matter.id}`}
+                                    onPress={() => void selectMatter(matter)}
+                                    style={{ flex: 1, minWidth: 0, gap: 2 }}
+                                  >
+                                    <View style={styles.compactMatterRow}>
+                                      <WorkbenchAvatar
+                                        name={matterChatName}
+                                        url={matterChat?.avatarUrl}
+                                        size={18}
+                                      />
+                                      <Text numberOfLines={1} style={styles.compactMatterName}>
+                                        {matterChatName}
+                                        {matter.chatType === "group" && previewSenderName
+                                          ? ` · ${previewSenderName}`
+                                          : ""}
+                                      </Text>
+                                      <Text style={styles.compactMatterTime}>
+                                        {formatSystemDateTime(matter.lastMessageAt, {
+                                          month: "numeric",
+                                          day: "numeric",
+                                          hour: "numeric",
+                                          minute: "2-digit",
+                                          ...(new Date(matter.lastMessageAt).getFullYear() !==
+                                          new Date().getFullYear()
+                                            ? { year: "numeric" }
+                                            : {}),
+                                        })}
+                                      </Text>
+                                    </View>
+                                    <Text numberOfLines={1} style={styles.compactMatterPreview}>
+                                      {matter.preview}
+                                    </Text>
+                                  </Pressable>
+                                </View>
+                                {boardMode ? (
+                                  <>
+                                    <Text selectable style={styles.text}>
+                                      {matter.summary}
+                                    </Text>
+                                    {matter.subMatters.slice(0, 3).map((subMatter) => (
+                                      <Text key={subMatter.id} style={styles.muted}>
+                                        · {subMatter.title}
+                                      </Text>
+                                    ))}
+                                    <View style={styles.row}>
+                                      <Button
+                                        size="sm"
+                                        variant="outline"
+                                        disabled={busy}
+                                        onPress={() =>
+                                          void act({
+                                            op: "complete_matter",
+                                            accountId: props.accountId,
+                                            matterIds: [matter.id],
+                                            completed: !matter.completed,
+                                          })
+                                        }
+                                      >
+                                        {matter.completed ? "恢复未完成" : "标记已完成"}
+                                      </Button>
+                                      <Button
+                                        size="sm"
+                                        variant="ghost"
+                                        disabled={handoffBusy === matter.id}
+                                        onPress={() => void delegateMatter(matter)}
+                                      >
+                                        {handoffBusy === matter.id ? "AI 处理中…" : "委派 AI 处理"}
+                                      </Button>
+                                    </View>
+                                    {handoffs[matter.id] ? (
+                                      <Text
+                                        style={
+                                          handoffs[matter.id]!.receipt?.state === "failed" ||
+                                          handoffs[matter.id]!.receipt?.state === "unknown"
+                                            ? styles.error
+                                            : styles.muted
+                                        }
+                                      >
+                                        {handoffStatusText(handoffs[matter.id]!)}
+                                      </Text>
+                                    ) : null}
+                                  </>
+                                ) : null}
+                              </View>
+                            </View>
+                          );
+                        },
+                      )}
+                      {!matterRows.length && !topMatters.length ? (
+                        <Text style={[styles.muted, styles.content]}>当前范围没有事项</Text>
+                      ) : null}
+                      {props.hasMore ? (
+                        <Button variant="ghost" disabled={props.busy} onPress={props.onLoadMore}>
+                          加载更多事项
+                        </Button>
+                      ) : null}
+                    </>
+                  ) : null}
+                  {!meetingView && !matterMode ? (
+                    <>
+                      {rows.map((message, index) => (
+                        <View key={message.id}>
+                          {grouped && rows[index - 1]?.chatId !== message.chatId ? (
+                            <Text style={[styles.title, styles.card]}>
+                              {message.chatName ?? message.chatId}
+                            </Text>
+                          ) : null}
+                          {message.categories.length > 0 ? (
+                            <Button
+                              variant="ghost"
+                              accessibilityLabel={`选择事项 ${message.id}`}
+                              onPress={() =>
+                                setChecked((value) =>
+                                  value.includes(message.id)
+                                    ? value.filter((id) => id !== message.id)
+                                    : [...value, message.id],
+                                )
+                              }
+                            >
+                              {checked.includes(message.id) ? "已选择" : "选择"}
+                            </Button>
+                          ) : null}
+                          <View style={[styles.card, selectedId === message.id && styles.selected]}>
+                            {chatIdentity(message)}
+                            {message.chatType === "group" ? (
+                              <WorkbenchIdentity
+                                name={sender(message).name}
+                                avatarUrl={sender(message).avatarUrl}
+                                size={24}
+                                secondary
+                                onPress={() =>
+                                  openProfile(
+                                    message.senderId,
+                                    sender(message).name,
+                                    sender(message).avatarUrl,
+                                  )
+                                }
+                              />
+                            ) : null}
+                            <Pressable
+                              highlightStyle={styles.selected}
+                              accessibilityRole="button"
+                              testID={`workbench-message-${message.id}`}
+                              onPress={() => {
+                                setSelectedMatterId(null);
+                                setSelectedId(message.id);
+                              }}
+                              style={styles.messageBody}
+                            >
+                              <Text style={styles.muted}>
+                                {message.chatName ?? message.chatId} ·{" "}
+                                {formatSystemDateTime(message.createTime, {
+                                  month: "numeric",
+                                  day: "numeric",
+                                  hour: "numeric",
+                                  minute: "2-digit",
+                                  ...(new Date(message.createTime).getFullYear() !==
+                                  new Date().getFullYear()
+                                    ? { year: "numeric" }
+                                    : {}),
+                                })}
+                              </Text>
+                              <Text numberOfLines={3} style={styles.text}>
+                                {message.deleted ? "消息已撤回" : message.content}
+                              </Text>
+                              <Text style={styles.muted}>
+                                {message.categories
+                                  .map(
+                                    (category) =>
+                                      navigationItems.find((item) => item.id === category)?.label,
+                                  )
+                                  .join(" · ")}
+                                {message.completed ? " · 已完成" : ""}
+                                {message.edited ? " · 已更新" : ""}
+                              </Text>
+                            </Pressable>
+                          </View>
+                        </View>
+                      ))}
+                      {!rows.length && !topMessages.length ? (
+                        <Text style={[styles.muted, styles.content]}>当前范围没有消息</Text>
+                      ) : null}
+                      {props.hasMore ? (
+                        <Button variant="ghost" disabled={props.busy} onPress={props.onLoadMore}>
+                          加载更多消息
+                        </Button>
+                      ) : null}
+                    </>
+                  ) : null}
+                </ScrollView>
+              </>
+            )}
           </View>
         ) : null}
         {!compact ? (

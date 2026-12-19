@@ -4,6 +4,8 @@ import type {
   LarkWorkbenchMessage,
 } from "@getpaseo/protocol/channel/lark/workbench-types";
 import {
+  contactConfigPatch,
+  contactRelationOf,
   draftKey,
   filterWorkbenchMatters,
   filterWorkbenchMessages,
@@ -30,12 +32,13 @@ const message = (overrides: Partial<LarkWorkbenchMessage> = {}): LarkWorkbenchMe
 });
 
 describe("飞书工作台状态", () => {
-  it("保留会议事项、机器人私聊与事项看板导航", () => {
+  it("保留会议事项、机器人私聊、事项看板与联系人导航", () => {
     expect(navigationItems.map((item) => item.label)).toContain("会议事项");
     expect(navigationItems.map((item) => item.label)).toContain("机器人私聊消息");
     expect(navigationItems.map((item) => item.label)).toContain("历史事项");
     expect(navigationItems.map((item) => item.label)).toContain("事项看板");
-    expect(navigationItems).toHaveLength(10);
+    expect(navigationItems.map((item) => item.label)).toContain("联系人");
+    expect(navigationItems).toHaveLength(11);
   });
   it("合并重复分类消息为同一个事项并采用服务端最新完成状态", () => {
     const merged = mergeWorkbenchMessages([message()], [message({ completed: true })]);
@@ -53,6 +56,80 @@ describe("飞书工作台状态", () => {
         { accountId: "account", chatId: "chat", search: "邀请" },
       ).map((item) => item.id),
     ).toEqual(["item"]);
+  });
+  it("联系人分组优先拉黑，并生成群、机器人、人的配置补丁", () => {
+    expect(
+      contactRelationOf({
+        accountId: "account",
+        kind: "group",
+        id: "group",
+        name: "群",
+        followed: true,
+        blocked: true,
+      }),
+    ).toBe("blocked");
+    const config = {
+      accountId: "account",
+      enabled: true,
+      watchedChatIds: ["group"],
+      blockedChatIds: ["old"],
+      watchedBotIds: ["bot"],
+      watchedUserIds: ["person"],
+    };
+    const group = {
+      accountId: "account",
+      kind: "group" as const,
+      id: "group",
+      chatId: "group",
+      name: "群",
+      followed: true,
+      blocked: false,
+    };
+    expect(contactConfigPatch(group, config, "block")).toEqual({
+      watchedChatIds: [],
+      excludedWatchedChatIds: ["group"],
+      blockedChatIds: ["old", "group"],
+    });
+    expect(contactConfigPatch(group, config, "unblock")).toEqual({
+      blockedChatIds: ["old"],
+    });
+    expect(
+      contactConfigPatch(
+        { ...group, id: "other", chatId: "other", followed: false },
+        { ...config, excludedWatchedChatIds: ["other"] },
+        "follow",
+      ),
+    ).toEqual({
+      watchedChatIds: ["group", "other"],
+      excludedWatchedChatIds: [],
+      blockedChatIds: ["old"],
+    });
+    const bot = {
+      accountId: "account",
+      kind: "bot" as const,
+      id: "bot",
+      name: "机器人",
+      followed: true,
+      blocked: false,
+    };
+    expect(contactConfigPatch(bot, { ...config, blockedBotIds: ["bot"] }, "follow")).toEqual({
+      watchedBotIds: ["bot"],
+      blockedBotIds: [],
+    });
+    expect(contactConfigPatch(bot, config, "block")).toEqual({
+      watchedBotIds: [],
+      watchedUserIds: ["person"],
+      blockedBotIds: ["bot"],
+    });
+    const person = {
+      accountId: "account",
+      kind: "person" as const,
+      id: "person",
+      name: "小王",
+      followed: true,
+      blocked: false,
+    };
+    expect(contactConfigPatch(person, config, "unfollow")).toEqual({ watchedUserIds: [] });
   });
   it("飞书和 AI 草稿按主机、账号、会话和话题独立保存", () => {
     const base = draftKey("host", "account", "chat", "topic", "lark");

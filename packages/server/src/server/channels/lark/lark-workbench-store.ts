@@ -32,6 +32,13 @@ import {
 } from "./lark-workbench-rules.js";
 import { personalCommandResources } from "./lark-user-command-source.js";
 import {
+  isBlockedWorkbenchMatter,
+  isBlockedWorkbenchMessage,
+  isFollowedWorkbenchMatter,
+  isFollowedWorkbenchMessage,
+  type WorkbenchProfileSummary,
+} from "./lark-workbench-contacts.js";
+import {
   buildChatMatter,
   rebuildMattersFromMessages,
   syncMatterCompletion,
@@ -400,6 +407,32 @@ export class LarkWorkbenchStore {
       this.state.configs.find((c) => c.accountId === accountId) ?? { accountId, enabled: false },
     );
   }
+  private accountConfig(accountId: string): LarkWorkbenchConfig {
+    return (
+      this.state.configs.find((c) => c.accountId === accountId) ?? { accountId, enabled: false }
+    );
+  }
+  private accountChats(accountId: string) {
+    return new Map(
+      this.state.conversations
+        .filter((entry) => entry.accountId === accountId)
+        .map((entry) => [entry.chatId, entry] as const),
+    );
+  }
+  profileSummaries(accountId: string, accountVersion?: number): WorkbenchProfileSummary[] {
+    return this.state.profiles
+      .filter(
+        (entry) =>
+          entry.profile.accountId === accountId &&
+          (accountVersion === undefined || entry.accountVersion === accountVersion),
+      )
+      .map((entry) => ({
+        userId: entry.profile.userId,
+        name: entry.profile.name,
+        avatarUrl: entry.profile.avatarUrl,
+        chatterType: entry.chatterType,
+      }));
+  }
   configs(accountId?: string) {
     return structuredClone(
       this.state.configs.filter((c) => !accountId || c.accountId === accountId),
@@ -547,6 +580,18 @@ export class LarkWorkbenchStore {
     const conversation = state.conversations.find(
       (c) => c.accountId === input.accountId && c.chatId === m.chatId,
     );
+    if (config.blockedChatIds?.length || config.blockedBotIds?.length) {
+      const chatType = m.chatType === 1 ? "private" : "group";
+      const blockedChat = config.blockedChatIds?.includes(m.chatId) === true;
+      const blockedSender = config.blockedBotIds?.includes(m.fromId) === true;
+      const blockedCounterpart =
+        chatType === "private" &&
+        Boolean(
+          conversation?.counterpartId && config.blockedBotIds?.includes(conversation.counterpartId),
+        );
+      if (blockedChat || blockedSender || blockedCounterpart)
+        return { result: old, changed: false };
+    }
     const groupRules = evaluateWorkbenchGroupRules(config, m, conversation);
     const info = meeting(m.raw);
     const categories: LarkWorkbenchMessage["categories"] = old?.categories.slice() ?? [];
@@ -667,16 +712,17 @@ export class LarkWorkbenchStore {
     return { result: value, changed, message: value, matter: storedMatter };
   }
   private counts(accountId: string): LarkWorkbenchCounts {
+    const config = this.accountConfig(accountId);
+    const chats = this.accountChats(accountId);
+    const messages = this.state.messages.filter(
+      (m) => m.accountId === accountId && !isBlockedWorkbenchMessage(config, chats, m),
+    );
     const counts: LarkWorkbenchCounts = {
       all: 0,
-      messages: this.state.messages.filter((m) => m.accountId === accountId).length,
+      messages: messages.length,
       private: 0,
-      bot_private: this.state.messages.filter(
-        (m) =>
-          m.accountId === accountId &&
-          !m.outbound &&
-          m.chatType === "private" &&
-          m.senderType === "bot",
+      bot_private: messages.filter(
+        (m) => !m.outbound && m.chatType === "private" && m.senderType === "bot",
       ).length,
       mention: 0,
       meeting: 0,
@@ -685,7 +731,9 @@ export class LarkWorkbenchStore {
       completed: 0,
       summarized: 0,
     };
-    for (const matter of this.state.matters.filter((m) => m.accountId === accountId)) {
+    for (const matter of this.state.matters.filter(
+      (m) => m.accountId === accountId && !isBlockedWorkbenchMatter(config, chats, m),
+    )) {
       if (matter.completed) {
         counts.completed++;
         continue;
@@ -700,10 +748,19 @@ export class LarkWorkbenchStore {
     return counts;
   }
   private meetingsFor(accountId: string) {
+    const currentConfig = this.accountConfig(accountId);
+    const chats = this.accountChats(accountId);
     return buildWorkbenchMeetings({
       accountId,
-      messages: this.state.messages,
-      matters: this.state.matters,
+      messages: this.state.messages.filter(
+        (message) =>
+          message.accountId === accountId &&
+          !isBlockedWorkbenchMessage(currentConfig, chats, message),
+      ),
+      matters: this.state.matters.filter(
+        (matter) =>
+          matter.accountId === accountId && !isBlockedWorkbenchMatter(currentConfig, chats, matter),
+      ),
       meetingStates: this.state.meetingStates,
       autoCompleteEmptyMeetings:
         this.state.configs.find((config) => config.accountId === accountId)
@@ -716,11 +773,8 @@ export class LarkWorkbenchStore {
     const filter = action.filter ?? "all";
     const messageIds = action.messageIds ? new Set(action.messageIds) : undefined;
     const search = action.search?.trim().toLocaleLowerCase();
-    const chats = new Map(
-      this.state.conversations
-        .filter((c) => c.accountId === action.accountId)
-        .map((c) => [c.chatId, c]),
-    );
+    const config = this.accountConfig(action.accountId);
+    const chats = this.accountChats(action.accountId);
     const names = new Map(
       this.state.profiles
         .filter((p) => p.profile.accountId === action.accountId)
@@ -754,6 +808,7 @@ export class LarkWorkbenchStore {
     const sorted = all
       .filter(
         (m) =>
+          !isBlockedWorkbenchMessage(config, chats, m) &&
           matchesCategory(m) &&
           matchesSearch(m) &&
           (!messageIds || messageIds.has(m.messageId)) &&
@@ -768,8 +823,12 @@ export class LarkWorkbenchStore {
     const offset = action.cursor ? sorted.findIndex((m) => m.id === action.cursor) + 1 : 0;
     const messages = sorted.slice(offset, offset + (action.limit ?? 100));
     const hasMore = offset + messages.length < sorted.length;
+    const followedMessages = sorted
+      .filter((message) => isFollowedWorkbenchMessage(config, chats, message))
+      .slice(0, 5);
     return structuredClone({
       messages,
+      followedMessages,
       counts,
       hasMore,
       cursor: hasMore ? messages.at(-1)!.id : null,
@@ -791,11 +850,20 @@ export class LarkWorkbenchStore {
     const statuses = includeFailures
       ? new Set(["pending", "updating", "error", "unconfigured"])
       : new Set(["pending", "updating"]);
+    const blockedChats = new Map<string, Map<string, LarkWorkbenchConversation>>();
     return structuredClone(
-      this.state.matters.filter(
-        (matter) =>
-          (!accountId || matter.accountId === accountId) && statuses.has(matter.summaryStatus),
-      ),
+      this.state.matters.filter((matter) => {
+        if (accountId && matter.accountId !== accountId) return false;
+        if (!statuses.has(matter.summaryStatus)) return false;
+        const config = this.accountConfig(matter.accountId);
+        if (!config.blockedChatIds?.length && !config.blockedBotIds?.length) return true;
+        let chats = blockedChats.get(matter.accountId);
+        if (!chats) {
+          chats = this.accountChats(matter.accountId);
+          blockedChats.set(matter.accountId, chats);
+        }
+        return !isBlockedWorkbenchMatter(config, chats, matter);
+      }),
     );
   }
   matterMessages(accountId: string, chatId: string) {
@@ -848,11 +916,8 @@ export class LarkWorkbenchStore {
     const search = action.search?.trim().toLocaleLowerCase();
     const messages = this.state.messages.filter((m) => m.accountId === action.accountId);
     const messagesById = new Map(messages.map((m) => [m.messageId, m]));
-    const chats = new Map(
-      this.state.conversations
-        .filter((c) => c.accountId === action.accountId)
-        .map((c) => [c.chatId, c]),
-    );
+    const config = this.accountConfig(action.accountId);
+    const chats = this.accountChats(action.accountId);
     const names = new Map(
       this.state.profiles
         .filter((p) => p.profile.accountId === action.accountId)
@@ -894,6 +959,7 @@ export class LarkWorkbenchStore {
       .filter(
         (matter) =>
           matter.accountId === action.accountId &&
+          !isBlockedWorkbenchMatter(config, chats, matter) &&
           matchesCategory(matter) &&
           matchesSearch(matter) &&
           (!action.summarized || matter.summary.trim().length > 0) &&
@@ -903,8 +969,12 @@ export class LarkWorkbenchStore {
     const offset = action.cursor ? sorted.findIndex((m) => m.id === action.cursor) + 1 : 0;
     const page = sorted.slice(offset, offset + (action.limit ?? 100));
     const hasMore = offset + page.length < sorted.length;
+    const followedMatters = sorted
+      .filter((matter) => isFollowedWorkbenchMatter(config, chats, matter))
+      .slice(0, 5);
     return structuredClone({
       matters: page,
+      followedMatters,
       counts: this.counts(action.accountId),
       hasMore,
       cursor: hasMore ? page.at(-1)!.id : null,

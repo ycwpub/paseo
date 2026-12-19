@@ -51,6 +51,16 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: 1,
     borderColor: theme.colors.border,
   },
+  contactSection: {
+    padding: 12,
+    gap: 8,
+    borderBottomWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  contactKindGroup: { gap: 6 },
+  contactRow: { flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" },
+  contactBody: { flex: 1, minWidth: 90, gap: 2 },
+  contactActions: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 4 },
   followAddFrame: {
     width: 40,
     height: 40,

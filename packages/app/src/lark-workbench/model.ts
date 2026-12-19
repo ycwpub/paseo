@@ -1,5 +1,7 @@
 import type {
   LarkWorkbenchAction,
+  LarkWorkbenchConfig,
+  LarkWorkbenchContact,
   LarkWorkbenchFilter,
   LarkWorkbenchMatter,
   LarkWorkbenchMessage,
@@ -7,7 +9,7 @@ import type {
   LarkWorkbenchConversation,
 } from "@getpaseo/protocol/channel/lark/workbench-types";
 
-export type WorkbenchView = LarkWorkbenchFilter | "history" | "board";
+export type WorkbenchView = LarkWorkbenchFilter | "history" | "board" | "contacts";
 export type WorkbenchMessageQuery = Pick<
   Extract<LarkWorkbenchAction, { op: "messages" }>,
   "filter" | "completed" | "search"
@@ -16,6 +18,7 @@ export type WorkbenchMessageQuery = Pick<
 export const navigationItems = [
   { id: "all", label: "全部事项" },
   { id: "board", label: "事项看板" },
+  { id: "contacts", label: "联系人" },
   { id: "history", label: "历史事项" },
   { id: "private", label: "私聊事项" },
   { id: "mention", label: "@群聊事项" },
@@ -25,6 +28,72 @@ export const navigationItems = [
   { id: "watched_user", label: "关注用户的私聊和群聊消息" },
   { id: "messages", label: "全部消息" },
 ] as const;
+
+export type WorkbenchContactRelation = "followed" | "contact" | "blocked";
+
+export function contactRelationOf(contact: LarkWorkbenchContact): WorkbenchContactRelation {
+  if (contact.blocked) return "blocked";
+  return contact.followed ? "followed" : "contact";
+}
+
+export type ContactRelationAction = "follow" | "unfollow" | "block" | "unblock";
+
+function withId(list: readonly string[] | undefined, id: string): string[] {
+  return [...new Set([...(list ?? []), id])];
+}
+function withoutId(list: readonly string[] | undefined, id: string): string[] {
+  return (list ?? []).filter((value) => value !== id);
+}
+
+export function contactConfigPatch(
+  contact: LarkWorkbenchContact,
+  config: LarkWorkbenchConfig,
+  action: ContactRelationAction,
+): Partial<Omit<LarkWorkbenchConfig, "accountId">> {
+  if (contact.kind === "group") {
+    const id = contact.chatId ?? contact.id;
+    if (action === "follow")
+      return {
+        watchedChatIds: withId(config.watchedChatIds, id),
+        excludedWatchedChatIds: withoutId(config.excludedWatchedChatIds, id),
+        blockedChatIds: withoutId(config.blockedChatIds, id),
+      };
+    if (action === "unfollow")
+      return {
+        watchedChatIds: withoutId(config.watchedChatIds, id),
+        excludedWatchedChatIds: withId(config.excludedWatchedChatIds, id),
+      };
+    if (action === "block")
+      return {
+        watchedChatIds: withoutId(config.watchedChatIds, id),
+        excludedWatchedChatIds: withId(config.excludedWatchedChatIds, id),
+        blockedChatIds: withId(config.blockedChatIds, id),
+      };
+    return { blockedChatIds: withoutId(config.blockedChatIds, id) };
+  }
+  if (contact.kind === "bot") {
+    const id = contact.id;
+    if (action === "follow")
+      return {
+        watchedBotIds: withId(config.watchedBotIds, id),
+        blockedBotIds: withoutId(config.blockedBotIds, id),
+      };
+    if (action === "unfollow")
+      return {
+        watchedBotIds: withoutId(config.watchedBotIds, id),
+        watchedUserIds: withoutId(config.watchedUserIds, id),
+      };
+    if (action === "block")
+      return {
+        watchedBotIds: withoutId(config.watchedBotIds, id),
+        watchedUserIds: withoutId(config.watchedUserIds, id),
+        blockedBotIds: withId(config.blockedBotIds, id),
+      };
+    return { blockedBotIds: withoutId(config.blockedBotIds, id) };
+  }
+  if (action === "follow") return { watchedUserIds: withId(config.watchedUserIds, contact.id) };
+  return { watchedUserIds: withoutId(config.watchedUserIds, contact.id) };
+}
 
 export function draftKey(
   serverId: string,

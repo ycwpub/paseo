@@ -34,6 +34,9 @@ const configFields = {
   defaultModelScenarioId: optionalId,
   watchedChatIds: z.array(id).max(1000).optional(),
   watchedUserIds: z.array(id).max(1000).optional(),
+  watchedBotIds: z.array(id).max(1000).optional(),
+  blockedChatIds: z.array(id).max(1000).optional(),
+  blockedBotIds: z.array(id).max(1000).optional(),
   excludedWatchedChatIds: z.array(id).max(1000).optional(),
   ignoredChatIds: z.array(id).max(1000).optional(),
   ignoredBotIds: z.array(id).max(1000).optional(),
@@ -316,6 +319,16 @@ export const LarkWorkbenchRequestSchema = z.object({
   requestId: id,
   action: LarkWorkbenchActionSchema,
 });
+export const LarkWorkbenchContactSchema = z.object({
+  accountId: id,
+  kind: z.enum(["person", "group", "bot"]),
+  id,
+  name: z.string(),
+  avatarUrl: z.string().optional(),
+  chatId: id.optional(),
+  followed: z.boolean(),
+  blocked: z.boolean(),
+});
 export const LarkWorkbenchProfileSchema: z.ZodType<LarkWorkbenchProfile> = z.object({
   accountId: id,
   userId: id,
@@ -336,6 +349,9 @@ export const LarkWorkbenchResponsePayloadSchema: z.ZodType<LarkWorkbenchResponse
   conversations: z.array(LarkWorkbenchConversationSchema).optional(),
   profile: LarkWorkbenchProfileSchema.optional(),
   profiles: z.array(LarkWorkbenchProfileSchema).optional(),
+  contacts: z.array(LarkWorkbenchContactSchema).optional(),
+  followedMatters: z.array(LarkWorkbenchMatterSchema).optional(),
+  followedMessages: z.array(LarkWorkbenchMessageSchema).optional(),
   counts: z
     .object({
       all: z.number(),

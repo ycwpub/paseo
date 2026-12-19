@@ -172,6 +172,7 @@ export const Boxes = StubIcon;
 export const Bug = StubIcon;
 export const ChevronUp = StubIcon;
 export const Compass = StubIcon;
+export const Contact = StubIcon;
 export const CornerUpLeft = StubIcon;
 export const Database = StubIcon;
 export const Feather = StubIcon;

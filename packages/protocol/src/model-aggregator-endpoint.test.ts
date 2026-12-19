@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  AGGREGATOR_AGENT_WIRE_API,
+  aggregatorModelsPath,
   hasLegacyArkWireVersionPath,
   normalizeAggregatorBaseUrl,
+  normalizeAggregatorWireApis,
   resolveAggregatorTargetUrl,
   resolveAggregatorWirePath,
+  targetSupportsWireApi,
 } from "./model-aggregator-endpoint.js";
 
 describe("model aggregator endpoint mapping", () => {
@@ -49,5 +53,30 @@ describe("model aggregator endpoint mapping", () => {
     );
     expect(hasLegacyArkWireVersionPath("https://ark.example/api/v3")).toBe(true);
     expect(hasLegacyArkWireVersionPath("https://ark.example/api")).toBe(false);
+  });
+
+  it("normalizes wire API arrays with legacy fallback and protocol checks", () => {
+    expect(
+      normalizeAggregatorWireApis({ wireApis: ["messages", "responses", "messages"] }),
+    ).toEqual(["messages", "responses"]);
+    expect(normalizeAggregatorWireApis({ wireApis: [], wireApi: "chat_completions" })).toEqual([
+      "chat_completions",
+    ]);
+    expect(normalizeAggregatorWireApis({})).toEqual(["responses"]);
+    expect(targetSupportsWireApi({ wireApis: ["responses"] }, "messages")).toBe(false);
+    expect(targetSupportsWireApi({ wireApis: ["responses", "messages"] }, "messages")).toBe(true);
+  });
+
+  it("maps bundled agents to their wire API and builds model list query paths", () => {
+    expect(AGGREGATOR_AGENT_WIRE_API).toEqual({
+      codex: "responses",
+      claude: "messages",
+      traecli: "responses",
+      opencode: "chat_completions",
+    });
+    expect(aggregatorModelsPath()).toBe("/v1/models");
+    expect(aggregatorModelsPath({ wireApi: "messages", agent: "claude" })).toBe(
+      "/v1/models?wire_api=messages&agent=claude",
+    );
   });
 });

@@ -1,8 +1,9 @@
 # 通用模型连接与独立 LiteLLM 代理
 
-> 协议转换的新能力已整合进模型聚合代理：聚合代理始终对上游提供 Responses /
-> Chat Completions / Messages 三种协议，转发目标声明下游原生 `wireApi`（缺省 `responses`），
-> 由聚合代理内置完成互转。本独立 LiteLLM 代理保留用于旧配置导入与兼容，管理入口已收进模型聚合代理二级配置页。
+> 协议支持的新能力已整合进模型聚合代理：聚合代理对上游提供 Responses /
+> Chat Completions / Messages 三种协议，转发目标用 `wireApis` 声明下游原生支持的协议数组
+> （历史单值 `wireApi` 兼容读取，均缺失时按 `responses` 归一化）；入站协议在数组内直接透传，
+> 不在数组内返回「协议不支持」错误，不再做隐式协议转换。本独立 LiteLLM 代理保留用于旧配置导入与兼容，管理入口已收进模型聚合代理二级配置页。
 
 模型提供方支持任意兼容 Responses、Anthropic Messages 或 Chat Completions API 的
 HTTP(S) 服务，不要求方舟域名或 `ep-` 模型前缀。已有 `arkConnections`、Provider ID
@@ -34,7 +35,7 @@ IP、IPv6、端口、域名和基础路径；可用 `proxy.models` 将上游模�
 
 ## 本机安装与生命周期
 
-旧版 LiteLLM 协议转换代理不再在“Agent 与模型”顶层单独展示，而是作为兼容分区内嵌在模型聚合代理二级配置页；仍保留原二级路由供旧链接访问。在该分区配置本地端口及 Python、venv、LiteLLM 路径，新模型接入应使用聚合代理转发目标的 `wireApi` 协议转换。
+旧版 LiteLLM 协议转换代理不再在“Agent 与模型”顶层单独展示，而是作为兼容分区内嵌在模型聚合代理二级配置页；仍保留原二级路由供旧链接访问。在该分区配置本地端口及 Python、venv、LiteLLM 路径，新模型接入应使用聚合代理转发目标的 `wireApis` 透传协议配置。
 分区打开时即展示当前生效的 Python、venv、LiteLLM 路径（优先读取 `runtime.json`，旧安装与未安装时按现有 venv 或默认值推导），不再留空等待检查。
 点击“检查环境”只读取环境，不下载、创建目录或停止服务。检查结果逐项展示最终绝对路径、
 版本、复用／下载／创建／安装／升级和校验错误，也列出 Python 安装工具的下载。

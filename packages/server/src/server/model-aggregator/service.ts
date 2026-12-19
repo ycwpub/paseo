@@ -27,8 +27,10 @@ import {
 } from "./store.js";
 import { validateAggregatorConfig, explainRoute, defaultAggregatorConfig } from "./routing.js";
 import {
+  AGGREGATOR_AGENT_WIRE_API,
   AGGREGATOR_DEFAULT_WIRE_API,
   normalizeAggregatorBaseUrl,
+  normalizeAggregatorWireApis,
   resolveAggregatorTargetUrl,
 } from "@getpaseo/protocol/model-aggregator-endpoint";
 import { resolveNodePath } from "./node-runtime.js";
@@ -114,7 +116,10 @@ export class ModelAggregatorService {
     if (!match?.[1]) return 0;
     const catalogPath = path.resolve(expandHomePath(match[1], this.userHome));
     if (path.basename(catalogPath) !== "aggregator.models.json") return 0;
-    const models = await fetchAggregatorModels({ host: config.host, port: config.port });
+    const models = await fetchAggregatorModels({ host: config.host, port: config.port }, fetch, {
+      agent: "codex",
+      wireApi: AGGREGATOR_AGENT_WIRE_API.codex,
+    });
     if (models.length === 0) return 0;
     await writePrivateFileAtomic(catalogPath, JSON.stringify(buildCodexCatalog(models), null, 2));
     return models.length;
@@ -204,7 +209,11 @@ export class ModelAggregatorService {
           configPath: action.configPath,
           model: action.model,
           makeDefault: action.makeDefault,
-          fetchModels: () => fetchAggregatorModels({ host: config.host, port: config.port }),
+          fetchModels: () =>
+            fetchAggregatorModels({ host: config.host, port: config.port }, fetch, {
+              agent: action.agent,
+              wireApi: AGGREGATOR_AGENT_WIRE_API[action.agent],
+            }),
         });
         return this.status({ agentProfile: result });
       }
@@ -546,10 +555,11 @@ async function probeTarget(
   let url = target.modelsUrl;
   if (!url && target.sourceType === "ark") {
     const arkBaseUrl = normalizeAggregatorBaseUrl("ark", target.baseUrl);
-    url = resolveAggregatorTargetUrl(
-      { sourceType: "ark", baseUrl: arkBaseUrl },
-      target.wireApi ?? AGGREGATOR_DEFAULT_WIRE_API,
-    );
+    const wireApis = normalizeAggregatorWireApis(target);
+    const protocol = wireApis.includes(AGGREGATOR_DEFAULT_WIRE_API)
+      ? AGGREGATOR_DEFAULT_WIRE_API
+      : wireApis[0]!;
+    url = resolveAggregatorTargetUrl({ sourceType: "ark", baseUrl: arkBaseUrl }, protocol);
   }
   if (!url) url = target.baseUrl.replace(/\/+$/, "") + "/models";
   try {

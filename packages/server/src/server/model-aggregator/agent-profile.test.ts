@@ -160,4 +160,22 @@ describe("fetchAggregatorModelCatalog", () => {
     expect(catalog.models).toEqual([{ id: "a/shared", target_id: "a" }]);
     expect(catalog.conflicts).toEqual([{ model: "a/shared", targetIds: ["a", "b"] }]);
   });
+
+  it("passes wire API and agent query params when provided", async () => {
+    let requested = "";
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      requested = String(input);
+      return new Response(JSON.stringify({ object: "list", data: [{ id: "m1" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+    const catalog = await fetchAggregatorModelCatalog(
+      { host: "127.0.0.1", port: 8791 },
+      fetchImpl,
+      { wireApi: "messages", agent: "claude" },
+    );
+    expect(requested).toBe("http://127.0.0.1:8791/v1/models?wire_api=messages&agent=claude");
+    expect(catalog.models).toEqual([{ id: "m1" }]);
+  });
 });

@@ -1,5 +1,12 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 model-aggregator-wire-apis-agent
+
+聚合代理下游目标改为用 `wireApis` 数组声明支持的 Wire API 协议（Responses / Chat Completions / Messages，新目标默认三种；历史单值 `wireApi` 兼容读取并镜像首项，均缺失时按 `responses` 归一化）。`GET /v1/models` 支持 `wire_api` 与 `agent` 查询参数：`wire_api` 在目标数组内才返回该下游模型，未传时返回全部启用下游模型，非法协议返回 400「协议不支持」，`agent` 校验为 `codex|claude|traecli|opencode` 并透传给 Ferry 模型列表作为 `User-Agent`。推理转发改为直接透传请求与响应/SSE，入站协议不在目标数组内返回 HTTP 400 `aggregator_unsupported_protocol`，移除内置协议转换。Paseo 内部模型列表调用、Agent profile 与模型源同步 URL 携带 `agent` 及对应 `wire_api`，界面模型列表预览保持不过滤。
+
+Owned：`packages/protocol/src/model-aggregator.ts`、`model-aggregator-endpoint.ts` 及测试、`packages/server/src/server/model-aggregator/{store.ts,routing.ts,service.ts,agent-profile.ts,aggregator-runner.mjs,runner-source.ts,sources.integration.test.ts,runner.integration.test.ts,quota.integration.test.ts}` 与定向测试、`packages/app/src/provider-settings/internal/model-aggregator-{form,panel,target-page}.ts(x)` 及定向测试；文档 `docs/product-extensions/model-aggregator.md`、`model-gateway.md`。
+验证：协议端点与 server 聚合器定向 115 项、App 表单 19 项、聚合面板 Chromium 浏览器 15 项通过；protocol/server typecheck 通过，app typecheck 仅剩既有 e2e 缺少 server dist 报错；改动文件 oxfmt 通过；oxlint 仅剩 `aggregator-runner.mjs` 既有 `dispatchForward` 复杂度超阈值报错。未提交、未合并、未安装，未重启共享 6767 daemon。
+
 ## 2026-12-19 model-aggregator-ferry-codex-priority
 
 聚合代理拉取 Ferry 模型列表统一使用 codex 身份（`User-Agent: codex`），Ferry 源返回 codex 模型 ID（`ferry-...`）而非 Claude ID；目标三级页提示与模型 ID 占位同步为 codex 示例。支持为下游指定模型设置列表优先级 `priority`：默认 100，数值越大越靠前，相同优先级保持原有顺序（目标顺序、目标内手动模型在前再上游列表顺序），所有下游源模型合并后统一排序；表单、协议校验、运行时快照与 `/v1/models` 输出均携带优先级，条目输出 `priority` 字段。

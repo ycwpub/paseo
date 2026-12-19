@@ -7,6 +7,11 @@ import type {
   AggregatorModelConflict,
   AggregatorModelEntry,
 } from "@getpaseo/protocol/model-aggregator";
+import {
+  AGGREGATOR_AGENT_WIRE_API,
+  aggregatorModelsPath,
+  type AggregatorModelListQuery,
+} from "@getpaseo/protocol/model-aggregator-endpoint";
 import { writePrivateFileAtomic } from "../private-files.js";
 import {
   expandHomePath,
@@ -191,12 +196,14 @@ function parseModelConflicts(raw: unknown): AggregatorModelConflict[] {
 export async function fetchAggregatorModelCatalog(
   endpoint: AggregatorEndpoint,
   fetchImpl: typeof fetch = fetch,
+  query: AggregatorModelListQuery = {},
 ): Promise<AggregatorModelCatalog> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 4000);
   timer.unref?.();
   try {
-    const response = await fetchImpl(`http://${endpoint.host}:${endpoint.port}/v1/models`, {
+    const url = `http://${endpoint.host}:${endpoint.port}${aggregatorModelsPath(query)}`;
+    const response = await fetchImpl(url, {
       signal: controller.signal,
     });
     if (!response.ok) throw new Error(`聚合代理模型列表返回 HTTP ${response.status}`);
@@ -220,8 +227,9 @@ export async function fetchAggregatorModelCatalog(
 export async function fetchAggregatorModels(
   endpoint: AggregatorEndpoint,
   fetchImpl: typeof fetch = fetch,
+  query: AggregatorModelListQuery = {},
 ): Promise<AggregatorModelEntry[]> {
-  return (await fetchAggregatorModelCatalog(endpoint, fetchImpl)).models;
+  return (await fetchAggregatorModelCatalog(endpoint, fetchImpl, query)).models;
 }
 
 async function readJsonObject(file: string): Promise<Record<string, unknown>> {
@@ -597,7 +605,13 @@ export async function writeAgentProfile(
   const userHome = options.userHome ?? os.homedir();
   const endpoint = { host: options.host, port: options.port };
   const profileRoot = path.join(options.directory, "profiles", options.agent);
-  const fetchModels = options.fetchModels ?? (() => fetchAggregatorModels(endpoint));
+  const fetchModels =
+    options.fetchModels ??
+    (() =>
+      fetchAggregatorModels(endpoint, fetch, {
+        agent: options.agent,
+        wireApi: AGGREGATOR_AGENT_WIRE_API[options.agent],
+      }));
   const models = await fetchModels().catch(() => [] as AggregatorModelEntry[]);
   const selectedModel = options.model?.trim() || models[0]?.id || "";
   if (!selectedModel) {

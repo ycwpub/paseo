@@ -14,6 +14,13 @@ const fixture = vi.hoisted(() => ({
   coordinationRequest: vi.fn(),
   gatewayRequest: vi.fn(),
   copy: vi.fn(),
+  patchConfig: vi.fn(),
+  daemonConfig: {
+    providers: {} as Record<
+      string,
+      { modelSources: Array<{ id: string; url: string; [key: string]: unknown }> }
+    >,
+  },
   supported: true,
   push: vi.fn(),
   replace: vi.fn(),
@@ -68,7 +75,10 @@ vi.mock("@/runtime/host-runtime", () => ({
 }));
 
 vi.mock("@/hooks/use-daemon-config", () => ({
-  useDaemonConfig: () => ({ config: {}, patchConfig: vi.fn() }),
+  useDaemonConfig: () => ({
+    config: fixture.daemonConfig,
+    patchConfig: fixture.patchConfig,
+  }),
 }));
 
 const arkTarget = {
@@ -198,6 +208,7 @@ beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   await page.viewport(1100, 1500);
   vi.clearAllMocks();
+  fixture.daemonConfig = { providers: {} };
   fixture.supported = true;
   fixture.copy.mockResolvedValue(undefined);
   fixture.request.mockImplementation(async (action: { type: string }) => {
@@ -445,9 +456,59 @@ it("integrates agents at the aggregate proxy level and exposes three protocols p
   expect(screen.queryByText("Agent 接入")).toBeNull();
   expect(screen.queryByText("透明透传")).toBeNull();
   expect(screen.getByTestId("agg-wire-responses")).toBeTruthy();
-  expect(
-    screen.getByText(/始终提供 Responses、Chat Completions 与 Messages 三种协议/u),
-  ).toBeTruthy();
+  expect(screen.getByTestId("agg-wire-chat")).toBeTruthy();
+  expect(screen.getByTestId("agg-wire-messages")).toBeTruthy();
+  expect(screen.getByText(/可多选下游原生支持的协议/u)).toBeTruthy();
+  expect(screen.getByText(/不在数组内的协议会返回「协议不支持」/u)).toBeTruthy();
+
+  await page.getByTestId("agg-wire-chat").click();
+  await page.getByTestId("agg-target-save").click();
+  await waitFor(() =>
+    expect(fixture.request.mock.calls.some((call) => call[0]?.type === "save")).toBe(true),
+  );
+  const saveCall = fixture.request.mock.calls.find((call) => call[0]?.type === "save");
+  const savedArk = saveCall?.[0].config.targets.find(
+    (target: { id: string }) => target.id === "ark",
+  );
+  expect(savedArk.wireApis).toEqual(["responses", "chat_completions"]);
+  expect(savedArk.wireApi).toBe("responses");
+});
+
+it("syncs aggregator model source URLs with wire_api and agent for every provider", async () => {
+  fixture.daemonConfig = {
+    providers: Object.fromEntries(
+      ["codex", "claude", "traecli", "opencode"].map((provider) => [
+        provider,
+        {
+          modelSources: [
+            { id: "aggregator", url: "http://127.0.0.1:8791/v1/models" },
+            { id: "custom", url: "https://example.com/models" },
+          ],
+        },
+      ]),
+    ),
+  };
+  mountPanel();
+  await waitFor(() =>
+    expect((screen.getByTestId("aggregator-port") as HTMLInputElement).value).toBe("8791"),
+  );
+  await page.getByTestId("aggregator-save").click();
+  await waitFor(() => expect(fixture.patchConfig).toHaveBeenCalledTimes(1));
+  const patch = fixture.patchConfig.mock.calls[0]?.[0] as {
+    providers: Record<string, { modelSources: Array<{ id: string; url: string }> }>;
+  };
+  const expected: Record<string, string> = {
+    codex: "http://127.0.0.1:8791/v1/models?wire_api=responses&agent=codex",
+    claude: "http://127.0.0.1:8791/v1/models?wire_api=messages&agent=claude",
+    traecli: "http://127.0.0.1:8791/v1/models?wire_api=responses&agent=traecli",
+    opencode: "http://127.0.0.1:8791/v1/models?wire_api=chat_completions&agent=opencode",
+  };
+  for (const [provider, url] of Object.entries(expected)) {
+    expect(patch.providers[provider]?.modelSources).toEqual([
+      { id: "aggregator", url },
+      { id: "custom", url: "https://example.com/models" },
+    ]);
+  }
 });
 
 it("offers every aggregated model in the default model dropdown", async () => {

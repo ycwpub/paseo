@@ -2099,7 +2099,8 @@ offline Host. Implementation points: `workspace-route-state-views.tsx`,
 `app/h/[serverId]/agent/[agentId].tsx`, `host-refusal-alert.tsx`, and `sessions-screen.tsx`.
 Regression coverage: `workspace-route-state-views.test.tsx`,
 `workspace-route-state.capability-regressions.test.ts`, `agent-route-resolution-view.test.tsx`,
-and `sessions-screen.project-lifecycle.test.tsx`.
+`sessions-screen.project-lifecycle.test.tsx`, and
+`e2e/browser/mobile-route-failure-shell.spec.ts`.
 
 ### Lark group message processors
 

@@ -135,7 +135,7 @@ describe("aggregator form model", () => {
     const savedArk = config.targets.find((target) => target.id === "ark")!;
     expect(savedArk.sourceType).toBe("ark");
     expect(savedArk.baseUrl).toBe("https://ark.example/api");
-    expect(savedArk.wireApi).toBeUndefined();
+    expect(savedArk.wireApi).toBe("responses");
     expect(savedArk.modelMapping).toEqual({ prefix: "ark-" });
     expect(savedArk.match).toMatchObject({ match: "prefix", pattern: "ark-" });
     expect(savedArk.models).toEqual([
@@ -149,14 +149,14 @@ describe("aggregator form model", () => {
     ]);
   });
 
-  it("defaults new ferry and ark targets to transparent wire passthrough", () => {
+  it("defaults new ferry and ark targets to the Responses wire API", () => {
     const ferry = createEmptyTarget("ferry", "f1");
     const ark = createEmptyTarget("ark", "a1");
-    expect(ferry.wireApi).toBe("");
-    expect(ark.wireApi).toBe("");
+    expect(ferry.wireApi).toBe("responses");
+    expect(ark.wireApi).toBe("responses");
     const form = validForm();
     const { config } = buildSavePayload(form);
-    expect(config.targets[0]!.wireApi).toBeUndefined();
+    expect(config.targets[0]!.wireApi).toBe("responses");
   });
 
   it("rejects modelsUrl on ark targets", () => {
@@ -248,6 +248,35 @@ describe("aggregator form model", () => {
     expect(moveDraft([1, 2, 3], 2, 1)).toEqual([1, 2, 3]);
   });
 
+  it("always saves a downstream wireApi and treats legacy targets without one as responses", () => {
+    const form = validForm();
+    form.targets[0]!.wireApi = "chat_completions";
+    const { config } = buildSavePayload(form);
+    expect(config.targets[0]!.wireApi).toBe("chat_completions");
+
+    const legacy = {
+      config: {
+        version: 1,
+        name: "agg",
+        host: "127.0.0.1",
+        port: 8791,
+        autostart: true,
+        maxBodyBytes: 1024,
+        targets: [
+          {
+            id: "legacy",
+            name: "Legacy",
+            baseUrl: "https://ark.example/api",
+            auth: { type: "none" },
+          },
+        ],
+        routes: [],
+      },
+      targets: [],
+    } as unknown as ModelAggregatorStatus;
+    expect(formFromStatus(legacy).targets[0]!.wireApi).toBe("responses");
+  });
+
   it("round-trips a sanitized status, migrates legacy routes into target matches and normalizes ark base", () => {
     const status = {
       config: {
@@ -297,7 +326,7 @@ describe("aggregator form model", () => {
     expect(target.secretInput).toBe("");
     expect(target.sourceType).toBe("ark");
     expect(target.baseUrl).toBe("https://ark.example/api");
-    expect(target.wireApi).toBe("");
+    expect(target.wireApi).toBe("responses");
     expect(target.matchType).toBe("exact");
     expect(target.matchPattern).toBe("m");
     expect(target.matchPriority).toBe("1");

@@ -27,6 +27,7 @@ import {
 } from "./store.js";
 import { validateAggregatorConfig, explainRoute, defaultAggregatorConfig } from "./routing.js";
 import {
+  AGGREGATOR_DEFAULT_WIRE_API,
   normalizeAggregatorBaseUrl,
   resolveAggregatorTargetUrl,
 } from "@getpaseo/protocol/model-aggregator-endpoint";
@@ -545,9 +546,10 @@ async function probeTarget(
   let url = target.modelsUrl;
   if (!url && target.sourceType === "ark") {
     const arkBaseUrl = normalizeAggregatorBaseUrl("ark", target.baseUrl);
-    url = target.wireApi
-      ? resolveAggregatorTargetUrl({ sourceType: "ark", baseUrl: arkBaseUrl }, target.wireApi)
-      : arkBaseUrl;
+    url = resolveAggregatorTargetUrl(
+      { sourceType: "ark", baseUrl: arkBaseUrl },
+      target.wireApi ?? AGGREGATOR_DEFAULT_WIRE_API,
+    );
   }
   if (!url) url = target.baseUrl.replace(/\/+$/, "") + "/models";
   try {

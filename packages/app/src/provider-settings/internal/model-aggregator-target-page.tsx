@@ -6,7 +6,6 @@ import { SettingsCard, SettingsSection } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { useHostFeature } from "@/runtime/host-features";
 import type {
-  AggregatorAgent,
   AggregatorMatch,
   AggregatorModelEntry,
   AggregatorSourceType,
@@ -30,7 +29,6 @@ import {
   type ActionFeedback,
 } from "./model-aggregator-host";
 import { ChoiceButton, StatusBadge, TextField } from "./model-aggregator-controls";
-import { AggregatorAgentCard } from "./model-aggregator-agent-card";
 import {
   buildModelAggregatorSettingsRoute,
   buildModelAggregatorTargetSettingsRoute,
@@ -308,41 +306,6 @@ export function ModelAggregatorTargetPage({
     }
   }, [activeTargetId, form, host, serverId]);
 
-  const handleWriteAgent = useCallback(
-    async (
-      agent: AggregatorAgent,
-      mode: "profile" | "replace",
-      configPath: string,
-      model: string,
-    ) => {
-      const response = await host.act(
-        {
-          type: "writeAgentProfile",
-          agent,
-          mode,
-          ...(configPath.trim() ? { configPath: configPath.trim() } : {}),
-          ...(model.trim() ? { model: model.trim() } : {}),
-          makeDefault: mode === "replace",
-        },
-        "agentProfile",
-      );
-      if (response.ok) {
-        const result = response.status?.agentProfile;
-        setFeedback({
-          tone: "success",
-          text:
-            mode === "profile"
-              ? `已生成 ${agent} 独立配置${result?.startCommandPath ? `：${result.startCommandPath}` : "。"}`
-              : `已替换 ${agent} 配置${result?.backupPath ? `，原配置备份在 ${result.backupPath}` : "。"}`,
-        });
-      } else {
-        setFeedback({ tone: "error", text: response.error ?? "写入 Agent 配置失败。" });
-      }
-    },
-    [host],
-  );
-
-  const handleWireTransparent = useCallback(() => patchTarget({ wireApi: "" }), [patchTarget]);
   const handleWireResponses = useCallback(
     () => patchTarget({ wireApi: "responses" }),
     [patchTarget],
@@ -468,11 +431,8 @@ export function ModelAggregatorTargetPage({
             : "Ferry Base URL 填写公共前缀（如 http://127.0.0.1:8790/v1）；聚合代理会按协议拼接 /responses、/chat/completions 或 /messages。"}
         </Text>
         <View style={styles.field}>
-          <Text style={styles.label}>Wire API 协议</Text>
+          <Text style={styles.label}>下游原生协议（Wire API）</Text>
           <View style={styles.row}>
-            <ChoiceButton active={target.wireApi === ""} onPress={handleWireTransparent}>
-              透明透传
-            </ChoiceButton>
             <ChoiceButton
               active={target.wireApi === "responses"}
               onPress={handleWireResponses}
@@ -488,7 +448,11 @@ export function ModelAggregatorTargetPage({
             </ChoiceButton>
           </View>
           <Text style={styles.hint}>
-            默认透明透传：按入站协议和来源类型拼接后缀，不做协议转换；选择固定协议时，其他入站协议会先转换再发往上游。
+            聚合代理对上游始终提供 Responses、Chat Completions 与 Messages
+            三种协议；这里选择下游原生支持的协议，其他入站协议会自动转换后再发往该下游。未配置的历史目标按
+            Responses 处理。
+          </Text>
+          <Text style={styles.hint}>
             Ferry 与方舟使用统一的 Wire API 映射：Responses → /responses 或 /v3/responses；Chat
             Completions → /chat/completions 或 /v3/chat/completions；Messages → /messages 或
             /compatible/v1/messages。
@@ -786,17 +750,10 @@ export function ModelAggregatorTargetPage({
           </Text>
         ) : null}
         <Text style={styles.hint}>
-          保存后如需让新配置生效，可回到「模型聚合代理」页面执行安装/重启。
+          保存后如需让新配置生效，可回到「模型聚合代理」页面执行安装/重启；Agent
+          接入在聚合代理整体配置页统一生成。
         </Text>
       </SettingsCard>
-
-      <AggregatorAgentCard
-        models={host.status?.models}
-        result={host.status?.agentProfile}
-        busy={host.busyKey === "agentProfile"}
-        preferredTargetId={target.id}
-        onWrite={handleWriteAgent}
-      />
     </SettingsSection>
   );
 }

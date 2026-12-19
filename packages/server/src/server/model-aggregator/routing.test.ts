@@ -28,11 +28,11 @@ describe("validateAggregatorConfig", () => {
     expect(base.routes).toEqual([]);
     expect(base.targets.find((target) => target.id === "ferry")?.sourceType).toBe("ferry");
     expect(base.targets.find((target) => target.id === "ferry")?.match?.pattern).toBe("ferry-");
-    expect(base.targets.find((target) => target.id === "ferry")?.wireApi).toBeUndefined();
+    expect(base.targets.find((target) => target.id === "ferry")?.wireApi).toBe("responses");
     const ark = base.targets.find((target) => target.id === "ark");
     expect(ark?.sourceType).toBe("ark");
     expect(ark?.baseUrl).toBe("https://ark-cn-beijing.bytedance.net/api");
-    expect(ark?.wireApi).toBeUndefined();
+    expect(ark?.wireApi).toBe("responses");
     expect(ark?.modelMapping?.prefix).toBe("ark-");
     expect(ark?.match?.pattern).toBe("ark-");
   });
@@ -427,38 +427,21 @@ describe("disabled targets", () => {
 });
 
 describe("explainRoute", () => {
-  it("lists every transparent protocol URL for a matched ark target", () => {
+  it("defaults a target without wireApi to the Responses URL", () => {
     const result = explainRoute(base, "ark-ep-20261214193227-fjkqw");
     expect(result.matched).toBe(true);
     expect(result.targetId).toBe("ark");
     expect(result.upstreamModel).toBe("ep-20261214193227-fjkqw");
-    expect(result.finalUrl).toBeUndefined();
-    expect(result.finalUrls).toEqual([
-      {
-        protocol: "responses",
-        url: "https://ark-cn-beijing.bytedance.net/api/v3/responses",
-      },
-      {
-        protocol: "chat_completions",
-        url: "https://ark-cn-beijing.bytedance.net/api/v3/chat/completions",
-      },
-      {
-        protocol: "messages",
-        url: "https://ark-cn-beijing.bytedance.net/api/compatible/v1/messages",
-      },
-    ]);
+    expect(result.finalUrl).toBe("https://ark-cn-beijing.bytedance.net/api/v3/responses");
+    expect(result.finalUrls).toBeUndefined();
   });
 
-  it("lists every transparent protocol URL for a matched ferry target", () => {
+  it("defaults a supported source without wireApi to the Responses URL", () => {
     const result = explainRoute(base, "ferry-gpt-5");
     expect(result.matched).toBe(true);
     expect(result.targetId).toBe("ferry");
-    expect(result.finalUrl).toBeUndefined();
-    expect(result.finalUrls).toEqual([
-      { protocol: "responses", url: "http://127.0.0.1:8790/v1/responses" },
-      { protocol: "chat_completions", url: "http://127.0.0.1:8790/v1/chat/completions" },
-      { protocol: "messages", url: "http://127.0.0.1:8790/v1/messages" },
-    ]);
+    expect(result.finalUrl).toBe("http://127.0.0.1:8790/v1/responses");
+    expect(result.finalUrls).toBeUndefined();
   });
 
   it("reports one final URL when the target pins a wire API", () => {

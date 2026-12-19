@@ -425,6 +425,26 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
         );
         return;
       }
+      if (req.url === "/v1/responses") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            id: "resp-1",
+            object: "response",
+            status: "completed",
+            model: body.model,
+            output: [
+              {
+                type: "message",
+                role: "assistant",
+                content: [{ type: "output_text", text: "responses-json-ok" }],
+              },
+            ],
+            usage: { input_tokens: 5, output_tokens: 2, total_tokens: 7 },
+          }),
+        );
+        return;
+      }
       if (req.url === "/v1/messages") {
         if (body.stream === true) {
           res.writeHead(200, { "content-type": "text/event-stream" });
@@ -497,6 +517,12 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
           wireApi: "messages",
           auth: { type: "none" },
         },
+        {
+          id: "default-wire",
+          name: "Default Wire Target",
+          baseUrl: `http://127.0.0.1:${upstream.port}/v1`,
+          auth: { type: "none" },
+        },
       ],
       routes: [
         {
@@ -507,6 +533,15 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
           pattern: "chat-",
           priority: 100,
           targetId: "chat-target",
+        },
+        {
+          id: "r-default",
+          name: "default",
+          enabled: true,
+          match: "prefix",
+          pattern: "default-",
+          priority: 90,
+          targetId: "default-wire",
         },
         {
           id: "r-messages",
@@ -622,6 +657,27 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
     const upstreamBody = JSON.parse(upstream.captured.at(-1)!.body) as Record<string, unknown>;
     expect(upstream.captured.at(-1)!.url).toBe("/v1/chat/completions");
     expect(upstreamBody.model).toBe("chat-model");
+  });
+
+  it("converts Chat Completions to Responses for a legacy target without wireApi", async () => {
+    const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "default-model",
+        messages: [{ role: "user", content: "hello" }],
+      }),
+    });
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      choices: Array<{ message: { content: string } }>;
+    };
+    expect(json.choices[0]?.message.content).toBe("responses-json-ok");
+    const captured = upstream.captured.at(-1)!;
+    expect(captured.url).toBe("/v1/responses");
+    const upstreamBody = JSON.parse(captured.body) as { model?: string; input?: unknown };
+    expect(upstreamBody.model).toBe("default-model");
+    expect(upstreamBody.input).toBeTruthy();
   });
 
   it("serves authenticated quota and lock coordination endpoints from the aggregator process", async () => {

@@ -56,6 +56,13 @@ describe("secrets", () => {
     expect(noSecret.secretConfigured).toBe(false);
   });
 
+  it("normalizes missing wireApi to responses in the runtime snapshot", () => {
+    const config = defaultAggregatorConfig();
+    delete config.targets[0]!.wireApi;
+    const runtime = buildRuntimeSnapshot(config, {});
+    expect(runtime.targets.find((t) => t.id === config.targets[0]!.id)?.wireApi).toBe("responses");
+  });
+
   it("resolves the quota coordinator secret only into the runtime snapshot", () => {
     const config = {
       ...defaultAggregatorConfig(),

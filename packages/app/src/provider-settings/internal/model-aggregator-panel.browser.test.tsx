@@ -286,7 +286,7 @@ it("toggles a target source from the list and saves it as disabled", async () =>
     expect((screen.getByTestId("aggregator-port") as HTMLInputElement).value).toBe("8791"),
   );
   await page.getByTestId("agg-target-enabled-0").click();
-  await page.getByRole("button", { name: "保存配置", exact: true }).click();
+  await page.getByTestId("aggregator-save").click();
   await waitFor(() =>
     expect(fixture.request.mock.calls.some((call) => call[0]?.type === "save")).toBe(true),
   );
@@ -430,6 +430,24 @@ it("copies the local coordination secret and requires a pasted secret for remote
     "remote-10-0-0-2-8792": "pasted-remote-secret",
   });
   expect(screen.queryByTestId("coordination-add-host")).toBeNull();
+});
+
+it("integrates agents at the aggregate proxy level and exposes three protocols per target", async () => {
+  mountPanel();
+  await waitFor(() => expect(screen.getByTestId("model-aggregator-panel")).toBeTruthy());
+  expect(screen.getByText("Agent 接入")).toBeTruthy();
+  cleanup();
+
+  mount(<ModelAggregatorTargetPage serverId="test" targetId="ark" />);
+  await waitFor(() =>
+    expect((screen.getByTestId("agg-target-name") as HTMLInputElement).value).toBe("方舟"),
+  );
+  expect(screen.queryByText("Agent 接入")).toBeNull();
+  expect(screen.queryByText("透明透传")).toBeNull();
+  expect(screen.getByTestId("agg-wire-responses")).toBeTruthy();
+  expect(
+    screen.getByText(/始终提供 Responses、Chat Completions 与 Messages 三种协议/u),
+  ).toBeTruthy();
 });
 
 it("renders nothing and sends no status request on hosts without the capability", async () => {

@@ -135,7 +135,7 @@ function TargetSummaryCardRow({
       <Text style={styles.hint}>Base URL：{target.baseUrl}</Text>
       <Text style={styles.hint}>匹配条件：{matchLabel}</Text>
       <Text style={styles.hint}>
-        Wire API：{target.wireApi || "透明透传"} · 模型前缀：{target.modelPrefix || "无"} · 模型{" "}
+        Wire API：{target.wireApi} · 模型前缀：{target.modelPrefix || "无"} · 模型{" "}
         {target.models.filter((model) => model.endpoint.trim()).length} 个
       </Text>
       <Text style={styles.hint}>

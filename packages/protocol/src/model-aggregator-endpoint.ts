@@ -2,6 +2,8 @@ import type { AggregatorSourceType } from "./model-aggregator.js";
 
 export type AggregatorWireApi = "responses" | "chat_completions" | "messages";
 
+export const AGGREGATOR_DEFAULT_WIRE_API: AggregatorWireApi = "responses";
+
 /**
  * Unified upstream wire API suffix mapping by source type.
  *

@@ -1,18 +1,17 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 model-aggregator-agent-protocol
+
+Agent 接入不再绑定单个下游转发目标：目标三级页面移除 Agent 接入卡片，聚合代理整体配置页保留唯一入口，模型建议合并全部下游模型，生成配置统一指向聚合代理入口与 `/v1/models`。聚合代理始终对上游提供 Responses、Chat Completions、Messages 三种协议：移除目标页面「透明透传」选项，目标 `wireApi` 必填并选择下游原生协议，历史缺失值在表单、运行器快照与运行时统一归一化为 `responses`，入站协议不同时始终走内置转换；运行器 URL 解析不再按入站协议透传。取代 2026-12-19 model-aggregator-wire-default 的默认透明透传。
+
+Owned：`packages/protocol/src/model-aggregator.ts`、`packages/server/src/server/model-aggregator/`（`store.ts`、`aggregator-runner.mjs`、`runner-source.ts` 及定向测试）、`packages/app/src/provider-settings/internal/model-aggregator-{form,agent-card,panel,target-page}.ts(x)` 及定向测试；文档 `docs/product-extensions/model-aggregator.md`、`model-gateway.md`。验证：聚合定向单测与 runner 端到端通过；protocol/server/app typecheck、oxlint、oxfmt 通过。未重启共享 6767 daemon。
+
 ## 2026-12-19 model-aggregator-target-enable
 
 转发目标「启用匹配」开关移至转发目标列表卡片，文案改为“启用此源”；停用目标（`match.enabled=false`）在路由匹配、默认目标兜底与 `/v1/models` 聚合模型列表中均不再生效，目标配置本身保留，目标详情页不再重复提供开关。
 
 Owned：`packages/server/src/server/model-aggregator/{routing.ts,aggregator-runner.mjs}` 及定向测试、`packages/app/src/provider-settings/internal/model-aggregator-{panel.tsx,target-page.tsx}` 及定向测试；文档 `docs/product-extensions/model-aggregator.md`。
 验证：routing/runner 集成定向 54 项通过（含停用目标不进入 `/v1/models` 与路由、默认目标兜底），聚合面板 Chromium 浏览器 11 项通过（含列表开关停用后保存 `match.enabled=false`）；server/protocol typecheck、改动文件 oxlint 与 oxfmt 通过。
-
-## 2026-12-19 model-aggregator-wire-default
-
-聚合代理新建 Ferry/方舟目标与默认配置改为透明透传（不写 `wireApi`），加载缺失 `wireApi` 的旧配置也显示透明，已有显式保存的协议保持不变；透明目标的路由测试返回三种协议对应的 `finalUrls` 并在界面展示“跟随入站协议”，方舟透明目标连通性探测改为请求归一化后的公共 Base URL 而非硬编码 `/responses`。
-
-Owned：`packages/protocol/src/model-aggregator.ts`、`model-aggregator-endpoint.ts`、`packages/server/src/server/model-aggregator/{routing.ts,service.ts}` 及定向测试、`packages/app/src/provider-settings/internal/model-aggregator-{form.ts,panel.tsx,target-page.tsx}` 及定向测试；文档 `docs/product-extensions/model-aggregator.md`。
-验证：protocol 端点映射 3 项、server 聚合定向 98 项、app 表单 17 项与 Chromium 浏览器 10 项通过；protocol/server typecheck、改动文件 oxlint 与 oxfmt 通过；app typecheck 仅剩既有 e2e 缺 server dist 报错。未重启共享 6767 daemon。
 
 ## 2026-12-19 lark-workbench-optimization
 

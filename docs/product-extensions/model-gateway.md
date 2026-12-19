@@ -1,8 +1,8 @@
 # 通用模型连接与独立 LiteLLM 代理
 
-> 协议转换的新能力已整合进模型聚合代理：转发目标可声明 `wireApi`，由聚合代理
-> 内置完成 Responses / Chat Completions / Messages 互转。本独立 LiteLLM 代理保留
-> 用于旧配置导入与兼容，管理入口已收进模型聚合代理二级配置页。
+> 协议转换的新能力已整合进模型聚合代理：聚合代理始终对上游提供 Responses /
+> Chat Completions / Messages 三种协议，转发目标声明下游原生 `wireApi`（缺省 `responses`），
+> 由聚合代理内置完成互转。本独立 LiteLLM 代理保留用于旧配置导入与兼容，管理入口已收进模型聚合代理二级配置页。
 
 模型提供方支持任意兼容 Responses、Anthropic Messages 或 Chat Completions API 的
 HTTP(S) 服务，不要求方舟域名或 `ep-` 模型前缀。已有 `arkConnections`、Provider ID

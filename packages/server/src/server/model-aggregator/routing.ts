@@ -9,6 +9,7 @@ import {
   type AggregatorTargetModel,
 } from "@getpaseo/protocol/model-aggregator";
 import {
+  AGGREGATOR_DEFAULT_WIRE_API,
   hasLegacyArkWireVersionPath,
   normalizeAggregatorBaseUrl,
   resolveAggregatorTargetUrl,
@@ -517,29 +518,19 @@ export function buildUpstreamUrl(baseUrl: string, incomingPathname: string, sear
   return out.toString();
 }
 
-const WIRE_API_PROTOCOLS = ["responses", "chat_completions", "messages"] as const;
-type RouteWireApi = (typeof WIRE_API_PROTOCOLS)[number];
-
-function wireApiPath(protocol: RouteWireApi): string {
+function wireApiPath(protocol: AggregatorTarget["wireApi"]): string {
   if (protocol === "messages") return "/messages";
   if (protocol === "chat_completions") return "/chat/completions";
   return "/responses";
 }
 
-function resolveTargetFinalUrls(
-  target: AggregatorTarget,
-): Array<{ protocol: RouteWireApi; url: string }> {
-  const protocols: RouteWireApi[] = target.wireApi ? [target.wireApi] : [...WIRE_API_PROTOCOLS];
-  return protocols.map((protocol) => {
-    if (target.sourceType) {
-      const baseUrl = normalizeAggregatorBaseUrl(target.sourceType, target.baseUrl);
-      return {
-        protocol,
-        url: resolveAggregatorTargetUrl({ sourceType: target.sourceType, baseUrl }, protocol),
-      };
-    }
-    return { protocol, url: buildUpstreamUrl(target.baseUrl, `/v1${wireApiPath(protocol)}`) };
-  });
+function resolveTargetFinalUrl(target: AggregatorTarget): string {
+  const protocol = target.wireApi ?? AGGREGATOR_DEFAULT_WIRE_API;
+  if (target.sourceType) {
+    const baseUrl = normalizeAggregatorBaseUrl(target.sourceType, target.baseUrl);
+    return resolveAggregatorTargetUrl({ sourceType: target.sourceType, baseUrl }, protocol);
+  }
+  return buildUpstreamUrl(target.baseUrl, `/v1${wireApiPath(protocol)}`);
 }
 
 export function explainRoute(config: AggregatorConfig, model: string): AggregatorRouteTest {
@@ -547,8 +538,6 @@ export function explainRoute(config: AggregatorConfig, model: string): Aggregato
   if (!resolved) {
     return { model, matched: false, error: `没有匹配模型「${model}」的启用路由。` };
   }
-  const finalUrls = resolveTargetFinalUrls(resolved.target);
-  const finalUrl = resolved.target.wireApi ? finalUrls[0]?.url : undefined;
   return {
     model,
     matched: true,
@@ -558,7 +547,7 @@ export function explainRoute(config: AggregatorConfig, model: string): Aggregato
     pattern: resolved.route.pattern,
     targetId: resolved.target.id,
     targetName: resolved.target.name,
-    ...(finalUrl ? { finalUrl } : { finalUrls }),
+    finalUrl: resolveTargetFinalUrl(resolved.target),
     upstreamModel: resolved.upstreamModel || undefined,
     modelChanged: resolved.modelChanged,
   };
@@ -583,6 +572,7 @@ export function defaultAggregatorConfig(port = 8791): AggregatorConfig {
         name: "Ferry 本机网关",
         sourceType: "ferry",
         baseUrl: "http://127.0.0.1:8790/v1",
+        wireApi: "responses",
         auth: { type: "bearer", secretRef: "ferry" },
         match: {
           enabled: true,
@@ -596,6 +586,7 @@ export function defaultAggregatorConfig(port = 8791): AggregatorConfig {
         name: "团队方舟",
         sourceType: "ark",
         baseUrl: "https://ark-cn-beijing.bytedance.net/api",
+        wireApi: "responses",
         auth: { type: "bearer", secretRef: "ark" },
         modelMapping: { prefix: "ark-" },
         match: {

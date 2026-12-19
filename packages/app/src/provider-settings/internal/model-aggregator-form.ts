@@ -692,10 +692,18 @@ function targetDraftFromConfig(
   const entries = normalizeModelEntries(pub.models);
   const byEndpoint = new Map<string, AggregatorTargetModelDraft>();
   for (const entry of entries) {
-    byEndpoint.set(
-      entry.endpoint,
-      modelDraftFromEntry(entry, legacyQuotas[entry.endpoint], legacyConcurrency[entry.endpoint]),
+    const modelDraft = modelDraftFromEntry(
+      entry,
+      legacyQuotas[entry.endpoint],
+      legacyConcurrency[entry.endpoint],
     );
+    // Earlier Ferry pulls stored the API display_name in 展示名; move it to 模型名
+    // so 展示名 stays available as an optional manual override.
+    if (sourceType === "ferry" && modelDraft.displayName && !modelDraft.modelName) {
+      modelDraft.modelName = modelDraft.displayName;
+      modelDraft.displayName = "";
+    }
+    byEndpoint.set(entry.endpoint, modelDraft);
   }
   for (const endpoint of Object.keys(legacyQuotas)) {
     if (byEndpoint.has(endpoint)) continue;

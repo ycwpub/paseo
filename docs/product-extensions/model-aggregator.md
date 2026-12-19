@@ -30,9 +30,11 @@ Paseo 生成的 Agent 配置使用的占位凭据 `aggregator` 会被识别并�
   传递 `User-Agent`；缺省使用 Ferry 的 codex 模型 ID（如 `ferry-gpt-6-2-astra-ap`），
   不使用 Claude 身份 ID；不称为接入点，接入点只指方舟 Endpoint。目标页「拉取模型列表」按
   上游实时目录同步草稿：上游已不存在的模型自动移除，仍存在的模型保留手动配置，并追加新模型；
-  旧版运行器未返回实时标记或上游不可达时不移除已有模型。
+  旧版运行器未返回实时标记或上游不可达时不移除已有模型。Ferry 模型列表返回
+  `display_name`（无独立模型名字段），拉取后写入该模型的「模型名」，「展示名」留空供用户
+  手动覆盖；旧配置中仅填了「展示名」的 Ferry 模型加载时自动迁入「模型名」。
 - **方舟源（`ark`）**：方舟不提供模型列表接口，目标页不显示「拉取模型列表」按钮，只支持点击
-  「添加模型」手动接入（Endpoint 接入点、模型名称 API 返回、展示名、上下文窗口 token 数可选）；
+  「添加模型」手动接入（接入点、模型名 API 返回、展示名、上下文窗口 token 数可选）；
   Base URL 只填公共前缀（如 `https://ark-cn-beijing.bytedance.net/api`），不包含 `/v3`。
   对外模型默认使用可自定义的统一 `ark-` 前缀。
 - **自定义三方源（`custom`）**：对接任意兼容 OpenAI / Anthropic 协议的三方网关，自行填写
@@ -81,7 +83,8 @@ OpenCode 用 `chat_completions`）；界面上的模型列表拉取保持不带�
 `{ object: "list", data: [...] }`，条目附带 `target_id` 与 `upstream_id`，来自上游实时目录的
 条目（包括同时仍在上游列表中的手动配置模型）附带 `upstream_listed: true`，仅手动配置或上游
 不可达时出现的条目不带该字段，供目标页同步时安全清理过期模型。条目同时向 Codex 目录
-输出 `display_name`、`context_window`、`supported_reasoning_levels` 等元数据。
+输出 `display_name`、`context_window`、`supported_reasoning_levels` 等元数据。`display_name`
+优先取模型「展示名」，为空时回退「模型名」，再回退上游列表返回值；`model_name` 输出「模型名」。
 每个模型的 `priority` 默认 100，数值越大在模型列表中越靠前；优先级相同时保持原有顺序
 （目标配置顺序、目标内手动模型在前且按配置顺序、随后为上游列表顺序），所有下游源的模型
 合并后统一排序。条目响应同时返回 `priority` 数值。

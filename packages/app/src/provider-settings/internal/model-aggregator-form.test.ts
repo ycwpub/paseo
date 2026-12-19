@@ -534,4 +534,29 @@ describe("aggregator form model", () => {
     expect(parseModelQuotas("ep=1000")).toEqual({ quotas: { ep: 1000 }, errors: [] });
     expect(parseModelConcurrency("ep=4")).toEqual({ limits: { ep: 4 }, errors: [] });
   });
+
+  it("moves legacy Ferry display names into model names on load", () => {
+    const form = validForm();
+    form.targets[0]!.models = [
+      modelDraft("ferry-alpha", { displayName: "Ferry Alpha" }),
+      modelDraft("ferry-beta", { modelName: "Ferry Beta Model", displayName: "Ferry Beta" }),
+    ];
+    const ark = createEmptyTarget("ark", "ark");
+    ark.name = "方舟";
+    ark.models = [modelDraft("ep-one", { displayName: "Ark Display" })];
+    form.targets.push(ark);
+    const { config } = buildSavePayload(form);
+    const loaded = formFromStatus({
+      config,
+      targets: [],
+    } as unknown as ModelAggregatorStatus);
+    const ferry = loaded.targets.find((target) => target.id === "t1")!;
+    expect(ferry.models[0]).toMatchObject({ modelName: "Ferry Alpha", displayName: "" });
+    expect(ferry.models[1]).toMatchObject({
+      modelName: "Ferry Beta Model",
+      displayName: "Ferry Beta",
+    });
+    const loadedArk = loaded.targets.find((target) => target.id === "ark")!;
+    expect(loadedArk.models[0]).toMatchObject({ modelName: "", displayName: "Ark Display" });
+  });
 });

@@ -1,5 +1,12 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 model-aggregator-ferry-model-name
+
+聚合代理 Ferry 源与方舟源模型字段统一为「模型名 / 展示名」：Ferry 显示「模型 ID、模型名、展示名」，方舟显示「接入点、模型名、展示名」。Ferry 模型列表接口返回的 `display_name` 无独立模型名字段，拉取时写入「模型名」并保持「展示名」留空，旧 Ferry 配置加载时把仅填写的展示名迁入模型名；`/v1/models` 返回的 `display_name` 优先取展示名、为空回退模型名，`model_name` 输出模型名。
+
+Owned：`packages/protocol/src/model-aggregator.ts`、`packages/app/src/provider-settings/internal/model-aggregator-{form,target-page}.ts(x)`、`model-aggregator-panel.browser.test.tsx`、`model-aggregator-form.test.ts`、`packages/server/src/server/model-aggregator/sources.integration.test.ts`；文档 `docs/product-extensions/model-aggregator.md`。
+验证：合并后聚合面板 Chromium 浏览器 18 项、表单 22 项、server 聚合器定向 23 项通过；改动文件 oxlint/oxfmt 通过。
+
 ## 2026-12-19 model-aggregator-model-list-sync
 
 聚合代理转发目标页拉取模型列表改为按上游实时目录同步草稿：自动移除上游已不存在的过期模型，仍存在的模型保留手动修改配置，只追加新模型。运行器 `GET /v1/models` 为来自上游实时目录的条目（含同时仍在上游列表中的手动配置模型）输出 `upstream_listed: true`，仅手动配置或上游不可达的条目不带该字段；目标页在缺少实时标记或上游不可达时只追加不清除，避免误删。方舟源目标页隐藏「拉取模型列表」按钮，只保留「添加模型」手动接入。

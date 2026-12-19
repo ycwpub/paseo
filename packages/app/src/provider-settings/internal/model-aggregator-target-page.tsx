@@ -100,8 +100,10 @@ function mergePulledFerryModels(
       model: {
         ...createEmptyModel(),
         endpoint,
-        modelName: record.model_name ?? "",
-        displayName: raw.display_name ?? "",
+        // Ferry's model list returns display_name as its model name; keep 展示名 blank
+        // so the user can override the catalog display name manually.
+        modelName: record.model_name ?? raw.display_name ?? "",
+        displayName: "",
         contextWindow,
         reasoningEfforts: reasoning,
       },
@@ -177,12 +179,12 @@ function modelConfigTitleSuffix(sourceType: AggregatorSourceType): string {
 
 function modelConfigHint(sourceType: AggregatorSourceType): string {
   if (sourceType === "ferry") {
-    return "Ferry 源提供模型列表接口，保存配置并启动聚合服务后可点击「拉取模型列表」同步（统一使用 codex 身份模型 ID）：自动移除过期模型、追加新模型，仍存在的模型保留手动配置；手动添加但不在上游列表中的模型会在下次同步时移除。模型 ID 如 ferry-gpt-6-2-astra-ap。";
+    return "Ferry 源提供模型列表接口，保存配置并启动聚合服务后可点击「拉取模型列表」同步（统一使用 codex 身份模型 ID）：自动移除过期模型、追加新模型，仍存在的模型保留手动配置；手动添加但不在上游列表中的模型会在下次同步时移除。拉取后名称写入模型名，展示名留空可手动填写，返回时优先使用展示名、为空则使用模型名。模型 ID 如 ferry-gpt-6-2-astra-ap。";
   }
   if (sourceType === "ark") {
-    return "方舟源不提供模型列表接口，请点击「添加模型」手动接入：填写 Endpoint 接入点、模型名称（API 返回）、展示名、上下文窗口 token 数（可选），并按需设置每分钟 token 数、任务并发度与推理级别。";
+    return "方舟源不提供模型列表接口，请点击「添加模型」手动接入：填写接入点、模型名（API 返回）、展示名、上下文窗口 token 数（可选），并按需设置每分钟 token 数、任务并发度与推理级别。";
   }
-  return "自定义三方源可点击「拉取模型列表」从模型列表地址（默认 Base URL + /models）导入相容模型（同步时移除过期模型、保留仍存在模型的手动配置并追加新模型），也可点击「添加模型」手动配置模型 ID、模型名称与展示名，并按需设置每分钟 token 数、任务并发度与推理级别。";
+  return "自定义三方源可点击「拉取模型列表」从模型列表地址（默认 Base URL + /models）导入相容模型（同步时移除过期模型、保留仍存在模型的手动配置并追加新模型），也可点击「添加模型」手动配置模型 ID、模型名与展示名，并按需设置每分钟 token 数、任务并发度与推理级别。";
 }
 
 function emptyModelsHint(sourceType: AggregatorSourceType): string {
@@ -192,9 +194,8 @@ function emptyModelsHint(sourceType: AggregatorSourceType): string {
 }
 
 function modelEndpointLabel(sourceType: AggregatorSourceType): string {
-  if (sourceType === "ferry") return "模型 ID（Ferry 上游）";
-  if (sourceType === "ark") return "Endpoint 接入点";
-  return "模型 ID（上游）";
+  if (sourceType === "ark") return "接入点";
+  return "模型 ID";
 }
 
 function modelEndpointPlaceholder(sourceType: AggregatorSourceType): string {
@@ -788,10 +789,15 @@ export function ModelAggregatorTargetPage({
               </View>
               <View style={styles.flex1}>
                 <TextField
-                  label="模型名称（API 返回）"
+                  label="模型名"
                   value={model.modelName}
                   onChangeText={(value) => patchModel(index, { modelName: value })}
-                  placeholder="如 deepseek-v4-1-flash"
+                  placeholder={
+                    target.sourceType === "ferry"
+                      ? "如 Ferry GPT-6.2-Astra"
+                      : "如 deepseek-v4-1-flash"
+                  }
+                  testID={`agg-model-model-name-${index}`}
                 />
               </View>
             </View>
@@ -801,7 +807,8 @@ export function ModelAggregatorTargetPage({
                   label="展示名"
                   value={model.displayName}
                   onChangeText={(value) => patchModel(index, { displayName: value })}
-                  placeholder="如 DeepSeek V4.1 Flash"
+                  placeholder="留空使用模型名"
+                  testID={`agg-model-display-name-${index}`}
                 />
               </View>
               <View style={styles.flex1}>

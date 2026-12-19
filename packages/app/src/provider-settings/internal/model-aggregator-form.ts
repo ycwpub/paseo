@@ -1,5 +1,4 @@
 import {
-  MODEL_AGGREGATOR_DEFAULT_MODEL_PRIORITY,
   MODEL_AGGREGATOR_DEFAULT_OUTPUT_RESERVE_TOKENS,
   MODEL_AGGREGATOR_DEFAULT_PORT,
   MODEL_AGGREGATOR_DEFAULT_QUOTA_MAX_WAIT_MS,
@@ -624,10 +623,7 @@ function modelDraftFromEntry(
     tokensPerMinute: tokensPerMinute ? String(tokensPerMinute) : "",
     maxConcurrency: maxConcurrency ? String(maxConcurrency) : "",
     reasoningEfforts: entry.reasoningEfforts?.join(", ") ?? "",
-    priority:
-      entry.priority !== undefined && entry.priority !== MODEL_AGGREGATOR_DEFAULT_MODEL_PRIORITY
-        ? String(entry.priority)
-        : "",
+    priority: entry.priority !== undefined ? String(entry.priority) : "",
   };
 }
 

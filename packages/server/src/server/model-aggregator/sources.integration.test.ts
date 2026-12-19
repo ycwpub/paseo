@@ -146,7 +146,7 @@ describe("aggregator runner source types (end-to-end)", () => {
           auth: { type: "none" },
           models: ["manual"],
           modelMapping: { prefix: "custom-" },
-          match: { enabled: true, match: "prefix", pattern: "custom-", priority: 87 },
+          match: { enabled: true, match: "prefix", pattern: "custom-", priority: 130 },
         },
       ],
       routes: [],
@@ -188,17 +188,18 @@ describe("aggregator runner source types (end-to-end)", () => {
     const json = (await response.json()) as {
       data: Array<Record<string, unknown>>;
     };
-    // Priority sorts all downstream models together; ties preserve target and entry order.
+    // Unset model priority inherits target match priority; explicit model priority wins;
+    // ties preserve target and entry order.
     const ids = json.data.map((entry) => entry.id);
     expect(ids).toEqual([
+      "custom-manual",
+      "custom-thirdparty",
       "ark-r-ep-resp",
       "ferry-codex-only",
       "ark-c-ep-chat",
-      "custom-manual",
-      "custom-thirdparty",
       "ark-m-ep-msg",
     ]);
-    expect(json.data.map((entry) => entry.priority)).toEqual([120, 100, 100, 100, 100, 50]);
+    expect(json.data.map((entry) => entry.priority)).toEqual([130, 130, 120, 100, 89, 50]);
     const arkModel = json.data.find((entry) => entry.id === "ark-r-ep-resp")!;
     expect(arkModel.upstream_listed).toBeUndefined();
     expect(json.data.find((entry) => entry.id === "ferry-codex-only")).toMatchObject({
@@ -242,11 +243,11 @@ describe("aggregator runner source types (end-to-end)", () => {
       data: Array<{ id: string }>;
     };
     expect(responsesJson.data.map((entry) => entry.id)).toEqual([
+      "custom-manual",
+      "custom-thirdparty",
       "ark-r-ep-resp",
       "ferry-codex-only",
       "ark-c-ep-chat",
-      "custom-manual",
-      "custom-thirdparty",
       "ark-m-ep-msg",
     ]);
 
@@ -257,11 +258,11 @@ describe("aggregator runner source types (end-to-end)", () => {
       data: Array<{ id: string }>;
     };
     expect(messagesJson.data.map((entry) => entry.id)).toEqual([
+      "custom-manual",
+      "custom-thirdparty",
       "ark-r-ep-resp",
       "claude-only",
       "ark-c-ep-chat",
-      "custom-manual",
-      "custom-thirdparty",
       "ark-m-ep-msg",
     ]);
     const catalogRequest = captured

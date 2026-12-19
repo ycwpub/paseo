@@ -20,6 +20,13 @@ Owned：`packages/protocol/src/model-aggregator.ts`、`packages/server/src/serve
 Owned：`packages/app/src/provider-settings/internal/model-aggregator-{panel,target-page}.tsx`、`model-list-pagination.tsx`、`model-aggregator-panel.browser.test.tsx`；文档 `docs/product-extensions/model-aggregator.md`。
 验证：聚合面板 Chromium 浏览器定向测试 20 项通过；app typecheck、改动文件 oxlint 与 oxfmt 通过。
 
+## 2026-12-19 model-priority-source-fallback
+
+聚合代理模型未单独设置「模型列表优先级」时不再使用固定默认 100，而是继承所属下游源（目标匹配条件）优先级；来源未配置优先级（含旧独立路由）时回退为最高路由优先级或默认 100。运行时快照为每个目标写入 `sourcePriority`，`/v1/models` 对未设置优先级的模型（含上游动态列表模型）按来源优先级输出与排序，显式模型优先级仍优先。目标详情页模型优先级留空提示改为跟随来源优先级，表单加载时保留显式 `100` 以支持覆盖来源优先级。
+
+Owned：`packages/protocol/src/model-aggregator.ts`、`packages/server/src/server/model-aggregator/{store.ts,aggregator-runner.mjs,runner-source.ts,store.test.ts,sources.integration.test.ts}`、`packages/app/src/provider-settings/internal/model-aggregator-{form,target-page}.ts(x)`、`model-aggregator-form.test.ts`；文档 `docs/product-extensions/model-aggregator.md`。
+验证：server 聚合 store/sources/runner/runner-source 定向 33 项、App 表单 23 项通过；protocol/server typecheck 通过，app typecheck 仅剩既有 e2e 缺少 server dist 报错；改动文件 oxlint 与 oxfmt 通过。未提交、未合并，未重启共享 6767 daemon。
+
 ## 2026-12-19 model-aggregator-control-conversion
 
 统一模型协调服务与模型聚合代理共用同一监听端口，通过 `/model/control` 路径提供健康检查

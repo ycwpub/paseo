@@ -1005,10 +1005,10 @@ export function ModelAggregatorTargetPage({
               placeholder="low, medium, high"
             />
             <TextField
-              label="模型列表优先级（默认 100，数值越大越靠前）"
+              label="模型列表优先级（留空跟随来源优先级，数值越大越靠前）"
               value={model.priority}
               onChangeText={(value) => patchModel(index, { priority: value })}
-              placeholder="100"
+              placeholder={target.matchPriority.trim() || "跟随来源优先级"}
               testID={`agg-model-priority-${index}`}
             />
           </View>

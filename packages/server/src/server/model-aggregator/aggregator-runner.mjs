@@ -3451,13 +3451,35 @@ function forward({
 
 const DEFAULT_MODEL_PRIORITY = 100;
 
-function modelPriority(config) {
-  const value = Number(config?.priority);
-  return Number.isFinite(value) ? value : DEFAULT_MODEL_PRIORITY;
+function modelPriority(config, fallback = DEFAULT_MODEL_PRIORITY) {
+  if (config && config.priority !== undefined) {
+    const value = Number(config.priority);
+    if (Number.isFinite(value)) return value;
+  }
+  return fallback;
+}
+
+function targetSourcePriority(target, snapshot) {
+  if (target && target.sourcePriority !== undefined) {
+    const value = Number(target.sourcePriority);
+    if (Number.isFinite(value)) return value;
+  }
+  if (target && target.match && target.match.priority !== undefined) {
+    const value = Number(target.match.priority);
+    if (Number.isFinite(value)) return value;
+  }
+  let highest;
+  for (const route of snapshot?.routes || []) {
+    if (!route || route.targetId !== target?.id) continue;
+    const value = Number(route.priority);
+    if (!Number.isFinite(value)) continue;
+    if (highest === undefined || value > highest) highest = value;
+  }
+  return highest ?? DEFAULT_MODEL_PRIORITY;
 }
 
 // oxlint-disable-next-line complexity -- Flattening every optional model metadata field stays in one entry builder.
-function buildTargetModelEntry(target, config, base, exposedId, upstream) {
+function buildTargetModelEntry(target, config, base, exposedId, upstream, fallbackPriority) {
   const displayName =
     config.displayName || config.modelName || base.display_name || base.name || undefined;
   const tokensPerMinute = Number(
@@ -3466,7 +3488,7 @@ function buildTargetModelEntry(target, config, base, exposedId, upstream) {
   const maxConcurrency = Number(
     config.maxConcurrency ?? base.max_concurrency ?? target.modelConcurrency?.[upstream],
   );
-  const priority = modelPriority(config);
+  const priority = modelPriority(config, fallbackPriority);
   const entry = {
     ...base,
     id: exposedId,
@@ -3500,6 +3522,9 @@ function buildTargetModelEntry(target, config, base, exposedId, upstream) {
 function collectTargetModelEntries(target, options = {}) {
   return new Promise((resolve) => {
     const entries = new Map();
+    const fallbackPriority = Number.isFinite(Number(options.fallbackPriority))
+      ? Number(options.fallbackPriority)
+      : DEFAULT_MODEL_PRIORITY;
     const modelConfigs =
       target.modelConfigs && typeof target.modelConfigs === "object" ? target.modelConfigs : {};
     const add = (raw, upstreamId, fromUpstream = false) => {
@@ -3521,7 +3546,14 @@ function collectTargetModelEntries(target, options = {}) {
         raw && typeof raw === "object" && !Array.isArray(raw)
           ? raw
           : { object: "model", id: exposedId };
-      const entry = buildTargetModelEntry(target, config, base, exposedId, upstream);
+      const entry = buildTargetModelEntry(
+        target,
+        config,
+        base,
+        exposedId,
+        upstream,
+        fallbackPriority,
+      );
       if (fromUpstream) entry.upstream_listed = true;
       entries.set(exposedId, entry);
     };
@@ -3604,7 +3636,12 @@ async function handleModels(res, snapshot, url) {
   }
   const targets = (snapshot.targets || []).filter((target) => isTargetEnabled(target));
   const perTarget = await Promise.all(
-    targets.map((target) => collectTargetModelEntries(target, { agent })),
+    targets.map((target) =>
+      collectTargetModelEntries(target, {
+        agent,
+        fallbackPriority: targetSourcePriority(target, snapshot),
+      }),
+    ),
   );
   const collected = new Map();
   const conflicts = new Map();

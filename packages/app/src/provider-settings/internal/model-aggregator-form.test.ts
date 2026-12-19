@@ -321,6 +321,24 @@ describe("aggregator form model", () => {
     expect(priorityIssues).toHaveLength(2);
   });
 
+  it("keeps an explicit model priority of 100 distinct from the empty inherit value", () => {
+    const form = validForm();
+    form.targets[0]!.models = [
+      modelDraft("ep-inherit"),
+      modelDraft("ep-explicit", { priority: "100" }),
+    ];
+    const { config } = buildSavePayload(form);
+    expect(config.targets[0]!.models).toEqual([
+      { endpoint: "ep-inherit" },
+      { endpoint: "ep-explicit", priority: 100 },
+    ]);
+    const roundTripped = formFromStatus({
+      config,
+      targets: [],
+    } as unknown as ModelAggregatorStatus);
+    expect(roundTripped.targets[0]!.models.map((model) => model.priority)).toEqual(["", "100"]);
+  });
+
   it("moves drafts within bounds", () => {
     expect(moveDraft([1, 2, 3], 0, -1)).toEqual([1, 2, 3]);
     expect(moveDraft([1, 2, 3], 0, 1)).toEqual([2, 1, 3]);

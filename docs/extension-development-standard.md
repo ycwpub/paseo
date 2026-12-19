@@ -1,5 +1,12 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 model-aggregator-ark-model-list
+
+方舟源目标详情页不再显示「拉取模型列表」按钮（该按钮只拉取聚合代理聚合后的模型目录，方舟没有模型列表接口，误点会提示「未发现新的模型」）；方舟源只保留手动「添加模型」，Ferry 源与自定义三方源保留拉取入口。模型前缀提示优先显示当前目标配置的模型前缀，未配置时回退来源默认前缀，而不是固定写死 `ark-` / `ferry-`。
+
+Owned：`packages/app/src/provider-settings/internal/model-aggregator-target-page.tsx`、`model-aggregator-panel.browser.test.tsx`；文档 `docs/product-extensions/model-aggregator.md`。
+验证：聚合面板 Chromium 浏览器定向测试、app typecheck、改动文件 oxlint 与 oxfmt 通过。未提交、未合并，未重启共享 6767 daemon。
+
 ## 2026-12-19 model-aggregator-custom-source
 
 聚合代理转发目标来源类型新增 `custom`（自定义三方源），与内置 Ferry 源、方舟源并列：列表页新增「新增自定义三方源」入口，目标页支持在三种来源类型间切换并显示对应徽标与提示；自定义三方源使用标准 Wire API 路径（`/responses`、`/chat/completions`、`/messages`），Base URL 自填、模型前缀与匹配条件可自定义（默认 `custom-`），模型列表默认拉取 `baseUrl + /models` 且不附带 `User-Agent: codex`，也可手动添加模型；重复模型校验与表单标签按协议源区分为模型 ID 与方舟接入点。

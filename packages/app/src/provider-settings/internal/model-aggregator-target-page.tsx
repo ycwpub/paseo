@@ -325,7 +325,7 @@ export function ModelAggregatorTargetPage({
   }, [host, target]);
 
   const handlePullFerryModels = useCallback(async () => {
-    if (!target) return;
+    if (!target || target.sourceType === "ark") return;
     const response = await host.act({ type: "listModels" }, "listModels");
     if (!response.ok) {
       setFeedback({
@@ -683,15 +683,17 @@ export function ModelAggregatorTargetPage({
         <View style={styles.row}>
           <Text style={styles.cardTitle}>模型配置{modelConfigTitleSuffix(target.sourceType)}</Text>
           <View style={styles.grow} />
-          <Button
-            size="sm"
-            variant="outline"
-            loading={host.busyKey === "listModels"}
-            onPress={handlePullFerryModels}
-            testID="agg-pull-ferry-models"
-          >
-            拉取模型列表
-          </Button>
+          {target.sourceType !== "ark" ? (
+            <Button
+              size="sm"
+              variant="outline"
+              loading={host.busyKey === "listModels"}
+              onPress={handlePullFerryModels}
+              testID="agg-pull-ferry-models"
+            >
+              拉取模型列表
+            </Button>
+          ) : null}
           <Button size="sm" variant="outline" onPress={addModel} testID="agg-add-model">
             添加模型
           </Button>

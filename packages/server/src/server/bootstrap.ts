@@ -419,6 +419,7 @@ import { mountTaskLockRoutes } from "./task-lock/routes.js";
 import { TaskLockCoordinator, isLoopbackTaskLockHost } from "./task-lock/coordinator.js";
 import { isLocalTaskLockServer } from "@getpaseo/protocol/task-lock";
 import { getModelAggregatorService } from "./model-aggregator/service.js";
+import { migrateModelGatewayHome } from "./model-gateway-home.js";
 import { buildAggregatorRuntimeExtras } from "./model-coordination/integration.js";
 import { ModelCoordinationClient } from "./model-coordination/client.js";
 import { resolveArkModelLimit } from "./model-coordination/ark-limits.js";
@@ -632,6 +633,8 @@ export interface PaseoDaemonConfig {
   deprecatedConfigWarnings?: string[];
   listen: string;
   paseoHome: string;
+  /** Real OS user home for agent profiles and standalone model gateway data. */
+  userHome?: string;
   daemonVersion?: string;
   desktopManaged?: boolean;
   worktreesRoot?: string;
@@ -1013,6 +1016,7 @@ async function createDaemonStartupServices({
   dependencies,
 }: Pick<PaseoDaemonAssembly, "config" | "logger" | "dependencies">) {
   const externalProxyCapability = await detectProjectExternalProxyCapability();
+  const userHome = config.userHome ?? config.paseoHome;
   const mitm =
     process.platform === "darwin" || process.platform === "linux"
       ? await loadOrCreateMitmCa(config.paseoHome)
@@ -1049,6 +1053,7 @@ async function createDaemonStartupServices({
           env: config.configReload?.env ?? process.env,
           cli: config.configReload?.cli,
           relayEnabledFallback: config.configReload?.relayEnabledFallback,
+          userHome,
         });
         return {
           mutable: createInitialMutableDaemonConfig(reloaded),
@@ -1075,6 +1080,20 @@ async function assemblePaseoDaemon({
 }: PaseoDaemonAssembly): Promise<PaseoDaemon> {
   const bootstrapStart = performance.now();
   const elapsed = () => `${(performance.now() - bootstrapStart).toFixed(0)}ms`;
+  const userHome = config.userHome ?? config.paseoHome;
+  const migratedModelGatewayHome = await migrateModelGatewayHome(config.paseoHome, userHome);
+  if (
+    migratedModelGatewayHome.directories.length > 0 ||
+    migratedModelGatewayHome.unitFiles.length > 0
+  ) {
+    logger.info(
+      {
+        directories: migratedModelGatewayHome.directories,
+        unitFiles: migratedModelGatewayHome.unitFiles,
+      },
+      "Migrated model gateway data from Paseo home to user home",
+    );
+  }
   const startupOptions = resolveDaemonStartupOptions(config);
   const { daemonVersion, downloadTokenTtlMs, serviceProxyPublicBaseUrl } = startupOptions;
   const { externalProxyCapability, mitm, speechService, daemonConfigStore } =
@@ -1096,9 +1115,9 @@ async function assemblePaseoDaemon({
     browserEgressEnforced = next.externalProxy.enabled;
   });
 
-  const modelAggregatorService = getModelAggregatorService(config.paseoHome);
+  const modelAggregatorService = getModelAggregatorService(userHome);
   modelAggregatorService.setRuntimeExtrasProvider(() =>
-    buildAggregatorRuntimeExtras(config.paseoHome, daemonConfigStore.get().arkConnections),
+    buildAggregatorRuntimeExtras(userHome, daemonConfigStore.get().arkConnections),
   );
   daemonConfigStore.onChange(() => {
     void modelAggregatorService.refreshRuntime().catch((error) => {
@@ -1200,6 +1219,7 @@ async function assemblePaseoDaemon({
   let unregisterExternalSessionRuntime: (() => void) | undefined;
   let larkUserOAuthService: LarkUserOAuthService | null = null;
   const daemonRuntimeConfig: DaemonRuntimeConfig = {
+    userHome,
     getListenStatus: (localEndpoint) => listeners.refreshStatus(localEndpoint),
     isTailscaleEndpoint: (endpoint) => listeners.isTailscaleEndpoint(endpoint),
     setTailscaleEnabled: (enabled, endpoint, confirmed) =>

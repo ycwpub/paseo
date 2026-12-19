@@ -3,7 +3,6 @@ import type { ArkConnection } from "@getpaseo/protocol/ark-models";
 import { getModelGatewayService } from "./service.js";
 import { arkGatewayRoutes } from "../ark/ark-model-gateway.js";
 import { writeGatewayProfile } from "./profile.js";
-import os from "node:os";
 
 async function manageGateway(
   message: Extract<SessionInboundMessage, { type: "model_gateway.manage.request" }>,
@@ -35,7 +34,7 @@ async function manageGateway(
           provider,
           agent,
           service.directory,
-          os.homedir(),
+          home,
           action.makeDefault === true && agent === "claude",
         ),
       );

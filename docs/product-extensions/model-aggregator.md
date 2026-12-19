@@ -213,6 +213,11 @@ TPM 令牌桶与任务并发锁。协调服务与聚合代理共用同一监听�
 macOS：`~/Library/Application Support/ModelGateways/aggregator/`
 Linux：`~/.local/share/ModelGateways/aggregator/`（遵循 `XDG_DATA_HOME`）
 
+以上 `~` 及服务单元、Agent 接入配置（如 `~/.codex/config.toml`）均指真实 OS 用户目录，
+不是 Paseo home（默认 `~/.paseo`）。自定义 `PASEO_HOME`（非默认目录）仍以该目录隔离数据；
+默认 Paseo home 启动时会把旧 `~/.paseo` 下的聚合、协调、网关数据复制迁移到真实用户目录，
+真实用户目录已有数据优先且不覆盖，旧目录保留为备份。
+
 目录权限 0700，配置、运行信息和凭据快照（`secrets.json`）位于该目录，
 密钥文件权限 0600。状态与 RPC 只返回 `secretConfigured` 与引用名，不回传明文密钥；
 空白密钥不会覆盖已有快照。运行时为内嵌的 `aggregator-runner.mjs`，由

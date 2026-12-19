@@ -78,7 +78,10 @@ function restoreProjectedConfig(
 export class ProcessManagementService {
   private readonly systemProcesses = new SystemProcesses();
   readonly store: ServiceStore;
-  constructor(readonly home: string) {
+  constructor(
+    readonly home: string,
+    readonly userHome: string = home,
+  ) {
     this.store = new ServiceStore(home);
   }
   async snapshot(id: string): Promise<ProcessSnapshot> {
@@ -134,12 +137,12 @@ export class ProcessManagementService {
   }
   async manage(input: ProcessManagementAction): Promise<ProcessManagementResult> {
     const action = ProcessManagementActionSchema.parse(input);
-    const gatewayResult = await gatewayProcessAction(this.home, action);
+    const gatewayResult = await gatewayProcessAction(this.userHome, action);
     if (gatewayResult) {
       const result = await this.manage({ type: "list" });
       return { ...result, ...gatewayResult };
     }
-    const aggregatorResult = await aggregatorProcessAction(this.home, action);
+    const aggregatorResult = await aggregatorProcessAction(this.userHome, action);
     if (aggregatorResult) {
       const result = await this.manage({ type: "list" });
       return { ...result, ...aggregatorResult };
@@ -169,8 +172,8 @@ export class ProcessManagementService {
     const processes = await Promise.all(
       (await this.store.listIds()).map((id) => this.snapshot(id)),
     );
-    processes.push(...(await gatewayProcessSnapshot(this.home)));
-    processes.push(...(await aggregatorProcessSnapshot(this.home)));
+    processes.push(...(await gatewayProcessSnapshot(this.userHome)));
+    processes.push(...(await aggregatorProcessSnapshot(this.userHome)));
     const result: ProcessManagementResult = {
       processes,
       capabilities: {

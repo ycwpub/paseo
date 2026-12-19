@@ -12,6 +12,12 @@ export function gatewayDirectory(userHome = os.homedir()) {
 export function gatewayLabel() {
   return "local.modelgateways.litellm";
 }
+export function gatewayServiceUnitFile(userHome = os.homedir(), label = gatewayLabel()): string {
+  if (process.platform === "linux") {
+    return path.join(userHome, ".config", "systemd", "user", `${label}.service`);
+  }
+  return path.join(userHome, "Library", "LaunchAgents", `${label}.plist`);
+}
 export function gatewayAlias(providerId: string, endpoint: string) {
   return providerId + "/" + endpoint;
 }

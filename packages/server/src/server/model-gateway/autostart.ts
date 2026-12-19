@@ -11,7 +11,7 @@ import {
   sanitizeDiagnostic,
   type GatewayFailureStage,
 } from "./errors.js";
-import { gatewayLabel } from "./paths.js";
+import { gatewayLabel, gatewayServiceUnitFile } from "./paths.js";
 import { gatewayRuntimePython } from "./installer.js";
 
 const exec = promisify(execFile);
@@ -35,9 +35,7 @@ export class GatewayAutostart {
     readonly label = gatewayLabel(),
   ) {}
   get unitFile() {
-    return process.platform === "linux"
-      ? path.join(this.userHome, ".config", "systemd", "user", this.label + ".service")
-      : path.join(this.userHome, "Library", "LaunchAgents", this.label + ".plist");
+    return gatewayServiceUnitFile(this.userHome, this.label);
   }
   private get domain() {
     return `gui/${process.getuid!()}`;

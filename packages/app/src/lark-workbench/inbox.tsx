@@ -32,6 +32,7 @@ import type {
   LarkWorkbenchCounts,
   LarkWorkbenchFilter,
   LarkWorkbenchMatter,
+  LarkWorkbenchMeetingItem,
   LarkWorkbenchMessage,
   LarkWorkbenchProfile,
   LarkWorkbenchResponse,
@@ -42,6 +43,7 @@ import { FormTextInput } from "@/components/ui/form-field";
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
 import type { Theme } from "@/styles/theme";
 import { formatSystemDateTime } from "@/utils/system-clock";
+import { openExternalUrl } from "@/utils/open-external-url";
 import {
   draftKey,
   filterWorkbenchMatters,
@@ -86,6 +88,7 @@ function shortFollowLabel(name: string) {
 function viewHintText(filter: WorkbenchView): string | null {
   if (filter === "history") return "已完成人工事项 · 可查看原文或恢复";
   if (filter === "board") return "仅展示 AI 已总结事项 · 可完成或委派 AI 处理";
+  if (filter === "meeting") return "会议按即将开始与已完成分组展示";
   return null;
 }
 
@@ -120,6 +123,7 @@ function filterSummary(input: {
   }
   if (input.filter === "history") parts.push("历史事项");
   else if (input.filter === "board") parts.push("AI 已总结");
+  else if (input.filter === "meeting") parts.push("即将开始与已完成");
   else if (input.status === "completed") parts.push("已完成");
   else if (input.status === "any") parts.push("所有状态");
   if (input.range) parts.push(`最近 ${input.range} 天`);
@@ -170,6 +174,7 @@ interface InboxProps {
   modes?: readonly { id: string; name: string }[];
   messages: LarkWorkbenchMessage[];
   matters?: LarkWorkbenchMatter[];
+  meetings?: LarkWorkbenchMeetingItem[];
   conversations: LarkWorkbenchConversation[];
   profiles?: LarkWorkbenchProfile[];
   counts?: LarkWorkbenchCounts;
@@ -208,7 +213,12 @@ function AccountInbox(props: InboxProps) {
     let summarized: boolean | undefined;
     if (filter === "history") completed = true;
     else if (filter === "board") summarized = true;
-    else if (filter !== "messages" && filter !== "bot_private" && status !== "any")
+    else if (
+      filter !== "messages" &&
+      filter !== "bot_private" &&
+      filter !== "meeting" &&
+      status !== "any"
+    )
       completed = status === "completed";
     const queryFilter: LarkWorkbenchFilter =
       filter === "history" || filter === "board" ? "all" : filter;
@@ -229,9 +239,13 @@ function AccountInbox(props: InboxProps) {
   const [busy, setBusy] = useState(false);
   const [checked, setChecked] = useState<string[]>([]);
   const [checkedMatters, setCheckedMatters] = useState<string[]>([]);
-  const matterMode =
-    props.matters !== undefined && filter !== "messages" && filter !== "bot_private";
+  const meetingView = filter === "meeting" && props.meetings !== undefined;
   const boardMode = filter === "board";
+  const matterMode =
+    !meetingView &&
+    props.matters !== undefined &&
+    filter !== "messages" &&
+    filter !== "bot_private";
   const [range, setRange] = useState(0);
   const [grouped, setGrouped] = useState(false);
   const [addFollow, setAddFollow] = useState(false);
@@ -364,6 +378,21 @@ function AccountInbox(props: InboxProps) {
         .slice()
         .sort((a, b) => a.chatId.localeCompare(b.chatId) || b.lastMessageAt - a.lastMessageAt)
     : visibleMatters;
+  const meetingSearch = search.trim().toLocaleLowerCase();
+  const visibleMeetings = (props.meetings ?? []).filter(
+    (meeting) =>
+      meeting.accountId === props.accountId &&
+      (!range || meeting.lastMessageAt >= Date.now() - range * 86400000) &&
+      (!meetingSearch ||
+        [
+          meeting.title,
+          meeting.chatName,
+          meeting.summary,
+          ...meeting.subMatters.flatMap((subMatter) => [subMatter.title, subMatter.summary]),
+        ].some((text) => text?.toLocaleLowerCase().includes(meetingSearch))),
+  );
+  const upcomingMeetings = visibleMeetings.filter((meeting) => meeting.status !== "completed");
+  const completedMeetings = visibleMeetings.filter((meeting) => meeting.status === "completed");
   const selectedMessages = visible.filter(
     (message) => checked.includes(message.id) && message.categories.length > 0,
   );
@@ -1252,7 +1281,13 @@ function AccountInbox(props: InboxProps) {
                         恢复所选事项
                       </Button>
                     </View>
-                  ) : (
+                  ) : null}
+                  {!matterMode && meetingView ? (
+                    <Text style={styles.muted}>
+                      无事项会议默认需要手动标记完成；可在工作台设置中改为自动完成。
+                    </Text>
+                  ) : null}
+                  {!matterMode && !meetingView ? (
                     <View style={styles.row}>
                       <Button
                         variant="ghost"
@@ -1299,7 +1334,7 @@ function AccountInbox(props: InboxProps) {
                         恢复所选事项
                       </Button>
                     </View>
-                  )}
+                  ) : null}
                   <Button
                     variant="outline"
                     disabled={busy || props.busy}
@@ -1317,7 +1352,156 @@ function AccountInbox(props: InboxProps) {
               ) : null}
             </View>
             <ScrollView>
-              {matterMode ? (
+              {meetingView ? (
+                <>
+                  <Text style={[styles.title, styles.card]}>
+                    即将开始的会议 · {upcomingMeetings.length}
+                  </Text>
+                  {upcomingMeetings.map((meeting) => (
+                    <View
+                      key={meeting.id}
+                      style={styles.card}
+                      testID={`workbench-meeting-${meeting.id}`}
+                    >
+                      <Text style={styles.title}>{meeting.title}</Text>
+                      <Text style={styles.muted}>
+                        {meetingStatusLabel(meeting)} · {meetingTimeLabel(meeting)}
+                        {meeting.chatName ? ` · ${meeting.chatName}` : ""}
+                      </Text>
+                      <Text style={styles.muted}>会前准备</Text>
+                      <MeetingPreparation meeting={meeting} styles={styles} />
+                      {meeting.summaryError ? (
+                        <Text style={styles.error}>{meeting.summaryError}</Text>
+                      ) : null}
+                      <View style={styles.row}>
+                        {meeting.matterId ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={busy}
+                            onPress={() =>
+                              void act({
+                                op: "refresh_matter",
+                                accountId: props.accountId,
+                                matterId: meeting.matterId!,
+                              })
+                            }
+                          >
+                            更新会前准备
+                          </Button>
+                        ) : null}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={busy}
+                          onPress={() =>
+                            void act({
+                              op: "complete_meeting",
+                              accountId: props.accountId,
+                              meetingIds: [meeting.id],
+                              completed: true,
+                            })
+                          }
+                        >
+                          标记会议已完成
+                        </Button>
+                      </View>
+                    </View>
+                  ))}
+                  {!upcomingMeetings.length ? (
+                    <Text style={[styles.muted, styles.content]}>暂无即将开始的会议</Text>
+                  ) : null}
+                  <Text style={[styles.title, styles.card]}>
+                    已完成的会议 · {completedMeetings.length}
+                  </Text>
+                  {completedMeetings.map((meeting) => (
+                    <View
+                      key={meeting.id}
+                      style={styles.card}
+                      testID={`workbench-meeting-${meeting.id}`}
+                    >
+                      <Text style={styles.title}>{meeting.title}</Text>
+                      <Text style={styles.muted}>
+                        {meetingStatusLabel(meeting)} · {meetingTimeLabel(meeting)}
+                        {meeting.chatName ? ` · ${meeting.chatName}` : ""}
+                      </Text>
+                      <View style={styles.row}>
+                        {meeting.minutesUrl ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onPress={() => void openExternalUrl(meeting.minutesUrl!)}
+                          >
+                            申请会议纪要权限
+                          </Button>
+                        ) : (
+                          <Text style={styles.muted}>暂无会议纪要链接</Text>
+                        )}
+                        {meeting.hasMinutes ? (
+                          <Text style={styles.muted}>已收到纪要消息</Text>
+                        ) : null}
+                      </View>
+                      {meeting.noMatters ? (
+                        <Text
+                          style={styles.text}
+                          testID={`workbench-meeting-no-matters-${meeting.id}`}
+                        >
+                          无事项
+                        </Text>
+                      ) : null}
+                      {meeting.summaryError ? (
+                        <Text style={styles.error}>{meeting.summaryError}</Text>
+                      ) : null}
+                      <MeetingMatters meeting={meeting} styles={styles} />
+                      <View style={styles.row}>
+                        {meeting.matterId ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={busy}
+                            onPress={() =>
+                              void act({
+                                op: "refresh_matter",
+                                accountId: props.accountId,
+                                matterId: meeting.matterId!,
+                              })
+                            }
+                          >
+                            更新会议总结
+                          </Button>
+                        ) : null}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={busy}
+                          onPress={() =>
+                            void act({
+                              op: "complete_meeting",
+                              accountId: props.accountId,
+                              meetingIds: [meeting.id],
+                              completed: !meeting.completed,
+                            })
+                          }
+                        >
+                          {meeting.completed ? "恢复为未完成" : "标记已完成"}
+                        </Button>
+                        {meeting.autoCompleted ? (
+                          <Text style={styles.muted}>已按设置自动完成</Text>
+                        ) : null}
+                      </View>
+                    </View>
+                  ))}
+                  {!completedMeetings.length ? (
+                    <Text style={[styles.muted, styles.content]}>暂无已完成的会议</Text>
+                  ) : null}
+                  {props.hasMore ? (
+                    <Button variant="ghost" disabled={props.busy} onPress={props.onLoadMore}>
+                      加载更多会议
+                    </Button>
+                  ) : null}
+                </>
+              ) : null}
+              {!meetingView && matterMode ? (
                 <>
                   {matterRows.map(
                     // oxlint-disable-next-line complexity -- Matter row keeps compact card, selection, grouping and board actions together.
@@ -1467,7 +1651,8 @@ function AccountInbox(props: InboxProps) {
                     </Button>
                   ) : null}
                 </>
-              ) : (
+              ) : null}
+              {!meetingView && !matterMode ? (
                 <>
                   {rows.map((message, index) => (
                     <View key={message.id}>
@@ -1557,7 +1742,7 @@ function AccountInbox(props: InboxProps) {
                     </Button>
                   ) : null}
                 </>
-              )}
+              ) : null}
             </ScrollView>
           </View>
         ) : null}
@@ -1585,6 +1770,23 @@ function AccountInbox(props: InboxProps) {
   );
 }
 
+function meetingStatusLabel(meeting: LarkWorkbenchMeetingItem) {
+  if (meeting.status === "ongoing") return "进行中";
+  if (meeting.status === "completed") return "已完成";
+  return "即将开始";
+}
+function meetingTimeLabel(meeting: LarkWorkbenchMeetingItem) {
+  const dateOptions = {
+    month: "numeric" as const,
+    day: "numeric" as const,
+    hour: "numeric" as const,
+    minute: "2-digit" as const,
+  };
+  if (meeting.startTime && meeting.endTime)
+    return `${formatSystemDateTime(meeting.startTime, dateOptions)} - ${formatSystemDateTime(meeting.endTime, { hour: "numeric", minute: "2-digit" })}`;
+  if (meeting.startTime) return formatSystemDateTime(meeting.startTime, dateOptions);
+  return "时间待定";
+}
 function summaryStatusLabel(status: LarkWorkbenchMatter["summaryStatus"]) {
   if (status === "updating") return "总结更新中";
   if (status === "ready") return "总结已更新";
@@ -1598,6 +1800,72 @@ function summaryPlaceholder(matter: LarkWorkbenchMatter) {
     return "请先在飞书工作台设置中配置默认 Project 与模型，然后点击“更新总结”。";
   if (matter.summaryStatus === "error") return "总结生成失败，可点击“更新总结”重试。";
   return "尚未生成事项总结，可点击“更新总结”。";
+}
+function MeetingPreparation({
+  meeting,
+  styles,
+}: {
+  meeting: LarkWorkbenchMeetingItem;
+  styles: ReturnType<typeof useWorkbenchStyles>;
+}) {
+  if (meeting.summaryStatus !== "ready") {
+    return <Text style={styles.muted}>{summaryStatusLabel(meeting.summaryStatus)}</Text>;
+  }
+  if (!meeting.summary && !meeting.subMatters.length) {
+    return <Text style={styles.muted}>暂无需要提前准备的信息。</Text>;
+  }
+  return (
+    <>
+      {meeting.summary ? (
+        <Text selectable style={styles.text}>
+          {meeting.summary}
+        </Text>
+      ) : null}
+      {meeting.subMatters.map((subMatter) => (
+        <Text key={subMatter.id} style={styles.text}>
+          · {subMatter.title}
+          {subMatter.summary ? `：${subMatter.summary}` : ""}
+        </Text>
+      ))}
+    </>
+  );
+}
+function MeetingMatters({
+  meeting,
+  styles,
+}: {
+  meeting: LarkWorkbenchMeetingItem;
+  styles: ReturnType<typeof useWorkbenchStyles>;
+}) {
+  if (meeting.summaryStatus !== "ready") {
+    return <Text style={styles.muted}>{summaryStatusLabel(meeting.summaryStatus)}</Text>;
+  }
+  if (meeting.subMatters.length) {
+    return (
+      <>
+        {meeting.subMatters.map((subMatter) => (
+          <View key={subMatter.id} testID={`workbench-meeting-submatter-${subMatter.id}`}>
+            <Text style={styles.text}>
+              {subMatter.title} · {subMatter.status === "done" ? "已完成" : "未完成"}
+            </Text>
+            {subMatter.summary ? (
+              <Text selectable style={styles.muted}>
+                {subMatter.summary}
+              </Text>
+            ) : null}
+          </View>
+        ))}
+      </>
+    );
+  }
+  if (meeting.summary) {
+    return (
+      <Text selectable style={styles.text}>
+        {meeting.summary}
+      </Text>
+    );
+  }
+  return <Text style={styles.muted}>无事项，请手动标记已完成。</Text>;
 }
 // oxlint-disable-next-line complexity -- Presentation includes summary, sub-matters, source history and inherited reply state.
 function SourcePanel(

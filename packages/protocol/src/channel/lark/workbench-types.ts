@@ -21,6 +21,7 @@ export interface LarkWorkbenchConfig {
   watchedUserIds?: string[];
   watchedGroupRule?: { userIds: string[]; maxMemberCount: number | null };
   mentionAllRule?: { senderIds: string[]; maxMemberCount: number | null };
+  autoCompleteEmptyMeetings?: boolean;
 }
 
 export interface LarkWorkbenchConversationSettings {
@@ -77,6 +78,37 @@ export interface LarkWorkbenchSubMatter {
   status: "open" | "done";
   messageIds: string[];
   updatedAt: string;
+}
+
+export type LarkWorkbenchMeetingStatus = "upcoming" | "ongoing" | "completed";
+
+export interface LarkWorkbenchMeetingItem {
+  id: string;
+  accountId: string;
+  accountVersion: number;
+  meetingId?: string;
+  title: string;
+  url?: string;
+  startTime?: number;
+  endTime?: number;
+  organizerId?: string;
+  status: LarkWorkbenchMeetingStatus;
+  minutesUrl?: string;
+  hasMinutes: boolean;
+  chatId?: string;
+  chatName?: string;
+  matterId?: string;
+  messageIds: string[];
+  lastMessageAt: number;
+  summary: string;
+  summaryStatus: LarkWorkbenchSummaryStatus;
+  summaryError?: string | null;
+  summaryUpdatedAt?: string | null;
+  subMatters: LarkWorkbenchSubMatter[];
+  noMatters: boolean;
+  completed: boolean;
+  completedAt?: string | null;
+  autoCompleted: boolean;
 }
 
 export interface LarkWorkbenchMatter {
@@ -235,6 +267,21 @@ export type LarkWorkbenchAction =
       matterIds: string[];
       completed: boolean;
     }
+  | {
+      op: "meetings";
+      accountId: string;
+      status?: "upcoming" | "completed";
+      completed?: boolean;
+      search?: string;
+      cursor?: string;
+      limit?: number;
+    }
+  | {
+      op: "complete_meeting";
+      accountId: string;
+      meetingIds: string[];
+      completed: boolean;
+    }
   | { op: "refresh_matter"; accountId: string; matterId: string }
   | {
       op: "sync";
@@ -285,6 +332,7 @@ export interface LarkWorkbenchResponse {
   configs?: LarkWorkbenchConfig[];
   messages?: LarkWorkbenchMessage[];
   matters?: LarkWorkbenchMatter[];
+  meetings?: LarkWorkbenchMeetingItem[];
   counts?: LarkWorkbenchCounts;
   conversations?: LarkWorkbenchConversation[];
   profile?: LarkWorkbenchProfile;

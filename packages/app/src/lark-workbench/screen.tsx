@@ -206,6 +206,7 @@ function AccountWorkbench({ serverId, config }: { serverId: string; config: Lark
         modes={identity.modes}
         messages={workbench.messages}
         matters={workbench.matters}
+        meetings={workbench.meetings}
         conversations={workbench.conversations}
         profiles={workbench.profiles}
         counts={workbench.counts}

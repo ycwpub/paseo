@@ -7,6 +7,18 @@
 Owned：`packages/protocol/src/channel/lark/workbench.ts`、`workbench-types.ts`、`packages/protocol/src/paseo-config-schema.ts`、`packages/server/src/server/channels/lark/lark-workbench-{service,store,matters,rules,matter-summary,agent}.ts` 及定向测试、`packages/server/src/server/project/project-config-storage.ts`、`project-quiet-completion.ts`、`packages/server/src/server/agent/agent-manager.ts`、`bootstrap.ts`、`packages/app/src/lark-workbench/{inbox,screen,settings,styles,use-workbench,workbench-media,workbench-message-content}.ts(x)`、`packages/app/src/projects/config/project-config-editor-model.ts`、`packages/app/src/screens/project-settings-screen.tsx`、`packages/app/src/data/query.ts`、`packages/app/e2e/browser/lark-workbench.browser.test.tsx`；文档 `docs/lark-workbench.md`。
 验证：server lark-workbench 定向 74 项与 Project 静默解析 1 项、protocol 14 项、app model/quality/search-query 10 项、lark-workbench Chromium 浏览器 23 项通过；protocol/server/app typecheck、改动文件 oxlint、全仓 oxfmt 通过；未重启共享 6767 daemon。
 
+## 2026-12-19 lark-meeting-matters
+
+飞书工作台「会议事项」改为按会议生命周期分为即将开始与已完成两组，由会议关联消息聚合会议记录并复用来源会话总结：即将开始展示会前准备，已完成展示事项；总结成功且无子事项时标记「无事项」并默认需要手动完成，账号设置新增「无事项会议自动完成」开关，手动完成/恢复优先；取消的会议不展示；已完成会议提供纪要链接入口由用户在飞书申请纪要权限（本机不调用纪要接口）。
+
+Owned：`packages/protocol/src/channel/lark/workbench-types.ts`、`workbench.ts`、
+`packages/server/src/server/channels/lark/lark-workbench-meetings.ts`、`lark-workbench-store.ts`、
+`lark-workbench-service.ts`、`packages/app/src/lark-workbench/use-workbench.ts`、`inbox.tsx`、
+`screen.tsx`、`settings.tsx` 及定向测试；文档 `docs/lark-workbench.md`。
+验证：protocol workbench 15 项、server 会议聚合/存储/服务 51 项、app 工作台单测 10 项、
+Chromium 浏览器 21 项通过；protocol/server typecheck、oxfmt、oxlint 通过；app typecheck
+仅剩既有 e2e 缺 server dist 报错。未重启共享 6767 daemon。
+
 ## 2026-12-19 model-aggregator-sources
 
 聚合代理每个转发目标成为独立三级页面，路由匹配条件下沉为 `target.match`（含启用、精确/前缀/通配、优先级、真实模型覆盖与兜底额度）；上游使用聚合代理返回的模型名请求代理，Ferry 源默认 `ferry-` 前缀、方舟源默认统一 `ark-` 前缀。方舟源 Base URL 只保存公共前缀（如 `/api`），不同 Wire API 后缀统一映射为 `/v3/responses`、`/v3/chat/completions`、`/compatible/v1/messages`，Ferry 源为 `/responses`、`/chat/completions`、`/messages`，旧 `/api/v3` 地址自动归一化并在保存时拒绝。Ferry 源通过模型列表接口拉取，方舟源手动接入模型（Endpoint、模型名称、展示名、可选上下文窗口）；两类源每个模型均可设置可选 TPM、任务并发度与推理级别。Agent 接入卡片统一到目标三级页面，提供独立配置/替换配置、模型建议与高级路径。API 模型提供方前端独立管理入口移除，旧配置可通过聚合页「导入 API 模型提供方」迁移为方舟源目标；旧后端兼容与导入保留。

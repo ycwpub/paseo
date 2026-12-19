@@ -714,6 +714,21 @@ export class LarkWorkbenchService {
         result.sync = this.store.syncStatus(action.accountId);
         return result;
       }
+      case "meetings": {
+        if (!this.options.identity.store.account(action.accountId))
+          throw new LarkUserError("个人账号不存在。");
+        Object.assign(result, this.store.meetings(action));
+        result.sync = this.store.syncStatus(action.accountId);
+        return result;
+      }
+      case "complete_meeting": {
+        if (!this.options.identity.store.account(action.accountId))
+          throw new LarkUserError("个人账号不存在。");
+        await this.store.completeMeeting(action.accountId, action.meetingIds, action.completed);
+        Object.assign(result, this.store.meetings({ op: "meetings", accountId: action.accountId }));
+        result.sync = this.store.syncStatus(action.accountId);
+        return result;
+      }
       case "complete": {
         if (!this.options.identity.store.account(action.accountId))
           throw new LarkUserError("个人账号不存在。");

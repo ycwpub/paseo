@@ -24,6 +24,7 @@ export function useWorkbench(
   const search = query.search?.trim() || undefined;
   const summarized = query.summarized === true;
   const messageView = filter === "messages" || filter === "bot_private";
+  const meetingView = filter === "meeting";
   const scopeKey = JSON.stringify([accountId, filter, completed, search, summarized]);
   const [pagination, setPagination] = useState({ scopeKey, pages: 1 });
   const pages = pagination.scopeKey === scopeKey ? pagination.pages : 1;
@@ -112,7 +113,7 @@ export function useWorkbench(
     placeholderData: keepPreviousData,
     staleTimeMs: 5000,
     refetchInterval: 10000,
-    enabled: connected && supported && !!client && !!accountId && !messageView,
+    enabled: connected && supported && !!client && !!accountId && !messageView && !meetingView,
     queryFn: async ({ signal }) => {
       let result: LarkWorkbenchResponse = { requestId: "", error: null, matters: [] };
       for (let page = 0; page < pages; page++) {
@@ -140,6 +141,48 @@ export function useWorkbench(
       return result;
     },
   });
+  const meetings = useFetchQuery({
+    queryKey: [
+      "lark-workbench",
+      serverId,
+      "meetings",
+      accountId ?? "",
+      completed ?? "any",
+      search ?? "",
+      pages,
+    ],
+    dataShape: "value",
+    staleTimeMs: 5000,
+    refetchInterval: 10000,
+    enabled: connected && supported && !!client && !!accountId && meetingView,
+    queryFn: async ({ signal }) => {
+      let result: LarkWorkbenchResponse = { requestId: "", error: null, meetings: [] };
+      for (let page = 0; page < pages; page++) {
+        const next = check(
+          await client!.manageLarkWorkbench(
+            {
+              op: "meetings",
+              accountId: accountId!,
+              completed,
+              search,
+              cursor: result.cursor ?? undefined,
+              limit: 100,
+            },
+            { signal },
+          ),
+        );
+        const merged = new Map(
+          [...(result.meetings ?? []), ...(next.meetings ?? [])].map((meeting) => [
+            meeting.id,
+            meeting,
+          ]),
+        );
+        result = { ...next, meetings: [...merged.values()] };
+        if (!next.hasMore || !next.cursor) break;
+      }
+      return result;
+    },
+  });
   const refresh = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ["lark-workbench", serverId] });
   }, [queryClient, serverId]);
@@ -151,6 +194,30 @@ export function useWorkbench(
       })),
     [scopeKey],
   );
+  let viewCounts = list.data?.counts;
+  let viewHasMore: boolean | undefined;
+  let viewLoading = list.isLoading;
+  let viewFetching = list.isFetching;
+  let viewError = list.error;
+  if (messageView) {
+    viewCounts = matters.data?.counts ?? messages.data?.counts ?? list.data?.counts;
+    viewHasMore = messages.data?.hasMore;
+    viewLoading = list.isLoading || messages.isLoading;
+    viewFetching = list.isFetching || messages.isFetching;
+    viewError = list.error ?? messages.error;
+  } else if (meetingView) {
+    viewCounts = meetings.data?.counts;
+    viewHasMore = meetings.data?.hasMore;
+    viewLoading = list.isLoading || meetings.isLoading;
+    viewFetching = list.isFetching || meetings.isFetching;
+    viewError = list.error ?? meetings.error;
+  } else {
+    viewCounts = matters.data?.counts ?? messages.data?.counts ?? list.data?.counts;
+    viewHasMore = matters.data?.hasMore;
+    viewLoading = list.isLoading || matters.isLoading;
+    viewFetching = list.isFetching || matters.isFetching;
+    viewError = list.error ?? matters.error;
+  }
   return {
     supported,
     connected,
@@ -165,18 +232,20 @@ export function useWorkbench(
           ...(list.data?.profiles ?? []),
           ...(messages.data?.profiles ?? []),
           ...(matters.data?.profiles ?? []),
+          ...(meetings.data?.profiles ?? []),
         ].map((profile) => [JSON.stringify([profile.accountId, profile.userId]), profile]),
       ).values(),
     ],
     sync: list.data?.sync,
-    counts: matters.data?.counts ?? messages.data?.counts ?? list.data?.counts,
+    counts: viewCounts,
     tasks: list.data?.tasks ?? [],
     messages: messageView ? (messages.data?.messages ?? []) : [],
-    matters: messageView ? undefined : (matters.data?.matters ?? []),
-    hasMore: messageView ? messages.data?.hasMore : matters.data?.hasMore,
-    loading: list.isLoading || (messageView ? messages.isLoading : matters.isLoading),
-    fetching: list.isFetching || (messageView ? messages.isFetching : matters.isFetching),
-    error: list.error ?? (messageView ? messages.error : matters.error),
+    matters: messageView || meetingView ? undefined : (matters.data?.matters ?? []),
+    meetings: meetingView ? (meetings.data?.meetings ?? []) : undefined,
+    hasMore: viewHasMore,
+    loading: viewLoading,
+    fetching: viewFetching,
+    error: viewError,
   };
 }
 function check(result: LarkWorkbenchResponse) {

@@ -747,6 +747,41 @@ it("scopes AI context to one account/chat/thread and applies per-chat overrides"
   );
   expect(s.sendText).not.toHaveBeenCalled();
 });
+it("lists meeting matters and persists meeting completion through manage actions", async () => {
+  const s = await setup();
+  await s.service.store.ingest({
+    accountId: s.account.id,
+    accountVersion: s.account.version,
+    userId: "1",
+    message: {
+      ...message("201"),
+      raw: {
+        type: 2,
+        fromType: 1,
+        meeting: {
+          kind: "invite",
+          meetingId: "meeting-service",
+          title: "服务周会",
+          startTime: Date.now() - 7200_000,
+          endTime: Date.now() - 3600_000,
+        },
+      },
+    },
+    source: "realtime",
+  });
+  const listed = await s.service.manage("meetings", { op: "meetings", accountId: s.account.id });
+  expect(listed.error).toBeNull();
+  expect(listed.meetings).toHaveLength(1);
+  expect(listed.meetings?.[0]).toMatchObject({ title: "服务周会", status: "completed" });
+  const completed = await s.service.manage("complete-meeting", {
+    op: "complete_meeting",
+    accountId: s.account.id,
+    meetingIds: [listed.meetings![0]!.id],
+    completed: true,
+  });
+  expect(completed.meetings?.[0]?.completed).toBe(true);
+  expect(completed.counts?.meeting).toBe(0);
+});
 it("does not inherit an account scenario over an explicit conversation model", async () => {
   const s = await setup();
   await s.service.manage("config", {

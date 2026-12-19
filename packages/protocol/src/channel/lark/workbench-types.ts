@@ -229,9 +229,12 @@ export interface LarkWorkbenchHandoff {
   matterId: string;
   chatId: string;
   threadId?: string;
+  agentId?: string;
   text: string;
   sendMode: "review" | "auto";
   clientRequestId: string;
+  status?: "running" | "ready" | "error";
+  error?: string | null;
 }
 
 export type LarkWorkbenchAction =
@@ -337,7 +340,9 @@ export type LarkWorkbenchAction =
       subMatterIds?: string[];
       sendMode: "review" | "auto";
       prompt?: string;
-    };
+      detach?: boolean;
+    }
+  | { op: "handoff"; accountId: string; matterId: string };
 
 export interface LarkWorkbenchResponse {
   requestId: string;

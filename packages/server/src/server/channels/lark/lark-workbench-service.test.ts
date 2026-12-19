@@ -840,6 +840,34 @@ it("scopes AI context to one account/chat/thread and applies per-chat overrides"
   );
   expect(s.sendText).not.toHaveBeenCalled();
 });
+it("forwards an explicit handoff agent id when sending AI instructions", async () => {
+  const s = await setup({
+    runAI: async (input) => ({ agentId: input.agentId ?? "agent-new" }),
+  });
+  await s.service.store.ingest({
+    accountId: s.account.id,
+    accountVersion: s.account.version,
+    userId: "1",
+    message: message("101"),
+    source: "realtime",
+  });
+  const response = await s.service.manage("r", {
+    op: "ai",
+    accountId: s.account.id,
+    chatId: "10",
+    kind: "reply",
+    prompt: "确认执行",
+    agentId: "agent-handle",
+  });
+  expect(response).toMatchObject({ agentId: "agent-handle" });
+  expect(s.runAI).toHaveBeenCalledWith(
+    expect.objectContaining({
+      kind: "reply",
+      prompt: "确认执行",
+      agentId: "agent-handle",
+    }),
+  );
+});
 it("lists meeting matters and persists meeting completion through manage actions", async () => {
   const s = await setup();
   await s.service.store.ingest({
@@ -953,6 +981,7 @@ it("filters AI-summarized matters for the board and delegates matter handling", 
   expect(review.handoff).toMatchObject({
     matterId: privateMatter.id,
     chatId: "10",
+    agentId: "agent-handle",
     text: "AI 处理结果",
     sendMode: "review",
   });
@@ -971,7 +1000,11 @@ it("filters AI-summarized matters for the board and delegates matter handling", 
     sendMode: "auto",
   });
   expect(auto.error).toBeNull();
-  expect(auto.handoff).toMatchObject({ sendMode: "auto", text: "AI 处理结果" });
+  expect(auto.handoff).toMatchObject({
+    sendMode: "auto",
+    agentId: "agent-handle",
+    text: "AI 处理结果",
+  });
   expect(auto.receipt).toMatchObject({ state: "sent", messageId: "999" });
   expect(s.sendText).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -1046,6 +1079,95 @@ it("delegates only selected sub-matters and their source messages to AI", async 
       sendMode: "review",
     }),
   ).resolves.toMatchObject({ error: expect.stringContaining("所选子事项不存在") });
+});
+it("returns the delegated AI session id before the turn finishes and exposes the result via handoff status", async () => {
+  let finish: ((value: { agentId: string; summary?: string }) => void) | undefined;
+  const s = await setup({
+    runAI: async (input) => {
+      await input.onAgent("agent-handle");
+      return await new Promise((resolve) => {
+        finish = resolve;
+      });
+    },
+  });
+  await s.identity.runtime.receive(
+    s.account.id,
+    s.account.version,
+    { ...message("511"), fromId: "2", raw: { fromType: 1, senderName: "小王" } },
+    "realtime",
+  );
+  const all = await s.service.manage("all", { op: "matters", accountId: s.account.id });
+  const matter = all.matters![0]!;
+  const started = await s.service.manage("start", {
+    op: "handle_matter",
+    accountId: s.account.id,
+    matterId: matter.id,
+    sendMode: "review",
+    detach: true,
+  });
+  expect(started.error).toBeNull();
+  expect(started.agentId).toBe("agent-handle");
+  expect(started.handoff).toMatchObject({ agentId: "agent-handle", status: "running", text: "" });
+  const running = await s.service.manage("poll-running", {
+    op: "handoff",
+    accountId: s.account.id,
+    matterId: matter.id,
+  });
+  expect(running.handoff).toMatchObject({ status: "running", text: "" });
+  expect(s.runAI).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: "handle", awaitResult: true }),
+  );
+  finish?.({ agentId: "agent-handle", summary: "异步处理结果" });
+  await vi.waitFor(async () => {
+    const done = await s.service.manage("poll-ready", {
+      op: "handoff",
+      accountId: s.account.id,
+      matterId: matter.id,
+    });
+    expect(done.handoff).toMatchObject({ status: "ready", text: "异步处理结果" });
+  });
+  expect(s.sendText).not.toHaveBeenCalled();
+});
+it("auto-sends a detached handoff result and exposes its receipt through handoff status", async () => {
+  let finish: ((value: { agentId: string; summary?: string }) => void) | undefined;
+  const s = await setup({
+    runAI: async (input) => {
+      await input.onAgent("agent-handle");
+      return await new Promise((resolve) => {
+        finish = resolve;
+      });
+    },
+  });
+  await s.identity.runtime.receive(
+    s.account.id,
+    s.account.version,
+    { ...message("512"), fromId: "2", raw: { fromType: 1, senderName: "小王" } },
+    "realtime",
+  );
+  const all = await s.service.manage("all", { op: "matters", accountId: s.account.id });
+  const matter = all.matters![0]!;
+  const started = await s.service.manage("start", {
+    op: "handle_matter",
+    accountId: s.account.id,
+    matterId: matter.id,
+    sendMode: "auto",
+    detach: true,
+  });
+  expect(started.handoff).toMatchObject({ status: "running", text: "" });
+  expect(started.receipt).toBeUndefined();
+  finish?.({ agentId: "agent-handle", summary: "自动处理结果" });
+  await vi.waitFor(async () => {
+    const done = await s.service.manage("poll-sent", {
+      op: "handoff",
+      accountId: s.account.id,
+      matterId: matter.id,
+    });
+    expect(done.handoff).toMatchObject({ status: "ready", text: "自动处理结果" });
+    expect(done.receipt).toMatchObject({ state: "sent", messageId: "999" });
+  });
+  expect(s.sendText).toHaveBeenCalledWith(
+    expect.objectContaining({ chatId: "10", text: "自动处理结果" }),
+  );
 });
 it("filters ignored chats and bots before persistence", async () => {
   const s = await setup();

@@ -1,5 +1,19 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 lark-workbench-handoff-followup-session
+
+飞书工作台委派 AI 处理事项后，通过「发送 AI 指令」追问或确认沿用处理事项的 Agent 会话：客户端发送 `ai` 动作时携带事项处理记录的 `agentId` 与该处理会话的 `threadId`，服务端复用同一 Agent 继续运行，不再新建回复会话；AI 面板提示已继续在事项处理会话中运行，避免重复展示同一会话输出。补充 wire schema、runner 标签兼容、service 透传与 Chromium 交互测试；文档 `docs/lark-workbench.md`。
+
+Owned：`packages/protocol/src/channel/lark/workbench.test.ts`、`packages/server/src/server/channels/lark/lark-workbench-agent.test.ts`、`lark-workbench-service.test.ts`、`packages/app/src/lark-workbench/inbox.tsx`、`packages/app/e2e/browser/lark-workbench.browser.test.tsx`；文档 `docs/lark-workbench.md`。
+验证：protocol workbench 20 项、server workbench 36 项、lark-workbench Chromium 浏览器 29 项通过；改动文件 oxlint 与 oxfmt、server typecheck 通过。未提交、未合并，未重启共享 6767 daemon。
+
+## 2026-12-19 lark-workbench-handoff-session
+
+飞书工作台委派 AI 处理事项改为后台执行：`handle_matter` 支持 `detach`，创建处理 Agent 后立即返回处理会话 ID 和正在运行的处理状态，事项面板与看板事项卡片提供「打开 AI 会话」入口跳转到对应 Agent 会话，事项面板展示该会话实时输出与处理结果。新增 `handoff` 状态查询动作，客户端轮询后台处理结果、发送回执和错误状态并写回本地处理记录；直接发送在后台任务完成后由服务端自动发送，审核模式完成后填充可编辑处理结果。协议 `handoff.agentId`、`status`、`error` 均为可选字段，看板卡片同步展示处理结果文本与发送状态。
+
+Owned：`packages/protocol/src/channel/lark/workbench-types.ts`、`workbench.ts`、`workbench.test.ts`、`packages/server/src/server/channels/lark/lark-workbench-service.ts`、`lark-workbench-service.test.ts`、`packages/app/src/lark-workbench/local-state.ts`、`inbox.tsx`、`use-workbench.ts`、`packages/app/e2e/browser/lark-workbench.browser.test.tsx`；文档 `docs/lark-workbench.md`。
+验证：protocol workbench 19 项、server lark-workbench-service 28 项、app 工作台单测 11 项、lark-workbench Chromium 浏览器 28 项通过；protocol/client/server typecheck、改动文件 oxlint 与 oxfmt 通过；app typecheck 仅剩既有 e2e 缺 server dist 报错。未提交、未合并，未重启共享 6767 daemon。
+
 ## 2026-12-19 model-aggregator-user-home
 
 模型聚合代理、模型协调服务、模型网关及进程管理不再把 Paseo home（默认 `~/.paseo`）当作 OS 用户 home：默认 Paseo home 解析为真实 OS 用户目录（支持 `PASEO_USER_HOME` 或显式 `userHome` 覆盖），非默认/PASEO_HOME 自定义目录仍隔离到自身，避免测试写入真实用户目录。聚合/协调/网关数据目录、Agent 接入配置（如 `~/.codex/config.toml`）与服务单元写入真实用户 home；启动时将旧 `~/.paseo` 下的数据目录复制迁移到真实用户 home，用户 home 已有数据优先且不覆盖，旧目录保留为备份；服务单元路径同步改写为新数据目录。模型网关写入 Agent 配置时使用传入的用户 home 而非硬编码 `os.homedir()`。

@@ -14,9 +14,12 @@ const handoffSchema = z.object({
   matterId: z.string(),
   chatId: z.string(),
   threadId: z.string().optional(),
+  agentId: z.string().optional(),
   text: z.string(),
   sendMode: z.enum(["review", "auto"]),
   clientRequestId: z.string(),
+  status: z.enum(["running", "ready", "error"]).optional(),
+  error: z.string().nullable().optional(),
   receipt: z
     .object({
       state: z.enum(["sending", "sent", "failed", "unknown"]),

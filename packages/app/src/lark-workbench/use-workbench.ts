@@ -38,7 +38,8 @@ export function useWorkbench(
         action.op !== "list" &&
         action.op !== "messages" &&
         action.op !== "profile" &&
-        action.op !== "image"
+        action.op !== "image" &&
+        action.op !== "handoff"
       ) {
         await queryClient.invalidateQueries({ queryKey: ["lark-workbench", serverId] });
       }

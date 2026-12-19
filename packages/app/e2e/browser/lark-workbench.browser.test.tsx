@@ -170,6 +170,8 @@ function mountWorkbench(
     modes?: readonly { id: string; name: string }[];
     onQueryChange?: (query: unknown) => void;
     onRefresh?: () => void;
+    onOpenAgent?: (agentId: string) => void;
+    renderAgentOutput?: (agentId: string) => React.ReactNode;
   } = {},
 ) {
   const accountId = options.accountId ?? "account";
@@ -200,7 +202,8 @@ function mountWorkbench(
         counts={options.counts}
         request={request}
         onRefresh={options.onRefresh ?? vi.fn()}
-        onOpenAgent={vi.fn()}
+        onOpenAgent={options.onOpenAgent ?? vi.fn()}
+        renderAgentOutput={options.renderAgentOutput}
         onQueryChange={options.onQueryChange}
       />,
     ),
@@ -1527,19 +1530,26 @@ test("事项与子事项在右侧，头像行提供关注与替身快捷操作",
 
 test("AI 对话内可指派处理并审核或直接发送", async () => {
   await page.viewport(1500, 950);
+  const onOpenAgent = vi.fn();
   mountWorkbench({
     config: { defaultProjectId: "project-a" },
     matters: [matterFixture()],
     messages: [linkedTarget, linkedReply],
+    onOpenAgent,
+    renderAgentOutput: (agentId) => (
+      <div data-testid="workbench-handoff-output">会话输出：{agentId}</div>
+    ),
   });
   request.mockImplementation(async (action) => {
     if (action.op === "handle_matter")
       return {
         requestId: "test",
         error: null,
+        agentId: action.sendMode === "auto" ? "agent-auto" : "agent-review",
         handoff: {
           matterId: action.matterId,
           chatId: "chat",
+          agentId: action.sendMode === "auto" ? "agent-auto" : "agent-review",
           text: action.sendMode === "auto" ? "直接处理结果" : "待审核处理结果",
           sendMode: action.sendMode,
           clientRequestId: action.sendMode === "auto" ? "handoff-auto" : "handoff-review",
@@ -1579,10 +1589,16 @@ test("AI 对话内可指派处理并审核或直接发送", async () => {
     accountId: "account",
     matterId: "matter-one",
     sendMode: "review",
+    detach: true,
   });
   await expect
     .element(page.getByRole("textbox", { name: "AI 处理结果" }))
     .toHaveValue("待审核处理结果");
+  await expect
+    .element(page.getByTestId("workbench-handoff-output"))
+    .toHaveTextContent("会话输出：agent-review");
+  await page.getByRole("button", { name: "打开 AI 会话", exact: true }).click();
+  expect(onOpenAgent).toHaveBeenCalledWith("agent-review");
   await page.getByRole("textbox", { name: "AI 处理结果" }).fill("审核修改结果");
   await page.getByRole("button", { name: "审核并发送给用户", exact: true }).click();
   expect(request).toHaveBeenCalledWith({
@@ -1601,9 +1617,141 @@ test("AI 对话内可指派处理并审核或直接发送", async () => {
     accountId: "account",
     matterId: "matter-one",
     sendMode: "auto",
+    detach: true,
   });
   await expect.element(page.getByText("直接处理结果", { exact: true })).toBeVisible();
   await expect.element(page.getByText("已发送给用户", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByTestId("workbench-handoff-output"))
+    .toHaveTextContent("会话输出：agent-auto");
+});
+
+test("委派 AI 处理先展示会话入口并轮询展示处理结果", async () => {
+  await page.viewport(1500, 950);
+  const onOpenAgent = vi.fn();
+  mountWorkbench({
+    config: { defaultProjectId: "project-a" },
+    matters: [matterFixture()],
+    messages: [linkedTarget, linkedReply],
+    onOpenAgent,
+    renderAgentOutput: (agentId) => (
+      <div data-testid="workbench-handoff-output">会话输出：{agentId}</div>
+    ),
+  });
+  request.mockImplementation(async (action) => {
+    if (action.op === "handle_matter")
+      return {
+        requestId: "test",
+        error: null,
+        agentId: "agent-running",
+        handoff: {
+          matterId: action.matterId,
+          chatId: "chat",
+          agentId: "agent-running",
+          text: "",
+          sendMode: "review",
+          clientRequestId: "handoff-running",
+          status: "running" as const,
+        },
+      };
+    if (action.op === "handoff")
+      return {
+        requestId: "test",
+        error: null,
+        agentId: "agent-running",
+        handoff: {
+          matterId: action.matterId,
+          chatId: "chat",
+          agentId: "agent-running",
+          text: "异步处理结果",
+          sendMode: "review",
+          clientRequestId: "handoff-running",
+          status: "ready" as const,
+        },
+      };
+    return { requestId: "test", error: null };
+  });
+  await page.getByTestId("workbench-matter-matter-one").click();
+  await page.getByRole("button", { name: "指派 AI 处理", exact: true }).click();
+  await expect
+    .element(page.getByText("AI 正在处理，可打开 AI 会话查看实时进度。", { exact: true }))
+    .toBeVisible();
+  await expect
+    .element(page.getByTestId("workbench-handoff-output"))
+    .toHaveTextContent("会话输出：agent-running");
+  await page.getByRole("button", { name: "打开 AI 会话", exact: true }).click();
+  expect(onOpenAgent).toHaveBeenCalledWith("agent-running");
+  await expect
+    .poll(() => {
+      const field = document.querySelector('[aria-label="AI 处理结果"]');
+      return field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement
+        ? field.value
+        : null;
+    })
+    .toBe("异步处理结果");
+  expect(request).toHaveBeenCalledWith({
+    op: "handoff",
+    accountId: "account",
+    matterId: "matter-one",
+  });
+});
+
+test("委派后发送 AI 指令继续同一处理会话", async () => {
+  await page.viewport(1500, 950);
+  const onOpenAgent = vi.fn();
+  mountWorkbench({
+    config: { defaultProjectId: "project-a" },
+    matters: [matterFixture()],
+    messages: [linkedTarget, linkedReply],
+    onOpenAgent,
+    renderAgentOutput: (agentId) => (
+      <div data-testid="workbench-handoff-output">会话输出：{agentId}</div>
+    ),
+  });
+  request.mockImplementation(async (action) => {
+    if (action.op === "handle_matter")
+      return {
+        requestId: "test",
+        error: null,
+        agentId: "agent-review",
+        handoff: {
+          matterId: action.matterId,
+          chatId: "chat",
+          threadId: "thread-9",
+          agentId: "agent-review",
+          text: "需要确认会议时间",
+          sendMode: "review",
+          clientRequestId: "handoff-review",
+          status: "ready" as const,
+        },
+      };
+    if (action.op === "ai")
+      return { requestId: "test", error: null, agentId: action.agentId ?? "agent-other" };
+    return { requestId: "test", error: null };
+  });
+  await page.getByTestId("workbench-matter-matter-one").click();
+  await page.getByRole("button", { name: "指派 AI 处理", exact: true }).click();
+  await expect.element(page.getByTestId("workbench-handoff")).toHaveTextContent("需要确认会议时间");
+  await page.getByRole("textbox", { name: "AI 指令" }).fill("确认周五可以");
+  await page.getByRole("button", { name: "发送 AI 指令", exact: true }).click();
+  expect(request).toHaveBeenCalledWith({
+    op: "ai",
+    accountId: "account",
+    chatId: "chat",
+    threadId: "thread-9",
+    kind: "reply",
+    prompt: "确认周五可以",
+    agentId: "agent-review",
+  });
+  await expect
+    .element(
+      page.getByText("已继续在事项 AI 处理会话中运行，可在下方查看会话输出。", { exact: true }),
+    )
+    .toBeVisible();
+  expect(document.querySelectorAll('[data-testid="workbench-handoff-output"]').length).toBe(1);
+  await expect
+    .element(page.getByTestId("workbench-handoff-output"))
+    .toHaveTextContent("会话输出：agent-review");
 });
 
 test("AI 面板移除总结当前话题按钮，结果按事项持久保留且支持多子事项勾选委派", async () => {
@@ -1698,6 +1846,7 @@ test("AI 面板移除总结当前话题按钮，结果按事项持久保留且�
     matterId: "matter-one",
     subMatterIds: ["sub-one", "sub-two"],
     sendMode: "review",
+    detach: true,
   });
   await expect.element(page.getByText("子事项处理结果", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "复制群名", exact: true }).click();
@@ -1710,6 +1859,7 @@ test("AI 面板移除总结当前话题按钮，结果按事项持久保留且�
 test("事项看板仅展示 AI 已总结事项并支持完成与委派处理", async () => {
   await page.viewport(1500, 950);
   const onQueryChange = vi.fn();
+  const onOpenAgent = vi.fn();
   const pending = matterFixture({
     id: "matter-pending",
     chatId: "chat-pending",
@@ -1736,15 +1886,18 @@ test("事项看板仅展示 AI 已总结事项并支持完成与委派处理", a
       summarized: 1,
     },
     onQueryChange,
+    onOpenAgent,
   });
   request.mockImplementation(async (action) => {
     if (action.op === "handle_matter")
       return {
         requestId: "test",
         error: null,
+        agentId: "agent-board",
         handoff: {
           matterId: action.matterId,
           chatId: "chat",
+          agentId: "agent-board",
           text: "看板处理结果",
           sendMode: "auto",
           clientRequestId: "handoff-board",
@@ -1773,8 +1926,12 @@ test("事项看板仅展示 AI 已总结事项并支持完成与委派处理", a
     accountId: "account",
     matterId: "matter-one",
     sendMode: "auto",
+    detach: true,
   });
   await expect.element(page.getByText("AI 处理结果已发送给用户", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("看板处理结果", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "打开 AI 会话", exact: true }).click();
+  expect(onOpenAgent).toHaveBeenCalledWith("agent-board");
   await page.getByRole("button", { name: "标记已完成", exact: true }).click();
   expect(request).toHaveBeenCalledWith({
     op: "complete_matter",

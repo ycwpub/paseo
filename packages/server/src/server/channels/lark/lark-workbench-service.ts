@@ -8,6 +8,7 @@ import type {
   LarkWorkbenchHandoff,
   LarkWorkbenchMessage,
   LarkWorkbenchResponse,
+  LarkWorkbenchSendReceipt,
   LarkWorkbenchSourceScope,
 } from "@getpaseo/protocol/channel/lark/workbench-types";
 import { LarkWorkbenchActionSchema } from "@getpaseo/protocol/channel/lark/workbench";
@@ -102,6 +103,10 @@ export class LarkWorkbenchService {
   private readonly pending = new Map<
     string,
     { fingerprint: string; operation: Promise<LarkWorkbenchResponse> }
+  >();
+  private readonly handoffs = new Map<
+    string,
+    { generation: string; handoff: LarkWorkbenchHandoff; receipt?: LarkWorkbenchSendReceipt }
   >();
   private readonly syncing = new Map<string, Promise<LarkWorkbenchResponse>>();
   private readonly warming = new Map<string, Promise<void>>();
@@ -960,6 +965,8 @@ export class LarkWorkbenchService {
       }
       case "handle_matter":
         return this.handleMatter(requestId, action);
+      case "handoff":
+        return this.handoff(requestId, action);
     }
   }
   // oxlint-disable-next-line complexity -- Position resolution, thread routing and transient display filtering belong to one read-only browse path.
@@ -1143,6 +1150,25 @@ export class LarkWorkbenchService {
     if (images.length) value.images = images;
     return value;
   }
+  private matterHandoffKey(accountId: string, matterId: string) {
+    return `${accountId}\u0000${matterId}`;
+  }
+  private handoff(
+    requestId: string,
+    action: Extract<LarkWorkbenchAction, { op: "handoff" }>,
+  ): LarkWorkbenchResponse {
+    if (!this.options.identity.store.account(action.accountId))
+      throw new LarkUserError("个人账号不存在。");
+    const job = this.handoffs.get(this.matterHandoffKey(action.accountId, action.matterId));
+    if (!job) throw new LarkUserError("AI 处理任务已失效，请重新委派 AI 处理。");
+    return {
+      requestId,
+      error: null,
+      agentId: job.handoff.agentId,
+      handoff: job.handoff,
+      ...(job.receipt ? { receipt: job.receipt } : {}),
+    };
+  }
   // oxlint-disable-next-line complexity -- Matter handling builds source scope, routes the Agent and either drafts or delivers the result.
   private async handleMatter(
     requestId: string,
@@ -1209,7 +1235,13 @@ export class LarkWorkbenchService {
       },
       instruction: action.prompt?.trim() || undefined,
     });
-    const ai = await this.options.runAI({
+    let agentReady: ((value: { agentId: string } | { error: unknown }) => void) | undefined;
+    const ready = action.detach
+      ? new Promise<{ agentId: string } | { error: unknown }>((resolve) => {
+          agentReady = resolve;
+        })
+      : undefined;
+    const run = this.options.runAI({
       ...scope,
       projectId,
       provider,
@@ -1223,8 +1255,79 @@ export class LarkWorkbenchService {
       onAgent: async (agentId) => {
         this.options.identity.runtime.requireConnection(action.accountId, account.version);
         await this.store.bind(key, agentId);
+        agentReady?.({ agentId });
       },
     });
+    if (ready) {
+      void run.then(
+        () => undefined,
+        (error) => agentReady?.({ error }),
+      );
+      const first = await ready;
+      if ("error" in first) throw first.error;
+      const handoffKey = this.matterHandoffKey(action.accountId, matter.id);
+      const generation = randomUUID();
+      const handoff: LarkWorkbenchHandoff = {
+        matterId: matter.id,
+        chatId: matter.chatId,
+        threadId,
+        agentId: first.agentId,
+        text: "",
+        sendMode: action.sendMode,
+        clientRequestId: `workbench-handoff-${matter.id}-${generation}`,
+        status: "running",
+      };
+      const update = (next: LarkWorkbenchHandoff, receipt?: LarkWorkbenchSendReceipt) => {
+        if (this.handoffs.get(handoffKey)?.generation === generation)
+          this.handoffs.set(handoffKey, { generation, handoff: next, receipt });
+      };
+      this.handoffs.set(handoffKey, { generation, handoff });
+      void run.then(
+        async (result) => {
+          try {
+            const text = result.summary?.trim();
+            if (!text) throw new LarkUserError("AI 未返回处理结果。");
+            await this.store.bind(key, result.agentId);
+            if (this.handoffs.get(handoffKey)?.generation !== generation) return undefined;
+            if (action.sendMode === "review") {
+              update({ ...handoff, text, status: "ready" });
+              return undefined;
+            }
+            const delivered = await this.send(requestId, {
+              op: "send",
+              accountId: action.accountId,
+              chatId: matter.chatId,
+              threadId,
+              text,
+              clientRequestId: handoff.clientRequestId,
+            });
+            update({ ...handoff, text, status: "ready" }, delivered.receipt);
+          } catch (error) {
+            update({
+              ...handoff,
+              status: "error",
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+          return undefined;
+        },
+        (error) => {
+          update({
+            ...handoff,
+            status: "error",
+            error: error instanceof Error ? error.message : String(error),
+          });
+        },
+      );
+      return {
+        requestId,
+        error: null,
+        agentId: first.agentId,
+        sourceScope: scope,
+        handoff,
+      };
+    }
+    const ai = await run;
     this.options.identity.runtime.requireConnection(action.accountId, account.version);
     const text = ai.summary?.trim();
     if (!text) throw new LarkUserError("AI 未返回处理结果。");
@@ -1233,6 +1336,7 @@ export class LarkWorkbenchService {
       matterId: matter.id,
       chatId: matter.chatId,
       threadId,
+      agentId: ai.agentId,
       text,
       sendMode: action.sendMode,
       clientRequestId: `workbench-handoff-${matter.id}-${randomUUID()}`,

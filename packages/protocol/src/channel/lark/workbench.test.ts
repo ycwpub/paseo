@@ -53,6 +53,7 @@ describe("Lark workbench wire contract", () => {
     { op: "send", accountId: "a", chatId: "123", text: "hello", clientRequestId: "send-1" },
     { op: "conversation", accountId: "a", chatId: "123", settings: { projectId: "p" } },
     { op: "ai", accountId: "a", chatId: "123", kind: "summary" },
+    { op: "ai", accountId: "a", chatId: "123", kind: "reply", agentId: "agent-handle" },
     { op: "matters", accountId: "a", summarized: true },
     {
       op: "handle_matter",
@@ -61,6 +62,8 @@ describe("Lark workbench wire contract", () => {
       subMatterIds: ["s1", "s2"],
       sendMode: "review",
     },
+    { op: "handle_matter", accountId: "a", matterId: "m1", sendMode: "review", detach: true },
+    { op: "handoff", accountId: "a", matterId: "m1" },
   ])("preserves the $op action without normalization on the wire", (action) => {
     expect(
       LarkWorkbenchRequestSchema.parse({
@@ -148,6 +151,46 @@ describe("Lark workbench wire contract", () => {
       noMatters: true,
       completed: true,
     });
+  });
+
+  it("keeps the delegated AI session id optional on handoff responses", () => {
+    const response = LarkWorkbenchResponseSchema.parse({
+      type: "channel.lark.workbench.manage.response",
+      payload: {
+        requestId: "r",
+        error: null,
+        agentId: "agent-handle",
+        handoff: {
+          matterId: "m1",
+          chatId: "c1",
+          agentId: "agent-handle",
+          text: "",
+          sendMode: "review",
+          clientRequestId: "handoff-1",
+          status: "running",
+        },
+      },
+    });
+    expect(response.payload.handoff).toMatchObject({
+      agentId: "agent-handle",
+      status: "running",
+    });
+    expect(
+      LarkWorkbenchResponseSchema.parse({
+        type: "channel.lark.workbench.manage.response",
+        payload: {
+          requestId: "r",
+          error: null,
+          handoff: {
+            matterId: "m1",
+            chatId: "c1",
+            text: "处理结果",
+            sendMode: "review",
+            clientRequestId: "handoff-1",
+          },
+        },
+      }).payload.handoff?.agentId,
+    ).toBeUndefined();
   });
 
   it("accepts unknown object fields for protocol evolution", () => {

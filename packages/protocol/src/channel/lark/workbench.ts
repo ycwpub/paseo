@@ -320,7 +320,9 @@ export const LarkWorkbenchActionSchema: z.ZodType<LarkWorkbenchAction> = z.discr
       subMatterIds: z.array(id).max(200).optional(),
       sendMode: z.enum(["review", "auto"]),
       prompt: z.string().max(64000).optional(),
+      detach: z.boolean().optional(),
     }),
+    z.object({ op: z.literal("handoff"), accountId: id, matterId: id }),
   ],
 );
 export const LarkWorkbenchRequestSchema = z.object({
@@ -403,9 +405,12 @@ export const LarkWorkbenchResponsePayloadSchema: z.ZodType<LarkWorkbenchResponse
       matterId: id,
       chatId: id,
       threadId: id.optional(),
+      agentId: id.optional(),
       text: z.string(),
       sendMode: z.enum(["review", "auto"]),
       clientRequestId: id,
+      status: z.enum(["running", "ready", "error"]).optional(),
+      error: z.string().nullable().optional(),
     })
     .optional(),
   receipt: z

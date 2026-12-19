@@ -207,6 +207,15 @@ it("invalidates deleted bindings even while an Agent remains in memory", async (
   expect(s.manager.runAgent).toHaveBeenCalledTimes(1);
 });
 
+it("continues a linked matter-handle Agent when sending a reply instruction", async () => {
+  const s = storedRunner();
+  Object.assign(s.record.labels, { "lark.workbenchKind": "matter-handle" });
+  expect(await s.runner({ ...s.input, kind: "reply", prompt: "确认执行" })).toEqual({
+    agentId: "persisted",
+  });
+  expect(s.manager.runAgent).toHaveBeenCalledWith("persisted", expect.stringContaining("确认执行"));
+});
+
 it("persists admission failures in the linked Agent timeline", async () => {
   const s = storedRunner();
   await s.manager.createAgentFromRecord();

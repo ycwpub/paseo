@@ -1,5 +1,18 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 model-aggregator-ark-model-name
+
+转发目标详情页方舟源模型的「模型名」改为根据接入点自动获取：新增聚合操作
+`resolveArkModelName`，复用既有方舟端点身份探测（`probeArkModelIdentity`，向按来源类型与
+Wire API 解析出的方舟请求地址发送最小测试请求并读取响应的 `model` 字段）返回模型名。
+填写或修改接入点失焦时自动获取（已填写模型名且接入点未改动时不重复请求），每个模型也提供
+「获取模型名」按钮手动重试；失败时保留输入并展示原因，仍可手动修改。探测使用目标草稿的
+Base URL、Wire API 与认证方式（Bearer / 自定义头 / 无认证），密钥优先取本次输入草稿值，
+其次环境变量（含登录 shell 解析）与已保存私有快照；临时密钥不落盘，错误信息脱敏。
+
+Owned：`packages/protocol/src/model-aggregator.ts`、`packages/server/src/server/model-gateway/verification.ts`、`packages/server/src/server/model-aggregator/{service,service.test}.ts`、`packages/app/src/provider-settings/internal/model-aggregator-{controls,form,target-page}.tsx`、`packages/app/src/provider-settings/internal/model-aggregator-panel.browser.test.tsx`；文档 `docs/product-extensions/model-aggregator.md`。
+验证：聚合服务/存储/路由与方舟验证探测定向测试 99 项、App 表单 22 项、聚合面板 Chromium 浏览器 20 项通过；protocol/client/server/app typecheck、改动文件 oxlint 与 oxfmt 通过。未提交、未合并，未重启共享 6767 daemon。
+
 ## 2026-12-19 model-aggregator-control-conversion
 
 统一模型协调服务与模型聚合代理共用同一监听端口，通过 `/model/control` 路径提供健康检查

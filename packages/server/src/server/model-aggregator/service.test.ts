@@ -60,6 +60,7 @@ describe("ModelAggregatorService (isolated home)", () => {
   afterEach(async () => {
     if (previousLegacyEnv === undefined) delete process.env.AGGREGATOR_LEGACY_DIR;
     else process.env.AGGREGATOR_LEGACY_DIR = previousLegacyEnv;
+    vi.unstubAllGlobals();
     await rm(root, { recursive: true, force: true });
   });
 
@@ -158,6 +159,101 @@ describe("ModelAggregatorService (isolated home)", () => {
     expect(status.targets?.find((t) => t.id === "ark")?.secretConfigured).toBe(true);
     const secretsOnDisk = JSON.parse(await readFile(path.join(dir, "secrets.json"), "utf8"));
     expect(secretsOnDisk.ark).toBe(SECRET);
+  });
+
+  it("resolves an Ark model name from the endpoint using the saved target credential", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (_input, init) => {
+      if (init?.method === "POST")
+        return Response.json({
+          model: "deepseek-v4-1-flash-260910",
+          output_text: "PASEO_MODEL_CONNECTION_OK",
+        });
+      return Response.json({ ok: true });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const config = makeConfig({
+      defaultTargetId: "ark",
+      targets: [
+        {
+          id: "ark",
+          name: "方舟",
+          sourceType: "ark",
+          baseUrl: "https://ark.example/api",
+          wireApi: "responses",
+          wireApis: ["responses", "chat_completions"],
+          auth: { type: "bearer", secretRef: "ark-key" },
+          models: [{ endpoint: "ep-deepseek" }],
+        },
+      ],
+      routes: [],
+    });
+    await service.manage({ type: "save", config, secrets: { "ark-key": SECRET } });
+
+    const status = await service.manage({
+      type: "resolveArkModelName",
+      targetId: "ark",
+      endpoint: "ep-deepseek",
+    });
+    expect(status.arkModelLookup).toEqual({
+      endpoint: "ep-deepseek",
+      modelName: "deepseek-v4-1-flash-260910",
+    });
+    expect(JSON.stringify(status)).not.toContain(SECRET);
+    const post = fetchMock.mock.calls.find(([, init]) => init?.method === "POST");
+    expect(post?.[0]).toBe("https://ark.example/api/v3/responses");
+    expect(post?.[1]?.headers).toMatchObject({ authorization: `Bearer ${SECRET}` });
+    expect(JSON.parse(post?.[1]?.body as string)).toMatchObject({
+      model: "ep-deepseek",
+      max_output_tokens: 64,
+    });
+  });
+
+  it("resolves an Ark model name from draft fields without persisting the typed secret", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (_input, init) => {
+      if (init?.method === "POST")
+        return Response.json({
+          model: "deepseek-v4-1-flash-260910",
+          output_text: "PASEO_MODEL_CONNECTION_OK",
+        });
+      return Response.json({ ok: true });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await service.manage({ type: "save", config: makeConfig({ routes: [] }) });
+    const draftSecret = "sk-draft-secret";
+
+    const status = await service.manage({
+      type: "resolveArkModelName",
+      targetId: "draft-ark",
+      endpoint: "ep-two",
+      baseUrl: "https://ark.example/api/v3",
+      wireApis: ["chat_completions", "messages"],
+      auth: { type: "bearer", secretRef: "target-draft-ark-key" },
+      secret: draftSecret,
+    });
+    expect(status.arkModelLookup).toEqual({
+      endpoint: "ep-two",
+      modelName: "deepseek-v4-1-flash-260910",
+    });
+    const post = fetchMock.mock.calls.find(([, init]) => init?.method === "POST");
+    expect(post?.[0]).toBe("https://ark.example/api/v3/chat/completions");
+    expect(post?.[1]?.headers).toMatchObject({ authorization: `Bearer ${draftSecret}` });
+    expect(JSON.parse(post?.[1]?.body as string)).toMatchObject({
+      model: "ep-two",
+      messages: [{ role: "user", content: expect.any(String) }],
+    });
+    const secretsOnDisk = await readFile(path.join(dir, "secrets.json"), "utf8");
+    expect(secretsOnDisk).not.toContain(draftSecret);
+  });
+
+  it("rejects Ark model name lookup when no credential can be resolved", async () => {
+    await expect(
+      service.manage({
+        type: "resolveArkModelName",
+        endpoint: "ep-missing",
+        baseUrl: "https://ark.example/api",
+        auth: { type: "bearer", secretRef: "missing-key" },
+      }),
+    ).rejects.toThrow("未找到认证密钥");
   });
 
   it("writes an aggregator provider into an isolated CODEX config and backs it up", async () => {

@@ -301,6 +301,12 @@ export const AggregatorTargetTestSchema = z.object({
 });
 export type AggregatorTargetTest = z.infer<typeof AggregatorTargetTestSchema>;
 
+export const AggregatorArkModelLookupSchema = z.object({
+  endpoint: z.string().min(1).max(512),
+  modelName: z.string().min(1).max(512),
+});
+export type AggregatorArkModelLookup = z.infer<typeof AggregatorArkModelLookupSchema>;
+
 export const AggregatorCodexStatusSchema = z.object({
   configPath: z.string(),
   providerPresent: z.boolean(),
@@ -390,6 +396,7 @@ export const ModelAggregatorStatusSchema = z.object({
   error: z.string().optional(),
   routeTest: AggregatorRouteTestSchema.optional(),
   targetTest: AggregatorTargetTestSchema.optional(),
+  arkModelLookup: AggregatorArkModelLookupSchema.optional(),
   codex: AggregatorCodexStatusSchema.optional(),
   importPreview: AggregatorImportPreviewSchema.optional(),
   models: z.array(AggregatorModelEntrySchema).optional(),
@@ -419,6 +426,22 @@ export const ModelAggregatorActionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("logs"), lines: z.number().int().min(1).max(1000).optional() }),
   z.object({ type: z.literal("testRoute"), model: z.string().min(1).max(512) }),
   z.object({ type: z.literal("testTarget"), targetId: z.string().min(1).max(128) }),
+  z.object({
+    type: z.literal("resolveArkModelName"),
+    endpoint: z.string().min(1).max(512),
+    // Draft target fields; omitted values fall back to the saved target when targetId matches.
+    targetId: z.string().min(1).max(128).optional(),
+    baseUrl: z.string().min(1).max(2048).optional(),
+    wireApi: z.enum(["responses", "chat_completions", "messages"]).optional(),
+    wireApis: z
+      .array(z.enum(["responses", "chat_completions", "messages"]))
+      .min(1)
+      .max(3)
+      .optional(),
+    auth: AggregatorAuthSchema.optional(),
+    // Write-only credential from the draft form; never persisted or echoed.
+    secret: z.string().max(65536).optional(),
+  }),
   z.object({ type: z.literal("importExisting") }),
   z.object({
     type: z.literal("writeCodexProfile"),

@@ -1,4 +1,3 @@
-import { ArkCatalogEntry as ArkEntry } from "./ark-catalog-entry";
 import { PackagePlus } from "lucide-react-native";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -117,7 +116,6 @@ export function AddProviderSheet({
       testID="add-provider-sheet"
     >
       <SettingsCard>
-        <ArkEntry host={serverId} add={onAdded} close={handleClose} busy={addingProviderId} />
         {available.length === 0 ? (
           <View style={settingsStyles.row}>
             <Text style={styles.empty}>{t("providerCatalog.noProviders")}</Text>

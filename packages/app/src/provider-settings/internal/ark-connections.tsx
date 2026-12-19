@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { buildArkPageRoute } from "./ark-page-route";
 import { ManagedProviderActions } from "./managed-provider-actions";
 import {
@@ -14,14 +15,16 @@ import {
 import type { ProviderSheetFrame } from "./sheet-frame";
 
 export function ArkConnections({
-  connected,
-  ...props
+  serverId,
+  frame,
 }: {
   serverId: string;
   frame?: ProviderSheetFrame;
-  connected?: boolean;
 }) {
-  return connected === false ? null : <ConnectedArkConnections key={props.serverId} {...props} />;
+  const connected = useHostRuntimeIsConnected(serverId);
+  const { config } = useDaemonConfig(serverId);
+  if (!connected && !config) return null;
+  return <ConnectedArkConnections key={serverId} serverId={serverId} frame={frame} />;
 }
 function ConnectedArkConnections({ serverId }: { serverId: string; frame?: ProviderSheetFrame }) {
   const { t } = useTranslation();

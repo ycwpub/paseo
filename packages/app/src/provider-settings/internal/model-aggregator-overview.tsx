@@ -43,7 +43,7 @@ export function ModelAggregatorPanel({ serverId }: { serverId: string }) {
     router.push(buildModelAggregatorSettingsRoute(serverId));
   }, [serverId]);
 
-  if (!supported || !connected) return null;
+  if (!supported || (!connected && status === null)) return null;
   const sources = status?.targets ?? status?.config?.targets ?? [];
   return (
     <SettingsSection title="模型聚合透明代理" testID="model-aggregator-panel">

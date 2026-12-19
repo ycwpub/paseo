@@ -1393,8 +1393,8 @@ export const chineseTranslationOverrides = {
     selectedModel: "选择模型（{{model}}）",
   },
   providerCatalog: {
-    title: "添加模型提供方",
-    search: "搜索模型提供方",
+    title: "添加agent",
+    search: "搜索agent",
     noProviders: "未找到模型提供方",
     errors: {
       unableToInstall: "无法安装模型提供方",
@@ -1811,13 +1811,13 @@ export const chineseTranslationOverrides = {
     },
     providers: {
       title: "Agent",
-      addProvider: "添加模型提供方",
+      addProvider: "添加agent",
       providerDetails: "{{name}} 模型提供方详情",
       unavailable: "连接到此主机以查看模型提供方",
       addErrorTitle: "无法添加模型提供方",
       updateErrorTitle: "无法更新模型提供方",
       list: {
-        add: "模型提供方",
+        add: "添加agent",
       },
       detail: {
         backToProviders: "返回模型提供方列表",

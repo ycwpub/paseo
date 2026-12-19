@@ -128,7 +128,7 @@ function GatewayPanel({ serverId }: { serverId: string }) {
   const open = useCallback(() => {
     router.push(buildModelGatewaySettingsRoute(serverId));
   }, [serverId]);
-  if (!connected) return null;
+  if (!connected && state.status === null) return null;
   const status = overviewStatus(supported, state);
   return (
     <SettingsSection title="模型协议转换代理" testID="model-gateway-panel">

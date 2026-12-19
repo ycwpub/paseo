@@ -96,10 +96,26 @@ function viewHintText(filter: WorkbenchView): string | null {
   return null;
 }
 
+function aiResultText(
+  result: { summary?: string; agentId?: string } | undefined,
+  continuedHandoff: boolean,
+): string {
+  if (result?.summary) return result.summary;
+  if (result?.agentId)
+    return continuedHandoff
+      ? "已继续在事项 AI 处理会话中运行，可在下方查看会话输出。"
+      : "指令已交给 AI，可打开会话查看实时输出。";
+  return "按需总结当前会话或话题，提取关键事实和待办。";
+}
+
 function handoffStatusText(handoff: {
   sendMode: "review" | "auto";
+  status?: "running" | "ready" | "error";
+  error?: string | null;
   receipt?: { state?: string; error?: string | null };
 }): string {
+  if (handoff.status === "running") return "AI 处理中，可打开会话查看实时进度";
+  if (handoff.status === "error") return handoff.error ?? "AI 处理失败，请重新委派";
   if (handoff.receipt?.state === "sent") return "AI 处理结果已发送给用户";
   if (handoff.sendMode === "review") return "AI 处理结果待审核";
   return handoff.receipt?.error ?? "AI 已处理，等待发送结果";
@@ -265,6 +281,81 @@ function AccountInbox(props: InboxProps) {
   const [sources, setSources] = useState<LarkWorkbenchMessage[]>([]);
   const handoffs = useWorkbenchLocalState((state) => state.handoffs);
   const setHandoffState = useWorkbenchLocalState((state) => state.setHandoff);
+  const { request: pollRequest, accountId: pollAccountId, onRefresh: refreshInbox } = props;
+  const runningHandoffKey = Array.from(
+    new Set(
+      Object.values(handoffs)
+        .filter((handoff) => handoff.status === "running")
+        .map((handoff) => handoff.matterId),
+    ),
+  )
+    .sort()
+    .join("|");
+  useEffect(() => {
+    if (!runningHandoffKey) return;
+    const matterIds = runningHandoffKey.split("|");
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let failures = 0;
+    // oxlint-disable-next-line complexity -- Polling merges background handoff state with local drafts, receipts and retry guards.
+    const poll = async () => {
+      let refreshed = false;
+      for (const matterId of matterIds) {
+        const current = useWorkbenchLocalState.getState().handoffs[matterId];
+        if (!current || current.status !== "running") continue;
+        try {
+          const response = await pollRequest({
+            op: "handoff",
+            accountId: pollAccountId,
+            matterId,
+          });
+          if (stopped) return;
+          failures = 0;
+          const next = response.handoff;
+          if (!next) continue;
+          const nextStatus = next.status ?? (next.text.trim() ? "ready" : "running");
+          const agentId = next.agentId ?? response.agentId ?? current.agentId;
+          const receipt = response.receipt ?? current.receipt;
+          if (
+            current.status === nextStatus &&
+            current.text === next.text &&
+            current.agentId === agentId &&
+            current.receipt?.state === receipt?.state &&
+            current.receipt?.messageId === receipt?.messageId &&
+            current.receipt?.error === receipt?.error &&
+            current.error === next.error
+          )
+            continue;
+          setHandoffState(matterId, {
+            ...next,
+            agentId,
+            status: nextStatus,
+            receipt,
+          });
+          if (nextStatus !== "running") refreshed = true;
+        } catch (reason) {
+          if (stopped) return;
+          failures += 1;
+          if (failures >= 3) {
+            setHandoffState(matterId, {
+              ...current,
+              status: "error",
+              error: reason instanceof Error ? reason.message : String(reason),
+            });
+            refreshed = true;
+          }
+        }
+      }
+      if (stopped) return;
+      if (refreshed) refreshInbox();
+      timer = setTimeout(() => void poll(), 1000);
+    };
+    timer = setTimeout(() => void poll(), 800);
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [pollAccountId, pollRequest, refreshInbox, runningHandoffKey, setHandoffState]);
   const matterSelection = useRef(0);
   const [person, setPerson] =
     useState<Pick<LarkWorkbenchProfile, "userId" | "name" | "avatarUrl">>();
@@ -735,6 +826,7 @@ function AccountInbox(props: InboxProps) {
     }
     setError("请先在飞书渠道配置替身模式，再设置会话替身。");
   }
+  // oxlint-disable-next-line complexity -- Delegation starts, stores and routes the background handoff or legacy synchronous result.
   async function delegateMatter(matter: LarkWorkbenchMatter) {
     setHandoffBusy(matter.id);
     setError(null);
@@ -744,13 +836,23 @@ function AccountInbox(props: InboxProps) {
         accountId: props.accountId,
         matterId: matter.id,
         sendMode: handoffMode,
+        detach: true,
       });
       if (response.error) throw new Error(response.error);
+      const startedStatus =
+        response.handoff?.status ?? (response.handoff?.text.trim() ? "ready" : "running");
       if (response.handoff)
-        setHandoffState(matter.id, { ...response.handoff, receipt: response.receipt });
+        setHandoffState(matter.id, {
+          ...response.handoff,
+          agentId: response.agentId ?? response.handoff.agentId,
+          status: startedStatus,
+          receipt: response.receipt,
+        });
       if (handoffMode === "review" && response.handoff) {
         if (selectedMatter?.id !== matter.id) await selectMatter(matter);
         setPanel("ai");
+      } else if (response.handoff && startedStatus === "running") {
+        if (alive.current) props.onRefresh();
       } else {
         if (alive.current) props.onRefresh();
         if (response.receipt?.state !== "sent") {
@@ -1830,23 +1932,50 @@ function AccountInbox(props: InboxProps) {
                                       <Button
                                         size="sm"
                                         variant="ghost"
-                                        disabled={handoffBusy === matter.id}
+                                        disabled={
+                                          handoffBusy === matter.id ||
+                                          handoffs[matter.id]?.status === "running"
+                                        }
                                         onPress={() => void delegateMatter(matter)}
                                       >
-                                        {handoffBusy === matter.id ? "AI 处理中…" : "委派 AI 处理"}
+                                        {handoffBusy === matter.id ||
+                                        handoffs[matter.id]?.status === "running"
+                                          ? "AI 处理中…"
+                                          : "委派 AI 处理"}
                                       </Button>
                                     </View>
                                     {handoffs[matter.id] ? (
-                                      <Text
-                                        style={
-                                          handoffs[matter.id]!.receipt?.state === "failed" ||
-                                          handoffs[matter.id]!.receipt?.state === "unknown"
-                                            ? styles.error
-                                            : styles.muted
-                                        }
-                                      >
-                                        {handoffStatusText(handoffs[matter.id]!)}
-                                      </Text>
+                                      <>
+                                        {handoffs[matter.id]!.text.trim() ? (
+                                          <Text selectable style={styles.text}>
+                                            {handoffs[matter.id]!.text}
+                                          </Text>
+                                        ) : null}
+                                        <View style={styles.row}>
+                                          <Text
+                                            style={
+                                              handoffs[matter.id]!.status === "error" ||
+                                              handoffs[matter.id]!.receipt?.state === "failed" ||
+                                              handoffs[matter.id]!.receipt?.state === "unknown"
+                                                ? styles.error
+                                                : styles.muted
+                                            }
+                                          >
+                                            {handoffStatusText(handoffs[matter.id]!)}
+                                          </Text>
+                                          {handoffs[matter.id]!.agentId ? (
+                                            <Button
+                                              size="sm"
+                                              variant="ghost"
+                                              onPress={() =>
+                                                props.onOpenAgent(handoffs[matter.id]!.agentId!)
+                                              }
+                                            >
+                                              打开 AI 会话
+                                            </Button>
+                                          ) : null}
+                                        </View>
+                                      </>
                                     ) : null}
                                   </>
                                 ) : null}
@@ -2512,6 +2641,7 @@ function AiPanel(
   const handoff = useWorkbenchLocalState((state) =>
     matter ? state.handoffs[matter.id] : undefined,
   );
+  const continuedHandoff = Boolean(result?.agentId && result.agentId === handoff?.agentId);
   const setHandoff = useWorkbenchLocalState((state) => state.setHandoff);
   const [summaryBusy, setSummaryBusy] = useState(false);
   const [handoffSending, setHandoffSending] = useState(false);
@@ -2575,13 +2705,15 @@ function AiPanel(
     setPending(key, true);
     setError(null);
     try {
+      const continueAgentId = kind === "reply" ? handoff?.agentId : undefined;
       const response = await props.request({
         op: "ai",
         accountId: props.accountId,
         chatId: selected.chatId,
-        threadId: selected.threadId,
+        threadId: continueAgentId ? handoff?.threadId : selected.threadId,
         kind,
         prompt: prompt.trim() || undefined,
+        ...(continueAgentId ? { agentId: continueAgentId } : {}),
       });
       if (response.error) throw new Error(response.error);
       if (useWorkbenchLocalState.getState().drafts[key] === prompt) setDraft(key, "");
@@ -2674,10 +2806,7 @@ function AiPanel(
           总结当前话题
         </Button>
         <Text selectable style={styles.text}>
-          {result?.summary ??
-            (result?.agentId
-              ? "指令已交给 AI，可打开会话查看实时输出。"
-              : "按需总结当前会话或话题，提取关键事实和待办。")}
+          {aiResultText(result, continuedHandoff)}
         </Text>
         {result?.sourceScope ? (
           <Text style={styles.muted}>
@@ -2694,12 +2823,14 @@ function AiPanel(
             </Button>
           );
         })}
-        {result?.agentId ? (
-          <Button variant="ghost" onPress={() => props.onOpenAgent(result.agentId!)}>
-            打开 AI 会话
-          </Button>
+        {result?.agentId && !continuedHandoff ? (
+          <>
+            <Button variant="ghost" onPress={() => props.onOpenAgent(result.agentId!)}>
+              打开 AI 会话
+            </Button>
+            {props.renderAgentOutput?.(result.agentId)}
+          </>
         ) : null}
-        {result?.agentId ? props.renderAgentOutput?.(result.agentId) : null}
         {matter ? (
           <View style={styles.card} testID="workbench-handoff">
             <Text style={styles.title}>指派 AI 处理</Text>
@@ -2722,45 +2853,78 @@ function AiPanel(
             </View>
             <Button
               variant="outline"
-              disabled={busy || handoffSending || props.handoffBusyId === matter.id || !projectId}
+              disabled={
+                busy ||
+                handoffSending ||
+                props.handoffBusyId === matter.id ||
+                handoff?.status === "running" ||
+                !projectId
+              }
               onPress={() => props.onDelegate(matter)}
             >
-              {props.handoffBusyId === matter.id ? "AI 处理中…" : "指派 AI 处理"}
+              {props.handoffBusyId === matter.id || handoff?.status === "running"
+                ? "AI 处理中…"
+                : "指派 AI 处理"}
             </Button>
             {handoff ? (
               <>
                 <Text style={styles.muted}>
                   处理结果 · {handoff.sendMode === "auto" ? "直接发送" : "审核后发送"}
                 </Text>
-                {handoff.sendMode === "review" && handoff.receipt?.state !== "sent" ? (
-                  <FormTextInput
-                    multiline
-                    accessibilityLabel="AI 处理结果"
-                    value={handoff.text}
-                    onChangeText={(value) =>
-                      setHandoff(handoff.matterId, { ...handoff, text: value })
-                    }
-                  />
-                ) : (
-                  <Text selectable style={styles.text}>
-                    {handoff.text}
-                  </Text>
-                )}
-                {handoff.receipt?.state === "sent" ? (
-                  <Text style={styles.muted}>已发送给用户</Text>
+                {handoff.status === "running" ? (
+                  <Text style={styles.muted}>AI 正在处理，可打开 AI 会话查看实时进度。</Text>
                 ) : null}
-                {handoff.receipt?.state === "failed" || handoff.receipt?.state === "unknown" ? (
+                {handoff.status === "error" ? (
                   <Text accessibilityRole="alert" style={styles.error}>
-                    {handoff.receipt.error ?? "发送结果尚未确认，请先在飞书核对。"}
+                    {handoff.error ?? "AI 处理失败，请重新委派。"}
                   </Text>
                 ) : null}
-                {handoff.sendMode === "review" && handoff.receipt?.state !== "sent" ? (
-                  <Button
-                    disabled={handoffSending || !handoff.text.trim()}
-                    onPress={() => void sendHandoff()}
-                  >
-                    {handoffSending ? "发送中…" : "审核并发送给用户"}
-                  </Button>
+                {handoff.status !== "running" && handoff.status !== "error" ? (
+                  <>
+                    {handoff.sendMode === "review" && handoff.receipt?.state !== "sent" ? (
+                      <FormTextInput
+                        multiline
+                        accessibilityLabel="AI 处理结果"
+                        value={handoff.text}
+                        onChangeText={(value) =>
+                          setHandoff(handoff.matterId, { ...handoff, text: value })
+                        }
+                      />
+                    ) : (
+                      <Text selectable style={styles.text}>
+                        {handoff.text}
+                      </Text>
+                    )}
+                    {handoff.receipt?.state === "sent" ? (
+                      <Text style={styles.muted}>已发送给用户</Text>
+                    ) : null}
+                    {handoff.receipt?.state === "failed" || handoff.receipt?.state === "unknown" ? (
+                      <Text accessibilityRole="alert" style={styles.error}>
+                        {handoff.receipt.error ?? "发送结果尚未确认，请先在飞书核对。"}
+                      </Text>
+                    ) : null}
+                    {handoff.sendMode === "review" && handoff.receipt?.state !== "sent" ? (
+                      <Button
+                        disabled={handoffSending || !handoff.text.trim()}
+                        onPress={() => void sendHandoff()}
+                      >
+                        {handoffSending ? "发送中…" : "审核并发送给用户"}
+                      </Button>
+                    ) : null}
+                  </>
+                ) : null}
+                {handoff.agentId ? (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onPress={() => props.onOpenAgent(handoff.agentId!)}
+                    >
+                      打开 AI 会话
+                    </Button>
+                    <Text style={styles.muted}>会话处理结果</Text>
+                    {props.renderAgentOutput?.(handoff.agentId)}
+                  </>
                 ) : null}
               </>
             ) : null}

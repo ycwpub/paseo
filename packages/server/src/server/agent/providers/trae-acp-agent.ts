@@ -1,7 +1,8 @@
 import type { Logger } from "pino";
 
 import { GenericACPAgentClient } from "./generic-acp-agent.js";
-import type { AgentLaunchContext } from "../agent-sdk-types.js";
+import type { AgentClientInstallation, AgentLaunchContext } from "../agent-sdk-types.js";
+import { createTraeInstallation } from "./trae-installation.js";
 import {
   buildTraeConfiguredHookArgs,
   buildTraeHookOverride,
@@ -51,6 +52,7 @@ const TRAE_TOOL_AUDIT_ARGS = [
 ] as const;
 
 export class TraeACPAgentClient extends GenericACPAgentClient {
+  readonly installation: AgentClientInstallation;
   private readonly traeCommand: [string, ...string[]];
 
   constructor(options: TraeACPAgentClientOptions) {
@@ -69,6 +71,10 @@ export class TraeACPAgentClient extends GenericACPAgentClient {
       initialCommandsWaitTimeoutMs: TRAE_INITIAL_COMMANDS_WAIT_TIMEOUT_MS,
     });
     this.traeCommand = command;
+    this.installation = createTraeInstallation({
+      command: options.command,
+      env: options.env,
+    });
   }
 
   protected override resolveSessionCommand(

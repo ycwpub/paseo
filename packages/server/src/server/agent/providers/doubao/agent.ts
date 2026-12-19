@@ -7,6 +7,7 @@ import { z } from "zod";
 import type {
   AgentCapabilityFlags,
   AgentClient,
+  AgentClientInstallation,
   AgentLaunchContext,
   AgentPersistenceHandle,
   AgentPromptInput,
@@ -38,7 +39,9 @@ import {
   type DoubaoProcessResult,
 } from "./process.js";
 import { assertDoubaoAuditInactive } from "./audit-boundary.js";
+import { createDoubaoInstallation } from "./doubao-installation.js";
 import { parseDoubaoPrompt, stageDoubaoPrompt, type DoubaoPrompt } from "./prompt.js";
+import type { LatestReleaseLookup } from "../release-check.js";
 import {
   DoubaoStreamMapper,
   parseDoubaoHistory,
@@ -76,6 +79,7 @@ export const DOUBAO_MODES = [
 interface DoubaoClientOptions {
   logger: Logger;
   runtimeSettings?: ProviderRuntimeSettings;
+  lookupLatestRelease?: LatestReleaseLookup;
 }
 
 async function validateConfig(
@@ -437,8 +441,14 @@ export class DoubaoAgentClient implements AgentClient {
   readonly provider = "doubao";
   readonly capabilities = DOUBAO_CAPABILITIES;
   readonly rejectsPaseoMcpInjection = true as const;
+  readonly installation: AgentClientInstallation;
   private readonly sessions = new Set<DoubaoAgentSession>();
-  constructor(private readonly options: DoubaoClientOptions) {}
+  constructor(private readonly options: DoubaoClientOptions) {
+    this.installation = createDoubaoInstallation(
+      options.runtimeSettings,
+      options.lookupLatestRelease,
+    );
+  }
 
   logSubscriberError(error: unknown): void {
     this.options.logger.warn({ err: error }, "Doubao subscriber failed");

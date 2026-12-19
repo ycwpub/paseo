@@ -47,6 +47,7 @@ import { useToolCallExpanded } from "@/tool-calls/expansion-context";
 import { useTargetAgentTitle } from "@/tool-calls/use-target-agent-title";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
+import { parseLarkSubstituteSkipAnswer } from "@getpaseo/protocol/channel/lark/substitute-skip-answer";
 import type {
   AgentCapabilityFlags,
   AgentMetric,
@@ -1128,7 +1129,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   phase,
 }: AssistantMessageProps) {
   const { t } = useTranslation();
-  const substituteSkipped = message.trim() === "<paseo-no-substitute-answer />";
+  const substituteSkipped = parseLarkSubstituteSkipAnswer(message);
   const renderedMessage = useMemo(
     () =>
       renderFullContent ? { text: message, capped: false } : capAssistantMessageForRender(message),
@@ -1177,7 +1178,15 @@ export const AssistantMessage = memo(function AssistantMessage({
       onLayout={measureMessage}
     >
       {substituteSkipped ? (
-        <Notification level="info" disableOuterSpacing message={t("message.substituteSkipped")} />
+        <Notification
+          level="info"
+          disableOuterSpacing
+          message={
+            substituteSkipped.reason
+              ? t("message.substituteSkippedWithReason", { reason: substituteSkipped.reason })
+              : t("message.substituteSkipped")
+          }
+        />
       ) : (
         markdownBlocks.map((block, index) => (
           <View

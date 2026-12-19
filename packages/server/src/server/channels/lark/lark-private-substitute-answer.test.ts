@@ -43,7 +43,27 @@ describe("LarkPrivateSubstituteAnswerWaiter", () => {
     await waiter.handle(agentState("agent-1", "running"), agentManager);
     await waiter.handle(agentState("agent-1", "idle"), agentManager);
 
-    await expect(answer).resolves.toEqual({ kind: "skip" });
+    await expect(answer).resolves.toEqual({ kind: "skip", reason: null });
+  });
+
+  test("keeps the specific rule reason attached to a skipped decision", async () => {
+    const waiter = new LarkPrivateSubstituteAnswerWaiter();
+    const agentManager = {
+      getLastAssistantMessage: vi.fn(
+        async () =>
+          "<paseo-no-substitute-answer>命中的是允许规则未匹配：该请求要求执行写操作。</paseo-no-substitute-answer>",
+      ),
+      getPendingPermissions: vi.fn(() => []),
+    } as unknown as Pick<AgentManager, "getLastAssistantMessage" | "getPendingPermissions">;
+    const answer = waiter.wait("agent-1", null);
+
+    await waiter.handle(agentState("agent-1", "running"), agentManager);
+    await waiter.handle(agentState("agent-1", "idle"), agentManager);
+
+    await expect(answer).resolves.toEqual({
+      kind: "skip",
+      reason: "命中的是允许规则未匹配：该请求要求执行写操作。",
+    });
   });
 
   test.each(["plan", "question", "tool"] as const)(

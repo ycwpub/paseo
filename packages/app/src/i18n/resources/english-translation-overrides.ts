@@ -211,6 +211,8 @@ export const englishTranslationOverrides = {
   message: {
     substituteSkipped:
       "No substitute reply was generated.\nThe model chose not to answer under the substitute rules. Send a specific question, or start a regular conversation.",
+    substituteSkippedWithReason:
+      "No substitute reply was generated.\nThe model chose not to answer under the substitute rules.\nReason: {{reason}}\nSend a specific question, or start a regular conversation.",
     compaction: {
       loading: "Compacting...",
       loadingAuto: "Automatically compacting context",

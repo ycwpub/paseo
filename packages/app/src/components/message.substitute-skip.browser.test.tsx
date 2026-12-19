@@ -10,9 +10,15 @@ import { i18n } from "@/i18n/i18next";
 import { AssistantMessage } from "./message";
 
 const SKIP_MARKER = "<paseo-no-substitute-answer />";
+const SKIP_REASON = "命中的是允许规则未匹配：该请求要求执行写操作。";
+const SKIP_MARKER_WITH_REASON = `<paseo-no-substitute-answer>${SKIP_REASON}</paseo-no-substitute-answer>`;
 const notices = {
   en: "No substitute reply was generated.\nThe model chose not to answer under the substitute rules. Send a specific question, or start a regular conversation.",
   "zh-CN": "本次未生成替身回答。\n模型按替身规则选择不回答。请补充具体问题，或新建普通会话。",
+};
+const noticesWithReason = {
+  en: `No substitute reply was generated.\nThe model chose not to answer under the substitute rules.\nReason: ${SKIP_REASON}\nSend a specific question, or start a regular conversation.`,
+  "zh-CN": `本次未生成替身回答。\n模型按替身规则选择不回答。\n原因：${SKIP_REASON}\n请补充具体问题，或新建普通会话。`,
 };
 const toast = { show: () => () => {}, copied: () => {}, error: () => {} };
 let root: Root;
@@ -76,6 +82,22 @@ describe("substitute replies that intentionally skip answering", () => {
   it("allows whitespace around the complete marker", async () => {
     renderMessage(` \n\t${SKIP_MARKER}\r\n `);
     await vi.waitFor(() => expect(container.textContent).toBe(notices.en));
+  });
+
+  it.each(["en", "zh-CN"] as const)(
+    "shows the model's specific skip reason in %s",
+    async (language) => {
+      await i18n.changeLanguage(language);
+      renderMessage(SKIP_MARKER_WITH_REASON);
+
+      await vi.waitFor(() => expect(container.textContent).toBe(noticesWithReason[language]));
+      expect(container.textContent).not.toContain("<paseo-no-substitute-answer>");
+    },
+  );
+
+  it("shows a skip reason supplied in the marker attribute", async () => {
+    renderMessage(`<paseo-no-substitute-answer reason="${SKIP_REASON}" />`);
+    await vi.waitFor(() => expect(container.textContent).toBe(noticesWithReason.en));
   });
 
   it("shows the same explanation when rendering full content", async () => {

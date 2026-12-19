@@ -396,6 +396,7 @@ export interface LarkAudienceRuleEvaluation {
   groupDenyRules: string[];
   groupWhitelistMatched: boolean;
   groupUserWhitelistMatched: boolean;
+  failureReason?: string | null;
 }
 
 export async function evaluateLarkMessageAudienceRules(
@@ -436,6 +437,7 @@ export async function evaluateLarkMessageAudienceRules(
       groupDenyRules: [],
       groupWhitelistMatched: false,
       groupUserWhitelistMatched: false,
+      failureReason: "命中群/用户拒绝规则（黑名单）",
     };
   }
   const allow = await evaluateRuleGroups(
@@ -452,7 +454,15 @@ export async function evaluateLarkMessageAudienceRules(
     groupUserWhitelistMatched: allow.hasStaticMatch,
   };
   if (deny.hasStaticMatch || (!allow.hasStaticMatch && allow.aiRules.length === 0)) {
-    return { passes: false, groupAllowRules: [], groupDenyRules: [], ...progress };
+    return {
+      passes: false,
+      groupAllowRules: [],
+      groupDenyRules: [],
+      ...progress,
+      failureReason: deny.hasStaticMatch
+        ? "命中群/用户拒绝规则（黑名单）"
+        : "未命中群/用户允许规则（白名单）",
+    };
   }
   return {
     passes: true,
@@ -538,6 +548,13 @@ function summarizeAudienceTreePolicy(
   const denyMatch = legacyDeny?.hasStaticMatch ?? result.staticDeny;
   const passes = !result.error && !denyMatch && (allowMatch || allowAI.length > 0);
   const denyAI = legacyDeny ? Array.from(new Set(legacyDeny.aiRules)) : result.denyRules;
+  const failureReason = resolveAudienceTreeFailureReason({
+    passes,
+    error: result.error,
+    denyMatch,
+    allowMatch,
+    allowAI,
+  });
   return {
     passes,
     groupAllowRules: passes ? allowAI : [],
@@ -547,5 +564,19 @@ function summarizeAudienceTreePolicy(
       (trackWhitelistProgress ? conversationMatch : result.staticAllow),
     groupUserWhitelistMatched: allowMatch,
     error: result.error,
+    ...(failureReason ? { failureReason } : {}),
   };
+}
+
+function resolveAudienceTreeFailureReason(input: {
+  passes: boolean;
+  error?: string | null;
+  denyMatch: boolean;
+  allowMatch: boolean;
+  allowAI: string[];
+}): string | null {
+  if (input.passes || input.error) return null;
+  if (input.denyMatch) return "命中群/用户拒绝规则（黑名单）";
+  if (!input.allowMatch && input.allowAI.length === 0) return "未命中群/用户允许规则（白名单）";
+  return "群或用户规则未通过";
 }

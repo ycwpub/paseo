@@ -951,4 +951,76 @@ describe("matchLarkSubstituteMode", () => {
     ).toBeNull();
     expect(await matchLarkSubstituteMode(input)).toBeNull();
   });
+
+  test("explains why an unmatched mode did not trigger", async () => {
+    const reasons: string[] = [];
+    const onUnmatched = (reason: string) => reasons.push(reason);
+    const base = {
+      modes: [mode()],
+      botId: "bot-1",
+      appId: "cli_test",
+      directory: null,
+    };
+
+    expect(
+      await matchLarkSubstituteMode({
+        ...base,
+        event: { ...groupEvent, mentions: [] },
+        onUnmatched,
+      }),
+    ).toBeNull();
+    expect(reasons).toEqual(["群消息未 @ 替身账号（未提及授权用户 张三）"]);
+
+    reasons.length = 0;
+    expect(
+      await matchLarkSubstituteMode({
+        ...base,
+        modes: [
+          mode({
+            audienceAllowTree: {
+              id: "allow",
+              type: "leaf",
+              scope: "user",
+              rule: { id: "u", type: "user_name", name: "其他用户" },
+            },
+          }),
+        ],
+        event: groupEvent,
+        onUnmatched,
+      }),
+    ).toBeNull();
+    expect(reasons).toEqual(["未命中群/用户允许规则（白名单）"]);
+
+    reasons.length = 0;
+    expect(
+      await matchLarkSubstituteMode({
+        ...base,
+        modes: [
+          mode({
+            audienceAllowlist: [{ id: "all", type: "all" }],
+            messageDenylist: [{ id: "deny", type: "contains", value: "发布" }],
+          }),
+        ],
+        event: groupEvent,
+        onUnmatched,
+      }),
+    ).toBeNull();
+    expect(reasons).toEqual(["命中消息拒绝规则（黑名单）"]);
+
+    reasons.length = 0;
+    expect(
+      await matchLarkSubstituteMode({
+        ...base,
+        modes: [
+          mode({
+            audienceAllowlist: [{ id: "all", type: "all" }],
+            messageAllowlist: [{ id: "allow", type: "contains", value: "不会出现的内容" }],
+          }),
+        ],
+        event: groupEvent,
+        onUnmatched,
+      }),
+    ).toBeNull();
+    expect(reasons).toEqual(["未命中消息允许规则（白名单）"]);
+  });
 });

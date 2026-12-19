@@ -1,5 +1,12 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 model-aggregator-ferry-codex-priority
+
+聚合代理拉取 Ferry 模型列表统一使用 codex 身份（`User-Agent: codex`），Ferry 源返回 codex 模型 ID（`ferry-...`）而非 Claude ID；目标三级页提示与模型 ID 占位同步为 codex 示例。支持为下游指定模型设置列表优先级 `priority`：默认 100，数值越大越靠前，相同优先级保持原有顺序（目标顺序、目标内手动模型在前再上游列表顺序），所有下游源模型合并后统一排序；表单、协议校验、运行时快照与 `/v1/models` 输出均携带优先级，条目输出 `priority` 字段。
+
+Owned：`packages/protocol/src/model-aggregator.ts`、`packages/server/src/server/model-aggregator/{store.ts,aggregator-runner.mjs,runner-source.ts,routing.test.ts,store.test.ts,sources.integration.test.ts}`、`packages/app/src/provider-settings/internal/model-aggregator-{form,target-page}.ts(x)` 及定向测试；文档 `docs/product-extensions/model-aggregator.md`。
+验证：聚合定向单测与 runner 端到端 65 项、App 表单 19 项、聚合面板 Chromium 浏览器 14 项通过；protocol/server/app typecheck 通过；改动文件 oxfmt 通过；oxlint 仅保留 `aggregator-runner.mjs` 既有 16 项基线告警。未提交、未合并，未重启共享 6767 daemon。
+
 ## 2026-12-19 model-aggregator-default-model-dropdown
 
 模型聚合代理「Agent 接入」的默认模型改为可搜索下拉框，展示聚合模型目录中的全部模型（取消仅保留前 12 个的截断），下方模型 ID 输入框保留用于手动填写。

@@ -20,6 +20,9 @@ export const MODEL_AGGREGATOR_DEFAULT_QUOTA_SAFETY_RATIO = 0.85;
 export const MODEL_AGGREGATOR_DEFAULT_OUTPUT_RESERVE_TOKENS = 4096;
 export const MODEL_AGGREGATOR_MAX_QUOTA_GROUPS = 50;
 export const MODEL_AGGREGATOR_MAX_MODEL_CONCURRENCY = 10_000;
+export const MODEL_AGGREGATOR_DEFAULT_MODEL_PRIORITY = 100;
+export const MODEL_AGGREGATOR_MODEL_PRIORITY_MIN = -100_000;
+export const MODEL_AGGREGATOR_MODEL_PRIORITY_MAX = 100_000;
 
 export const AggregatorCredentialEnvSchema = z
   .string()
@@ -77,6 +80,13 @@ export const AggregatorTargetModelSchema = z.object({
   maxConcurrency: z.number().int().min(1).max(MODEL_AGGREGATOR_MAX_MODEL_CONCURRENCY).optional(),
   // Optional supported reasoning levels for this model.
   reasoningEfforts: z.array(z.string().min(1).max(64)).max(20).optional(),
+  // Ordering in the aggregated /v1/models list; higher comes first, ties keep original order.
+  priority: z
+    .number()
+    .int()
+    .min(MODEL_AGGREGATOR_MODEL_PRIORITY_MIN)
+    .max(MODEL_AGGREGATOR_MODEL_PRIORITY_MAX)
+    .optional(),
 });
 export type AggregatorTargetModel = z.infer<typeof AggregatorTargetModelSchema>;
 

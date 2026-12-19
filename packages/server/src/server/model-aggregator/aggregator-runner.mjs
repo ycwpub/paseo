@@ -3476,6 +3476,13 @@ function forward({
   upstreamReq.end();
 }
 
+const DEFAULT_MODEL_PRIORITY = 100;
+
+function modelPriority(config) {
+  const value = Number(config?.priority);
+  return Number.isFinite(value) ? value : DEFAULT_MODEL_PRIORITY;
+}
+
 function buildTargetModelEntry(target, config, base, exposedId, upstream) {
   const displayName =
     config.displayName || config.modelName || base.display_name || base.name || undefined;
@@ -3486,6 +3493,7 @@ function buildTargetModelEntry(target, config, base, exposedId, upstream) {
     owned_by: typeof base.owned_by === "string" && base.owned_by ? base.owned_by : target.id,
     target_id: target.id,
     upstream_id: upstream,
+    priority: modelPriority(config),
     ...(displayName ? { display_name: displayName } : {}),
     ...(config.modelName ? { model_name: config.modelName } : {}),
     ...(config.contextWindow ? { context_window: config.contextWindow } : {}),
@@ -3530,6 +3538,8 @@ function collectTargetModelEntries(target) {
       const url = new URL(target.modelsUrl || base + "/models");
       const transport = url.protocol === "https:" ? https : http;
       const headers = {};
+      // Ferry chooses the model catalog identity from User-Agent; Paseo uses codex ids.
+      if (target.sourceType === "ferry") headers["user-agent"] = "codex";
       applyAuth(headers, target);
       const upstreamReq = transport.get(url, { headers, timeout: 5000 }, (upstreamRes) => {
         const chunks = [];
@@ -3587,9 +3597,17 @@ async function handleModels(res, snapshot) {
       conflicts: conflictList,
     });
   }
+  const ordered = [...collected.values()]
+    .map((entry, index) => ({ entry, index }))
+    .sort((a, b) => {
+      const priorityA = modelPriority(a.entry);
+      const priorityB = modelPriority(b.entry);
+      return priorityB - priorityA || a.index - b.index;
+    })
+    .map(({ entry }) => entry);
   sendJson(res, 200, {
     object: "list",
-    data: [...collected.values()],
+    data: ordered,
     ...(conflictList.length > 0 ? { conflicts: conflictList } : {}),
   });
 }

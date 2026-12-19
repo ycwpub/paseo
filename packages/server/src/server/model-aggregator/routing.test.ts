@@ -132,6 +132,7 @@ describe("validateAggregatorConfig", () => {
               tokensPerMinute: 120_000,
               maxConcurrency: 4,
               reasoningEfforts: ["low", "medium", "high"],
+              priority: 120,
             },
           ],
         },
@@ -139,6 +140,17 @@ describe("validateAggregatorConfig", () => {
       routes: [],
     };
     expect(() => validateAggregatorConfig(config)).not.toThrow();
+
+    const outOfRange = {
+      ...config,
+      targets: [
+        {
+          ...base.targets[1]!,
+          models: [{ endpoint: "ep-one", priority: 100_001 }],
+        },
+      ],
+    };
+    expect(() => validateAggregatorConfig(outOfRange)).toThrow(/priority/);
   });
 
   it("rejects duplicate model endpoints on one target", () => {
@@ -161,7 +173,7 @@ describe("validateAggregatorConfig", () => {
       targets: [
         {
           ...base.targets[0]!,
-          models: ["claude-gpt-6-2-astra-ap", "claude-gpt-6-2-astra-ap"],
+          models: ["ferry-gpt-6-2-astra-ap", "ferry-gpt-6-2-astra-ap"],
         },
       ],
       routes: [],

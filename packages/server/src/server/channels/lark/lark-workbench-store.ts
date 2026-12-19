@@ -9,6 +9,7 @@ import type {
   LarkWorkbenchConversation,
   LarkWorkbenchCounts,
   LarkWorkbenchMatter,
+  LarkWorkbenchMatterSettings,
   LarkWorkbenchMeetingItem,
   LarkWorkbenchMessage,
   LarkWorkbenchMeeting,
@@ -849,6 +850,9 @@ export class LarkWorkbenchStore {
       ),
     );
   }
+  mattersForAccount(accountId: string) {
+    return structuredClone(this.state.matters.filter((matter) => matter.accountId === accountId));
+  }
   mattersAwaitingSummary(accountId?: string, includeFailures = false) {
     const statuses = includeFailures
       ? new Set(["pending", "updating", "error", "unconfigured"])
@@ -935,6 +939,23 @@ export class LarkWorkbenchStore {
         return { result: false, changed: false };
       const next = { ...current, ...input.patch };
       if (isDeepStrictEqual(current, next)) return { result: true, changed: false };
+      state.matters = state.matters.map((matter, position) => (position === index ? next : matter));
+      return { result: true, changed: false, matters: [next] };
+    });
+  }
+  async updateMatterSettings(
+    accountId: string,
+    matterId: string,
+    settings: LarkWorkbenchMatterSettings,
+  ): Promise<boolean> {
+    return this.apply((state) => {
+      const index = state.matters.findIndex(
+        (matter) => matter.accountId === accountId && matter.id === matterId,
+      );
+      if (index < 0) return { result: false, changed: false };
+      const current = state.matters[index]!;
+      const next = { ...current, settings };
+      if (isSameStoredValue(current, next)) return { result: true, changed: false };
       state.matters = state.matters.map((matter, position) => (position === index ? next : matter));
       return { result: true, changed: false, matters: [next] };
     });

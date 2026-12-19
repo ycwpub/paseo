@@ -51,7 +51,19 @@ describe("Lark workbench wire contract", () => {
     { op: "meetings", accountId: "a", search: "周会", status: "upcoming", completed: false },
     { op: "complete_meeting", accountId: "a", meetingIds: ["m1"], completed: true },
     { op: "send", accountId: "a", chatId: "123", text: "hello", clientRequestId: "send-1" },
-    { op: "conversation", accountId: "a", chatId: "123", settings: { projectId: "p" } },
+    {
+      op: "conversation",
+      accountId: "a",
+      chatId: "123",
+      settings: {
+        projectId: "p",
+        summaryProjectId: "sp",
+        summaryProvider: "claude",
+        summaryModel: "sm",
+        summaryModelScenarioId: "ss",
+      },
+    },
+    { op: "ai", accountId: "a", chatId: "123", matterId: "m1", kind: "summary" },
     { op: "ai", accountId: "a", chatId: "123", kind: "summary" },
     { op: "ai", accountId: "a", chatId: "123", kind: "reply", agentId: "agent-handle" },
     { op: "matters", accountId: "a", summarized: true },
@@ -64,6 +76,17 @@ describe("Lark workbench wire contract", () => {
     },
     { op: "handle_matter", accountId: "a", matterId: "m1", sendMode: "review", detach: true },
     { op: "handoff", accountId: "a", matterId: "m1" },
+    {
+      op: "matter_settings",
+      accountId: "a",
+      matterId: "m1",
+      settings: {
+        projectId: "mp",
+        model: "mm",
+        summaryProjectId: "msp",
+        summaryModelScenarioId: "mss",
+      },
+    },
   ])("preserves the $op action without normalization on the wire", (action) => {
     expect(
       LarkWorkbenchRequestSchema.parse({
@@ -111,7 +134,14 @@ describe("Lark workbench wire contract", () => {
     const action = {
       op: "configure",
       accountId: "a",
-      config: { enabled: true, autoCompleteEmptyMeetings: true },
+      config: {
+        enabled: true,
+        autoCompleteEmptyMeetings: true,
+        summaryProjectId: "summary-project",
+        summaryProvider: "claude",
+        summaryModel: "summary-model",
+        summaryModelScenarioId: "summary-scenario",
+      },
     };
     expect(
       LarkWorkbenchRequestSchema.parse({

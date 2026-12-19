@@ -10,7 +10,7 @@ import {
   disableWorkbenchConversation,
 } from "./lark-workbench-bindings.js";
 import { isWorkbenchConversationMode, workbenchModeChatId } from "./lark-workbench-mode-key.js";
-import { effectiveWorkbenchModel } from "./lark-workbench-model.js";
+import { effectiveWorkbenchRouting } from "@getpaseo/protocol/channel/lark/workbench-routing";
 import { resolveManagedProjectStorageRoot } from "../../project/project-storage-paths.js";
 import { LarkUserError } from "./user-session/errors.js";
 import { readFile } from "node:fs/promises";
@@ -1301,7 +1301,8 @@ export class LarkChannelService {
       }),
       bindConversation: async (accountId, chatId, settings) => {
         const config = this.workbench.store.config(accountId);
-        const projectId = settings.projectId ?? config.defaultProjectId;
+        const routing = effectiveWorkbenchRouting({ config, conversation: settings, task: "ai" });
+        const projectId = routing.projectId;
         if (!config.enabled || !settings.substitute?.enabled) {
           const bound = await disableWorkbenchConversation({
             accountId,
@@ -1320,7 +1321,9 @@ export class LarkChannelService {
         if (!projectId) throw new LarkUserError("请为当前替身会话选择 Project。");
         const target = await this.workbenchTarget({
           projectId,
-          ...effectiveWorkbenchModel(config, settings),
+          provider: routing.provider,
+          model: routing.model,
+          modelScenarioId: routing.modelScenarioId,
         });
         const bound = await bindWorkbenchConversation({
           accountId,

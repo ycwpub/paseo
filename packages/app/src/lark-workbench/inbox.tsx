@@ -40,6 +40,7 @@ import type {
   LarkWorkbenchResponse,
   LarkWorkbenchSyncStatus,
 } from "@getpaseo/protocol/channel/lark/workbench-types";
+import { effectiveWorkbenchRouting } from "@getpaseo/protocol/channel/lark/workbench-routing";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
@@ -62,6 +63,7 @@ import { WorkbenchResizeHandle } from "./resize-handle";
 import { WorkbenchAvatar, WorkbenchIdentity, WorkbenchProfileCard } from "./people";
 import { WorkbenchContacts } from "./contacts";
 import { WorkbenchMessageContent } from "./workbench-message-content";
+import { MatterRoutingEditor } from "./settings";
 import { pickedImageToSendImage } from "./workbench-media";
 import { useImageAttachmentPicker } from "@/hooks/use-image-attachment-picker";
 import type { PickedImageAttachmentInput } from "@/hooks/image-attachment-picker";
@@ -120,6 +122,20 @@ function handoffStatusText(handoff: {
   if (handoff.receipt?.state === "sent") return "AI 处理结果已发送给用户";
   if (handoff.sendMode === "review") return "AI 处理结果待审核";
   return handoff.receipt?.error ?? "AI 已处理，等待发送结果";
+}
+
+function routingSourceLabel(source: "matter" | "conversation" | "account" | null): string {
+  if (source === "matter") return "事项专属";
+  if (source === "conversation") return "会话专属";
+  if (source === "account") return "账号默认";
+  return "未配置";
+}
+
+function routingModelLabel(routing: {
+  model?: string | null;
+  modelScenarioId?: string | null;
+}): string {
+  return routing.model ?? routing.modelScenarioId ?? "Project 默认";
 }
 
 function navigationCount(id: WorkbenchView, counts?: LarkWorkbenchCounts) {
@@ -2849,6 +2865,7 @@ function AiPanel(
   const continuedHandoff = Boolean(result?.agentId && result.agentId === handoff?.agentId);
   const setHandoff = useWorkbenchLocalState((state) => state.setHandoff);
   const [summaryBusy, setSummaryBusy] = useState(false);
+  const [matterSettingsOpen, setMatterSettingsOpen] = useState(false);
   const [handoffSending, setHandoffSending] = useState(false);
   const alive = useRef(true);
   useEffect(() => {
@@ -2858,7 +2875,19 @@ function AiPanel(
     };
   }, []);
   const settings = props.conversations.find((chat) => chat.chatId === selected.chatId)?.settings;
-  const projectId = settings?.projectId ?? props.config.defaultProjectId;
+  const summaryRouting = effectiveWorkbenchRouting({
+    config: props.config,
+    conversation: settings,
+    matter: matter?.settings,
+    task: "summary",
+  });
+  const aiRouting = effectiveWorkbenchRouting({
+    config: props.config,
+    conversation: settings,
+    matter: matter?.settings,
+    task: "ai",
+  });
+  const projectId = aiRouting.projectId;
   async function refreshSummary() {
     if (!matter) return;
     setSummaryBusy(true);
@@ -2916,6 +2945,7 @@ function AiPanel(
         accountId: props.accountId,
         chatId: selected.chatId,
         threadId: continueAgentId ? handoff?.threadId : selected.threadId,
+        ...(matter ? { matterId: matter.id } : {}),
         kind: "reply",
         prompt: prompt.trim() || undefined,
         ...(continueAgentId ? { agentId: continueAgentId } : {}),
@@ -2946,13 +2976,37 @@ function AiPanel(
                 ? ` · ${formatSystemDateTime(Date.parse(matter.summaryUpdatedAt) || 0)}`
                 : ""}
             </Text>
-            <Button
-              variant="outline"
-              disabled={summaryBusy || busy || matter.summaryStatus === "updating"}
-              onPress={() => void refreshSummary()}
-            >
-              {matter.summaryStatus === "updating" ? "总结更新中" : "更新总结"}
-            </Button>
+            <View style={styles.row}>
+              <Button
+                variant="outline"
+                disabled={summaryBusy || busy || matter.summaryStatus === "updating"}
+                onPress={() => void refreshSummary()}
+              >
+                {matter.summaryStatus === "updating" ? "总结更新中" : "更新总结"}
+              </Button>
+              <Button
+                variant="ghost"
+                testID="workbench-matter-settings-toggle"
+                onPress={() => setMatterSettingsOpen((value) => !value)}
+              >
+                {matterSettingsOpen ? "收起事项设置" : "事项设置"}
+              </Button>
+            </View>
+            {matterSettingsOpen ? (
+              <MatterRoutingEditor
+                key={JSON.stringify([matter.id, matter.settings ?? null])}
+                serverId={props.serverId}
+                matter={matter}
+                request={props.request}
+                onClose={() => setMatterSettingsOpen(false)}
+                onSaved={props.onRefresh}
+              />
+            ) : null}
+            <Text style={styles.muted}>
+              总结 Project：{summaryRouting.projectId ?? "尚未配置"}（
+              {routingSourceLabel(summaryRouting.projectSource)}）· 模型：
+              {routingModelLabel(summaryRouting)}
+            </Text>
             {matter.summaryError ? (
               <Text accessibilityRole="alert" style={styles.error}>
                 {matter.summaryError}
@@ -3023,11 +3077,10 @@ function AiPanel(
           <Text style={styles.muted}>来源已有新消息或内容更新，可重新发送 AI 指令。</Text>
         ) : null}
         <Text style={styles.muted}>
-          Project：{projectId ?? "尚未配置"}（{settings?.projectId ? "会话专属" : "账号默认"}）
+          {matter ? "其他 AI " : ""}Project：{aiRouting.projectId ?? "尚未配置"}（
+          {routingSourceLabel(aiRouting.projectSource)}）
         </Text>
-        <Text style={styles.muted}>
-          模型：{settings?.model ?? props.config.defaultModel ?? "Project 默认"}
-        </Text>
+        <Text style={styles.muted}>模型：{routingModelLabel(aiRouting)}</Text>
         <Text selectable style={styles.text}>
           {aiResultText(result, continuedHandoff)}
         </Text>
@@ -3176,7 +3229,9 @@ function AiPanel(
             {error}
           </Text>
         ) : null}
-        {!projectId ? <Text style={styles.muted}>请先配置账号默认或会话专属 Project。</Text> : null}
+        {!projectId ? (
+          <Text style={styles.muted}>请先配置事项、会话专属或账号默认 Project。</Text>
+        ) : null}
         <Button disabled={!prompt.trim() || busy || !projectId} onPress={() => void ai()}>
           发送 AI 指令
         </Button>

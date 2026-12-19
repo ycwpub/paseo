@@ -1534,3 +1534,211 @@ it("lists followed and blocked contacts and pins followed messages and matters",
   expect(hiddenMatters.matters).toEqual([]);
   expect(hiddenMatters.counts).toMatchObject({ all: 0, messages: 0 });
 });
+it("routes matter summaries and other AI tasks separately and applies matter overrides", async () => {
+  const s = await setup({
+    debounceMs: 5,
+    runAI: async (input) => ({
+      agentId: `agent-${input.kind}`,
+      summary:
+        input.kind === "matter"
+          ? JSON.stringify({ action: "final", summary: "新总结", subMatters: [] })
+          : "AI 结果",
+    }),
+  });
+  await s.service.manage("cfg", {
+    op: "configure",
+    accountId: s.account.id,
+    config: {
+      defaultProjectId: "ai-project",
+      defaultModel: "ai-model",
+      summaryProjectId: "summary-project",
+      summaryModel: "summary-model",
+    },
+  });
+  s.service.start();
+  const waitForCall = async (count: number) => {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      if (s.runAI.mock.calls.length >= count) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error("等待 AI 调用超时");
+  };
+  const waitForMatter = async () => {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const listed = await s.service.manage("matters", { op: "matters", accountId: s.account.id });
+      const found = listed.matters?.find((entry) => entry.chatId === "10");
+      if (found && found.summaryStatus === "ready") return found;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error("等待事项总结超时");
+  };
+  await s.identity.runtime.receive(
+    s.account.id,
+    s.account.version,
+    { ...message("801"), fromId: "2", raw: { fromType: 1, senderName: "小王" } },
+    "realtime",
+  );
+  await waitForCall(1);
+  expect(s.runAI.mock.calls[0]![0]).toMatchObject({
+    kind: "matter",
+    projectId: "summary-project",
+    model: "summary-model",
+  });
+  const matter = await waitForMatter();
+  await s.service.manage("cfg-summary", {
+    op: "configure",
+    accountId: s.account.id,
+    config: { summaryProjectId: "summary-project-2", summaryModel: "summary-model-2" },
+  });
+  await waitForCall(2);
+  expect(s.runAI.mock.calls[1]![0]).toMatchObject({
+    kind: "matter",
+    projectId: "summary-project-2",
+    model: "summary-model-2",
+  });
+  await waitForMatter();
+  const saved = await s.service.manage("matter-settings", {
+    op: "matter_settings",
+    accountId: s.account.id,
+    matterId: matter.id,
+    settings: {
+      projectId: "matter-ai-project",
+      model: "matter-ai-model",
+      summaryProjectId: "matter-summary-project",
+      summaryModel: "matter-summary-model",
+    },
+  });
+  expect(saved.error).toBeNull();
+  expect(saved.matters?.find((entry) => entry.id === matter.id)?.settings).toEqual({
+    projectId: "matter-ai-project",
+    model: "matter-ai-model",
+    summaryProjectId: "matter-summary-project",
+    summaryModel: "matter-summary-model",
+  });
+  await waitForCall(3);
+  expect(s.runAI.mock.calls[2]![0]).toMatchObject({
+    kind: "matter",
+    projectId: "matter-summary-project",
+    model: "matter-summary-model",
+  });
+  await waitForMatter();
+  const ai = await s.service.manage("ai", {
+    op: "ai",
+    accountId: s.account.id,
+    chatId: "10",
+    matterId: matter.id,
+    kind: "reply",
+  });
+  expect(ai.error).toBeNull();
+  expect(s.runAI.mock.calls.at(-1)![0]).toMatchObject({
+    kind: "reply",
+    projectId: "matter-ai-project",
+    model: "matter-ai-model",
+  });
+  const handle = await s.service.manage("handle", {
+    op: "handle_matter",
+    accountId: s.account.id,
+    matterId: matter.id,
+    sendMode: "review",
+  });
+  expect(handle.error).toBeNull();
+  expect(s.runAI.mock.calls.at(-1)![0]).toMatchObject({
+    kind: "handle",
+    projectId: "matter-ai-project",
+    model: "matter-ai-model",
+  });
+});
+it("applies conversation summary and AI overrides independently with legacy summary fallback", async () => {
+  const s = await setup({
+    debounceMs: 5,
+    runAI: async (input) => ({
+      agentId: `agent-${input.kind}`,
+      summary:
+        input.kind === "matter"
+          ? JSON.stringify({ action: "final", summary: "新总结", subMatters: [] })
+          : "AI 结果",
+    }),
+  });
+  await s.service.manage("cfg", {
+    op: "configure",
+    accountId: s.account.id,
+    config: {
+      defaultProjectId: "ai-project",
+      defaultModel: "ai-model",
+      summaryProjectId: "summary-project",
+      summaryModel: "summary-model",
+    },
+  });
+  s.service.start();
+  const waitForCall = async (count: number) => {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      if (s.runAI.mock.calls.length >= count) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error("等待 AI 调用超时");
+  };
+  const waitForMatter = async () => {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const listed = await s.service.manage("matters", { op: "matters", accountId: s.account.id });
+      const found = listed.matters?.find((entry) => entry.chatId === "10");
+      if (found && found.summaryStatus === "ready") return found;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error("等待事项总结超时");
+  };
+  await s.identity.runtime.receive(
+    s.account.id,
+    s.account.version,
+    { ...message("802"), fromId: "2", raw: { fromType: 1, senderName: "小王" } },
+    "realtime",
+  );
+  await waitForCall(1);
+  await waitForMatter();
+  await s.service.manage("conv", {
+    op: "conversation",
+    accountId: s.account.id,
+    chatId: "10",
+    settings: {
+      projectId: "conv-ai-project",
+      model: "conv-ai-model",
+      summaryProjectId: "conv-summary-project",
+      summaryModel: "conv-summary-model",
+    },
+  });
+  await waitForCall(2);
+  expect(s.runAI.mock.calls[1]![0]).toMatchObject({
+    kind: "matter",
+    projectId: "conv-summary-project",
+    model: "conv-summary-model",
+  });
+  await waitForMatter();
+  await s.service.manage("ai", {
+    op: "ai",
+    accountId: s.account.id,
+    chatId: "10",
+    kind: "reply",
+  });
+  expect(s.runAI.mock.calls.at(-1)![0]).toMatchObject({
+    kind: "reply",
+    projectId: "conv-ai-project",
+    model: "conv-ai-model",
+  });
+  await s.service.manage("conv-clear", {
+    op: "conversation",
+    accountId: s.account.id,
+    chatId: "10",
+    settings: {
+      summaryProjectId: null,
+      summaryProvider: null,
+      summaryModel: null,
+      summaryModelScenarioId: null,
+    },
+  });
+  await waitForCall(4);
+  expect(s.runAI.mock.calls.at(-1)![0]).toMatchObject({
+    kind: "matter",
+    projectId: "conv-ai-project",
+    model: "conv-ai-model",
+  });
+  await waitForMatter();
+});

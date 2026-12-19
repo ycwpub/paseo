@@ -14,6 +14,10 @@ export interface LarkWorkbenchConfig {
   defaultProvider?: string | null;
   defaultModel?: string | null;
   defaultModelScenarioId?: string | null;
+  summaryProjectId?: string | null;
+  summaryProvider?: string | null;
+  summaryModel?: string | null;
+  summaryModelScenarioId?: string | null;
   watchedChatIds?: string[];
   excludedWatchedChatIds?: string[];
   ignoredChatIds?: string[];
@@ -32,6 +36,10 @@ export interface LarkWorkbenchConversationSettings {
   provider?: string | null;
   model?: string | null;
   modelScenarioId?: string | null;
+  summaryProjectId?: string | null;
+  summaryProvider?: string | null;
+  summaryModel?: string | null;
+  summaryModelScenarioId?: string | null;
   substituteModeId?: string | null;
   substitute?: {
     enabled: boolean;
@@ -114,6 +122,17 @@ export interface LarkWorkbenchMeetingItem {
   autoCompleted: boolean;
 }
 
+export interface LarkWorkbenchMatterSettings {
+  projectId?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  modelScenarioId?: string | null;
+  summaryProjectId?: string | null;
+  summaryProvider?: string | null;
+  summaryModel?: string | null;
+  summaryModelScenarioId?: string | null;
+}
+
 export interface LarkWorkbenchMatter {
   id: string;
   accountId: string;
@@ -141,6 +160,7 @@ export interface LarkWorkbenchMatter {
   summaryRevision: number;
   sourceDigest?: string;
   subMatters: LarkWorkbenchSubMatter[];
+  settings?: LarkWorkbenchMatterSettings;
 }
 
 export interface LarkWorkbenchImage {
@@ -329,6 +349,7 @@ export type LarkWorkbenchAction =
       accountId: string;
       chatId: string;
       threadId?: string;
+      matterId?: string;
       prompt?: string;
       kind: "summary" | "reply";
       agentId?: string;
@@ -342,7 +363,13 @@ export type LarkWorkbenchAction =
       prompt?: string;
       detach?: boolean;
     }
-  | { op: "handoff"; accountId: string; matterId: string };
+  | { op: "handoff"; accountId: string; matterId: string }
+  | {
+      op: "matter_settings";
+      accountId: string;
+      matterId: string;
+      settings: LarkWorkbenchMatterSettings;
+    };
 
 export interface LarkWorkbenchResponse {
   requestId: string;

@@ -7,7 +7,7 @@ import { PanResponder, type GestureResponderEvent } from "react-native";
 import { afterEach, expect, it, vi } from "vitest";
 import { WorkbenchResizeHandle } from "./resize-handle";
 import { WorkbenchAgentOutput } from "./agent-output";
-import { ConfigEditor } from "./settings";
+import { ConfigEditor, ConversationEditor, MatterRoutingEditor } from "./settings";
 
 const runtime = vi.hoisted(() => ({
   fetch: vi.fn(),
@@ -28,7 +28,14 @@ vi.mock("@/runtime/host-runtime", () => {
     useHostRuntimeClient: () => client,
   };
 });
-vi.mock("@/hooks/use-projects", () => ({ useProjects: () => ({ projects: [] }) }));
+vi.mock("@/hooks/use-projects", () => ({
+  useProjects: () => ({
+    projects: [
+      { projectName: "总结项目", hosts: [{ serverId: "host", projectId: "summary-project" }] },
+      { projectName: "AI 项目", hosts: [{ serverId: "host", projectId: "ai-project" }] },
+    ],
+  }),
+}));
 vi.mock("@/hooks/use-providers-snapshot", () => ({
   useProvidersSnapshot: () => ({ entries: [], isLoading: false }),
 }));
@@ -46,7 +53,27 @@ vi.mock("@/screens/settings/channels/use-lark-user-identity", () => ({
 }));
 vi.mock("@/runtime/host-features", () => ({ useHostFeature: () => true }));
 vi.mock("./use-workbench", () => ({ useWorkbench: () => ({}) }));
-vi.mock("@/components/ui/select-field", () => ({ SelectField: () => null }));
+vi.mock("@/components/ui/select-field", () => ({
+  SelectField: ({
+    label,
+    value,
+    options,
+    onChange,
+  }: {
+    label: string;
+    value: string;
+    options: Array<{ id: string; value: string; label: string }>;
+    onChange: (value: string) => void;
+  }) => (
+    <select aria-label={label} value={value} onChange={(event) => onChange(event.target.value)}>
+      {options.map((option) => (
+        <option key={option.id} value={option.value}>
+          {option.label}
+        </option>
+      ))}
+    </select>
+  ),
+}));
 vi.mock("@/components/ui/switch", () => ({ Switch: () => null }));
 vi.mock("@/components/ui/button", () => ({
   Button: ({ children, onPress }: PropsWithChildren<{ onPress: () => void }>) => (
@@ -143,6 +170,98 @@ it("设置页明确重新关注的群聊移出排除名单，其他排除项保�
     watchedChatIds: ["chat"],
     excludedWatchedChatIds: ["other"],
   });
+});
+
+it("设置页分别保存事项总结和其他 AI 任务的默认 Project", async () => {
+  const request = vi.fn().mockResolvedValue({ requestId: "test", error: null });
+  const view = render(
+    <ConfigEditor
+      serverId="host"
+      config={{ accountId: "account", enabled: true }}
+      request={request}
+    />,
+  );
+  const projects = view.getAllByLabelText("Project");
+  expect(projects).toHaveLength(2);
+  fireEvent.change(projects[0]!, { target: { value: "summary-project" } });
+  fireEvent.change(projects[1]!, { target: { value: "ai-project" } });
+  fireEvent.click(view.getByText("保存工作台设置"));
+  await waitFor(() => expect(request).toHaveBeenCalled());
+  expect(request.mock.calls[0][0].config).toMatchObject({
+    summaryProjectId: "summary-project",
+    defaultProjectId: "ai-project",
+  });
+});
+
+it("会话设置分别保存事项总结和其他 AI 任务覆盖", async () => {
+  const request = vi.fn().mockResolvedValue({ requestId: "test", error: null });
+  const view = render(
+    <ConversationEditor
+      serverId="host"
+      conversation={{
+        accountId: "account",
+        chatId: "chat",
+        chatType: "private",
+        name: "私聊会话",
+      }}
+      modes={[]}
+      request={request}
+      onClose={vi.fn()}
+    />,
+  );
+  const projects = view.getAllByLabelText("Project");
+  expect(projects).toHaveLength(2);
+  fireEvent.change(projects[0]!, { target: { value: "summary-project" } });
+  fireEvent.change(projects[1]!, { target: { value: "ai-project" } });
+  fireEvent.click(view.getByText("保存会话设置"));
+  await waitFor(() => expect(request).toHaveBeenCalled());
+  expect(request.mock.calls[0][0]).toMatchObject({
+    op: "conversation",
+    chatId: "chat",
+    settings: { summaryProjectId: "summary-project", projectId: "ai-project" },
+  });
+});
+
+it("事项设置保存事项专属的两套 Project", async () => {
+  const request = vi.fn().mockResolvedValue({ requestId: "test", error: null });
+  const onClose = vi.fn();
+  const view = render(
+    <MatterRoutingEditor
+      serverId="host"
+      matter={{
+        id: "matter-1",
+        accountId: "account",
+        accountVersion: 1,
+        chatId: "chat",
+        chatType: "private",
+        categories: ["private"],
+        messageIds: ["message-1"],
+        messageCount: 1,
+        senderIds: ["person"],
+        preview: "消息",
+        firstMessageAt: 1,
+        lastMessageAt: 1,
+        completed: false,
+        summary: "",
+        summaryStatus: "pending",
+        summarySourceMessageIds: [],
+        summaryRevision: 1,
+        subMatters: [],
+        settings: { summaryProjectId: "summary-project", projectId: "ai-project" },
+      }}
+      request={request}
+      onClose={onClose}
+    />,
+  );
+  fireEvent.click(view.getByText("保存事项设置"));
+  await waitFor(() => expect(request).toHaveBeenCalled());
+  expect(request.mock.calls[0][0]).toMatchObject({
+    op: "matter_settings",
+    accountId: "account",
+    matterId: "matter-1",
+    settings: { summaryProjectId: "summary-project", projectId: "ai-project" },
+  });
+  expect(onClose).toHaveBeenCalled();
 });
 
 it("密集 AI 事件合并在途请求并保留末尾刷新，卸载取消调度", async () => {

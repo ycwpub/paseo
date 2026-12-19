@@ -14,6 +14,13 @@ Owned：`packages/protocol/src/channel/lark/workbench.test.ts`、`packages/serve
 Owned：`packages/protocol/src/channel/lark/workbench-types.ts`、`workbench.ts`、`workbench.test.ts`、`packages/server/src/server/channels/lark/lark-workbench-service.ts`、`lark-workbench-service.test.ts`、`packages/app/src/lark-workbench/local-state.ts`、`inbox.tsx`、`use-workbench.ts`、`packages/app/e2e/browser/lark-workbench.browser.test.tsx`；文档 `docs/lark-workbench.md`。
 验证：protocol workbench 19 项、server lark-workbench-service 28 项、app 工作台单测 11 项、lark-workbench Chromium 浏览器 28 项通过；protocol/client/server typecheck、改动文件 oxlint 与 oxfmt 通过；app typecheck 仅剩既有 e2e 缺 server dist 报错。未提交、未合并，未重启共享 6767 daemon。
 
+## 2026-12-19 lark-workbench-split-routing
+
+飞书工作台路由拆分：账号设置分别维护「整理为事项（自动总结）」与「其他 AI 任务（AI 对话 / 指派 AI 处理）」两套 Project 与模型（`summary*` 字段，未配置时回退旧 `default*` 字段）；会话设置与事项设置也各支持两套覆盖，解析优先级为事项 > 会话 > 账号且逐字段继承，旧会话路由继续兼容用于总结。事项新增 `settings` 与 `matter_settings` 动作持久化专属路由，修改总结路由后强制重新总结；`ai` 动作新增可选 `matterId` 使用事项专属路由；AI 对话、指派 AI 处理与替身绑定使用「其他 AI 任务」路由。新增共享解析器 `workbench-routing.ts`，账号设置、会话设置和事项面板均提供两套路由编辑入口。
+
+Owned：`packages/protocol/src/channel/lark/{workbench-types.ts,workbench.ts,workbench-routing.ts,workbench-routing.test.ts,workbench.test.ts}`、`packages/server/src/server/channels/lark/{lark-workbench-store.ts,lark-workbench-service.ts,lark-workbench-matters.ts,lark-channel-service.ts}` 及定向测试（移除 `lark-workbench-model.ts`）、`packages/app/src/lark-workbench/{settings.tsx,inbox.tsx,screen.tsx,quality.test.tsx}`；文档 `docs/lark-workbench.md`。
+验证：协议路由与契约 23 项、server 事项/存储/服务定向 63 项、App 工作台单测 14 项、工作台 Chromium 浏览器测试 28 项通过；protocol/server typecheck 通过，app typecheck 仅剩既有 e2e 缺 server dist 报错；改动文件 oxlint 与 oxfmt 通过。未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-19 model-aggregator-user-home
 
 模型聚合代理、模型协调服务、模型网关及进程管理不再把 Paseo home（默认 `~/.paseo`）当作 OS 用户 home：默认 Paseo home 解析为真实 OS 用户目录（支持 `PASEO_USER_HOME` 或显式 `userHome` 覆盖），非默认/PASEO_HOME 自定义目录仍隔离到自身，避免测试写入真实用户目录。聚合/协调/网关数据目录、Agent 接入配置（如 `~/.codex/config.toml`）与服务单元写入真实用户 home；启动时将旧 `~/.paseo` 下的数据目录复制迁移到真实用户 home，用户 home 已有数据优先且不覆盖，旧目录保留为备份；服务单元路径同步改写为新数据目录。模型网关写入 Agent 配置时使用传入的用户 home 而非硬编码 `os.homedir()`。

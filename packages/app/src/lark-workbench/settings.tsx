@@ -5,6 +5,8 @@ import type {
   LarkWorkbenchConfig,
   LarkWorkbenchConversation,
   LarkWorkbenchConversationSettings,
+  LarkWorkbenchMatter,
+  LarkWorkbenchMatterSettings,
 } from "@getpaseo/protocol/channel/lark/workbench-types";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
@@ -89,6 +91,7 @@ function threshold(value: string) {
     throw new Error("人数阈值必须是正整数，留空表示不使用人数条件");
   return number;
 }
+// oxlint-disable-next-line complexity -- Account defaults, rules and two routing sets share one persisted form.
 export function ConfigEditor({
   serverId,
   config,
@@ -163,6 +166,26 @@ export function ConfigEditor({
           }
         />
       </Field>
+      <Text style={styles.title}>整理为事项（自动总结）</Text>
+      <Text style={styles.muted}>未配置时沿用下方其他 AI 任务的默认 Project 和模型。</Text>
+      <RoutingFields
+        serverId={serverId}
+        projectId={draft.summaryProjectId ?? null}
+        provider={draft.summaryProvider ?? null}
+        model={draft.summaryModel ?? null}
+        scenarioId={draft.summaryModelScenarioId ?? null}
+        inheritLabel="继承其他 AI 任务默认"
+        onChange={(value) =>
+          setDraft((current) => ({
+            ...current,
+            summaryProjectId: value.projectId,
+            summaryProvider: value.provider,
+            summaryModel: value.model,
+            summaryModelScenarioId: value.modelScenarioId,
+          }))
+        }
+      />
+      <Text style={styles.title}>其他 AI 任务（AI 对话 / 指派 AI 处理）</Text>
       <RoutingFields
         serverId={serverId}
         projectId={draft.defaultProjectId ?? null}
@@ -272,6 +295,7 @@ function RoutingFields({
   provider,
   model,
   scenarioId,
+  inheritLabel = "继承默认",
   onChange,
 }: {
   serverId: string;
@@ -279,6 +303,7 @@ function RoutingFields({
   provider: string | null;
   model: string | null;
   scenarioId: string | null;
+  inheritLabel?: string;
   onChange: (value: RoutingValue) => void;
 }) {
   const { projects } = useProjects();
@@ -299,12 +324,15 @@ function RoutingFields({
       <SelectField
         label="Project"
         value={projectId ?? ""}
-        options={[{ id: "inherit", value: "", label: "继承默认 / 暂不配置" }, ...projectOptions]}
+        options={[
+          { id: "inherit", value: "", label: `${inheritLabel} / 暂不配置` },
+          ...projectOptions,
+        ]}
         placeholder="选择 Project"
         emptyText="当前主机暂无可用 Project"
         selectedDisplay={
           projectOptions.find((entry) => entry.value === projectId) ?? {
-            label: projectId ?? "继承默认 / 暂不配置",
+            label: projectId ?? `${inheritLabel} / 暂不配置`,
           }
         }
         searchable
@@ -324,12 +352,12 @@ function RoutingFields({
               label:
                 snapshot.entries?.find((entry) => entry.provider === provider)?.label ??
                 provider ??
-                "继承默认",
+                inheritLabel,
             }}
             placeholder="选择模型提供方"
             emptyText="暂无可用模型提供方"
             options={[
-              { id: "inherit", value: "", label: "继承默认" },
+              { id: "inherit", value: "", label: inheritLabel },
               ...buildProviderOptions(snapshot.entries ?? []),
             ]}
             onChange={(value) => change({ provider: value || null, model: null })}
@@ -387,14 +415,44 @@ export function ConversationEditor({
     <ScrollView>
       <View style={styles.form}>
         <Text style={styles.title}>{conversation.name} · 会话设置</Text>
-        <Text style={styles.muted}>专属字段优先于账号默认；留空恢复继承。</Text>
+        <Text style={styles.muted}>
+          事项专属设置优先于会话设置，会话设置优先于账号默认；留空恢复继承。
+        </Text>
+        <Text style={styles.title}>事项总结</Text>
+        <RoutingFields
+          serverId={serverId}
+          projectId={draft.summaryProjectId ?? null}
+          provider={draft.summaryProvider ?? null}
+          model={draft.summaryModel ?? null}
+          scenarioId={draft.summaryModelScenarioId ?? null}
+          inheritLabel="继承账号总结默认"
+          onChange={(value) =>
+            setDraft((current) => ({
+              ...current,
+              summaryProjectId: value.projectId,
+              summaryProvider: value.provider,
+              summaryModel: value.model,
+              summaryModelScenarioId: value.modelScenarioId,
+            }))
+          }
+        />
+        <Text style={styles.title}>其他 AI 任务</Text>
         <RoutingFields
           serverId={serverId}
           projectId={draft.projectId ?? null}
           provider={draft.provider ?? null}
           model={draft.model ?? null}
           scenarioId={draft.modelScenarioId ?? null}
-          onChange={(value) => setDraft((current) => ({ ...current, ...value }))}
+          inheritLabel="继承账号默认"
+          onChange={(value) =>
+            setDraft((current) => ({
+              ...current,
+              projectId: value.projectId,
+              provider: value.provider,
+              model: value.model,
+              modelScenarioId: value.modelScenarioId,
+            }))
+          }
         />
         <SelectField
           label="替身模式"
@@ -458,5 +516,98 @@ export function ConversationEditor({
         </View>
       </View>
     </ScrollView>
+  );
+}
+
+export function MatterRoutingEditor({
+  serverId,
+  matter,
+  request,
+  onClose,
+  onSaved,
+}: {
+  serverId: string;
+  matter: LarkWorkbenchMatter;
+  request: WorkbenchRequest;
+  onClose: () => void;
+  onSaved?: () => void;
+}) {
+  const styles = useWorkbenchStyles();
+  const [draft, setDraft] = useState<LarkWorkbenchMatterSettings>(matter.settings ?? {});
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  async function save() {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await request({
+        op: "matter_settings",
+        accountId: matter.accountId,
+        matterId: matter.id,
+        settings: draft,
+      });
+      if (result.error) throw new Error(result.error);
+      onSaved?.();
+      onClose();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <View style={styles.card} testID="workbench-matter-settings">
+      <Text style={styles.title}>事项设置</Text>
+      <Text style={styles.muted}>事项专属设置优先于会话和账号默认；留空恢复继承。</Text>
+      <Text style={styles.title}>事项总结</Text>
+      <RoutingFields
+        serverId={serverId}
+        projectId={draft.summaryProjectId ?? null}
+        provider={draft.summaryProvider ?? null}
+        model={draft.summaryModel ?? null}
+        scenarioId={draft.summaryModelScenarioId ?? null}
+        inheritLabel="继承会话 / 账号默认"
+        onChange={(value) =>
+          setDraft((current) => ({
+            ...current,
+            summaryProjectId: value.projectId,
+            summaryProvider: value.provider,
+            summaryModel: value.model,
+            summaryModelScenarioId: value.modelScenarioId,
+          }))
+        }
+      />
+      <Text style={styles.title}>其他 AI 任务</Text>
+      <RoutingFields
+        serverId={serverId}
+        projectId={draft.projectId ?? null}
+        provider={draft.provider ?? null}
+        model={draft.model ?? null}
+        scenarioId={draft.modelScenarioId ?? null}
+        inheritLabel="继承会话 / 账号默认"
+        onChange={(value) =>
+          setDraft((current) => ({
+            ...current,
+            projectId: value.projectId,
+            provider: value.provider,
+            model: value.model,
+            modelScenarioId: value.modelScenarioId,
+          }))
+        }
+      />
+      {error ? (
+        <Text accessibilityRole="alert" style={styles.error}>
+          {error}
+        </Text>
+      ) : null}
+      <View style={styles.row}>
+        <Button disabled={busy} onPress={() => void save()}>
+          保存事项设置
+        </Button>
+        <Button variant="ghost" onPress={onClose}>
+          取消
+        </Button>
+      </View>
+    </View>
   );
 }

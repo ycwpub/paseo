@@ -1738,6 +1738,7 @@ test("委派后发送 AI 指令继续同一处理会话", async () => {
     op: "ai",
     accountId: "account",
     chatId: "chat",
+    matterId: "matter-one",
     threadId: "thread-9",
     kind: "reply",
     prompt: "确认周五可以",

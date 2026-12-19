@@ -2155,11 +2155,17 @@ function collectTargetModelEntries(target, options = {}) {
     const entries = new Map();
     const modelConfigs =
       target.modelConfigs && typeof target.modelConfigs === "object" ? target.modelConfigs : {};
-    const add = (raw, upstreamId) => {
+    const add = (raw, upstreamId, fromUpstream = false) => {
       const upstream = typeof upstreamId === "string" && upstreamId ? upstreamId : raw?.id;
       if (!upstream) return;
       const exposedId = mapUpstreamModelId(target, upstream);
-      if (entries.has(exposedId)) return;
+      const existing = entries.get(exposedId);
+      if (existing) {
+        // A manually configured model that still exists upstream keeps its manual
+        // metadata but is marked as live so clients can prune expired models.
+        if (fromUpstream) existing.upstream_listed = true;
+        return;
+      }
       const config =
         modelConfigs[upstream] && typeof modelConfigs[upstream] === "object"
           ? modelConfigs[upstream]
@@ -2168,7 +2174,9 @@ function collectTargetModelEntries(target, options = {}) {
         raw && typeof raw === "object" && !Array.isArray(raw)
           ? raw
           : { object: "model", id: exposedId };
-      entries.set(exposedId, buildTargetModelEntry(target, config, base, exposedId, upstream));
+      const entry = buildTargetModelEntry(target, config, base, exposedId, upstream);
+      if (fromUpstream) entry.upstream_listed = true;
+      entries.set(exposedId, entry);
     };
     for (const upstreamId of target.models || []) add(undefined, upstreamId);
     // Ark has no model list API; its models are manual entries only.
@@ -2198,7 +2206,7 @@ function collectTargetModelEntries(target, options = {}) {
             for (const model of list) {
               if (!model) continue;
               const upstreamId = model.id || model.slug;
-              if (typeof upstreamId === "string" && upstreamId) add(model, upstreamId);
+              if (typeof upstreamId === "string" && upstreamId) add(model, upstreamId, true);
             }
           } catch {
             /* ignore unparsable upstream catalog */

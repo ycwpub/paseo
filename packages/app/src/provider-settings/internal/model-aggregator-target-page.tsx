@@ -41,29 +41,50 @@ export interface ModelAggregatorTargetPageProps {
   newSourceType?: AggregatorSourceType;
 }
 
+interface PulledFerryModelRecord extends AggregatorModelEntry {
+  target_id?: string;
+  targetId?: string;
+  upstream_id?: string;
+  upstreamId?: string;
+  model_name?: string;
+  context_window?: number;
+  supported_reasoning_levels?: Array<{ effort?: string } | string>;
+  upstream_listed?: boolean;
+}
+
+interface PulledFerryModel {
+  model: AggregatorTargetModelDraft;
+  listedUpstream: boolean;
+}
+
 function mergePulledFerryModels(
   draft: AggregatorTargetDraft,
   entries: AggregatorModelEntry[],
-): { next: AggregatorTargetModelDraft[]; added: number } {
+): {
+  next: AggregatorTargetModelDraft[];
+  added: number;
+  removed: number;
+  upstreamCatalogAvailable: boolean;
+} {
   const prefix = draft.modelPrefix.trim();
-  const existing = new Map(draft.models.map((model) => [model.endpoint.trim(), model]));
-  let added = 0;
+  const pulled: PulledFerryModel[] = [];
+  const pulledByEndpoint = new Map<string, PulledFerryModel>();
+  let upstreamCatalogAvailable = false;
+
   for (const raw of entries) {
-    const record = raw as AggregatorModelEntry & {
-      target_id?: string;
-      targetId?: string;
-      upstream_id?: string;
-      upstreamId?: string;
-      model_name?: string;
-      context_window?: number;
-      supported_reasoning_levels?: Array<{ effort?: string } | string>;
-    };
+    const record = raw as PulledFerryModelRecord;
     const owner = record.targetId ?? record.target_id;
     if (owner && owner !== draft.id) continue;
     const excluded = prefix && raw.id.startsWith(prefix) ? raw.id.slice(prefix.length) : raw.id;
     const endpoint = record.upstreamId ?? record.upstream_id ?? excluded;
     if (!endpoint) continue;
-    if (existing.has(endpoint)) continue;
+    const listedUpstream = record.upstream_listed === true;
+    if (listedUpstream) upstreamCatalogAvailable = true;
+    const existingPulled = pulledByEndpoint.get(endpoint);
+    if (existingPulled) {
+      if (listedUpstream) existingPulled.listedUpstream = true;
+      continue;
+    }
     const reasoning = Array.isArray(record.supported_reasoning_levels)
       ? record.supported_reasoning_levels
           .map((item) => (typeof item === "string" ? item : item?.effort))
@@ -74,17 +95,46 @@ function mergePulledFerryModels(
       typeof record.context_window === "number" && record.context_window > 0
         ? String(record.context_window)
         : "";
-    existing.set(endpoint, {
-      ...createEmptyModel(),
-      endpoint,
-      modelName: record.model_name ?? "",
-      displayName: raw.display_name ?? "",
-      contextWindow,
-      reasoningEfforts: reasoning,
-    });
+    const pulledModel: PulledFerryModel = {
+      listedUpstream,
+      model: {
+        ...createEmptyModel(),
+        endpoint,
+        modelName: record.model_name ?? "",
+        displayName: raw.display_name ?? "",
+        contextWindow,
+        reasoningEfforts: reasoning,
+      },
+    };
+    pulledByEndpoint.set(endpoint, pulledModel);
+    pulled.push(pulledModel);
+  }
+
+  const liveEndpoints = new Set(
+    pulled.filter((item) => item.listedUpstream).map((item) => item.model.endpoint),
+  );
+  // Without live upstream markers (older runner or unreachable Ferry catalog), keep the
+  // configured list untouched and only append models that are not present yet.
+  const kept = upstreamCatalogAvailable
+    ? draft.models.filter((model) => liveEndpoints.has(model.endpoint.trim()))
+    : draft.models;
+  const removed = upstreamCatalogAvailable
+    ? draft.models.filter((model) => {
+        const endpoint = model.endpoint.trim();
+        return endpoint.length > 0 && !liveEndpoints.has(endpoint);
+      }).length
+    : 0;
+  const keptEndpoints = new Set(kept.map((model) => model.endpoint.trim()));
+  const next = [...kept];
+  let added = 0;
+  for (const item of pulled) {
+    if (upstreamCatalogAvailable && !item.listedUpstream) continue;
+    if (keptEndpoints.has(item.model.endpoint)) continue;
+    next.push(item.model);
+    keptEndpoints.add(item.model.endpoint);
     added += 1;
   }
-  return { next: [...existing.values()], added };
+  return { next, added, removed, upstreamCatalogAvailable };
 }
 
 function sourceTypeDefaultPrefix(sourceType: AggregatorSourceType): string {
@@ -127,12 +177,12 @@ function modelConfigTitleSuffix(sourceType: AggregatorSourceType): string {
 
 function modelConfigHint(sourceType: AggregatorSourceType): string {
   if (sourceType === "ferry") {
-    return "Ferry 源提供模型列表接口，保存配置并启动聚合服务后可点击「拉取模型列表」导入（统一使用 codex 身份模型 ID）；也可手动添加或补充模型。模型 ID 如 ferry-gpt-6-2-astra-ap。";
+    return "Ferry 源提供模型列表接口，保存配置并启动聚合服务后可点击「拉取模型列表」同步（统一使用 codex 身份模型 ID）：自动移除过期模型、追加新模型，仍存在的模型保留手动配置；手动添加但不在上游列表中的模型会在下次同步时移除。模型 ID 如 ferry-gpt-6-2-astra-ap。";
   }
   if (sourceType === "ark") {
     return "方舟源不提供模型列表接口，请点击「添加模型」手动接入：填写 Endpoint 接入点、模型名称（API 返回）、展示名、上下文窗口 token 数（可选），并按需设置每分钟 token 数、任务并发度与推理级别。";
   }
-  return "自定义三方源可点击「拉取模型列表」从模型列表地址（默认 Base URL + /models）导入相容模型，也可点击「添加模型」手动配置模型 ID、模型名称与展示名，并按需设置每分钟 token 数、任务并发度与推理级别。";
+  return "自定义三方源可点击「拉取模型列表」从模型列表地址（默认 Base URL + /models）导入相容模型（同步时移除过期模型、保留仍存在模型的手动配置并追加新模型），也可点击「添加模型」手动配置模型 ID、模型名称与展示名，并按需设置每分钟 token 数、任务并发度与推理级别。";
 }
 
 function emptyModelsHint(sourceType: AggregatorSourceType): string {
@@ -335,7 +385,10 @@ export function ModelAggregatorTargetPage({
       });
       return;
     }
-    const { next, added } = mergePulledFerryModels(target, response.status?.models ?? []);
+    const { next, added, removed, upstreamCatalogAvailable } = mergePulledFerryModels(
+      target,
+      response.status?.models ?? [],
+    );
     setForm((current) =>
       current
         ? {
@@ -346,12 +399,19 @@ export function ModelAggregatorTargetPage({
           }
         : current,
     );
+    const changes: string[] = [];
+    if (added > 0) changes.push(`新增 ${added} 个`);
+    if (removed > 0) changes.push(`移除 ${removed} 个过期模型`);
+    const modelListLabel = target.sourceType === "ferry" ? "Ferry 模型列表" : "模型列表";
+    let text = "未发现新的模型；请确认已保存目标配置并启动聚合服务。";
+    if (changes.length > 0) {
+      text = `已同步${modelListLabel}：${changes.join("，")}。`;
+    } else if (upstreamCatalogAvailable) {
+      text = `${modelListLabel}已是最新，没有新增或过期模型。`;
+    }
     setFeedback({
-      tone: added > 0 ? "success" : "info",
-      text:
-        added > 0
-          ? `已从模型列表拉取 ${added} 个新模型。`
-          : "未发现新的模型；请确认已保存目标配置并启动聚合服务。",
+      tone: changes.length > 0 ? "success" : "info",
+      text,
     });
   }, [host, target]);
 

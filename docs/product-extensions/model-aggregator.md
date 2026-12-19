@@ -28,11 +28,13 @@ Paseo 生成的 Agent 配置使用的占位凭据 `aggregator` 会被识别并�
   `http://127.0.0.1:8790/v1`，代理按协议拼接 `/responses`、`/chat/completions`、`/messages`。
   拉取模型列表时按查询参数 `agent`（`codex` / `claude` / `traecli` / `opencode`，缺省 `codex`）
   传递 `User-Agent`；缺省使用 Ferry 的 codex 模型 ID（如 `ferry-gpt-6-2-astra-ap`），
-  不使用 Claude 身份 ID；不称为接入点，接入点只指方舟 Endpoint。
-- **方舟源（`ark`）**：方舟不提供模型列表接口，需要手动接入模型（Endpoint 接入点、模型名称
-  API 返回、展示名、上下文窗口 token 数可选）；Base URL 只填公共前缀（如
-  `https://ark-cn-beijing.bytedance.net/api`），不包含 `/v3`。对外模型默认使用可自定义的
-  统一 `ark-` 前缀。
+  不使用 Claude 身份 ID；不称为接入点，接入点只指方舟 Endpoint。目标页「拉取模型列表」按
+  上游实时目录同步草稿：上游已不存在的模型自动移除，仍存在的模型保留手动配置，并追加新模型；
+  旧版运行器未返回实时标记或上游不可达时不移除已有模型。
+- **方舟源（`ark`）**：方舟不提供模型列表接口，目标页不显示「拉取模型列表」按钮，只支持点击
+  「添加模型」手动接入（Endpoint 接入点、模型名称 API 返回、展示名、上下文窗口 token 数可选）；
+  Base URL 只填公共前缀（如 `https://ark-cn-beijing.bytedance.net/api`），不包含 `/v3`。
+  对外模型默认使用可自定义的统一 `ark-` 前缀。
 - **自定义三方源（`custom`）**：对接任意兼容 OpenAI / Anthropic 协议的三方网关，自行填写
   Base URL（如 `https://api.example.com/v1`）、认证方式、模型前缀与匹配条件（默认 `custom-`）。
   既可拉取模型列表（默认 `baseUrl + /models`，也可配置 `modelsUrl`），也可手动添加模型。
@@ -76,13 +78,16 @@ OpenCode 用 `chat_completions`）；界面上的模型列表拉取保持不带�
 （结构化条目包含 `endpoint`、
 `modelName`、`displayName`、`contextWindow`、`tokensPerMinute`、`maxConcurrency`、
 `reasoningEfforts`、`priority`），按目标顺序去重后返回
-`{ object: "list", data: [...] }`，条目附带 `target_id` 与 `upstream_id`，并向 Codex 目录
+`{ object: "list", data: [...] }`，条目附带 `target_id` 与 `upstream_id`，来自上游实时目录的
+条目（包括同时仍在上游列表中的手动配置模型）附带 `upstream_listed: true`，仅手动配置或上游
+不可达时出现的条目不带该字段，供目标页同步时安全清理过期模型。条目同时向 Codex 目录
 输出 `display_name`、`context_window`、`supported_reasoning_levels` 等元数据。
 每个模型的 `priority` 默认 100，数值越大在模型列表中越靠前；优先级相同时保持原有顺序
 （目标配置顺序、目标内手动模型在前且按配置顺序、随后为上游列表顺序），所有下游源的模型
 合并后统一排序。条目响应同时返回 `priority` 数值。
 方舟源跳过模型列表请求，直接返回手动接入的模型。
-目标详情页仅 Ferry 源与自定义三方源显示「拉取模型列表」，拉取结果仅合并属于当前目标的模型；
+目标详情页仅 Ferry 源与自定义三方源显示「拉取模型列表」，拉取结果仅同步属于当前目标的模型：
+按上游实时目录移除过期模型、保留仍存在模型的手动配置并追加新模型（旧版运行器无实时标记时只追加）；
 方舟源不显示该按钮、只提供手动添加模型，避免把方舟目标误按模型列表处理。前缀提示优先显示
 当前目标配置的模型前缀，未配置时回退来源默认前缀。
 模型对外 ID 为 `modelMapping.prefix + 重命名后的模型名`，转发请求时按同一映射去掉前缀并
@@ -241,5 +246,5 @@ SSE 增量与取消、密钥脱敏、文件权限、自启文件生成、旧配�
 路由兜底、远端协调锁及未配置并发度时开启开关不生效；进程管理投影覆盖
 `model-aggregator-local` 快照与启停/日志委托；App 侧覆盖表单校验、二级面板内嵌
 协调服务与旧版协议转换入口、复制本机密钥、其他主机密钥必填校验、三级目标页交互、
-Ferry 模型拉取、Agent 接入和 390px 窄屏布局。
+Ferry 模型拉取与过期模型同步清理、方舟目标隐藏拉取按钮、Agent 接入和 390px 窄屏布局。
 真实 Ferry／方舟联调需避开本机既有独立代理占用的 8791 端口，并使用隔离端口。

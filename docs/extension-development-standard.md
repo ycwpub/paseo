@@ -1,5 +1,12 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 model-aggregator-model-list-sync
+
+聚合代理转发目标页拉取模型列表改为按上游实时目录同步草稿：自动移除上游已不存在的过期模型，仍存在的模型保留手动修改配置，只追加新模型。运行器 `GET /v1/models` 为来自上游实时目录的条目（含同时仍在上游列表中的手动配置模型）输出 `upstream_listed: true`，仅手动配置或上游不可达的条目不带该字段；目标页在缺少实时标记或上游不可达时只追加不清除，避免误删。方舟源目标页隐藏「拉取模型列表」按钮，只保留「添加模型」手动接入。
+
+Owned：`packages/server/src/server/model-aggregator/{aggregator-runner.mjs,runner-source.ts,sources.integration.test.ts,runner.integration.test.ts}`、`packages/app/src/provider-settings/internal/model-aggregator-{target-page.tsx,panel.browser.test.tsx}`；文档 `docs/product-extensions/model-aggregator.md`。
+验证：合并后 server 聚合器 sources/runner/runner-source 定向 23 项、聚合面板 Chromium 浏览器 18 项通过。未重启共享 6767 daemon。
+
 ## 2026-12-19 model-aggregator-ark-model-list
 
 方舟源目标详情页不再显示「拉取模型列表」按钮（该按钮只拉取聚合代理聚合后的模型目录，方舟没有模型列表接口，误点会提示「未发现新的模型」）；方舟源只保留手动「添加模型」，Ferry 源与自定义三方源保留拉取入口。模型前缀提示优先显示当前目标配置的模型前缀，未配置时回退来源默认前缀，而不是固定写死 `ark-` / `ferry-`。

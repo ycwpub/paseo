@@ -56,6 +56,15 @@ describe("secrets", () => {
     expect(noSecret.secretConfigured).toBe(false);
   });
 
+  it("forwards per-model priority into the runtime modelConfigs", () => {
+    const config = defaultAggregatorConfig();
+    config.targets[1]!.models = [{ endpoint: "ep-one", priority: 120 }];
+    const runtime = buildRuntimeSnapshot(config, {});
+    expect(runtime.targets.find((t) => t.id === "ark")?.modelConfigs).toEqual({
+      "ep-one": { priority: 120 },
+    });
+  });
+
   it("normalizes missing wireApi to responses in the runtime snapshot", () => {
     const config = defaultAggregatorConfig();
     delete config.targets[0]!.wireApi;

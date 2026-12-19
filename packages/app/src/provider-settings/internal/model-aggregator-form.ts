@@ -1,4 +1,5 @@
 import {
+  MODEL_AGGREGATOR_DEFAULT_MODEL_PRIORITY,
   MODEL_AGGREGATOR_DEFAULT_OUTPUT_RESERVE_TOKENS,
   MODEL_AGGREGATOR_DEFAULT_PORT,
   MODEL_AGGREGATOR_DEFAULT_QUOTA_MAX_WAIT_MS,
@@ -6,6 +7,8 @@ import {
   MODEL_AGGREGATOR_MAX_BODY_BYTES,
   MODEL_AGGREGATOR_MAX_MODEL_CONCURRENCY,
   MODEL_AGGREGATOR_MAX_QUOTA_WAIT_MS,
+  MODEL_AGGREGATOR_MODEL_PRIORITY_MAX,
+  MODEL_AGGREGATOR_MODEL_PRIORITY_MIN,
   type AggregatorAuth,
   type AggregatorConfig,
   type AggregatorMatch,
@@ -32,6 +35,8 @@ export interface AggregatorTargetModelDraft {
   maxConcurrency: string;
   /** Comma-separated supported reasoning levels. */
   reasoningEfforts: string;
+  /** Model list ordering priority; blank means the default 100. */
+  priority: string;
 }
 
 export interface AggregatorTargetDraft {
@@ -126,6 +131,7 @@ export function createEmptyModel(): AggregatorTargetModelDraft {
     tokensPerMinute: "",
     maxConcurrency: "",
     reasoningEfforts: "",
+    priority: "",
   };
 }
 
@@ -363,6 +369,13 @@ function authFromDraft(draft: AggregatorTargetDraft): AggregatorAuth {
   };
 }
 
+function parseModelPriority(text: string): number | undefined {
+  const trimmed = text.trim();
+  if (!/^-?\d+$/.test(trimmed)) return undefined;
+  const value = Number(trimmed);
+  return Number.isInteger(value) ? value : undefined;
+}
+
 function modelEntriesFromDraft(draft: AggregatorTargetDraft): AggregatorTargetModel[] {
   return draft.models
     .map((model) => {
@@ -372,6 +385,7 @@ function modelEntriesFromDraft(draft: AggregatorTargetDraft): AggregatorTargetMo
       const tokensPerMinute = Number.parseInt(model.tokensPerMinute, 10);
       const maxConcurrency = Number.parseInt(model.maxConcurrency, 10);
       const reasoningEfforts = parseReasoningEfforts(model.reasoningEfforts);
+      const priority = parseModelPriority(model.priority);
       return {
         endpoint,
         ...(model.modelName.trim() ? { modelName: model.modelName.trim() } : {}),
@@ -380,6 +394,7 @@ function modelEntriesFromDraft(draft: AggregatorTargetDraft): AggregatorTargetMo
         ...(Number.isInteger(tokensPerMinute) && tokensPerMinute > 0 ? { tokensPerMinute } : {}),
         ...(Number.isInteger(maxConcurrency) && maxConcurrency > 0 ? { maxConcurrency } : {}),
         ...(reasoningEfforts ? { reasoningEfforts } : {}),
+        ...(priority !== undefined ? { priority } : {}),
       } satisfies AggregatorTargetModel;
     })
     .filter((entry): entry is AggregatorTargetModel => Boolean(entry));
@@ -595,6 +610,10 @@ function modelDraftFromEntry(
     tokensPerMinute: tokensPerMinute ? String(tokensPerMinute) : "",
     maxConcurrency: maxConcurrency ? String(maxConcurrency) : "",
     reasoningEfforts: entry.reasoningEfforts?.join(", ") ?? "",
+    priority:
+      entry.priority !== undefined && entry.priority !== MODEL_AGGREGATOR_DEFAULT_MODEL_PRIORITY
+        ? String(entry.priority)
+        : "",
   };
 }
 
@@ -675,6 +694,7 @@ function targetDraftFromConfig(
       tokensPerMinute: String(legacyQuotas[endpoint]),
       maxConcurrency: concurrency ? String(concurrency) : "",
       reasoningEfforts: "",
+      priority: "",
     });
   }
   for (const endpoint of Object.keys(legacyConcurrency)) {
@@ -687,6 +707,7 @@ function targetDraftFromConfig(
       tokensPerMinute: "",
       maxConcurrency: String(legacyConcurrency[endpoint]),
       reasoningEfforts: "",
+      priority: "",
     });
   }
   const config = status.config!;
@@ -828,7 +849,8 @@ export function validateTargetExtras(target: AggregatorTargetDraft): FormIssue[]
       model.contextWindow.trim() ||
       model.tokensPerMinute.trim() ||
       model.maxConcurrency.trim() ||
-      model.reasoningEfforts.trim();
+      model.reasoningEfforts.trim() ||
+      model.priority.trim();
     if (!endpoint) {
       if (hasMetadata) {
         issues.push({ field, message: `目标 ${label} 存在缺少${modelKeyLabel}的模型配置。` });
@@ -860,6 +882,19 @@ export function validateTargetExtras(target: AggregatorTargetDraft): FormIssue[]
         issues.push({
           field,
           message: `模型 ${endpoint} 的任务并发度需为 1–${MODEL_AGGREGATOR_MAX_MODEL_CONCURRENCY} 的整数。`,
+        });
+      }
+    }
+    if (model.priority.trim()) {
+      const value = parseModelPriority(model.priority);
+      if (
+        value === undefined ||
+        value < MODEL_AGGREGATOR_MODEL_PRIORITY_MIN ||
+        value > MODEL_AGGREGATOR_MODEL_PRIORITY_MAX
+      ) {
+        issues.push({
+          field,
+          message: `模型 ${endpoint} 的优先级需为 ${MODEL_AGGREGATOR_MODEL_PRIORITY_MIN}–${MODEL_AGGREGATOR_MODEL_PRIORITY_MAX} 的整数。`,
         });
       }
     }

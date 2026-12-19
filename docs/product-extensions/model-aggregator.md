@@ -26,7 +26,8 @@ Paseo 生成的 Agent 配置使用的占位凭据 `aggregator` 会被识别并�
 
 - **Ferry 源（`ferry`）**：Ferry 自带 `ferry-` 模型前缀并提供模型列表接口；默认 Base URL
   `http://127.0.0.1:8790/v1`，代理按协议拼接 `/responses`、`/chat/completions`、`/messages`。
-  模型标识是 Ferry 上游模型 ID（如 `claude-gpt-6-2-astra-ap`），不称为接入点；接入点只指方舟 Endpoint。
+  拉取模型列表时统一以 codex 身份请求（`User-Agent: codex`），使用 Ferry 的 codex 模型 ID
+  （如 `ferry-gpt-6-2-astra-ap`），不使用 Claude 身份 ID；不称为接入点，接入点只指方舟 Endpoint。
 - **方舟源（`ark`）**：方舟不提供模型列表接口，需要手动接入模型（Endpoint 接入点、模型名称
   API 返回、展示名、上下文窗口 token 数可选）；Base URL 只填公共前缀（如
   `https://ark-cn-beijing.bytedance.net/api`），不包含 `/v3`。对外模型默认使用可自定义的
@@ -53,11 +54,15 @@ Paseo 生成的 Agent 配置使用的占位凭据 `aggregator` 会被识别并�
 新保存的配置将 `routes` 置空。
 
 模型列表接口 `GET /v1/models` 会并发拉取 Ferry 等光环目标的 `modelsUrl`（默认
-`baseUrl + /models`，支持 OpenAI `data` 与 `models` 两种列表字段），并合并各目标静态/手动
-`models` 条目（结构化条目包含 `endpoint`、`modelName`、`displayName`、`contextWindow`、
-`tokensPerMinute`、`maxConcurrency`、`reasoningEfforts`），按目标顺序去重后返回
+`baseUrl + /models`，支持 OpenAI `data` 与 `models` 两种列表字段；Ferry 源带的请求头为
+`User-Agent: codex`），并合并各目标静态/手动 `models` 条目（结构化条目包含 `endpoint`、
+`modelName`、`displayName`、`contextWindow`、`tokensPerMinute`、`maxConcurrency`、
+`reasoningEfforts`、`priority`），按目标顺序去重后返回
 `{ object: "list", data: [...] }`，条目附带 `target_id` 与 `upstream_id`，并向 Codex 目录
 输出 `display_name`、`context_window`、`supported_reasoning_levels` 等元数据。
+每个模型的 `priority` 默认 100，数值越大在模型列表中越靠前；优先级相同时保持原有顺序
+（目标配置顺序、目标内手动模型在前且按配置顺序、随后为上游列表顺序），所有下游源的模型
+合并后统一排序。条目响应同时返回 `priority` 数值。
 方舟源跳过模型列表请求，直接返回手动接入的模型。
 模型对外 ID 为 `modelMapping.prefix + 重命名后的模型名`，转发请求时按同一映射去掉前缀并
 反解回真实上游模型名（例如 `ark-ep-xxx` → `ep-xxx`）。
@@ -98,7 +103,8 @@ Ferry 源与方舟源都可在目标三级页面中为每个模型单独设置�
 - 每分钟 token 数（TPM，可选）；
 - 任务并发度（可选）；
 - 推理级别（可选，逗号分隔的受支持级别列表，会输出到 `/v1/models` 的
-  `supported_reasoning_levels`）。
+  `supported_reasoning_levels`）；
+- 模型列表优先级（可选，默认 100，可取 −100000–100000，数值越大越靠前）。
 
 配置以结构化 `target.models` 保存，同时派生兼容的 `target.modelQuotas` 与
 `target.modelConcurrency` 映射供运行器使用。目标匹配条件可配置 `quotaTpm` /

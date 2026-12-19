@@ -503,6 +503,7 @@ it("target detail page edits ark manual models and match conditions", async () =
     "ep-20261214193227-fjkqw",
   );
   expect(screen.getByDisplayValue("DeepSeek V4.1 Flash")).toBeTruthy();
+  await page.getByTestId("agg-model-priority-0").fill("120");
 
   await page.getByTestId("agg-target-match-pattern").fill("ark-");
   await page.getByTestId("agg-add-model").click();
@@ -529,6 +530,7 @@ it("target detail page edits ark manual models and match conditions", async () =
     tokensPerMinute: 120_000,
     maxConcurrency: 4,
     reasoningEfforts: ["low", "medium", "high"],
+    priority: 120,
   });
   expect(savedArk.models[1]).toEqual({ endpoint: "ep-second" });
 });
@@ -564,6 +566,7 @@ it("target detail page pulls Ferry models from the aggregator model list", async
     "ferry-alpha",
   );
   expect(screen.getByText("模型 ID（Ferry 上游）")).toBeTruthy();
+  expect((screen.getByTestId("agg-model-priority-0") as HTMLInputElement).placeholder).toBe("100");
 
   await page.getByTestId("agg-target-save").click();
   await waitFor(() =>

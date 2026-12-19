@@ -619,7 +619,7 @@ export function ModelAggregatorTargetPage({
         </View>
         <Text style={styles.hint}>
           {target.sourceType === "ferry"
-            ? "Ferry 源提供模型列表接口，保存配置并启动聚合服务后可点击「拉取模型列表」导入；也可手动添加或补充模型。模型 ID 填 Ferry 上游模型名，如 claude-gpt-6-2-astra-ap。"
+            ? "Ferry 源提供模型列表接口，保存配置并启动聚合服务后可点击「拉取模型列表」导入（统一使用 codex 身份模型 ID）；也可手动添加或补充模型。模型 ID 如 ferry-gpt-6-2-astra-ap。"
             : "方舟源不提供模型列表接口，请点击「添加模型」手动接入：填写 Endpoint 接入点、模型名称（API 返回）、展示名、上下文窗口 token 数（可选），并按需设置每分钟 token 数、任务并发度与推理级别。"}
         </Text>
         {target.models.length === 0 ? (
@@ -652,7 +652,7 @@ export function ModelAggregatorTargetPage({
                   value={model.endpoint}
                   onChangeText={(value) => patchModel(index, { endpoint: value })}
                   placeholder={
-                    target.sourceType === "ferry" ? "如 claude-gpt-6-2-astra-ap" : "ep-2026..."
+                    target.sourceType === "ferry" ? "如 ferry-gpt-6-2-astra-ap" : "ep-2026..."
                   }
                   testID={`agg-model-endpoint-${index}`}
                 />
@@ -716,6 +716,13 @@ export function ModelAggregatorTargetPage({
               value={model.reasoningEfforts}
               onChangeText={(value) => patchModel(index, { reasoningEfforts: value })}
               placeholder="low, medium, high"
+            />
+            <TextField
+              label="模型列表优先级（默认 100，数值越大越靠前）"
+              value={model.priority}
+              onChangeText={(value) => patchModel(index, { priority: value })}
+              placeholder="100"
+              testID={`agg-model-priority-${index}`}
             />
           </View>
         ))}

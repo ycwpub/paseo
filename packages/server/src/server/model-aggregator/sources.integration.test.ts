@@ -21,7 +21,12 @@ function freePort(): Promise<number> {
 }
 
 describe("aggregator runner source types (end-to-end)", () => {
-  const captured: Array<{ method?: string; url?: string; body: string }> = [];
+  const captured: Array<{
+    method?: string;
+    url?: string;
+    headers: Record<string, string | string[] | undefined>;
+    body: string;
+  }> = [];
   let upstream: ReturnType<typeof createServer>;
   let upstreamPort = 0;
   let runnerPort = 0;
@@ -35,10 +40,19 @@ describe("aggregator runner source types (end-to-end)", () => {
       req.on("data", (chunk) => chunks.push(chunk));
       req.on("end", () => {
         const body = Buffer.concat(chunks).toString("utf8");
-        captured.push({ method: req.method, url: req.url, body });
+        captured.push({ method: req.method, url: req.url, headers: req.headers, body });
         if (req.url === "/v1/models") {
           res.writeHead(200, { "content-type": "application/json" });
-          res.end(JSON.stringify({ object: "list", data: [{ id: "ferry-only" }] }));
+          const userAgent = String(req.headers["user-agent"] ?? "");
+          if (/codex/i.test(userAgent)) {
+            res.end(
+              JSON.stringify({
+                models: [{ slug: "ferry-codex-only", display_name: "Ferry Codex" }],
+              }),
+            );
+          } else {
+            res.end(JSON.stringify({ object: "list", data: [{ id: "claude-only" }] }));
+          }
           return;
         }
         res.writeHead(200, { "content-type": "application/json" });
@@ -79,6 +93,7 @@ describe("aggregator runner source types (end-to-end)", () => {
               displayName: "DeepSeek V4.1 Flash",
               contextWindow: 200_000,
               reasoningEfforts: ["low", "high"],
+              priority: 120,
             },
           },
           modelMapping: { prefix: "ark-r-" },
@@ -103,6 +118,7 @@ describe("aggregator runner source types (end-to-end)", () => {
           wireApi: "messages",
           auth: { type: "none" },
           models: ["ep-msg"],
+          modelConfigs: { "ep-msg": { priority: 50 } },
           modelMapping: { prefix: "ark-m-" },
           match: { enabled: true, match: "prefix", pattern: "ark-m-", priority: 88 },
         },
@@ -146,11 +162,10 @@ describe("aggregator runner source types (end-to-end)", () => {
     const json = (await response.json()) as {
       data: Array<Record<string, unknown>>;
     };
+    // Priority sorts all downstream models together; ties preserve target and entry order.
     const ids = json.data.map((entry) => entry.id);
-    expect(ids).toContain("ferry-only");
-    expect(ids).toContain("ark-r-ep-resp");
-    expect(ids).toContain("ark-c-ep-chat");
-    expect(ids).toContain("ark-m-ep-msg");
+    expect(ids).toEqual(["ark-r-ep-resp", "ferry-codex-only", "ark-c-ep-chat", "ark-m-ep-msg"]);
+    expect(json.data.map((entry) => entry.priority)).toEqual([120, 100, 100, 50]);
     const arkModel = json.data.find((entry) => entry.id === "ark-r-ep-resp")!;
     expect(arkModel).toMatchObject({
       display_name: "DeepSeek V4.1 Flash",
@@ -163,7 +178,8 @@ describe("aggregator runner source types (end-to-end)", () => {
     });
     // Ark has no models API, so the runner must not probe `/api/models`.
     expect(captured.some((request) => request.url === "/api/models")).toBe(false);
-    expect(captured.some((request) => request.url === "/v1/models")).toBe(true);
+    const modelsRequest = captured.find((request) => request.url === "/v1/models");
+    expect(modelsRequest?.headers["user-agent"]).toBe("codex");
   });
 
   it("applies unified ferry / ark wire API suffix mappings and strips model prefix", async () => {
@@ -175,9 +191,9 @@ describe("aggregator runner source types (end-to-end)", () => {
     }> = [
       {
         incoming: "/v1/responses",
-        model: "ferry-only",
+        model: "ferry-codex-only",
         upstreamPath: "/v1/responses",
-        upstreamModel: "ferry-only",
+        upstreamModel: "ferry-codex-only",
       },
       {
         incoming: "/v1/responses",

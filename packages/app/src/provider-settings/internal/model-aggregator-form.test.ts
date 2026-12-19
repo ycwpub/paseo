@@ -26,6 +26,7 @@ function modelDraft(
     tokensPerMinute: "",
     maxConcurrency: "",
     reasoningEfforts: "",
+    priority: "",
     ...patch,
   };
 }
@@ -84,6 +85,7 @@ describe("aggregator form model", () => {
         tokensPerMinute: "120000",
         maxConcurrency: "4",
         reasoningEfforts: "low, medium, high",
+        priority: "120",
       }),
       modelDraft("ep-two"),
     ];
@@ -106,6 +108,7 @@ describe("aggregator form model", () => {
         tokensPerMinute: 120000,
         maxConcurrency: 4,
         reasoningEfforts: ["low", "medium", "high"],
+        priority: 120,
       },
       { endpoint: "ep-two" },
     ]);
@@ -240,6 +243,27 @@ describe("aggregator form model", () => {
     expect(issues.some((issue) => issue.message.includes("上下文窗口"))).toBe(true);
     expect(issues.some((issue) => issue.message.includes("每分钟 token 数"))).toBe(true);
     expect(issues.some((issue) => issue.message.includes("任务并发度"))).toBe(true);
+  });
+
+  it("omits default model priority and validates priority bounds", () => {
+    const form = validForm();
+    form.targets[0]!.models = [
+      modelDraft("ep-default"),
+      modelDraft("ep-priority", { priority: "-20" }),
+    ];
+    const { config } = buildSavePayload(form);
+    expect(config.targets[0]!.models).toEqual([
+      { endpoint: "ep-default" },
+      { endpoint: "ep-priority", priority: -20 },
+    ]);
+    expect(validateForm(form)).toEqual([]);
+
+    form.targets[0]!.models = [
+      modelDraft("ep-text", { priority: "abc" }),
+      modelDraft("ep-large", { priority: "100001" }),
+    ];
+    const priorityIssues = validateForm(form).filter((issue) => issue.message.includes("优先级"));
+    expect(priorityIssues).toHaveLength(2);
   });
 
   it("moves drafts within bounds", () => {

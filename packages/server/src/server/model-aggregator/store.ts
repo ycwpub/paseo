@@ -68,6 +68,7 @@ function targetRuntimeModels(target: AggregatorTarget) {
       displayName?: string;
       contextWindow?: number;
       reasoningEfforts?: string[];
+      priority?: number;
     }
   > = {};
   const modelQuotas: Record<string, number> = {};
@@ -81,13 +82,15 @@ function targetRuntimeModels(target: AggregatorTarget) {
       entry.modelName ||
       entry.displayName ||
       entry.contextWindow ||
-      entry.reasoningEfforts?.length
+      entry.reasoningEfforts?.length ||
+      entry.priority !== undefined
     ) {
       modelConfigs[entry.endpoint] = {
         ...(entry.modelName ? { modelName: entry.modelName } : {}),
         ...(entry.displayName ? { displayName: entry.displayName } : {}),
         ...(entry.contextWindow ? { contextWindow: entry.contextWindow } : {}),
         ...(entry.reasoningEfforts?.length ? { reasoningEfforts: entry.reasoningEfforts } : {}),
+        ...(entry.priority !== undefined ? { priority: entry.priority } : {}),
       };
     }
     if (entry.tokensPerMinute !== undefined) modelQuotas[entry.endpoint] = entry.tokensPerMinute;

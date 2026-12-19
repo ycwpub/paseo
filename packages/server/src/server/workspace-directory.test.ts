@@ -1249,3 +1249,80 @@ test("scoped descriptor builds allocate independently of archived history", asyn
     await rm(home, { recursive: true, force: true });
   }
 }, 30000);
+
+test("shares concurrent descriptor builds and rebuilds on the next request", async () => {
+  const project = createPersistedProjectRecord({
+    projectId: "p",
+    rootPath: "/workspace/project",
+    kind: "non_git",
+    displayName: "project",
+    customName: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+    archivedAt: null,
+  });
+  const workspace = createPersistedWorkspaceRecord({
+    workspaceId: "w0",
+    projectId: project.projectId,
+    cwd: "/workspace/project",
+    kind: "directory",
+    displayName: "workspace",
+    createdAt: NOW,
+    updatedAt: NOW,
+    archivedAt: null,
+  });
+  let builds = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const directory = new WorkspaceDirectory({
+    getArchivingAt: () => null,
+    logger: createTestLogger(),
+    projectRegistry: { list: async () => [project] },
+    workspaceRegistry: {
+      listActive: async () => [workspace],
+      get: async (id) => (id === workspace.workspaceId ? workspace : null),
+    },
+    listAgentPayloads: async () => [],
+    workspaceLastUserMessageTimes: async () => new Map(),
+    listProviderSubagentActivity: async () => [],
+    listTerminalActivityContributions: async () => [],
+    isProviderVisibleToClient: () => true,
+    resolveWorkspaceName: (record) => resolveWorkspaceDisplayName(record),
+    buildWorkspaceDescriptor: async ({ workspace: record }) => {
+      builds += 1;
+      await gate;
+      return {
+        id: record.workspaceId,
+        projectId: project.projectId,
+        projectDisplayName: "project",
+        projectRootPath: project.rootPath,
+        projectKind: "non_git",
+        workspaceDirectory: record.cwd,
+        workspaceKind: "directory",
+        name: "workspace",
+        status: "done",
+        statusEnteredAt: null,
+        archivingAt: null,
+        activityAt: null,
+        diffStat: null,
+        scripts: [],
+        gitRuntime: null,
+        githubRuntime: null,
+      };
+    },
+  });
+  const first = directory.buildDescriptorMap({ includeGitData: false });
+  const second = directory.buildDescriptorMap({ includeGitData: false });
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(builds).toBe(1);
+  release();
+  const [firstMap, secondMap] = await Promise.all([first, second]);
+  expect(firstMap.get(workspace.workspaceId)?.status).toBe("done");
+  expect(secondMap.get(workspace.workspaceId)?.status).toBe("done");
+  expect(builds).toBe(1);
+
+  await directory.buildDescriptorMap({ includeGitData: false });
+  expect(builds).toBe(2);
+});

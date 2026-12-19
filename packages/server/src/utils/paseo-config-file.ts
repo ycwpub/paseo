@@ -148,7 +148,9 @@ async function readBoundedConfig(configPath: string, expectedStats: Stats): Prom
   try {
     const openedStats = await handle.stat();
     admit(openedStats);
-    const bytes = Buffer.alloc(MAX_PASEO_CONFIG_BYTES + 1);
+    const bytes = Buffer.alloc(
+      Math.min(MAX_PASEO_CONFIG_BYTES + 1, Math.max(openedStats.size, 0) + 1),
+    );
     let length = 0;
     while (length < bytes.length) {
       const { bytesRead } = await handle.read(bytes, length, bytes.length - length, null);
@@ -213,7 +215,7 @@ const UNAVAILABLE = Symbol("project config unavailable");
 
 // All root and explicit-file APIs share admission, snapshots and write ordering.
 class ProjectConfigOwner {
-  private readonly filesystemOperations = pLimit(2);
+  private readonly filesystemOperations = pLimit(8);
   private readonly pendingAliases = new Map<string, Promise<string>>();
   private readonly snapshots = new Map<string, Snapshot>();
   private readonly pending = new Map<

@@ -91,6 +91,7 @@ function resolveSymlinkTarget(linkPath: string, rawTarget: string): string {
 export class SkillMaterializer {
   private readonly operations = new AsyncQueue();
   private readonly logger: pino.Logger;
+  private readonly warnedLinkPaths = new Set<string>();
   private readonly sourceRoot: string;
   private readonly targetDirs: string[];
 
@@ -208,6 +209,13 @@ export class SkillMaterializer {
     return result;
   }
 
+  private warnLinkOnce(linkPath: string, fields: Record<string, unknown>, message: string): void {
+    if (this.warnedLinkPaths.has(linkPath)) return;
+    if (this.warnedLinkPaths.size >= 4096) this.warnedLinkPaths.clear();
+    this.warnedLinkPaths.add(linkPath);
+    this.logger.warn(fields, message);
+  }
+
   private async ensureSymlink(
     linkPath: string,
     sourceDir: string,
@@ -223,14 +231,16 @@ export class SkillMaterializer {
         if (pathContains(this.sourceRoot, existingTarget)) {
           await rm(linkPath, { force: true });
         } else {
-          this.logger.warn(
+          this.warnLinkOnce(
+            linkPath,
             { linkPath, existingTarget, skillName },
             "Skipping skill symlink because a non-Paseo symlink already exists",
           );
           return;
         }
       } else {
-        this.logger.warn(
+        this.warnLinkOnce(
+          linkPath,
           { linkPath, skillName },
           "Skipping skill symlink because a non-symlink entry already exists",
         );

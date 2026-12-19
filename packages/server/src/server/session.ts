@@ -8980,15 +8980,41 @@ export class Session {
     }
   }
 
+  private readonly inFlightProjectDescriptorLists = new Map<
+    string,
+    Promise<WorkspaceProjectDescriptorPayload[]>
+  >();
+
+  private listProjectDescriptors(
+    includeArchived: boolean,
+  ): Promise<WorkspaceProjectDescriptorPayload[]> {
+    const key = includeArchived ? "include-archived" : "active";
+    const inFlight = this.inFlightProjectDescriptorLists.get(key);
+    if (inFlight) return inFlight;
+    const pending = (async () => {
+      const projects = await this.projectRegistry.list();
+      return Promise.all(
+        projects
+          .filter((project) => includeArchived || !project.archivedAt)
+          .map((project) => this.buildProjectDescriptor(project)),
+      );
+    })();
+    this.inFlightProjectDescriptorLists.set(key, pending);
+    void pending
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.inFlightProjectDescriptorLists.get(key) === pending) {
+          this.inFlightProjectDescriptorLists.delete(key);
+        }
+      });
+    return pending;
+  }
+
   private async handleProjectListRequest(
     request: Extract<SessionInboundMessage, { type: "project.list.request" }>,
   ): Promise<void> {
     try {
-      const projects = await Promise.all(
-        (await this.projectRegistry.list())
-          .filter((project) => request.includeArchived || !project.archivedAt)
-          .map((project) => this.buildProjectDescriptor(project)),
-      );
+      const projects = await this.listProjectDescriptors(request.includeArchived === true);
       const synchronized = request.sync
         ? this.directorySync.synchronizeProjects(projects, request.sync)
         : null;

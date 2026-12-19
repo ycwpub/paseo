@@ -1,3 +1,4 @@
+import type { AggregatorSourceType } from "@getpaseo/protocol/model-aggregator";
 import {
   HOST_SECTION_SLUGS as CORE_HOST_SECTION_SLUGS,
   type HostSectionSlug as CoreHostSectionSlug,
@@ -82,7 +83,7 @@ export function buildModelAggregatorSettingsRoute(serverId: string) {
 export function buildModelAggregatorTargetSettingsRoute(
   serverId: string,
   targetId: string,
-  sourceType?: "ferry" | "ark",
+  sourceType?: AggregatorSourceType,
 ) {
   const normalizedServer = trimNonEmpty(serverId);
   if (!normalizedServer) {

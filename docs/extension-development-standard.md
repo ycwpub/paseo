@@ -1,5 +1,12 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 model-aggregator-custom-source
+
+聚合代理转发目标来源类型新增 `custom`（自定义三方源），与内置 Ferry 源、方舟源并列：列表页新增「新增自定义三方源」入口，目标页支持在三种来源类型间切换并显示对应徽标与提示；自定义三方源使用标准 Wire API 路径（`/responses`、`/chat/completions`、`/messages`），Base URL 自填、模型前缀与匹配条件可自定义（默认 `custom-`），模型列表默认拉取 `baseUrl + /models` 且不附带 `User-Agent: codex`，也可手动添加模型；重复模型校验与表单标签按协议源区分为模型 ID 与方舟接入点。
+
+Owned：`packages/protocol/src/model-aggregator.ts`、`packages/protocol/src/model-aggregator-endpoint.ts`、`packages/server/src/server/model-aggregator/{routing.ts,aggregator-runner.mjs,runner-source.ts,sources.integration.test.ts,routing.test.ts}`、`packages/app/src/provider-settings/internal/model-aggregator-{form,panel,target-page,controls,host}.ts(x)`、`packages/app/src/provider-settings/internal/model-aggregator-form.test.ts`、`model-aggregator-panel.browser.test.tsx`、`packages/app/src/utils/host-feature-routes.ts`、`packages/app/src/app/settings/hosts/[serverId]/model-aggregator/[targetId].tsx` 及对应定向测试；文档 `docs/product-extensions/model-aggregator.md`。
+验证：protocol/server/app 定向测试与 typecheck、改动文件 oxlint/oxfmt 通过。未重启共享 6767 daemon。
+
 ## 2026-12-19 model-aggregator-ferry-codex-priority
 
 聚合代理拉取 Ferry 模型列表统一使用 codex 身份（`User-Agent: codex`），Ferry 源返回 codex 模型 ID（`ferry-...`）而非 Claude ID；目标三级页提示与模型 ID 占位同步为 codex 示例。支持为下游指定模型设置列表优先级 `priority`：默认 100，数值越大越靠前，相同优先级保持原有顺序（目标顺序、目标内手动模型在前再上游列表顺序），所有下游源模型合并后统一排序；表单、协议校验、运行时快照与 `/v1/models` 输出均携带优先级，条目输出 `priority` 字段。
@@ -1567,8 +1574,9 @@ testRoute/testTarget/importExisting/writeCodexProfile/uninstallService。
 LaunchAgent 与 Linux 用户 systemd 自启、Node 运行时探测、旧代理导入和 Codex
 `[model_providers.aggregator]` 写入与备份。默认监听 `127.0.0.1:8791`，
 端口 1024–65535，首期仅回环；目标支持无认证、Bearer 和自定义请求头，凭据只以
-引用名和 `secretConfigured` 暴露，状态与 RPC 不回传明文。源类型区分术语：Ferry 目标填写
-上游模型 ID（如 `claude-gpt-6-2-astra-ap`），方舟目标才使用 Endpoint 接入点，表单标签与重复校验按来源切换。规则支持精确、前缀和
+引用名和 `secretConfigured` 暴露，状态与 RPC 不回传明文。源类型支持内置 Ferry、方舟与自定义三方源（`ferry` / `ark` / `custom`），
+自定义三方源使用标准 OpenAI/Anthropic 后缀、自填 Base URL 与前缀，模型列表不带 codex 身份头且可手动补模型。
+源类型区分术语：Ferry 与自定义三方源填写上游模型 ID（如 `claude-gpt-6-2-astra-ap`），方舟目标才使用 Endpoint 接入点，表单标签与重复校验按来源切换。规则支持精确、前缀和
 `*`/`?` 通配，按优先级降序、同级按列表顺序首个匹配；无模型映射按原始字节透传，
 映射仅改 `model` 字段；不替换 session/缓存身份字段；SSE 流式转发并支持取消与背压。
 保存为原子写入，路由热更新不重启 daemon，修改端口重启并失败回滚，不终止占用端口的

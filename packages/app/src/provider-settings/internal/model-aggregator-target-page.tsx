@@ -28,7 +28,7 @@ import {
   useAggregatorStyles,
   type ActionFeedback,
 } from "./model-aggregator-host";
-import { ChoiceButton, StatusBadge, TextField } from "./model-aggregator-controls";
+import { ChoiceButton, SourceTypeBadge, TextField } from "./model-aggregator-controls";
 import {
   buildModelAggregatorSettingsRoute,
   buildModelAggregatorTargetSettingsRoute,
@@ -84,6 +84,72 @@ function mergePulledFerryModels(
     added += 1;
   }
   return { next: [...existing.values()], added };
+}
+
+function sourceTypeDefaultPrefix(sourceType: AggregatorSourceType): string {
+  if (sourceType === "ark") return "ark-";
+  if (sourceType === "custom") return "custom-";
+  return "ferry-";
+}
+
+function sourceTypeHint(sourceType: AggregatorSourceType): string {
+  if (sourceType === "ferry") {
+    return "Ferry 源提供模型列表接口，聚合代理会按 Ferry 源的协议后缀转发并自动汇总模型列表。";
+  }
+  if (sourceType === "ark") {
+    return "方舟源没有模型列表接口，需要手动接入模型；方舟模型会使用统一前缀对外暴露。";
+  }
+  return "自定义三方源可对接任意兼容 OpenAI / Anthropic 协议的网关，支持拉取模型列表或手动添加模型，并自行配置前缀与匹配条件。";
+}
+
+function sourceTypeBaseUrlPlaceholder(sourceType: AggregatorSourceType): string {
+  if (sourceType === "ark") return "https://ark-cn-beijing.bytedance.net/api";
+  if (sourceType === "custom") return "https://api.example.com/v1";
+  return "http://127.0.0.1:8790/v1";
+}
+
+function sourceTypeBaseUrlHint(sourceType: AggregatorSourceType): string {
+  if (sourceType === "ark") {
+    return "方舟 Base URL 填写公共前缀（如 .../api），不要包含 /v3；聚合代理会按 Wire API 协议自动拼接 /v3/responses、/v3/chat/completions 或 /compatible/v1/messages。";
+  }
+  if (sourceType === "custom") {
+    return "自定义三方源 Base URL 填写公共前缀（如 https://api.example.com/v1）；聚合代理会按协议拼接 /responses、/chat/completions 或 /messages。";
+  }
+  return "Ferry Base URL 填写公共前缀（如 http://127.0.0.1:8790/v1）；聚合代理会按协议拼接 /responses、/chat/completions 或 /messages。";
+}
+
+function modelConfigTitleSuffix(sourceType: AggregatorSourceType): string {
+  if (sourceType === "ferry") return "（Ferry 模型列表）";
+  if (sourceType === "ark") return "（方舟手动接入）";
+  return "（模型列表 / 手动接入）";
+}
+
+function modelConfigHint(sourceType: AggregatorSourceType): string {
+  if (sourceType === "ferry") {
+    return "Ferry 源提供模型列表接口，保存配置并启动聚合服务后可点击「拉取模型列表」导入（统一使用 codex 身份模型 ID）；也可手动添加或补充模型。模型 ID 如 ferry-gpt-6-2-astra-ap。";
+  }
+  if (sourceType === "ark") {
+    return "方舟源不提供模型列表接口，请点击「添加模型」手动接入：填写 Endpoint 接入点、模型名称（API 返回）、展示名、上下文窗口 token 数（可选），并按需设置每分钟 token 数、任务并发度与推理级别。";
+  }
+  return "自定义三方源可点击「拉取模型列表」从模型列表地址（默认 Base URL + /models）导入相容模型，也可点击「添加模型」手动配置模型 ID、模型名称与展示名，并按需设置每分钟 token 数、任务并发度与推理级别。";
+}
+
+function emptyModelsHint(sourceType: AggregatorSourceType): string {
+  if (sourceType === "ark") return "还没有接入方舟模型；请点击「添加模型」。";
+  if (sourceType === "custom") return "还没有模型配置；可拉取模型列表或手动添加。";
+  return "还没有模型配置；可拉取 Ferry 模型列表或手动添加。";
+}
+
+function modelEndpointLabel(sourceType: AggregatorSourceType): string {
+  if (sourceType === "ferry") return "模型 ID（Ferry 上游）";
+  if (sourceType === "ark") return "Endpoint 接入点";
+  return "模型 ID（上游）";
+}
+
+function modelEndpointPlaceholder(sourceType: AggregatorSourceType): string {
+  if (sourceType === "ferry") return "如 ferry-gpt-6-2-astra-ap";
+  if (sourceType === "ark") return "ep-2026...";
+  return "如 gpt-5 或 deepseek-v3";
 }
 
 function patchActiveTargetForm(
@@ -145,6 +211,9 @@ export function ModelAggregatorTargetPage({
         draft.name = "方舟源";
         draft.modelPrefix = "ark-";
         draft.matchPattern = "ark-";
+      } else if (sourceType === "custom") {
+        draft.name = "自定义三方源";
+        draft.matchPattern = "custom-";
       } else {
         draft.name = "Ferry 源";
         draft.matchPattern = "ferry-";
@@ -261,8 +330,7 @@ export function ModelAggregatorTargetPage({
       setFeedback({
         tone: "error",
         text:
-          response.error ??
-          "拉取模型列表失败；请确认配置已保存、聚合服务已启动且 Ferry 模型列表可访问。",
+          response.error ?? "拉取模型列表失败；请确认配置已保存、聚合服务已启动且模型列表可访问。",
       });
       return;
     }
@@ -281,8 +349,8 @@ export function ModelAggregatorTargetPage({
       tone: added > 0 ? "success" : "info",
       text:
         added > 0
-          ? `已从 Ferry 模型列表拉取 ${added} 个新模型。`
-          : "未发现新的 Ferry 模型；请确认已保存目标配置并启动聚合服务。",
+          ? `已从模型列表拉取 ${added} 个新模型。`
+          : "未发现新的模型；请确认已保存目标配置并启动聚合服务。",
     });
   }, [host, target]);
 
@@ -334,6 +402,15 @@ export function ModelAggregatorTargetPage({
       matchPattern: target?.sourceType === "ark" ? target.matchPattern : "ark-",
     });
   }, [patchTarget, target]);
+  const pickCustom = useCallback(() => {
+    patchTarget({
+      sourceType: "custom",
+      baseUrl: target?.sourceType === "custom" ? target.baseUrl : "",
+      modelsUrl: "",
+      modelPrefix: target?.sourceType === "custom" ? target.modelPrefix : "",
+      matchPattern: target?.sourceType === "custom" ? target.matchPattern : "custom-",
+    });
+  }, [patchTarget, target]);
   const pickMatchExact = useCallback(
     () => patchTarget({ matchType: "exact" as AggregatorMatch }),
     [patchTarget],
@@ -369,6 +446,7 @@ export function ModelAggregatorTargetPage({
 
   const isNew = targetId === "new";
   const exposedIds = exposedModelIdsForDraft(target);
+  const defaultPrefix = sourceTypeDefaultPrefix(target.sourceType);
 
   return (
     <SettingsSection title={isNew ? "新增转发目标" : `转发目标 · ${target.name || target.id}`}>
@@ -376,12 +454,7 @@ export function ModelAggregatorTargetPage({
         <View style={styles.row}>
           <Text style={styles.cardTitle}>基础配置</Text>
           <View style={styles.grow} />
-          <StatusBadge
-            ok={target.sourceType === "ferry"}
-            okText="Ferry 源"
-            badText="方舟源"
-            styles={styles}
-          />
+          <SourceTypeBadge sourceType={target.sourceType} styles={styles} />
         </View>
         <TextField
           label="名称"
@@ -407,29 +480,24 @@ export function ModelAggregatorTargetPage({
             >
               方舟源
             </ChoiceButton>
+            <ChoiceButton
+              active={target.sourceType === "custom"}
+              onPress={pickCustom}
+              testID="agg-source-custom"
+            >
+              自定义三方源
+            </ChoiceButton>
           </View>
-          <Text style={styles.hint}>
-            {target.sourceType === "ferry"
-              ? "Ferry 源提供模型列表接口，聚合代理会按 Ferry 源的协议后缀转发并自动汇总模型列表。"
-              : "方舟源没有模型列表接口，需要手动接入模型；方舟模型会使用统一前缀对外暴露。"}
-          </Text>
+          <Text style={styles.hint}>{sourceTypeHint(target.sourceType)}</Text>
         </View>
         <TextField
           label="Base URL"
           value={target.baseUrl}
           onChangeText={(value) => patchTarget({ baseUrl: value })}
-          placeholder={
-            target.sourceType === "ark"
-              ? "https://ark-cn-beijing.bytedance.net/api"
-              : "http://127.0.0.1:8790/v1"
-          }
+          placeholder={sourceTypeBaseUrlPlaceholder(target.sourceType)}
           testID="agg-target-base-url"
         />
-        <Text style={styles.hint}>
-          {target.sourceType === "ark"
-            ? "方舟 Base URL 填写公共前缀（如 .../api），不要包含 /v3；聚合代理会按 Wire API 协议自动拼接 /v3/responses、/v3/chat/completions 或 /compatible/v1/messages。"
-            : "Ferry Base URL 填写公共前缀（如 http://127.0.0.1:8790/v1）；聚合代理会按协议拼接 /responses、/chat/completions 或 /messages。"}
-        </Text>
+        <Text style={styles.hint}>{sourceTypeBaseUrlHint(target.sourceType)}</Text>
         <View style={styles.field}>
           <Text style={styles.label}>下游原生协议（Wire API）</Text>
           <View style={styles.row}>
@@ -453,9 +521,9 @@ export function ModelAggregatorTargetPage({
             Responses 处理。
           </Text>
           <Text style={styles.hint}>
-            Ferry 与方舟使用统一的 Wire API 映射：Responses → /responses 或 /v3/responses；Chat
-            Completions → /chat/completions 或 /v3/chat/completions；Messages → /messages 或
-            /compatible/v1/messages。
+            Ferry、自定义三方源与方舟使用统一的 Wire API 映射：Responses → /responses 或
+            /v3/responses；Chat Completions → /chat/completions 或 /v3/chat/completions；Messages →
+            /messages 或 /compatible/v1/messages。
           </Text>
         </View>
       </SettingsCard>
@@ -464,8 +532,8 @@ export function ModelAggregatorTargetPage({
         <Text style={styles.cardTitle}>匹配条件</Text>
         <Text style={styles.hint}>
           上游使用聚合代理返回的模型名发起请求；聚合代理根据这里的匹配条件把模型路由到当前目标。
-          Ferry 源可配置 ferry 前缀，方舟源可配置统一 ark
-          前缀。匹配条件已归属于转发目标，不再单独维护路由规则。
+          Ferry 源可配置 ferry 前缀，方舟源可配置统一 ark 前缀，自定义三方源可自行配置匹配前缀。
+          匹配条件已归属于转发目标，不再单独维护路由规则。
         </Text>
         <Text style={styles.hint}>启用/停用此源的开关位于转发目标列表。</Text>
         <View style={styles.spacer} />
@@ -487,7 +555,7 @@ export function ModelAggregatorTargetPage({
           label="匹配条件（模型名前缀/通配）"
           value={target.matchPattern}
           onChangeText={(value) => patchTarget({ matchPattern: value })}
-          placeholder={target.sourceType === "ark" ? "ark-" : "ferry-"}
+          placeholder={defaultPrefix}
           testID="agg-target-match-pattern"
         />
         <TextField
@@ -500,7 +568,7 @@ export function ModelAggregatorTargetPage({
           label="模型前缀（对外模型名 = 前缀 + 模型/重命名）"
           value={target.modelPrefix}
           onChangeText={(value) => patchTarget({ modelPrefix: value })}
-          placeholder={target.sourceType === "ark" ? "ark-" : "可空，如 ferry-"}
+          placeholder={target.sourceType === "ark" ? "ark-" : `可空，如 ${defaultPrefix}`}
           testID="agg-target-prefix"
         />
         <TextField
@@ -513,7 +581,7 @@ export function ModelAggregatorTargetPage({
         />
         <Text style={styles.hint}>
           聚合代理返回给上游的模型名会带上前缀：
-          {target.sourceType === "ark" ? " ark-..." : " ferry-..."}
+          {` ${target.modelPrefix.trim() || defaultPrefix}...`}
           ；上游需使用该模型名请求聚合代理。当前对外模型预览：
           {exposedIds.length > 0 ? ` ${exposedIds.join("、")}` : " 暂无（请先添加模型）"}
         </Text>
@@ -600,9 +668,7 @@ export function ModelAggregatorTargetPage({
 
       <SettingsCard>
         <View style={styles.row}>
-          <Text style={styles.cardTitle}>
-            模型配置{target.sourceType === "ferry" ? "（Ferry 模型列表）" : "（方舟手动接入）"}
-          </Text>
+          <Text style={styles.cardTitle}>模型配置{modelConfigTitleSuffix(target.sourceType)}</Text>
           <View style={styles.grow} />
           <Button
             size="sm"
@@ -617,17 +683,9 @@ export function ModelAggregatorTargetPage({
             添加模型
           </Button>
         </View>
-        <Text style={styles.hint}>
-          {target.sourceType === "ferry"
-            ? "Ferry 源提供模型列表接口，保存配置并启动聚合服务后可点击「拉取模型列表」导入（统一使用 codex 身份模型 ID）；也可手动添加或补充模型。模型 ID 如 ferry-gpt-6-2-astra-ap。"
-            : "方舟源不提供模型列表接口，请点击「添加模型」手动接入：填写 Endpoint 接入点、模型名称（API 返回）、展示名、上下文窗口 token 数（可选），并按需设置每分钟 token 数、任务并发度与推理级别。"}
-        </Text>
+        <Text style={styles.hint}>{modelConfigHint(target.sourceType)}</Text>
         {target.models.length === 0 ? (
-          <Text style={styles.hint}>
-            {target.sourceType === "ark"
-              ? "还没有接入方舟模型；请点击「添加模型」。"
-              : "还没有模型配置；可拉取 Ferry 模型列表或手动添加。"}
-          </Text>
+          <Text style={styles.hint}>{emptyModelsHint(target.sourceType)}</Text>
         ) : null}
         {target.models.map((model, index) => (
           <View
@@ -646,14 +704,10 @@ export function ModelAggregatorTargetPage({
             <View style={styles.row}>
               <View style={styles.flex1}>
                 <TextField
-                  label={
-                    target.sourceType === "ferry" ? "模型 ID（Ferry 上游）" : "Endpoint 接入点"
-                  }
+                  label={modelEndpointLabel(target.sourceType)}
                   value={model.endpoint}
                   onChangeText={(value) => patchModel(index, { endpoint: value })}
-                  placeholder={
-                    target.sourceType === "ferry" ? "如 ferry-gpt-6-2-astra-ap" : "ep-2026..."
-                  }
+                  placeholder={modelEndpointPlaceholder(target.sourceType)}
                   testID={`agg-model-endpoint-${index}`}
                 />
               </View>

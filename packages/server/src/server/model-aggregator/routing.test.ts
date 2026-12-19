@@ -181,6 +181,34 @@ describe("validateAggregatorConfig", () => {
     expect(() => validateAggregatorConfig(config)).toThrow(/模型 ID 重复/);
   });
 
+  it("accepts custom third-party sources with model list URLs and maps standard wire paths", () => {
+    const customTarget = {
+      id: "custom",
+      name: "Custom",
+      sourceType: "custom" as const,
+      baseUrl: "https://thirdparty.example/v1",
+      wireApi: "chat_completions" as const,
+      auth: { type: "none" as const },
+      modelsUrl: "https://thirdparty.example/v1/models",
+      models: ["gpt-5"],
+      modelMapping: { prefix: "custom-" },
+      match: { enabled: true, match: "prefix" as const, pattern: "custom-", priority: 80 },
+    };
+    const config = { ...base, routes: [], targets: [customTarget] };
+    expect(() => validateAggregatorConfig(config)).not.toThrow();
+    const route = explainRoute(config, "custom-gpt-5");
+    expect(route.matched).toBe(true);
+    expect(route.targetId).toBe("custom");
+    expect(route.upstreamModel).toBe("gpt-5");
+    expect(route.finalUrl).toBe("https://thirdparty.example/v1/chat/completions");
+
+    const duplicate = {
+      ...config,
+      targets: [{ ...customTarget, models: ["gpt-5", "gpt-5"] }],
+    };
+    expect(() => validateAggregatorConfig(duplicate)).toThrow(/模型 ID 重复/);
+  });
+
   it("rejects duplicate target prefixes and cross-target exposed model conflicts", () => {
     const shared = { ...base.targets[0]!, models: ["shared-model"] };
     const duplicatePrefix = {

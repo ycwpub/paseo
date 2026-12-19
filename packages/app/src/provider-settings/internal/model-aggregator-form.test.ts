@@ -152,14 +152,67 @@ describe("aggregator form model", () => {
     ]);
   });
 
-  it("defaults new ferry and ark targets to the Responses wire API", () => {
+  it("defaults new ferry, ark and custom targets to the Responses wire API", () => {
     const ferry = createEmptyTarget("ferry", "f1");
     const ark = createEmptyTarget("ark", "a1");
+    const custom = createEmptyTarget("custom", "c1");
     expect(ferry.wireApi).toBe("responses");
     expect(ark.wireApi).toBe("responses");
+    expect(custom.wireApi).toBe("responses");
+    expect(custom.baseUrl).toBe("");
+    expect(custom.modelPrefix).toBe("");
+    expect(custom.matchPattern).toBe("custom-");
+    expect(custom.matchPriority).toBe("100");
     const form = validForm();
     const { config } = buildSavePayload(form);
     expect(config.targets[0]!.wireApi).toBe("responses");
+  });
+
+  it("saves custom third-party targets with model list URLs and their own prefix", () => {
+    const form = validForm();
+    const custom = createEmptyTarget("custom", "custom");
+    custom.name = "自定义网关";
+    custom.baseUrl = "https://thirdparty.example/v1/";
+    custom.authKind = "bearer";
+    custom.envKey = "THIRD_PARTY_API_KEY";
+    custom.modelsUrl = "https://thirdparty.example/v1/models";
+    custom.modelPrefix = "tp-";
+    custom.matchPattern = "tp-";
+    custom.models = [modelDraft("gpt-5", { displayName: "GPT-5" })];
+    form.targets.push(custom);
+    expect(validateForm(form)).toEqual([]);
+    const { config } = buildSavePayload(form);
+    const saved = config.targets.find((target) => target.id === "custom")!;
+    expect(saved).toMatchObject({
+      sourceType: "custom",
+      baseUrl: "https://thirdparty.example/v1",
+      wireApi: "responses",
+      auth: { type: "bearer", envKey: "THIRD_PARTY_API_KEY" },
+      modelsUrl: "https://thirdparty.example/v1/models",
+      modelMapping: { prefix: "tp-" },
+      match: { enabled: true, match: "prefix", pattern: "tp-" },
+    });
+    expect(saved.models).toEqual([{ endpoint: "gpt-5", displayName: "GPT-5" }]);
+
+    const roundTripped = formFromStatus({
+      config,
+      targets: [],
+    } as unknown as ModelAggregatorStatus);
+    const target = roundTripped.targets.find((item) => item.id === "custom")!;
+    expect(target.sourceType).toBe("custom");
+    expect(target.modelsUrl).toBe("https://thirdparty.example/v1/models");
+    expect(target.modelPrefix).toBe("tp-");
+  });
+
+  it("rejects custom targets without a base URL or with duplicate model IDs", () => {
+    const form = validForm();
+    const custom = createEmptyTarget("custom", "custom");
+    custom.name = "自定义网关";
+    custom.models = [modelDraft("gpt-5"), modelDraft("gpt-5")];
+    form.targets.push(custom);
+    const issues = validateForm(form);
+    expect(issues.some((issue) => issue.message.includes("Base URL 非法"))).toBe(true);
+    expect(issues.some((issue) => issue.message.includes("模型 ID 重复"))).toBe(true);
   });
 
   it("rejects modelsUrl on ark targets", () => {

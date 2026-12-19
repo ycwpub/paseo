@@ -40,6 +40,27 @@ describe("model aggregator endpoint mapping", () => {
     ).toBe("https://ark.example/api/compatible/v1/messages");
   });
 
+  it("maps custom third-party wire APIs under its own base path", () => {
+    expect(
+      resolveAggregatorTargetUrl(
+        { sourceType: "custom", baseUrl: "https://thirdparty.example/v1" },
+        "responses",
+      ),
+    ).toBe("https://thirdparty.example/v1/responses");
+    expect(
+      resolveAggregatorTargetUrl(
+        { sourceType: "custom", baseUrl: "https://thirdparty.example/v1/" },
+        "chat_completions",
+      ),
+    ).toBe("https://thirdparty.example/v1/chat/completions");
+    expect(
+      resolveAggregatorTargetUrl(
+        { sourceType: "custom", baseUrl: "https://thirdparty.example/anthropic" },
+        "messages",
+      ),
+    ).toBe("https://thirdparty.example/anthropic/messages");
+  });
+
   it("normalizes legacy ark bases and reports legacy /v3 paths", () => {
     expect(normalizeAggregatorBaseUrl("ark", "https://ark.example/api/v3/")).toBe(
       "https://ark.example/api",

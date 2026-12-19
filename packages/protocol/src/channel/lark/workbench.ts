@@ -252,6 +252,14 @@ export const LarkWorkbenchActionSchema: z.ZodType<LarkWorkbenchAction> = z.discr
       matterId: id,
     }),
     z.object({
+      op: z.literal("context"),
+      accountId: id,
+      chatId: id,
+      messageId: id,
+      direction: z.enum(["older", "newer"]),
+      limit: z.number().int().min(1).max(100).optional(),
+    }),
+    z.object({
       op: z.literal("sync"),
       accountId: id,
       chatId: id.optional(),

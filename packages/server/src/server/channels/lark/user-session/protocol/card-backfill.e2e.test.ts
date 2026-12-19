@@ -167,6 +167,8 @@ it("hydrates native card bodies through HTTP history and all three WS delivery f
     expect((await client.history("10", 6, 1))[0]?.content).toBe("/ai card 6");
     expect((await client.threadHistory("10", "root", 7, 1))[0]?.content).toBe("/ai card 7");
     expect(requests.flat().toSorted()).toEqual(["1", "2", "3", "4", "5", "6", "7"]);
+    expect((await client.historyAfter("10", 5, 1))[0]?.content).toBe("/ai card 6");
+    expect((await client.threadHistoryAfter("10", "root", 6, 1))[0]?.content).toBe("/ai card 7");
   } finally {
     client.stop();
     ws.clients.forEach((peer) => peer.terminate());

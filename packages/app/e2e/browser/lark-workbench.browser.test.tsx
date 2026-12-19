@@ -840,6 +840,77 @@ test("事项视图展示关联消息并按事项完成", async () => {
   });
 });
 
+test("事项原始消息按位置向上和向下读取会话上下文", async () => {
+  await page.viewport(1500, 950);
+  const older = {
+    ...message,
+    id: "context-older",
+    messageId: "context-older-source",
+    content: "更早上下文",
+    createTime: linkedTarget.createTime - 1000,
+    position: 1,
+    categories: [],
+  };
+  const newer = {
+    ...message,
+    id: "context-newer",
+    messageId: "context-newer-source",
+    content: "更新上下文",
+    createTime: linkedReply.createTime + 1000,
+    position: 3,
+    categories: [],
+  };
+  request.mockImplementation(async (action) => {
+    if (action.op === "context") {
+      return action.direction === "older"
+        ? { requestId: "test", error: null, messages: [older], hasMore: false }
+        : { requestId: "test", error: null, messages: [newer], hasMore: false };
+    }
+    return { requestId: "test", error: null, agentId: "agent" };
+  });
+  mountWorkbench({
+    messages: [linkedTarget, linkedReply],
+    matters: [matterFixture()],
+  });
+  await page.getByTestId("workbench-matter-matter-one").click();
+  await expect
+    .element(page.getByText("本事项由 2 条消息组成，已与事项一同保存在本机。", { exact: true }))
+    .toBeVisible();
+  await page.getByRole("button", { name: "加载更早消息", exact: true }).click();
+  expect(request).toHaveBeenCalledWith({
+    op: "context",
+    accountId: "account",
+    chatId: "chat",
+    messageId: "source-one",
+    direction: "older",
+    limit: 50,
+  });
+  await expect
+    .element(page.getByTestId("workbench-source-context-older"))
+    .toHaveTextContent("更早上下文");
+  await expect
+    .element(page.getByRole("button", { name: "加载更早消息", exact: true }))
+    .not.toBeInTheDocument();
+  await page.getByRole("button", { name: "加载更新消息", exact: true }).click();
+  expect(request).toHaveBeenCalledWith({
+    op: "context",
+    accountId: "account",
+    chatId: "chat",
+    messageId: "source-two",
+    direction: "newer",
+    limit: 50,
+  });
+  await expect
+    .element(page.getByTestId("workbench-source-context-newer"))
+    .toHaveTextContent("更新上下文");
+  await expect
+    .element(page.getByRole("button", { name: "加载更新消息", exact: true }))
+    .not.toBeInTheDocument();
+  await expect
+    .element(page.getByText("本事项由 2 条消息组成，已与事项一同保存在本机。", { exact: true }))
+    .toBeVisible();
+});
+
 test("历史事项导航仅列出已完成人工事项并可恢复", async () => {
   await page.viewport(1500, 950);
   mount();

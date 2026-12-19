@@ -995,6 +995,190 @@ it("downloads a message image as a data resource for the workbench", async () =>
     dataBase64: png.toString("base64"),
   });
 });
+it("reads surrounding messages by stored position without caching them or starting matters", async () => {
+  const s = await setup();
+  await s.service.store.ingest({
+    accountId: s.account.id,
+    accountVersion: s.account.version,
+    userId: "1",
+    source: "realtime",
+    message: {
+      ...message("50"),
+      chatId: "10",
+      chatType: 1,
+      fromId: "2",
+      content: "锚点消息",
+      position: 50,
+      raw: { fromType: 1, senderName: "小王" },
+    },
+  });
+  s.client.history = vi.fn(async () => [
+    {
+      ...message("49"),
+      content: "更早消息",
+      position: 49,
+      raw: { fromType: 1, senderName: "小李" },
+    },
+  ]);
+  s.client.historyAfter = vi.fn(async () => [
+    {
+      ...message("51"),
+      content: "更新消息",
+      position: 51,
+      raw: { fromType: 1, senderName: "小张" },
+    },
+  ]);
+  const older = await s.service.manage("older", {
+    op: "context",
+    accountId: s.account.id,
+    chatId: "10",
+    messageId: "50",
+    direction: "older",
+    limit: 20,
+  });
+  expect(older.error).toBeNull();
+  expect(s.client.history).toHaveBeenCalledWith("10", 49, 20, expect.any(AbortSignal));
+  expect(older.messages).toEqual([
+    expect.objectContaining({
+      messageId: "49",
+      content: "更早消息",
+      senderName: "小李",
+      position: 49,
+      categories: [],
+    }),
+  ]);
+  expect(older.hasMore).toBe(false);
+  const newer = await s.service.manage("newer", {
+    op: "context",
+    accountId: s.account.id,
+    chatId: "10",
+    messageId: "50",
+    direction: "newer",
+    limit: 20,
+  });
+  expect(newer.error).toBeNull();
+  expect(s.client.historyAfter).toHaveBeenCalledWith("10", 50, 20, expect.any(AbortSignal));
+  expect(newer.messages?.[0]).toMatchObject({
+    messageId: "51",
+    content: "更新消息",
+    senderName: "小张",
+    position: 51,
+  });
+  expect(s.service.store.message(s.account.id, "49")).toBeUndefined();
+  const stored = await s.service.manage("stored", {
+    op: "messages",
+    accountId: s.account.id,
+    filter: "messages",
+  });
+  expect(stored.messages?.map((entry) => entry.messageId)).toEqual(["50"]);
+  expect(s.runAI).not.toHaveBeenCalled();
+});
+it("resolves and persists a missing message position before reading context", async () => {
+  const s = await setup();
+  await s.service.store.ingest({
+    accountId: s.account.id,
+    accountVersion: s.account.version,
+    userId: "1",
+    source: "realtime",
+    message: {
+      ...message("60"),
+      chatId: "10",
+      chatType: 1,
+      fromId: "1",
+      content: "我发出的消息",
+      position: 0,
+    },
+  });
+  expect(s.service.store.message(s.account.id, "60")?.position).toBeUndefined();
+  s.client.messagesByIds = vi.fn(async () => [
+    { ...message("60"), chatId: "10", fromId: "1", position: 60 },
+  ]);
+  s.client.history = vi.fn(async () => []);
+  const response = await s.service.manage("resolve", {
+    op: "context",
+    accountId: s.account.id,
+    chatId: "10",
+    messageId: "60",
+    direction: "older",
+  });
+  expect(response.error).toBeNull();
+  expect(s.client.messagesByIds).toHaveBeenCalledWith(["60"]);
+  expect(s.client.history).toHaveBeenCalledWith("10", 59, 50, expect.any(AbortSignal));
+  expect(s.service.store.message(s.account.id, "60")?.position).toBe(60);
+});
+it("reads older and newer topic replies around a thread reply position", async () => {
+  const s = await setup();
+  await s.service.manage("watch", {
+    op: "configure",
+    accountId: s.account.id,
+    config: { watchedChatIds: ["10"] },
+  });
+  await s.service.store.ingest({
+    accountId: s.account.id,
+    accountVersion: s.account.version,
+    userId: "1",
+    source: "realtime",
+    message: {
+      ...message("70"),
+      chatId: "10",
+      chatType: 2,
+      fromId: "2",
+      content: "话题回复",
+      threadId: "root",
+      rootId: "root",
+      position: 3,
+      raw: { fromType: 1, senderName: "小王" },
+    },
+  });
+  s.client.threadHistory = vi.fn(async () => [
+    {
+      ...message("69"),
+      chatType: 2,
+      threadId: "root",
+      rootId: "root",
+      content: "更早回复",
+      position: 2,
+    },
+  ]);
+  s.client.threadHistoryAfter = vi.fn(async () => [
+    {
+      ...message("71"),
+      chatType: 2,
+      threadId: "root",
+      rootId: "root",
+      content: "更新回复",
+      position: 4,
+    },
+  ]);
+  const older = await s.service.manage("older", {
+    op: "context",
+    accountId: s.account.id,
+    chatId: "10",
+    messageId: "70",
+    direction: "older",
+    limit: 10,
+  });
+  expect(older.error).toBeNull();
+  expect(s.client.threadHistory).toHaveBeenCalledWith("10", "root", 2, 10, expect.any(AbortSignal));
+  expect(older.messages?.[0]).toMatchObject({ messageId: "69", content: "更早回复" });
+  const newer = await s.service.manage("newer", {
+    op: "context",
+    accountId: s.account.id,
+    chatId: "10",
+    messageId: "70",
+    direction: "newer",
+    limit: 10,
+  });
+  expect(newer.error).toBeNull();
+  expect(s.client.threadHistoryAfter).toHaveBeenCalledWith(
+    "10",
+    "root",
+    3,
+    10,
+    expect.any(AbortSignal),
+  );
+  expect(newer.messages?.[0]).toMatchObject({ messageId: "71", content: "更新回复" });
+});
 it("lists followed and blocked contacts and pins followed messages and matters", async () => {
   const s = await setup();
   s.client.resolveUsers = async (ids) =>

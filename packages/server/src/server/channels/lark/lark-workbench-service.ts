@@ -13,7 +13,8 @@ import type {
 import { LarkWorkbenchActionSchema } from "@getpaseo/protocol/channel/lark/workbench";
 import type { LarkUserIdentityService } from "./user-session/service.js";
 import { personalErrorCode, safePersonalError, LarkUserError } from "./user-session/errors.js";
-import { isIgnoredWorkbenchMessage } from "./lark-workbench-rules.js";
+import { isIgnoredWorkbenchMessage, workbenchSenderType } from "./lark-workbench-rules.js";
+import { personalCommandResources } from "./lark-user-command-source.js";
 import { LarkWorkbenchStore, type LarkWorkbenchIngestEntry } from "./lark-workbench-store.js";
 import { buildWorkbenchContacts } from "./lark-workbench-contacts.js";
 import { effectiveWorkbenchModel } from "./lark-workbench-model.js";
@@ -773,6 +774,8 @@ export class LarkWorkbenchService {
         result.sync = this.store.syncStatus(action.accountId);
         return result;
       }
+      case "context":
+        return this.contextMessages(requestId, action);
       case "sync":
         return this.sync(requestId, action);
       case "send":
@@ -862,16 +865,25 @@ export class LarkWorkbenchService {
       }
       case "image": {
         const { client } = this.enabled(action.accountId);
-        const message = this.store.messages({
-          op: "messages",
-          accountId: action.accountId,
-          messageIds: [action.messageId],
-          filter: "messages",
-          limit: 1,
-        }).messages[0];
-        if (!message || message.deleted) throw new LarkUserError("原消息不存在或已撤回。");
-        if (!message.images?.some((image) => image.key === action.key))
-          throw new LarkUserError("图片不属于该消息。");
+        const message = this.store.message(action.accountId, action.messageId);
+        if (message) {
+          if (message.deleted) throw new LarkUserError("原消息不存在或已撤回。");
+          if (!message.images?.some((image) => image.key === action.key))
+            throw new LarkUserError("图片不属于该消息。");
+        } else {
+          const source = client.messagesByIds
+            ? (await client.messagesByIds([action.messageId])).find(
+                (entry) => entry.messageId === action.messageId,
+              )
+            : undefined;
+          if (!source || source.raw.status === 2 || source.raw.isDeleted === true)
+            throw new LarkUserError("原消息不存在或已撤回。");
+          const images = personalCommandResources(source).filter(
+            (resource) => resource.type === "image",
+          );
+          if (!images.some((image) => image.key === action.key))
+            throw new LarkUserError("图片不属于该消息。");
+        }
         if (!client.downloadResource)
           throw new LarkUserError("当前个人连接不支持图片读取，请重新连接账号。");
         const stream = await client.downloadResource({
@@ -891,6 +903,187 @@ export class LarkWorkbenchService {
       case "handle_matter":
         return this.handleMatter(requestId, action);
     }
+  }
+  // oxlint-disable-next-line complexity -- Position resolution, thread routing and transient display filtering belong to one read-only browse path.
+  private async contextMessages(
+    requestId: string,
+    action: Extract<LarkWorkbenchAction, { op: "context" }>,
+  ): Promise<LarkWorkbenchResponse> {
+    const { account, client } = this.enabled(action.accountId);
+    const stored = this.store.message(action.accountId, action.messageId);
+    if (stored && stored.chatId !== action.chatId) throw new LarkUserError("消息不属于当前会话。");
+    const storedThreadReply = Boolean(
+      stored?.threadId && stored.rootId && stored.messageId !== stored.rootId,
+    );
+    const storedPositionValid =
+      stored?.position !== undefined &&
+      Number.isInteger(stored.position) &&
+      (storedThreadReply ? stored.position >= 0 : stored.position > 0);
+    let remote: import("./user-session/protocol/proto.js").LarkIncomingMessage | undefined;
+    if (!storedPositionValid) {
+      if (!client.messagesByIds)
+        throw new LarkUserError("当前个人连接不支持按消息位置读取上下文。");
+      remote = (await client.messagesByIds([action.messageId])).find(
+        (message) => message.messageId === action.messageId,
+      );
+      if (!remote) throw new LarkUserError("未读取到该消息位置，请稍后重试。");
+      if (remote.chatId && remote.chatId !== action.chatId)
+        throw new LarkUserError("消息不属于当前会话。");
+      if (stored && Number.isInteger(remote.position))
+        await this.store.updateMessagePosition(action.accountId, action.messageId, remote.position);
+    }
+    const threadId = stored?.threadId || remote?.threadId || undefined;
+    const rootId = stored?.rootId || remote?.rootId || undefined;
+    const threadReply = stored
+      ? storedThreadReply
+      : Boolean(threadId && rootId && action.messageId !== rootId);
+    const position = storedPositionValid ? stored!.position! : remote!.position;
+    if (
+      position === undefined ||
+      !Number.isInteger(position) ||
+      position < 0 ||
+      (!threadReply && position === 0)
+    )
+      throw new LarkUserError("消息位置尚未同步，请读取此会话历史后重试。");
+    const limit = Math.min(100, Math.max(1, action.limit ?? 50));
+    const signal = AbortSignal.timeout(SYNC_REQUEST_TIMEOUT_MS * 2);
+    let fetched: import("./user-session/protocol/proto.js").LarkIncomingMessage[];
+    if (threadReply) {
+      if (!threadId) throw new LarkUserError("话题消息缺少话题标识。");
+      if (action.direction === "older") {
+        if (!client.threadHistory)
+          throw new LarkUserError("当前个人连接不支持按位置读取话题消息。");
+        fetched = await client.threadHistory(action.chatId, threadId, position - 1, limit, signal);
+      } else {
+        if (!client.threadHistoryAfter)
+          throw new LarkUserError("当前个人连接不支持按位置读取话题消息。");
+        fetched = await client.threadHistoryAfter(action.chatId, threadId, position, limit, signal);
+      }
+    } else if (action.direction === "older") {
+      if (!client.history) throw new LarkUserError("当前个人连接不支持按位置读取消息。");
+      fetched = await client.history(action.chatId, position - 1, limit, signal);
+    } else {
+      if (!client.historyAfter) throw new LarkUserError("当前个人连接不支持按位置读取消息。");
+      fetched = await client.historyAfter(action.chatId, position, limit, signal);
+    }
+    this.options.identity.runtime.requireConnection(action.accountId, account.version);
+    const config = this.store.config(action.accountId);
+    const unique = new Map<
+      string,
+      import("./user-session/protocol/proto.js").LarkIncomingMessage
+    >();
+    for (const message of fetched) {
+      if (message.messageId === action.messageId) continue;
+      if (message.chatId && message.chatId !== action.chatId) continue;
+      if (threadReply && message.threadId && threadId && message.threadId !== threadId) continue;
+      if (!threadReply && isIgnoredWorkbenchMessage(config, message)) continue;
+      unique.set(message.messageId, message);
+    }
+    const incoming = [...unique.values()];
+    const conversation = this.store
+      .conversations(action.accountId)
+      .find((entry) => entry.chatId === action.chatId);
+    const senderIds = [...new Set(incoming.map((message) => message.fromId).filter(Boolean))];
+    const named = new Map<string, { name?: string; avatarUrl?: string }>();
+    const missing: string[] = [];
+    for (const id of senderIds) {
+      const cached = this.profiles.cached(action.accountId, account.version, id);
+      if (cached) named.set(id, { name: cached.name, avatarUrl: cached.avatarUrl });
+      else missing.push(id);
+    }
+    if (missing.length && client.lookup) {
+      try {
+        const lookup = await client.lookup([], missing);
+        const chatters = [...lookup.chatters.values()];
+        for (const chatter of chatters)
+          named.set(chatter.id, { name: chatter.name, avatarUrl: chatter.avatarUrl });
+        if (chatters.length)
+          await this.profiles
+            .seed(action.accountId, account.version, chatters)
+            .catch(() => undefined);
+      } catch {
+        /* Display falls back to stored sender names when directory lookup fails. */
+      }
+      this.options.identity.runtime.requireConnection(action.accountId, account.version);
+    }
+    const messages = incoming
+      .map((message): LarkWorkbenchMessage => {
+        const existing = this.store.message(action.accountId, message.messageId);
+        if (existing) return existing;
+        return this.contextMessage({
+          accountId: action.accountId,
+          accountVersion: account.version,
+          userId: account.userId,
+          chatId: action.chatId,
+          chatName: conversation?.name,
+          threadId,
+          rootId,
+          sender: named.get(message.fromId),
+          message,
+        });
+      })
+      .sort(
+        (left, right) =>
+          left.createTime - right.createTime ||
+          (left.position ?? 0) - (right.position ?? 0) ||
+          left.id.localeCompare(right.id),
+      );
+    return { requestId, error: null, messages, hasMore: fetched.length >= limit };
+  }
+  private contextMessage(input: {
+    accountId: string;
+    accountVersion: number;
+    userId: string;
+    chatId: string;
+    chatName?: string;
+    threadId?: string;
+    rootId?: string;
+    sender?: { name?: string; avatarUrl?: string };
+    message: import("./user-session/protocol/proto.js").LarkIncomingMessage;
+  }): LarkWorkbenchMessage {
+    const { message } = input;
+    const images = personalCommandResources(message)
+      .filter((resource) => resource.type === "image")
+      .map((resource) =>
+        resource.url ? { key: resource.key, url: resource.url } : { key: resource.key },
+      );
+    const rawName = typeof message.raw.senderName === "string" ? message.raw.senderName : "";
+    const rawAvatar =
+      typeof message.raw.senderAvatarUrl === "string" ? message.raw.senderAvatarUrl : "";
+    const value: LarkWorkbenchMessage = {
+      id: createHash("sha256")
+        .update(JSON.stringify([input.accountId, message.messageId]))
+        .digest("hex"),
+      accountId: input.accountId,
+      accountVersion: input.accountVersion,
+      messageId: message.messageId,
+      chatId: input.chatId,
+      chatType: message.chatType === 1 ? "private" : "group",
+      senderId: message.fromId,
+      senderType: workbenchSenderType(message.raw),
+      content: message.content,
+      createTime:
+        message.createTime > 0 && message.createTime < 1e12
+          ? message.createTime * 1000
+          : message.createTime,
+      position: message.position,
+      outbound: message.fromId === input.userId,
+      source: "history",
+      categories: [],
+      completed: false,
+      deleted: message.raw.status === 2 || message.raw.isDeleted === true,
+    };
+    if (input.chatName) value.chatName = input.chatName;
+    const messageThreadId = message.threadId || input.threadId;
+    if (messageThreadId) value.threadId = messageThreadId;
+    const messageRootId = message.rootId || input.rootId;
+    if (messageRootId) value.rootId = messageRootId;
+    const senderName = input.sender?.name || rawName;
+    if (senderName) value.senderName = senderName;
+    const senderAvatarUrl = input.sender?.avatarUrl || rawAvatar;
+    if (senderAvatarUrl) value.senderAvatarUrl = senderAvatarUrl;
+    if (images.length) value.images = images;
+    return value;
   }
   // oxlint-disable-next-line complexity -- Matter handling builds source scope, routes the Agent and either drafts or delivers the result.
   private async handleMatter(

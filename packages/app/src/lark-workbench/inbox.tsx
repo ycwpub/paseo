@@ -2130,11 +2130,15 @@ function SourcePanel(
     }
   }
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [loadingNewer, setLoadingNewer] = useState(false);
   const [hasOlder, setHasOlder] = useState(false);
+  const [matterOlderComplete, setMatterOlderComplete] = useState(false);
+  const [matterNewerComplete, setMatterNewerComplete] = useState(false);
   const [history, setHistory] = useState<LarkWorkbenchSyncStatus | null>(null);
   const scrollRef = useRef<ScrollView>(null);
   const locatedRef = useRef(false);
   const loadingOlderRef = useRef(false);
+  const loadingNewerRef = useRef(false);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -2146,8 +2150,11 @@ function SourcePanel(
     let current = true;
     locatedRef.current = false;
     loadingOlderRef.current = false;
+    loadingNewerRef.current = false;
     setContext([]);
     setHasOlder(false);
+    setMatterOlderComplete(false);
+    setMatterNewerComplete(false);
     setHistory(null);
     setError(null);
     if (matter) return;
@@ -2202,6 +2209,16 @@ function SourcePanel(
       ]),
     ).values(),
   ).sort((a, b) => a.createTime - b.createTime || a.id.localeCompare(b.id));
+  const matterDisplayed = matter
+    ? Array.from(
+        new Map(
+          [...(props.matterMessages ?? [selected]), ...context, selected].map((message) => [
+            message.id,
+            message,
+          ]),
+        ).values(),
+      ).sort((a, b) => a.createTime - b.createTime || a.id.localeCompare(b.id))
+    : undefined;
   async function send() {
     setBusy(true);
     setError(null);
@@ -2243,8 +2260,49 @@ function SourcePanel(
       if (alive.current) setBusy(false);
     }
   }
+  async function loadMatterContext(direction: "older" | "newer") {
+    if (busy) return;
+    const loadingRef = direction === "older" ? loadingOlderRef : loadingNewerRef;
+    if (loadingRef.current) return;
+    const list = matterDisplayed ?? [selected];
+    const anchor = direction === "older" ? list[0] : list.at(-1);
+    if (!anchor) return;
+    loadingRef.current = true;
+    if (direction === "older") setLoadingOlder(true);
+    else setLoadingNewer(true);
+    try {
+      const result = await request({
+        op: "context",
+        accountId,
+        chatId: selected.chatId,
+        messageId: anchor.messageId,
+        direction,
+        limit: 50,
+      });
+      if (!alive.current) return;
+      if (result.error) throw new Error(result.error);
+      const batch = result.messages ?? [];
+      setContext((old) => mergeWorkbenchMessages(old, batch));
+      props.onContext(batch);
+      const complete = !result.hasMore || !batch.length;
+      if (direction === "older") setMatterOlderComplete(complete);
+      else setMatterNewerComplete(complete);
+    } catch (reason) {
+      if (alive.current) setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      loadingRef.current = false;
+      if (alive.current) {
+        if (direction === "older") setLoadingOlder(false);
+        else setLoadingNewer(false);
+      }
+    }
+  }
   async function loadOlder() {
     if (loadingOlderRef.current || busy) return;
+    if (matter) {
+      await loadMatterContext("older");
+      return;
+    }
     const oldest = displayed[0];
     if (!oldest) return;
     loadingOlderRef.current = true;
@@ -2272,7 +2330,18 @@ function SourcePanel(
     }
   }
   function handleScroll(event: NativeSyntheticEvent<NativeScrollEvent>) {
-    if (event.nativeEvent.contentOffset.y <= 80 && hasOlder) void loadOlder();
+    const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+    if (matter) {
+      if (contentOffset.y <= 80 && !matterOlderComplete) void loadMatterContext("older");
+      if (
+        contentSize.height > 0 &&
+        contentOffset.y + layoutMeasurement.height >= contentSize.height - 80 &&
+        !matterNewerComplete
+      )
+        void loadMatterContext("newer");
+      return;
+    }
+    if (contentOffset.y <= 80 && hasOlder) void loadOlder();
   }
   async function loadHistory() {
     setBusy(true);
@@ -2301,7 +2370,7 @@ function SourcePanel(
   let historyLabel = "读取此会话历史";
   if (history)
     historyLabel = history.state === "complete" ? "已读取可访问历史" : "继续读取更早历史";
-  const displayedMessages = matter ? (props.matterMessages ?? [selected]) : displayed;
+  const displayedMessages = matter ? (matterDisplayed ?? [selected]) : displayed;
   return (
     <View testID="workbench-source-panel" style={[styles.panel, { flex: props.panelFlex }]}>
       <ScrollView
@@ -2313,9 +2382,23 @@ function SourcePanel(
       >
         <Text style={styles.title}>原始飞书消息</Text>
         {matter ? (
-          <Text style={styles.muted}>
-            本事项由 {matter.messageCount} 条消息组成，已与事项一同保存在本机。
-          </Text>
+          <>
+            <Text style={styles.muted}>
+              本事项由 {matter.messageCount} 条消息组成，已与事项一同保存在本机。
+            </Text>
+            <Text style={styles.muted}>
+              上下滚动可继续读取该会话前后消息；仅本次浏览，不落本地缓存，也不会触发自动任务。
+            </Text>
+            {!matterOlderComplete ? (
+              <Button
+                variant="ghost"
+                disabled={loadingOlder || busy}
+                onPress={() => void loadMatterContext("older")}
+              >
+                {loadingOlder ? "正在加载更早消息" : "加载更早消息"}
+              </Button>
+            ) : null}
+          </>
         ) : (
           <>
             <Button
@@ -2391,6 +2474,15 @@ function SourcePanel(
             {message.edited ? <Text style={styles.muted}>消息已更新，总结需刷新</Text> : null}
           </View>
         ))}
+        {matter && !matterNewerComplete ? (
+          <Button
+            variant="ghost"
+            disabled={loadingNewer || busy}
+            onPress={() => void loadMatterContext("newer")}
+          >
+            {loadingNewer ? "正在加载更新消息" : "加载更新消息"}
+          </Button>
+        ) : null}
       </ScrollView>
       <View style={styles.editor}>
         <Text style={styles.muted}>

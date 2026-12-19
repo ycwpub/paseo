@@ -1,5 +1,20 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 lark-workbench-layout
+
+飞书工作台布局收窄：主导航「新建工作区」行在 `/lark-workbench` 提供折叠按钮，折叠后工作台工具栏提供
+展开入口；分类导航改为图标与数量窄栏；关注用户和群聊改为头像网格，名称最多四个字，点击筛选并保留
+取消关注；搜索、状态、时间、分组、批量选择和同步收为默认折叠的「搜索与排序」区域；消息详情头部默认
+单行展示头像名称、标记已完成和会话设置，点击展开账号、话题、提示和自动任务；原始消息面板展示当前
+私聊或群聊会话的全部已加载消息（跨话题），点击事项默认滚动定位，滚动到顶部或点击按钮加载更早缓存
+记录。
+
+Owned：`packages/app/src/lark-workbench/inbox.tsx`、`styles.ts`、`screen.tsx`、
+`packages/app/src/components/left-sidebar.tsx`、`packages/app/test-stubs/lucide-react-native.ts`
+及 `packages/app/e2e/browser/lark-workbench.browser.test.tsx`；文档 `docs/lark-workbench.md`。
+验证：lark-workbench Chromium 浏览器 19 项、model/quality/search-query 单测 9 项、left-sidebar 6 项
+通过；app typecheck 改动文件无报错、oxlint、oxfmt 通过。未重启共享 6767 daemon。
+
 ## 2026-12-19 model-gateway-status-paths-actions
 
 模型协议转换代理二级页面打开即显示当前生效的 Python、venv、LiteLLM 路径：协议状态新增可选

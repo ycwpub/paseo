@@ -7,6 +7,7 @@ import {
   History,
   MessageSquare,
   Home,
+  PanelLeftClose,
   Plus,
   Server,
   Settings,
@@ -46,6 +47,7 @@ import {
 } from "@/components/sidebar-resize-handle-layout";
 import { HostPicker } from "@/components/hosts/host-picker";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
+import { Button } from "@/components/ui/button";
 import { SidebarHelpMenu } from "@/components/sidebar/sidebar-help-menu";
 import { SidebarResizeHandle } from "@/components/sidebar-resize-handle";
 import { WorkspacesSectionHeader } from "@/components/sidebar/sidebar-workspaces-section-header";
@@ -577,12 +579,14 @@ const SidebarNewWorkspaceHeaderRow = memo(function SidebarNewWorkspaceHeaderRow(
   testID,
   variant,
   shortcutKeys,
+  onCollapse,
   onBeforeNavigate,
 }: {
   label: string;
   testID: string;
   variant: "header" | "compact";
   shortcutKeys: ShortcutKey[][] | null;
+  onCollapse?: () => void;
   onBeforeNavigate?: () => void;
 }) {
   const activeWorkspaceSelection = useActiveWorkspaceSelection();
@@ -615,7 +619,7 @@ const SidebarNewWorkspaceHeaderRow = memo(function SidebarNewWorkspaceHeaderRow(
     );
   }, [activeWorkspace, activeWorkspaceServerId, canUseActiveWorkspaceContext, onBeforeNavigate]);
 
-  return (
+  const row = (
     <SidebarHeaderRow
       icon={Plus}
       label={label}
@@ -624,6 +628,20 @@ const SidebarNewWorkspaceHeaderRow = memo(function SidebarNewWorkspaceHeaderRow(
       variant={variant}
       shortcutKeys={shortcutKeys}
     />
+  );
+  if (!onCollapse) return row;
+  return (
+    <View style={styles.newWorkspaceHeaderRow}>
+      <View style={styles.newWorkspaceHeaderMain}>{row}</View>
+      <Button
+        size="sm"
+        variant="ghost"
+        leftIcon={PanelLeftClose}
+        accessibilityLabel="折叠工作区导航"
+        testID="sidebar-collapse-lark-nav"
+        onPress={onCollapse}
+      />
+    </View>
   );
 });
 
@@ -949,6 +967,11 @@ function DesktopSidebar({
 }: DesktopSidebarProps) {
   const ownsTopLeft = useOwnsWindowChromeCorner("top-left");
   const pathname = usePathname();
+  const closeDesktopAgentList = usePanelStore((state) => state.closeDesktopAgentList);
+  const handleCollapseLarkNav = useCallback(
+    () => closeDesktopAgentList?.(),
+    [closeDesktopAgentList],
+  );
   const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
   const isSessionsActive = pathname.includes("/sessions");
   const isSchedulesActive = pathname.includes("/schedules");
@@ -1066,6 +1089,7 @@ function DesktopSidebar({
               testID="sidebar-global-new-workspace"
               variant="compact"
               shortcutKeys={newWorkspaceKeys}
+              onCollapse={pathname === "/lark-workbench" ? handleCollapseLarkNav : undefined}
             />
             <SidebarHeaderRow
               icon={MessageSquare}
@@ -1173,6 +1197,12 @@ const staticStyles = RNStyleSheet.create({
 });
 
 const styles = StyleSheet.create((theme) => ({
+  newWorkspaceHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingRight: theme.spacing[2],
+  },
+  newWorkspaceHeaderMain: { flex: 1, minWidth: 0 },
   sidebarHeaderGroup: {
     paddingTop: theme.spacing[2],
     gap: 2,

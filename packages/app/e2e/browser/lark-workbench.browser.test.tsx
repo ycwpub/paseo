@@ -390,6 +390,7 @@ test("账号切换保留各自草稿，窄屏切换原始消息与 AI", async ()
   mount();
   await page.getByTestId("workbench-message-one").click();
   await expect.element(page.getByRole("textbox", { name: "飞书消息" })).toHaveValue("账号一草稿");
+  await page.getByRole("button", { name: "展开消息信息", exact: true }).click();
   await page.getByRole("button", { name: "AI 面板", exact: true }).click();
   await expect.element(page.getByRole("textbox", { name: "AI 指令" })).toBeVisible();
   await page.screenshot({ path: "/tmp/paseo-lark-workbench-narrow-20261217.png" });
@@ -416,6 +417,7 @@ test("按账号与原话题发送，失败保留草稿", async () => {
 test("明确选择当前消息后批量完成，关注规则严格小于真实人数阈值", async () => {
   await page.viewport(1500, 950);
   mount();
+  await page.getByRole("button", { name: "展开搜索与排序", exact: true }).click();
   await page.getByRole("button", { name: "选择当前已加载消息", exact: true }).click();
   await page.getByRole("button", { name: "完成所选事项", exact: true }).click();
   expect(request).toHaveBeenCalledWith({
@@ -559,6 +561,7 @@ test("窄屏切换保留 AI 输出关联，历史源引用可以定位原文", a
   await page.viewport(390, 844);
   mount("ai-state", "project");
   await page.getByTestId("workbench-message-one").click();
+  await page.getByRole("button", { name: "展开消息信息", exact: true }).click();
   await page.getByRole("button", { name: "AI 面板", exact: true }).click();
   await page.getByRole("textbox", { name: "AI 指令" }).fill("总结");
   await page.getByRole("button", { name: "发送 AI 指令", exact: true }).click();
@@ -592,6 +595,7 @@ test("超过 500 条的明确选择按协议限制分批完成和恢复", async 
       />,
     ),
   );
+  await page.getByRole("button", { name: "展开搜索与排序", exact: true }).click();
   await page.getByRole("button", { name: "选择当前已加载消息", exact: true }).click();
   await page.getByRole("button", { name: "完成所选事项", exact: true }).click();
   await page.getByRole("button", { name: "恢复所选事项", exact: true }).click();
@@ -679,6 +683,7 @@ test("搜索事项和消息支持清除及当前分类查询", async () => {
     ),
   );
   await page.getByRole("button", { name: "全部消息", exact: true }).click();
+  await page.getByRole("button", { name: "展开搜索与排序", exact: true }).click();
   await page.getByRole("textbox", { name: "搜索事项和消息", exact: true }).fill("  关键词  ");
   await expect.element(page.getByTestId("workbench-message-plain")).toBeVisible();
   expect(document.querySelector('[data-testid="workbench-message-one"]')).toBeNull();
@@ -723,8 +728,187 @@ test("窄屏可以进入历史事项并搜索会议标题", async () => {
     ),
   );
   await page.getByRole("button", { name: "历史事项", exact: true }).click();
+  await page.getByRole("button", { name: "展开搜索与排序", exact: true }).click();
   await page.getByRole("textbox", { name: "搜索事项和消息", exact: true }).fill("年度复盘");
   await expect.element(page.getByTestId("workbench-message-done")).toBeVisible();
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(391);
   await page.screenshot({ path: "/tmp/paseo-lark-workbench-history-narrow-20261217.png" });
+});
+
+test("点击事项展示整个会话消息并支持加载更早记录", async () => {
+  await page.viewport(1500, 950);
+  const target = {
+    ...message,
+    id: "target",
+    messageId: "source-target",
+    content: "当前事项内容",
+    createTime: 3,
+    threadId: "topic",
+  };
+  const sibling = {
+    ...message,
+    id: "sibling",
+    messageId: "source-sibling",
+    content: "同会话其他话题消息",
+    createTime: 2,
+    threadId: "other",
+  };
+  const older = {
+    ...message,
+    id: "older",
+    messageId: "source-older",
+    content: "更早的会话消息",
+    createTime: 1,
+  };
+  request.mockImplementation(async (action) => {
+    if (action.op === "messages") {
+      if (action.cursor)
+        return {
+          requestId: "test",
+          error: null,
+          messages: [older],
+          hasMore: false,
+          cursor: null,
+        };
+      return {
+        requestId: "test",
+        error: null,
+        messages: [sibling, target],
+        hasMore: true,
+        cursor: "target",
+      };
+    }
+    return { requestId: "test", error: null, agentId: "agent" };
+  });
+  mount();
+  flushSync(() =>
+    root?.render(
+      <WorkbenchInbox
+        serverId="host"
+        accountId="account"
+        config={{ accountId: "account", enabled: true }}
+        messages={[target]}
+        conversations={[
+          { accountId: "account", chatId: "chat", chatType: "group", name: "项目群" },
+        ]}
+        request={request}
+        onRefresh={vi.fn()}
+        onOpenAgent={vi.fn()}
+      />,
+    ),
+  );
+  await page.getByTestId("workbench-message-target").click();
+  await expect
+    .element(page.getByTestId("workbench-source-sibling"))
+    .toHaveTextContent("同会话其他话题消息");
+  await expect
+    .element(page.getByTestId("workbench-source-target"))
+    .toHaveTextContent("当前事项内容");
+  expect(request).toHaveBeenCalledWith(
+    expect.objectContaining({ op: "messages", filter: "messages", chatId: "chat" }),
+  );
+  expect(request).not.toHaveBeenCalledWith(
+    expect.objectContaining({ op: "messages", threadId: "topic" }),
+  );
+  await page.getByRole("button", { name: "加载更早消息", exact: true }).click();
+  await expect
+    .element(page.getByTestId("workbench-source-older"))
+    .toHaveTextContent("更早的会话消息");
+});
+
+test("点击旧事项时自动分页并滚动定位到该事项位置", async () => {
+  await page.viewport(1500, 950);
+  const history = Array.from({ length: 40 }, (_, index) => ({
+    ...message,
+    id: `m${index}`,
+    messageId: `src-${index}`,
+    content: `历史消息 ${index}`,
+    createTime: (index + 1) * 1000,
+  }));
+  const target = history[10];
+  request.mockImplementation(async (action) => {
+    if (action.op === "messages") {
+      if (!action.cursor)
+        return {
+          requestId: "test",
+          error: null,
+          messages: history.slice(20).toReversed(),
+          hasMore: true,
+          cursor: history[20].id,
+        };
+      return {
+        requestId: "test",
+        error: null,
+        messages: history.slice(0, 20).toReversed(),
+        hasMore: false,
+        cursor: null,
+      };
+    }
+    return { requestId: "test", error: null, agentId: "agent" };
+  });
+  mount();
+  flushSync(() =>
+    root?.render(
+      <WorkbenchInbox
+        serverId="host"
+        accountId="account"
+        config={{ accountId: "account", enabled: true }}
+        messages={[target]}
+        conversations={[
+          { accountId: "account", chatId: "chat", chatType: "group", name: "项目群" },
+        ]}
+        request={request}
+        onRefresh={vi.fn()}
+        onOpenAgent={vi.fn()}
+      />,
+    ),
+  );
+  await page.getByTestId("workbench-message-m10").click();
+  await expect.element(page.getByTestId("workbench-source-m39")).toBeVisible();
+  await expect.element(page.getByTestId("workbench-source-m0")).toBeVisible();
+  await expect
+    .poll(
+      () =>
+        (document.querySelector('[data-testid="workbench-source-scroll"]') as HTMLElement | null)
+          ?.scrollTop ?? 0,
+    )
+    .toBeGreaterThan(0);
+});
+
+test("关注项仅展示最多四个字，消息头部默认单行且搜索排序可折叠", async () => {
+  await page.viewport(1500, 950);
+  mount();
+  flushSync(() =>
+    root?.render(
+      <WorkbenchInbox
+        serverId="host"
+        accountId="account"
+        config={{ accountId: "account", enabled: true, watchedChatIds: ["chat"] }}
+        messages={[message]}
+        conversations={[
+          { accountId: "account", chatId: "chat", chatType: "group", name: "很长很长的群聊名称" },
+        ]}
+        request={request}
+        onRefresh={vi.fn()}
+        onOpenAgent={vi.fn()}
+      />,
+    ),
+  );
+  await expect.element(page.getByText("很长很长", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByRole("textbox", { name: "搜索事项和消息" }))
+    .not.toBeInTheDocument();
+  await page.getByTestId("workbench-message-one").click();
+  await expect
+    .element(page.getByRole("button", { name: "展开消息信息", exact: true }))
+    .toBeVisible();
+  await expect
+    .element(page.getByText("阅读、回复与 AI 处理不会自动完成事项。", { exact: true }))
+    .not.toBeInTheDocument();
+  await page.getByRole("button", { name: "展开消息信息", exact: true }).click();
+  await expect
+    .element(page.getByText("阅读、回复与 AI 处理不会自动完成事项。", { exact: true }))
+    .toBeVisible();
+  await page.getByRole("button", { name: "展开搜索与排序", exact: true }).click();
+  await expect.element(page.getByRole("textbox", { name: "搜索事项和消息" })).toBeVisible();
 });

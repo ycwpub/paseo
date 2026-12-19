@@ -1,6 +1,7 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-new-object-as-prop -- Host and account controls bind current selections. */
 import { useEffect, useState, type ReactNode } from "react";
 import { ScrollView, Text, View } from "react-native";
+import { PanelLeftOpen } from "lucide-react-native";
 import type {
   LarkWorkbenchConfig,
   LarkWorkbenchConversation,
@@ -8,10 +9,12 @@ import type {
 import { MenuHeader } from "@/components/headers/menu-header";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHosts } from "@/runtime/host-runtime";
 import { useLarkUserIdentity } from "@/screens/settings/channels/use-lark-user-identity";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
+import { usePanelStore } from "@/stores/panel-store";
 import { useWorkbench } from "./use-workbench";
 import { WorkbenchInbox } from "./inbox";
 import { ConversationEditor, WorkbenchSettings } from "./settings";
@@ -23,6 +26,9 @@ import type { WorkbenchMessageQuery } from "./model";
 export function WorkbenchScreen() {
   const styles = useWorkbenchStyles();
   const hosts = useHosts();
+  const isCompact = useIsCompactFormFactor();
+  const sidebarOpen = usePanelStore((state) => state.desktop.agentListOpen);
+  const openSidebar = usePanelStore((state) => state.openDesktopAgentList);
   const [selectedHost, setSelectedHost] = useState<string | null>(null);
   const serverId =
     hosts.find((host) => host.serverId === selectedHost)?.serverId ?? hosts[0]?.serverId;
@@ -30,24 +36,38 @@ export function WorkbenchScreen() {
     <View style={styles.root}>
       <MenuHeader title="飞书工作台" />
       <View style={styles.toolbar}>
-        <SelectField
-          field={false}
-          label="主机"
-          value={serverId ?? null}
-          selectedDisplay={
-            hosts.find((host) => host.serverId === serverId)
-              ? { label: hosts.find((host) => host.serverId === serverId)!.label }
-              : null
-          }
-          placeholder="选择主机"
-          options={hosts.map((host) => ({
-            id: host.serverId,
-            value: host.serverId,
-            label: host.label,
-          }))}
-          onChange={setSelectedHost}
-          emptyText="请先连接主机"
-        />
+        <View style={styles.row}>
+          {!isCompact && !sidebarOpen ? (
+            <Button
+              size="sm"
+              variant="outline"
+              leftIcon={PanelLeftOpen}
+              accessibilityLabel="展开工作区导航"
+              testID="workbench-expand-sidebar"
+              onPress={() => openSidebar?.()}
+            >
+              展开导航
+            </Button>
+          ) : null}
+          <SelectField
+            field={false}
+            label="主机"
+            value={serverId ?? null}
+            selectedDisplay={
+              hosts.find((host) => host.serverId === serverId)
+                ? { label: hosts.find((host) => host.serverId === serverId)!.label }
+                : null
+            }
+            placeholder="选择主机"
+            options={hosts.map((host) => ({
+              id: host.serverId,
+              value: host.serverId,
+              label: host.label,
+            }))}
+            onChange={setSelectedHost}
+            emptyText="请先连接主机"
+          />
+        </View>
       </View>
       {serverId ? (
         <HostWorkbench key={serverId} serverId={serverId} />

@@ -1,5 +1,12 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 model-aggregator-ark-model-list
+
+方舟源目标详情页不再显示「拉取模型列表」按钮（该按钮只拉取聚合代理聚合后的 Ferry 模型目录，方舟没有模型列表接口，误点会提示「未发现新的 Ferry 模型」）；方舟源只保留手动「添加模型」。模型前缀提示改为显示当前目标配置的模型前缀，而不是固定写死 `ark-` / `ferry-`。
+
+Owned：`packages/app/src/provider-settings/internal/model-aggregator-target-page.tsx`、`model-aggregator-panel.browser.test.tsx`；文档 `docs/product-extensions/model-aggregator.md`。
+验证：聚合面板 Chromium 浏览器定向测试、app typecheck、改动文件 oxlint 与 oxfmt 通过。未提交、未合并，未重启共享 6767 daemon。
+
 ## 2026-12-19 model-aggregator-ferry-codex-priority
 
 聚合代理拉取 Ferry 模型列表统一使用 codex 身份（`User-Agent: codex`），Ferry 源返回 codex 模型 ID（`ferry-...`）而非 Claude ID；目标三级页提示与模型 ID 占位同步为 codex 示例。支持为下游指定模型设置列表优先级 `priority`：默认 100，数值越大越靠前，相同优先级保持原有顺序（目标顺序、目标内手动模型在前再上游列表顺序），所有下游源模型合并后统一排序；表单、协议校验、运行时快照与 `/v1/models` 输出均携带优先级，条目输出 `priority` 字段。

@@ -503,6 +503,11 @@ it("target detail page edits ark manual models and match conditions", async () =
     "ep-20261214193227-fjkqw",
   );
   expect(screen.getByDisplayValue("DeepSeek V4.1 Flash")).toBeTruthy();
+  expect(screen.queryByTestId("agg-pull-ferry-models")).toBeNull();
+  expect(screen.getByText(/模型名会带上前缀： ark-\.\.\./u)).toBeTruthy();
+  await page.getByTestId("agg-target-prefix").fill("ledger-");
+  await waitFor(() => expect(screen.getByText(/模型名会带上前缀： ledger-\.\.\./u)).toBeTruthy());
+  await page.getByTestId("agg-target-prefix").fill("ark-");
   await page.getByTestId("agg-model-priority-0").fill("120");
 
   await page.getByTestId("agg-target-match-pattern").fill("ark-");

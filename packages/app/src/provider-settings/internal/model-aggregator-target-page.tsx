@@ -255,7 +255,7 @@ export function ModelAggregatorTargetPage({
   }, [host, target]);
 
   const handlePullFerryModels = useCallback(async () => {
-    if (!target) return;
+    if (!target || target.sourceType !== "ferry") return;
     const response = await host.act({ type: "listModels" }, "listModels");
     if (!response.ok) {
       setFeedback({
@@ -369,6 +369,7 @@ export function ModelAggregatorTargetPage({
 
   const isNew = targetId === "new";
   const exposedIds = exposedModelIdsForDraft(target);
+  const modelPrefix = target.modelPrefix.trim();
 
   return (
     <SettingsSection title={isNew ? "新增转发目标" : `转发目标 · ${target.name || target.id}`}>
@@ -513,7 +514,7 @@ export function ModelAggregatorTargetPage({
         />
         <Text style={styles.hint}>
           聚合代理返回给上游的模型名会带上前缀：
-          {target.sourceType === "ark" ? " ark-..." : " ferry-..."}
+          {modelPrefix ? ` ${modelPrefix}...` : " 无（未配置前缀）"}
           ；上游需使用该模型名请求聚合代理。当前对外模型预览：
           {exposedIds.length > 0 ? ` ${exposedIds.join("、")}` : " 暂无（请先添加模型）"}
         </Text>
@@ -604,15 +605,17 @@ export function ModelAggregatorTargetPage({
             模型配置{target.sourceType === "ferry" ? "（Ferry 模型列表）" : "（方舟手动接入）"}
           </Text>
           <View style={styles.grow} />
-          <Button
-            size="sm"
-            variant="outline"
-            loading={host.busyKey === "listModels"}
-            onPress={handlePullFerryModels}
-            testID="agg-pull-ferry-models"
-          >
-            拉取模型列表
-          </Button>
+          {target.sourceType === "ferry" ? (
+            <Button
+              size="sm"
+              variant="outline"
+              loading={host.busyKey === "listModels"}
+              onPress={handlePullFerryModels}
+              testID="agg-pull-ferry-models"
+            >
+              拉取模型列表
+            </Button>
+          ) : null}
           <Button size="sm" variant="outline" onPress={addModel} testID="agg-add-model">
             添加模型
           </Button>

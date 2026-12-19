@@ -10,6 +10,7 @@ const d0: DefaultsNode = {
         maxWaitMs: { k: "d", v: 86400000 },
         safetyRatio: { k: "d", v: 0.85 },
         outputReserveTokens: { k: "d", v: 4096 },
+        groups: { k: "d", v: [] },
       },
     },
   },

@@ -72,31 +72,39 @@ export function buildRuntimeSnapshot(
     defaultTargetId: config.defaultTargetId,
     targets: config.targets.map((target) => {
       const auth = target.auth;
-      if (auth.type === "none")
-        return {
-          id: target.id,
-          name: target.name,
-          baseUrl: target.baseUrl,
-          auth: { type: "none" },
-        };
-      const secret = secrets[auth.secretRef] ?? "";
-      if (auth.type === "bearer") {
-        return {
-          id: target.id,
-          name: target.name,
-          baseUrl: target.baseUrl,
-          auth: { type: "bearer", secret },
-        };
-      }
-      return {
+      const common = {
         id: target.id,
         name: target.name,
         baseUrl: target.baseUrl,
+        ...(target.modelsUrl ? { modelsUrl: target.modelsUrl } : {}),
+        ...(target.models?.length ? { models: target.models } : {}),
+        ...(target.modelMapping ? { modelMapping: target.modelMapping } : {}),
+        ...(target.modelQuotas && Object.keys(target.modelQuotas).length
+          ? { modelQuotas: target.modelQuotas }
+          : {}),
+      };
+      if (auth.type === "none") {
+        return {
+          ...common,
+          auth: { type: "none" },
+        };
+      }
+      const secret = auth.secretRef ? (secrets[auth.secretRef] ?? "") : "";
+      const envKey = auth.envKey ? { envKey: auth.envKey } : {};
+      if (auth.type === "bearer") {
+        return {
+          ...common,
+          auth: { type: "bearer", secret, ...envKey },
+        };
+      }
+      return {
+        ...common,
         auth: {
           type: "header",
           headerName: auth.headerName,
           valuePrefix: auth.valuePrefix ?? "",
           secret,
+          ...envKey,
         },
       };
     }),
@@ -143,8 +151,14 @@ export async function writeRuntimeSnapshot(
 
 /** Public target list: never includes secret material. */
 export function publicTargets(config: AggregatorConfig, secrets: SecretMap) {
-  return config.targets.map((target) => ({
-    ...target,
-    secretConfigured: target.auth.type === "none" || Boolean(secrets[target.auth.secretRef]),
-  }));
+  return config.targets.map((target) => {
+    const auth = target.auth;
+    return {
+      ...target,
+      secretConfigured:
+        auth.type === "none" ||
+        Boolean(auth.envKey) ||
+        Boolean(auth.secretRef && secrets[auth.secretRef]),
+    };
+  });
 }

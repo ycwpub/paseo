@@ -3546,6 +3546,7 @@ export class Session {
         (message) => this.emit(message),
         () =>
           buildAggregatorRuntimeExtras(this.paseoHome, this.daemonConfigStore.get().arkConnections),
+        () => this.daemonConfigStore.get().arkConnections,
       ) ??
       dispatchModelCoordination(
         msg,

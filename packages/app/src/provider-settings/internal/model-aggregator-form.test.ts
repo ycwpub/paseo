@@ -49,6 +49,36 @@ describe("aggregator form model", () => {
     expect(secrets).toEqual({});
   });
 
+  it("supports envKey auth, model list overrides and prefix/rename mapping", () => {
+    const form = validForm();
+    form.targets[0]!.authKind = "bearer";
+    form.targets[0]!.envKey = "LIFE_SETTLE_ONCALL_ARK_API_KEY";
+    form.targets[0]!.modelsUrl = "https://ark.example/v1/models";
+    form.targets[0]!.modelsText = "ep-one\nep-two";
+    form.targets[0]!.modelPrefix = "team/";
+    form.targets[0]!.renamesText = "ep-one=main\nep-two=mini";
+    const { config, secrets } = buildSavePayload(form);
+    expect(config.targets[0]).toMatchObject({
+      auth: { type: "bearer", envKey: "LIFE_SETTLE_ONCALL_ARK_API_KEY" },
+      modelsUrl: "https://ark.example/v1/models",
+      models: ["ep-one", "ep-two"],
+      modelMapping: { prefix: "team/", renames: { "ep-one": "main", "ep-two": "mini" } },
+    });
+    expect(secrets).toEqual({});
+    expect(validateForm(form)).toEqual([]);
+  });
+
+  it("rejects invalid env keys, model list URLs and duplicate mapped names", () => {
+    const form = validForm();
+    form.targets[0]!.authKind = "bearer";
+    form.targets[0]!.envKey = "not-valid-key";
+    form.targets[0]!.modelsUrl = "ftp://bad";
+    form.targets[0]!.renamesText = "ep-a=same\nep-b=same";
+    const fields = validateForm(form).map((issue) => issue.field);
+    expect(fields).toContain("target:t1");
+    expect(fields.filter((field) => field === "target:t1").length).toBeGreaterThanOrEqual(3);
+  });
+
   it("validates loopback host, port range, urls and references", () => {
     const form = validForm();
     expect(validateForm(form)).toEqual([]);
@@ -124,43 +154,43 @@ describe("aggregator form model", () => {
     expect(form.routes[0]!.priority).toBe("1");
   });
 
-  it("builds quota groups, route binding and shared coordinator config", () => {
+  it("builds per-model quotas, route fallback TPM and shared coordinator config", () => {
     const form = validForm();
     form.quotaEnabled = true;
-    form.quotaGroups = [{ id: "ark-main", name: "方舟主接入点", tpm: "120000" }];
-    form.routes[0]!.quotaGroupId = "ark-main";
+    form.targets[0]!.modelQuotasText = "ep-one=120000\nep-two=80000";
+    form.routes[0]!.quotaTpm = "50000";
     form.quotaCoordinatorMode = "client";
     form.quotaCoordinatorUrl = "http://10.0.0.2:8792";
     form.quotaCoordinatorSecretInput = "shared-secret";
     form.quotaCoordinatorFallbackLocal = false;
     const { config, secrets } = buildSavePayload(form);
+    expect(config.targets[0]!.modelQuotas).toEqual({ "ep-one": 120000, "ep-two": 80000 });
+    expect(config.routes[0]!.quotaTpm).toBe(50000);
+    expect(config.routes[0]!.quotaGroupId).toBeUndefined();
     expect(config.quota).toMatchObject({
       enabled: true,
       maxWaitMs: 86_400_000,
       safetyRatio: 0.85,
       outputReserveTokens: 4096,
-      groups: [{ id: "ark-main", name: "方舟主接入点", tpm: 120000 }],
+      groups: [],
       coordinatorUrl: "http://10.0.0.2:8792",
       coordinatorSecretRef: "quota-coordinator",
       coordinatorFallbackLocal: false,
     });
-    expect(config.routes[0]!.quotaGroupId).toBe("ark-main");
     expect(secrets).toEqual({ "quota-coordinator": "shared-secret" });
+    expect(validateForm(form)).toEqual([]);
   });
 
-  it("validates quota settings and route group references", () => {
+  it("validates model quotas, route fallback TPM and quota settings", () => {
     const form = validForm();
     form.quotaEnabled = true;
-    form.quotaGroups = [
-      { id: "g1", name: "组1", tpm: "1000" },
-      { id: "g1", name: "组2", tpm: "0" },
-    ];
-    form.routes[0]!.quotaGroupId = "missing";
+    form.targets[0]!.modelQuotasText = "ep-one=0\nbad-line";
+    form.routes[0]!.quotaTpm = "0";
     form.quotaMaxWaitMs = "604800001";
     form.quotaSafetyRatio = "1.5";
     form.quotaOutputReserveTokens = "-1";
     let fields = validateForm(form).map((issue) => issue.field);
-    expect(fields).toContain("quota-group:g1");
+    expect(fields).toContain("target:t1");
     expect(fields).toContain("quotaMaxWaitMs");
     expect(fields).toContain("quotaSafetyRatio");
     expect(fields).toContain("quotaOutputReserveTokens");
@@ -181,27 +211,51 @@ describe("aggregator form model", () => {
     expect(fields).toContain("quotaCoordinatorServePort");
   });
 
-  it("round-trips quota config and never pulls the stored secret into the form", () => {
+  it("round-trips model quotas and migrates legacy quota groups", () => {
     const form = validForm();
     form.quotaEnabled = true;
-    form.quotaGroups = [{ id: "g1", name: "组1", tpm: "1000" }];
-    form.routes[0]!.quotaGroupId = "g1";
+    form.targets[0]!.modelQuotasText = "ep-one=1000";
+    form.routes[0]!.quotaTpm = "500";
     form.quotaCoordinatorMode = "host";
     form.quotaCoordinatorServePort = "8792";
     form.quotaCoordinatorSecretConfigured = true;
     const payload = buildSavePayload(form);
-    const status = {
+    const roundTripped = formFromStatus({
       config: payload.config,
       targets: [],
       quotaSecretConfigured: true,
-    } as unknown as ModelAggregatorStatus;
-    const roundTripped = formFromStatus(status);
+    } as unknown as ModelAggregatorStatus);
     expect(roundTripped.quotaEnabled).toBe(true);
-    expect(roundTripped.quotaGroups).toMatchObject([{ id: "g1", name: "组1", tpm: "1000" }]);
-    expect(roundTripped.routes[0]!.quotaGroupId).toBe("g1");
+    expect(roundTripped.targets[0]!.modelQuotasText).toBe("ep-one=1000");
+    expect(roundTripped.routes[0]!.quotaTpm).toBe("500");
     expect(roundTripped.quotaCoordinatorMode).toBe("host");
     expect(roundTripped.quotaCoordinatorServePort).toBe("8792");
     expect(roundTripped.quotaCoordinatorSecretConfigured).toBe(true);
     expect(roundTripped.quotaCoordinatorSecretInput).toBe("");
+
+    const legacy = buildSavePayload(form).config;
+    legacy.quota = {
+      ...legacy.quota!,
+      groups: [{ id: "g1", name: "旧组", tpm: 120000 }],
+    };
+    legacy.routes[0] = {
+      ...legacy.routes[0]!,
+      match: "exact",
+      pattern: "team/ep-one",
+      quotaGroupId: "g1",
+      quotaTpm: undefined,
+    };
+    legacy.targets[0] = {
+      ...legacy.targets[0]!,
+      modelMapping: { prefix: "team/" },
+      modelQuotas: undefined,
+    };
+    const migrated = formFromStatus({
+      config: legacy,
+      targets: [],
+      quotaSecretConfigured: true,
+    } as unknown as ModelAggregatorStatus);
+    expect(migrated.targets[0]!.modelQuotasText).toBe("ep-one=120000");
+    expect(migrated.routes[0]!.quotaTpm).toBe("120000");
   });
 });

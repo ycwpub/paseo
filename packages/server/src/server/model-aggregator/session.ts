@@ -1,4 +1,5 @@
 import type { SessionInboundMessage, SessionOutboundMessage } from "@getpaseo/protocol/messages";
+import type { ArkConnection } from "@getpaseo/protocol/ark-models";
 import { getModelAggregatorService } from "./service.js";
 import type { AggregatorRuntimeExtras } from "./store.js";
 
@@ -7,10 +8,12 @@ export function dispatchModelAggregator(
   home: string,
   emit: (message: SessionOutboundMessage) => void,
   extrasProvider?: () => Promise<AggregatorRuntimeExtras> | AggregatorRuntimeExtras,
+  apiProviders?: () => Record<string, ArkConnection>,
 ): Promise<void> | undefined {
   if (message.type !== "model_aggregator.manage.request") return undefined;
   const service = getModelAggregatorService(home);
   if (extrasProvider) service.setRuntimeExtrasProvider(extrasProvider);
+  service.setApiProvidersProvider(apiProviders);
   return service.manage(message.action).then(
     (result) =>
       emit({

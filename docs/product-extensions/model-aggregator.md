@@ -12,7 +12,22 @@ Paseo 内置透明模型聚合代理，在“Agent 与模型”主页面展示�
 服务配置作用于当前所选主机：名称、监听端口、Node 可执行路径、独立运行目录和
 登录自启。默认 `127.0.0.1:8791`，端口允许 1024–65535，首期仅监听回环地址。
 “转发目标”是代理实际请求的模型服务地址，支持 HTTP/HTTPS 与基础路径，
-认证方式支持无认证、Bearer 和自定义请求头，凭据以 `secretRef` 引用私有快照。
+认证方式支持无认证、Bearer 和自定义请求头，凭据可用 `secretRef` 引用私有快照，
+或用 `envKey` 指定代理进程环境变量名（运行器优先读取环境变量，缺失时回退到快照值；
+安装自启服务时会把当前可解析的环境变量写入受限的服务单元）。若调用方请求自带
+`Authorization` 或 `X-Api-Key`，代理视为上游自带密钥并原样透传，不注入目标凭据；
+Paseo 生成的 Agent 配置使用的占位凭据 `aggregator` 会被识别并忽略，避免覆盖目标凭据。
+
+模型列表接口 `GET /v1/models` 会并发拉取各目标的 `modelsUrl`（默认 `baseUrl + /models`，
+支持 OpenAI `data` 与 `models` 两种列表字段），并合并各目标静态 `models`，去重后返回
+`{ object: "list", data: [...] }`，条目附带 `target_id` 与 `upstream_id`。模型默认沿用
+下游原始 ID，可按目标配置 `modelMapping.prefix` 统一加前缀、`modelMapping.renames`
+将上游模型重命名为对外的模型 ID；生成请求时按同一映射反解回真实上游模型名。
+
+页面提供目标与路由的新增、编辑、启用/禁用、测试路由、测试目标、健康检查、日志、
+启停、重启、刷新模型列表、导入既有代理、导入 API 模型提供方、写入/替换多 Agent 配置；
+窄屏下操作区纵向堆叠。导入可读取本机或开发机既有 `~/.codex-model-aggregator` 配置并展示预览，
+不会仅因打开页面就接管服务或占用端口。
 
 路由规则按优先级降序执行，相同优先级按列表顺序执行，第一条匹配即选定目标；
 匹配方式支持精确、前缀和简单 `*` / `?` 通配，不执行脚本或任意正则。
@@ -23,26 +38,33 @@ session/thread/conversation ID、`prompt_cache_key`、`previous_response_id` 等
 保留资源路径和查询参数；禁止目标指回代理本身导致转发循环。SSE 使用流式转发与
 背压，客户端断开时取消上游请求。上游状态码、错误体与 usage 字段保留。
 
-页面提供目标与路由的新增、编辑、启用/禁用、测试路由、测试目标、健康检查、
-日志、启停、重启、导入既有代理和写入 Codex provider；窄屏下操作区纵向堆叠。
-导入可读取本机或开发机既有 `~/.codex-model-aggregator` 配置并展示预览，
-不会仅因打开页面就接管服务或占用端口。写入 Codex 会幂等更新
-`~/.codex/config.toml` 的 `[model_providers.aggregator]`，可选设为默认并生成
-profile，修改前备份并保留其他 provider、注释与配置。
+Agent 接入支持 Codex、Claude、TRAE CLI 与 OpenCode，可生成独立配置目录与
+`start.command` 启动脚本，或替换默认/指定路径的原配置文件；替换前生成带时间戳备份，
+保留其他 provider/字段。Codex 配置同时生成 `aggregator.models.json` 模型目录并写入
+`model_catalog_json`，daemon 定时刷新该目录以同步聚合代理模型列表；Paseo 各 Agent 的
+`modelSources` 可一键指向聚合代理 `/v1/models` 并定期缓存，配合 `labelPrefix` 与模型
+标签实现二次重命名。现有 API 模型提供方可一键导入为聚合代理目标与精确路由，凭据保留为
+`envKey` 环境变量引用，不复制明文密钥，且不改变原有 API 提供方。
 
 ## 额度令牌桶（TPM）
 
-聚合代理可选启用按“同一 API Key + 同一方舟接入点”划分的额度组，在路由规则上绑定
-`quotaGroupId`。额度以每分钟 token 数（TPM）配置，实际窗口限额按安全系数折算
-（默认 0.85）。请求进入代理后先按“输入估算 + 输出预留”预扣令牌，预留输出的上限由
-`outputReserveTokens` 配置（默认 4096，请求内 `max_output_tokens` /
-`max_completion_tokens` / `max_tokens` 更小时取小值）；令牌不足时在该额度组内按
-到达顺序排队，但能放下的后续请求可先通过。等待超过 `maxWaitMs`（默认 60000，最大
-120000）时返回协议兼容的 429（Responses/Chat 为 OpenAI error 体，Messages 为
-Anthropic error 体，带 `retry-after`），交给现有 Ark 过载自动续跑兜底。上游非 2xx
-或请求中断会释放预留；2xx 结束后按响应 usage 实际结算（Responses、Chat、Messages
-流式与 JSON 均可识别，多退少补），缺少 usage 时按预留值结算。账本仅保存在内存，
-重启后清零，不跨进程持久化。
+聚合代理可选启用模型粒度额度：在目标上配置 `modelQuotas`（键为上游模型 ID，值为
+每分钟 token 数 TPM），界面上直接在「转发目标」中按行填写 `上游模型=TPM`，不再维护
+独立的额度组配置。路由可配置可选 `quotaTpm` 作为未配置模型额度时的兜底。令牌桶 key
+由目标、目标 Base URL 与上游模型自动派生，同一上游模型的多个对外别名、前缀或重命名
+自动共用一个桶，不同目标或不同上游模型各自独立。旧配置中的 `quota.groups` 与路由
+`quotaGroupId` 仍可由运行器兼容读取，页面加载时会按精确路由迁移为模型额度，通配路由
+迁移为兜底 TPM；新保存的配置不再写入独立额度组。
+
+实际窗口限额按安全系数折算（默认 0.85）。请求进入代理后先按“输入估算 + 输出预留”
+预扣令牌，预留输出的上限由 `outputReserveTokens` 配置（默认 4096，请求内
+`max_output_tokens` / `max_completion_tokens` / `max_tokens` 更小时取小值）；令牌不足
+时在该模型桶内按到达顺序排队，但能放下的后续请求可先通过。等待超过 `maxWaitMs` 时
+返回协议兼容的 429（Responses/Chat 为 OpenAI error 体，Messages 为 Anthropic error
+体，带 `retry-after`），交给现有 Ark 过载自动续跑兜底。上游非 2xx 或请求中断会释放
+预留；2xx 结束后按响应 usage 实际结算（Responses、Chat、Messages 流式与 JSON 均可
+识别，多退少补），缺少 usage 时按预留值结算。账本仅保存在内存，重启后清零，不跨进程
+持久化。
 
 共享额度协调端是运行器内的可选独立监听端口（`coordinatorServeHost` /
 `coordinatorServePort`，需配置共享密钥引用），调用方配置 `coordinatorUrl` 与同一
@@ -77,11 +99,12 @@ Linux 未开启 linger 时提示登录前不保证启动；其他平台明确提
 
 - 协议与校验位于 `packages/protocol/src/model-aggregator.ts`，新增受
   `modelAggregator` 能力门控的 `model_aggregator.manage.request/response`，
-  操作包括 `status/save/install/start/stop/restart/logs/testRoute/testTarget/importExisting/writeCodexProfile/uninstallService`，
+  操作包括 `status/save/install/start/stop/restart/logs/testRoute/testTarget/importExisting/writeCodexProfile/writeAgentProfile/listModels/importApiProviders/uninstallService`，
   权限为 `daemon.manage`。
 - 服务端位于 `packages/server/src/server/model-aggregator/`：纯路由核心 `routing.ts`、
   配置与密钥存储 `store.ts`、独立运行器 `aggregator-runner.mjs`、OS 服务
-  `autostart.ts`、Codex 接入 `codex-profile.ts`、旧代理导入 `import-existing.ts`、
+  `autostart.ts`、Codex 接入 `codex-profile.ts`、多 Agent 配置生成 `agent-profile.ts`、
+  API 模型提供方导入 `import-api-providers.ts`、旧代理导入 `import-existing.ts`、
   路径与 Node 运行时探测 `paths.ts` / `node-runtime.ts`，以及会话薄接线 `session.ts`。
 - App 主页面概览位于 `model-aggregator-overview.tsx`，二级配置页位于
   `model-aggregator-panel.tsx` 与 `model-aggregator-form.ts`，挂载在现有“Agent 与模型”

@@ -7,7 +7,6 @@ import {
   MODEL_AGGREGATOR_MAX_QUOTA_WAIT_MS,
   type AggregatorAuth,
   type AggregatorConfig,
-  type AggregatorQuotaGroup,
   type AggregatorRoute,
   type AggregatorTarget,
   type ModelAggregatorStatus,
@@ -21,16 +20,19 @@ export interface AggregatorTargetDraft {
   headerName: string;
   valuePrefix: string;
   secretRef: string;
+  /** Environment variable name resolved at request time; takes precedence over stored secret. */
+  envKey: string;
   /** Plaintext entered this session. Empty means "keep the stored secret". */
   secretInput: string;
   secretConfigured: boolean;
-}
-
-export interface AggregatorQuotaGroupDraft {
-  key?: string;
-  id: string;
-  name: string;
-  tpm: string;
+  modelsUrl: string;
+  /** One upstream model id per line. */
+  modelsText: string;
+  modelPrefix: string;
+  /** One `upstream=exposed` mapping per line (or a JSON object). */
+  renamesText: string;
+  /** One `upstreamModel=tpm` entry per line (or a JSON object). */
+  modelQuotasText: string;
 }
 
 export type AggregatorQuotaCoordinatorMode = "local" | "client" | "host";
@@ -43,7 +45,8 @@ export interface AggregatorRouteDraft {
   priority: string;
   targetId: string;
   modelOverride: string;
-  quotaGroupId: string;
+  /** Fallback TPM for models without a target modelQuotas entry. */
+  quotaTpm: string;
   enabled: boolean;
 }
 
@@ -61,7 +64,6 @@ export interface AggregatorFormState {
   quotaMaxWaitMs: string;
   quotaSafetyRatio: string;
   quotaOutputReserveTokens: string;
-  quotaGroups: AggregatorQuotaGroupDraft[];
   quotaCoordinatorMode: AggregatorQuotaCoordinatorMode;
   quotaCoordinatorUrl: string;
   quotaCoordinatorServeHost: string;
@@ -85,15 +87,6 @@ export function secretRefForTarget(targetId: string): string {
 
 export const QUOTA_COORDINATOR_SECRET_REF = "quota-coordinator";
 
-export function createEmptyQuotaGroup(): AggregatorQuotaGroupDraft {
-  return {
-    key: newDraftId("quota"),
-    id: newDraftId("quota"),
-    name: "",
-    tpm: "",
-  };
-}
-
 export function createEmptyTarget(): AggregatorTargetDraft {
   const id = newDraftId("target");
   return {
@@ -104,8 +97,14 @@ export function createEmptyTarget(): AggregatorTargetDraft {
     headerName: "",
     valuePrefix: "Bearer ",
     secretRef: secretRefForTarget(id),
+    envKey: "",
     secretInput: "",
     secretConfigured: false,
+    modelsUrl: "",
+    modelsText: "",
+    modelPrefix: "",
+    renamesText: "",
+    modelQuotasText: "",
   };
 }
 
@@ -118,7 +117,7 @@ export function createEmptyRoute(targetId = ""): AggregatorRouteDraft {
     priority: "0",
     targetId,
     modelOverride: "",
-    quotaGroupId: "",
+    quotaTpm: "",
     enabled: true,
   };
 }
@@ -138,7 +137,6 @@ export function createDefaultFormState(): AggregatorFormState {
     quotaMaxWaitMs: String(MODEL_AGGREGATOR_DEFAULT_QUOTA_MAX_WAIT_MS),
     quotaSafetyRatio: String(MODEL_AGGREGATOR_DEFAULT_QUOTA_SAFETY_RATIO),
     quotaOutputReserveTokens: String(MODEL_AGGREGATOR_DEFAULT_OUTPUT_RESERVE_TOKENS),
-    quotaGroups: [],
     quotaCoordinatorMode: "local",
     quotaCoordinatorUrl: "",
     quotaCoordinatorServeHost: "127.0.0.1",
@@ -150,15 +148,134 @@ export function createDefaultFormState(): AggregatorFormState {
   };
 }
 
+export function parseModelRenames(text: string): {
+  renames: Record<string, string>;
+  errors: string[];
+} {
+  const trimmed = text.trim();
+  if (!trimmed) return { renames: {}, errors: [] };
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return { renames: {}, errors: ["模型重命名需为 JSON 对象或每行 upstream=exposed。"] };
+      }
+      const renames: Record<string, string> = {};
+      const errors: string[] = [];
+      for (const [upstream, exposed] of Object.entries(parsed)) {
+        if (typeof exposed !== "string" || !upstream.trim() || !exposed.trim()) {
+          errors.push(`模型重命名无效：${upstream}`);
+        } else {
+          renames[upstream.trim()] = exposed.trim();
+        }
+      }
+      return { renames, errors };
+    } catch {
+      return { renames: {}, errors: ["模型重命名 JSON 解析失败。"] };
+    }
+  }
+  const renames: Record<string, string> = {};
+  const errors: string[] = [];
+  for (const line of trimmed.split(/\r?\n/)) {
+    const item = line.trim();
+    if (!item) continue;
+    const index = item.indexOf("=");
+    if (index <= 0 || index === item.length - 1) {
+      errors.push(`模型重命名需写成 upstream=exposed：${item}`);
+      continue;
+    }
+    const upstream = item.slice(0, index).trim();
+    const exposed = item.slice(index + 1).trim();
+    if (!upstream || !exposed) {
+      errors.push(`模型重命名需写成 upstream=exposed：${item}`);
+      continue;
+    }
+    if (renames[upstream] && renames[upstream] !== exposed) {
+      errors.push(`模型重命名重复：${upstream}`);
+      continue;
+    }
+    renames[upstream] = exposed;
+  }
+  return { renames, errors };
+}
+
+export function parseModelQuotas(text: string): {
+  quotas: Record<string, number>;
+  errors: string[];
+} {
+  const trimmed = text.trim();
+  if (!trimmed) return { quotas: {}, errors: [] };
+  const entries: Array<[unknown, unknown]> = [];
+  const errors: string[] = [];
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return { quotas: {}, errors: ["模型额度需为 JSON 对象或每行 上游模型=TPM。"] };
+      }
+      entries.push(...Object.entries(parsed));
+    } catch {
+      return { quotas: {}, errors: ["模型额度 JSON 解析失败。"] };
+    }
+  } else {
+    for (const line of trimmed.split(/\r?\n/)) {
+      const item = line.trim();
+      if (!item) continue;
+      const index = item.indexOf("=");
+      if (index <= 0 || index === item.length - 1) {
+        errors.push(`模型额度需写成 上游模型=TPM：${item}`);
+        continue;
+      }
+      entries.push([item.slice(0, index).trim(), item.slice(index + 1).trim()]);
+    }
+  }
+  const quotas: Record<string, number> = {};
+  for (const [rawModel, rawTpm] of entries) {
+    const model = typeof rawModel === "string" ? rawModel.trim() : "";
+    const tpm = typeof rawTpm === "number" ? rawTpm : Number.parseInt(String(rawTpm), 10);
+    if (!model) {
+      errors.push("模型额度缺少上游模型名。");
+      continue;
+    }
+    if (!Number.isInteger(tpm) || tpm < 1 || tpm > 100_000_000) {
+      errors.push(`模型 ${model} 的每分钟 token 数需为 1–100000000 的整数。`);
+      continue;
+    }
+    quotas[model] = tpm;
+  }
+  return { quotas, errors };
+}
+
+function formatModelQuotas(quotas: Record<string, number> | undefined): string {
+  return Object.entries(quotas ?? {})
+    .map(([model, tpm]) => `${model}=${tpm}`)
+    .join("\n");
+}
+
+export function parseStaticModels(text: string): string[] {
+  return [
+    ...new Set(
+      text
+        .split(/[\r\n,]+/)
+        .map((item) => item.trim())
+        .filter(Boolean),
+    ),
+  ];
+}
+
 function authFromDraft(draft: AggregatorTargetDraft): AggregatorAuth {
   if (draft.authKind === "none") return { type: "none" };
+  const envKey = draft.envKey.trim();
+  const credential = envKey
+    ? { envKey }
+    : { secretRef: draft.secretRef || secretRefForTarget(draft.id) };
   if (draft.authKind === "bearer") {
-    return { type: "bearer", secretRef: draft.secretRef || secretRefForTarget(draft.id) };
+    return { type: "bearer", ...credential };
   }
   return {
     type: "header",
     headerName: draft.headerName.trim(),
-    secretRef: draft.secretRef || secretRefForTarget(draft.id),
+    ...credential,
     ...(draft.valuePrefix ? { valuePrefix: draft.valuePrefix } : {}),
   };
 }
@@ -171,34 +288,47 @@ export function buildSavePayload(form: AggregatorFormState): {
   const secrets: Record<string, string> = {};
   const targets: AggregatorTarget[] = form.targets.map((draft) => {
     const auth = authFromDraft(draft);
-    if (draft.secretInput.trim() && auth.type !== "none") {
+    if (draft.secretInput.trim() && auth.type !== "none" && "secretRef" in auth && auth.secretRef) {
       secrets[auth.secretRef] = draft.secretInput;
     }
+    const renames = parseModelRenames(draft.renamesText).renames;
+    const prefix = draft.modelPrefix.trim();
+    const mapping =
+      prefix || Object.keys(renames).length > 0
+        ? {
+            ...(prefix ? { prefix } : {}),
+            ...(Object.keys(renames).length > 0 ? { renames } : {}),
+          }
+        : undefined;
+    const models = parseStaticModels(draft.modelsText);
+    const modelQuotas = parseModelQuotas(draft.modelQuotasText).quotas;
     return {
       id: draft.id,
       name: draft.name.trim() || draft.id,
       baseUrl: draft.baseUrl.trim(),
       auth,
+      ...(draft.modelsUrl.trim() ? { modelsUrl: draft.modelsUrl.trim() } : {}),
+      ...(models.length > 0 ? { models } : {}),
+      ...(mapping ? { modelMapping: mapping } : {}),
+      ...(Object.keys(modelQuotas).length > 0 ? { modelQuotas } : {}),
     };
   });
 
-  const routes: AggregatorRoute[] = form.routes.map((draft) => ({
-    id: draft.id,
-    name: draft.name.trim(),
-    match: draft.match,
-    pattern: draft.pattern.trim(),
-    priority: Number.parseInt(draft.priority, 10) || 0,
-    targetId: draft.targetId,
-    ...(draft.modelOverride.trim() ? { modelOverride: draft.modelOverride.trim() } : {}),
-    ...(draft.quotaGroupId ? { quotaGroupId: draft.quotaGroupId } : {}),
-    enabled: draft.enabled,
-  }));
+  const routes: AggregatorRoute[] = form.routes.map((draft) => {
+    const quotaTpm = Number.parseInt(draft.quotaTpm, 10);
+    return {
+      id: draft.id,
+      name: draft.name.trim(),
+      match: draft.match,
+      pattern: draft.pattern.trim(),
+      priority: Number.parseInt(draft.priority, 10) || 0,
+      targetId: draft.targetId,
+      ...(draft.modelOverride.trim() ? { modelOverride: draft.modelOverride.trim() } : {}),
+      ...(Number.isInteger(quotaTpm) && quotaTpm > 0 ? { quotaTpm } : {}),
+      enabled: draft.enabled,
+    };
+  });
 
-  const groups: AggregatorQuotaGroup[] = form.quotaGroups.map((draft) => ({
-    id: draft.id.trim() || draft.name.trim(),
-    name: draft.name.trim() || draft.id.trim(),
-    tpm: Number.parseInt(draft.tpm, 10) || 0,
-  }));
   const secretRef = form.quotaCoordinatorSecretRef.trim() || QUOTA_COORDINATOR_SECRET_REF;
   const coordinatorActive = form.quotaCoordinatorMode !== "local";
   if (coordinatorActive && form.quotaCoordinatorSecretInput.trim()) {
@@ -218,7 +348,8 @@ export function buildSavePayload(form: AggregatorFormState): {
     outputReserveTokens: Number.isFinite(outputReserveTokens)
       ? outputReserveTokens
       : MODEL_AGGREGATOR_DEFAULT_OUTPUT_RESERVE_TOKENS,
-    groups,
+    // Legacy standalone groups are intentionally dropped; TPM now lives on targets.
+    groups: [],
     ...(form.quotaCoordinatorMode === "client"
       ? {
           ...(coordinatorUrl ? { coordinatorUrl } : {}),
@@ -267,12 +398,6 @@ function quotaLimitsDraftFromStatus(quota: AggregatorConfig["quota"]) {
     quotaOutputReserveTokens: String(
       quota?.outputReserveTokens ?? MODEL_AGGREGATOR_DEFAULT_OUTPUT_RESERVE_TOKENS,
     ),
-    quotaGroups: (quota?.groups ?? []).map((group) => ({
-      key: newDraftId("quota"),
-      id: group.id,
-      name: group.name,
-      tpm: String(group.tpm),
-    })),
   };
 }
 
@@ -300,13 +425,56 @@ function quotaDraftFromStatus(quota: AggregatorConfig["quota"], status: ModelAgg
   };
 }
 
+function upstreamFromExposed(target: AggregatorConfig["targets"][number], exposed: string): string {
+  const mapping = target.modelMapping;
+  if (!mapping) return exposed;
+  let current = exposed;
+  const prefix = mapping.prefix ?? "";
+  let stripped = false;
+  if (prefix && current.startsWith(prefix)) {
+    current = current.slice(prefix.length);
+    stripped = true;
+  }
+  for (const [upstream, renamed] of Object.entries(mapping.renames ?? {})) {
+    if (renamed === current) return upstream;
+  }
+  return stripped ? current : exposed;
+}
+
+function legacyQuotaForRoutes(config: AggregatorConfig): Map<string, number> {
+  const quotasByKey = new Map<string, number>();
+  const groupTpm = new Map(
+    (config.quota?.groups ?? []).map((group) => [group.id, group.tpm] as const),
+  );
+  for (const route of config.routes) {
+    if (!route.quotaGroupId) continue;
+    const tpm = groupTpm.get(route.quotaGroupId);
+    if (!tpm) continue;
+    const target = config.targets.find((item) => item.id === route.targetId);
+    if (!target) continue;
+    const upstream = route.modelOverride ?? upstreamFromExposed(target, route.pattern);
+    const key = `${target.id}\n${upstream}`;
+    const existing = quotasByKey.get(key);
+    quotasByKey.set(key, existing ? Math.min(existing, tpm) : tpm);
+  }
+  return quotasByKey;
+}
+
 /** Populate the editor from a sanitized status snapshot. */
 export function formFromStatus(status: ModelAggregatorStatus | null): AggregatorFormState {
   if (!status?.config) return createDefaultFormState();
   const c = status.config;
   const secretById = new Map((status.targets ?? []).map((t) => [t.id, t.secretConfigured]));
+  const legacyQuotas = legacyQuotaForRoutes(c);
   const targets: AggregatorTargetDraft[] = c.targets.map((pub) => {
     const auth = pub.auth;
+    const quotas: Record<string, number> = { ...pub.modelQuotas };
+    for (const [key, tpm] of legacyQuotas) {
+      const [targetId, upstream] = key.split("\n");
+      if (targetId !== pub.id || !upstream) continue;
+      const existing = quotas[upstream];
+      quotas[upstream] = existing ? Math.min(existing, tpm) : tpm;
+    }
     const base: AggregatorTargetDraft = {
       id: pub.id,
       name: pub.name,
@@ -314,23 +482,40 @@ export function formFromStatus(status: ModelAggregatorStatus | null): Aggregator
       authKind: auth.type,
       headerName: auth.type === "header" ? auth.headerName : "",
       valuePrefix: auth.type === "header" ? (auth.valuePrefix ?? "") : "Bearer ",
-      secretRef: auth.type === "none" ? secretRefForTarget(pub.id) : auth.secretRef,
+      secretRef:
+        auth.type === "none"
+          ? secretRefForTarget(pub.id)
+          : (auth.secretRef ?? secretRefForTarget(pub.id)),
+      envKey: auth.type === "none" ? "" : (auth.envKey ?? ""),
       secretInput: "",
       secretConfigured: secretById.get(pub.id) ?? false,
+      modelsUrl: pub.modelsUrl ?? "",
+      modelsText: (pub.models ?? []).join("\n"),
+      modelPrefix: pub.modelMapping?.prefix ?? "",
+      renamesText: Object.entries(pub.modelMapping?.renames ?? {})
+        .map(([upstream, exposed]) => `${upstream}=${exposed}`)
+        .join("\n"),
+      modelQuotasText: formatModelQuotas(quotas),
     };
     return base;
   });
-  const routes: AggregatorRouteDraft[] = c.routes.map((r) => ({
-    id: r.id,
-    name: r.name,
-    match: r.match,
-    pattern: r.pattern,
-    priority: String(r.priority),
-    targetId: r.targetId,
-    modelOverride: r.modelOverride ?? "",
-    quotaGroupId: r.quotaGroupId ?? "",
-    enabled: r.enabled,
-  }));
+  const legacyGroupTpm = new Map(
+    (c.quota?.groups ?? []).map((group) => [group.id, group.tpm] as const),
+  );
+  const routes: AggregatorRouteDraft[] = c.routes.map((r) => {
+    const legacyTpm = r.quotaGroupId ? legacyGroupTpm.get(r.quotaGroupId) : undefined;
+    return {
+      id: r.id,
+      name: r.name,
+      match: r.match,
+      pattern: r.pattern,
+      priority: String(r.priority),
+      targetId: r.targetId,
+      modelOverride: r.modelOverride ?? "",
+      quotaTpm: String(r.quotaTpm ?? legacyTpm ?? ""),
+      enabled: r.enabled,
+    };
+  });
   return {
     name: c.name,
     host: c.host,
@@ -363,6 +548,33 @@ function validateListen(form: AggregatorFormState): FormIssue[] {
   return issues;
 }
 
+function validateTargetExtras(target: AggregatorTargetDraft): FormIssue[] {
+  const issues: FormIssue[] = [];
+  const field = `target:${target.id}`;
+  const label = target.name || target.id;
+  if (target.envKey.trim() && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(target.envKey.trim())) {
+    issues.push({ field, message: `目标 ${label} 的环境变量名不合法。` });
+  }
+  if (target.modelsUrl.trim() && !/^https?:\/\/.+/i.test(target.modelsUrl.trim())) {
+    issues.push({ field, message: `目标 ${label} 的模型列表地址需为 http/https URL。` });
+  }
+  const { renames, errors } = parseModelRenames(target.renamesText);
+  for (const error of errors) issues.push({ field, message: error });
+  const quotaResult = parseModelQuotas(target.modelQuotasText);
+  for (const error of quotaResult.errors) issues.push({ field, message: error });
+  const prefix = target.modelPrefix.trim();
+  const exposed = new Map<string, string>();
+  for (const [upstream, renamed] of Object.entries(renames)) {
+    const publicId = `${prefix}${renamed}`;
+    const previous = exposed.get(publicId);
+    if (previous && previous !== upstream) {
+      issues.push({ field, message: `目标 ${label} 映射后的模型名重复：${publicId}` });
+    }
+    exposed.set(publicId, upstream);
+  }
+  return issues;
+}
+
 function validateTargets(form: AggregatorFormState): { issues: FormIssue[]; ids: Set<string> } {
   const issues: FormIssue[] = [];
   const ids = new Set<string>();
@@ -374,21 +586,18 @@ function validateTargets(form: AggregatorFormState): { issues: FormIssue[]; ids:
       issues.push({ field: "targets", message: `目标 ID 重复：${target.id}` });
     }
     ids.add(target.id);
+    const field = `target:${target.id}`;
+    const label = target.name || target.id;
     if (!/^https?:\/\/.+/i.test(target.baseUrl.trim())) {
-      issues.push({
-        field: `target:${target.id}`,
-        message: `目标 ${target.name || target.id} 的 Base URL 非法。`,
-      });
+      issues.push({ field, message: `目标 ${label} 的 Base URL 非法。` });
     }
     if (/:\/\/[^/\s:@]+:[^/\s@]+@/.test(target.baseUrl)) {
-      issues.push({ field: `target:${target.id}`, message: "Base URL 不能内嵌用户名/密码。" });
+      issues.push({ field, message: "Base URL 不能内嵌用户名/密码。" });
     }
     if (target.authKind === "header" && !target.headerName.trim()) {
-      issues.push({
-        field: `target:${target.id}`,
-        message: `目标 ${target.name || target.id} 的认证头名称必填。`,
-      });
+      issues.push({ field, message: `目标 ${label} 的认证头名称必填。` });
     }
+    issues.push(...validateTargetExtras(target));
   }
   return { issues, ids };
 }
@@ -408,36 +617,20 @@ function validateRoutes(form: AggregatorFormState, targetIds: Set<string>): Form
     if (route.match === "wildcard" && !route.pattern.includes("*")) {
       issues.push({ field: `route:${route.id}`, message: "通配路由必须包含 *。" });
     }
+    if (route.quotaTpm.trim()) {
+      const quotaTpm = Number.parseInt(route.quotaTpm, 10);
+      if (!Number.isInteger(quotaTpm) || quotaTpm < 1 || quotaTpm > 100_000_000) {
+        issues.push({
+          field: `route:${route.id}`,
+          message: `路由 ${route.name || route.pattern} 的兜底 TPM 需为 1–100000000 的整数。`,
+        });
+      }
+    }
   }
   if (form.defaultTargetId && !targetIds.has(form.defaultTargetId)) {
     issues.push({ field: "defaultTargetId", message: "默认目标不存在。" });
   }
   return issues;
-}
-
-function collectQuotaGroups(groups: AggregatorQuotaGroupDraft[]): {
-  issues: FormIssue[];
-  groupIds: Set<string>;
-} {
-  const issues: FormIssue[] = [];
-  const groupIds = new Set<string>();
-  for (const group of groups) {
-    const id = group.id.trim();
-    if (!id) {
-      issues.push({ field: `quota-group:${group.id}`, message: "额度组 ID 必填。" });
-    } else if (groupIds.has(id)) {
-      issues.push({ field: `quota-group:${group.id}`, message: `额度组 ID 重复：${id}` });
-    }
-    if (id) groupIds.add(id);
-    const tpm = Number.parseInt(group.tpm, 10);
-    if (!Number.isInteger(tpm) || tpm < 1 || tpm > 100_000_000) {
-      issues.push({
-        field: `quota-group:${group.id}`,
-        message: `额度组 ${group.name || id || "未命名"} 的每分钟 token 数需为 1–100000000 的整数。`,
-      });
-    }
-  }
-  return { issues, groupIds };
 }
 
 function validateQuotaLimits(form: AggregatorFormState): FormIssue[] {
@@ -510,30 +703,8 @@ function validateCoordinatorFields(form: AggregatorFormState): FormIssue[] {
   return issues;
 }
 
-function validateRouteQuotaGroups(
-  routes: AggregatorRouteDraft[],
-  groupIds: Set<string>,
-): FormIssue[] {
-  const issues: FormIssue[] = [];
-  for (const route of routes) {
-    if (route.quotaGroupId && !groupIds.has(route.quotaGroupId)) {
-      issues.push({
-        field: `route:${route.id}`,
-        message: `路由 ${route.name || route.pattern} 引用的额度组不存在。`,
-      });
-    }
-  }
-  return issues;
-}
-
 function validateQuota(form: AggregatorFormState): FormIssue[] {
-  const { issues, groupIds } = collectQuotaGroups(form.quotaGroups);
-  return [
-    ...issues,
-    ...validateQuotaLimits(form),
-    ...validateCoordinatorFields(form),
-    ...validateRouteQuotaGroups(form.routes, groupIds),
-  ];
+  return [...validateQuotaLimits(form), ...validateCoordinatorFields(form)];
 }
 
 /** Lightweight client-side validation; the daemon repeats the authoritative checks. */

@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 model-aggregator-v2
+
+聚合代理支持多下游 `/v1/models` 聚合与静态模型列表，可按目标配置统一前缀与模型重命名并反解回上游模型；目标认证新增 `envKey` 环境变量引用，调用方自带 Authorization/X-Api-Key 时以上游为准（忽略 Agent 占位凭据 `aggregator`），安装自启服务时注入可解析的环境变量。新增 `writeAgentProfile`（Codex/Claude/TRAE CLI/OpenCode 独立配置 `start.command` 或备份后替换默认/指定配置文件）、`listModels`、`importApiProviders`（现有 API 模型提供方转为带 `envKey` 的聚合目标与精确路由）；daemon 定时刷新 Codex `aggregator.models.json` 目录，App 提供模型列表、API 导入、多 Agent 配置生成与 Paseo 模型源一键接入入口。
+
+额度改为模型粒度：`target.modelQuotas` 按上游模型配置 TPM，路由可设兜底 `quotaTpm`，令牌桶按目标+Base URL+上游模型自动派生并跨别名共享；移除独立额度组 UI，旧 `quota.groups`/`quotaGroupId` 保留兼容读取并在表单加载时迁移。
+
+Owned：`packages/protocol/src/model-aggregator.ts`、`packages/server/src/server/model-aggregator/`（`routing.ts`、`store.ts`、`aggregator-runner.mjs`、`runner-source.ts`、`codex-profile.ts`、`agent-profile.ts`、`import-api-providers.ts`、`service.ts`、`session.ts`、`autostart.ts`、`bootstrap.ts` 接线）、`packages/app/src/provider-settings/internal/model-aggregator-form.ts`、`model-aggregator-panel.tsx` 及定向测试；文档 `docs/product-extensions/model-aggregator.md`。验证：新增与既有聚合代理定向测试通过（含 runner 端到端、Agent 配置、API 导入、表单）、protocol/server typecheck 通过；app typecheck 仅剩 e2e 缺 server dist 的既有环境报错。本功能不新增上游文件占用；未重启共享 6767 daemon。
+
 ## 2026-12-19 provider-cli-updates
 
 豆包与 TRAE CLI 在 Provider 设置中补齐与 Codex、Claude 一致的能力：检查 CLI 版本、检查是否有

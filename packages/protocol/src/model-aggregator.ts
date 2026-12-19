@@ -20,12 +20,20 @@ export const MODEL_AGGREGATOR_DEFAULT_QUOTA_SAFETY_RATIO = 0.85;
 export const MODEL_AGGREGATOR_DEFAULT_OUTPUT_RESERVE_TOKENS = 4096;
 export const MODEL_AGGREGATOR_MAX_QUOTA_GROUPS = 50;
 
+export const AggregatorCredentialEnvSchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "环境变量名不合法");
+
 export const AggregatorAuthSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("none") }),
   z.object({
     type: z.literal("bearer"),
     // Reference into the private secrets snapshot; never the secret itself.
-    secretRef: z.string().min(1).max(128),
+    secretRef: z.string().min(1).max(128).optional(),
+    // Resolve the credential from the runner process environment at request time.
+    envKey: AggregatorCredentialEnvSchema.optional(),
   }),
   z.object({
     type: z.literal("header"),
@@ -34,11 +42,20 @@ export const AggregatorAuthSchema = z.discriminatedUnion("type", [
       .min(1)
       .max(128)
       .regex(/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/, "非法 HTTP 头名称"),
-    secretRef: z.string().min(1).max(128),
+    secretRef: z.string().min(1).max(128).optional(),
+    envKey: AggregatorCredentialEnvSchema.optional(),
     valuePrefix: z.string().max(64).optional(),
   }),
 ]);
 export type AggregatorAuth = z.infer<typeof AggregatorAuthSchema>;
+
+export const AggregatorModelMappingSchema = z.object({
+  // Prefix added to every model exposed by this target.
+  prefix: z.string().max(128).optional(),
+  // Upstream model id -> exposed model id. Prefix is applied after rename.
+  renames: z.record(z.string().min(1).max(512), z.string().min(1).max(512)).optional(),
+});
+export type AggregatorModelMapping = z.infer<typeof AggregatorModelMappingSchema>;
 
 export const AggregatorTargetSchema = z.object({
   id: z.string().min(1).max(128),
@@ -46,6 +63,28 @@ export const AggregatorTargetSchema = z.object({
   // Full base URL including any base path, e.g. http://127.0.0.1:8790/v1.
   baseUrl: z.string().min(1).max(2048),
   auth: AggregatorAuthSchema,
+  // Optional override for the downstream model list endpoint; defaults to `${baseUrl}/models`.
+  modelsUrl: z
+    .string()
+    .min(1)
+    .max(2048)
+    .refine((value) => {
+      try {
+        const url = new URL(value);
+        return url.protocol === "http:" || url.protocol === "https:";
+      } catch {
+        return false;
+      }
+    }, "模型列表地址需为 http/https URL")
+    .optional(),
+  // Optional static upstream model ids, merged with models fetched from modelsUrl.
+  models: z.array(z.string().min(1).max(512)).max(500).optional(),
+  modelMapping: AggregatorModelMappingSchema.optional(),
+  // Per-model TPM keyed by upstream model id. All exposed aliases of the same
+  // upstream model share one token bucket automatically.
+  modelQuotas: z
+    .record(z.string().min(1).max(512), z.number().int().min(1).max(100_000_000))
+    .optional(),
 });
 export type AggregatorTarget = z.infer<typeof AggregatorTargetSchema>;
 
@@ -63,7 +102,10 @@ export const AggregatorRouteSchema = z.object({
   targetId: z.string().min(1).max(128),
   // Optional real upstream model id; when set only the JSON `model` field changes.
   modelOverride: z.string().min(1).max(256).optional(),
-  // Optional token quota group; only applied when quota.enabled is true.
+  // Optional fallback TPM for wildcard/prefix routes whose upstream model has no
+  // target.modelQuotas entry; each upstream model still gets its own bucket.
+  quotaTpm: z.number().int().min(1).max(100_000_000).optional(),
+  // Legacy standalone quota group reference; kept only for old configs.
   quotaGroupId: z.string().trim().min(1).max(128).optional(),
 });
 export type AggregatorRoute = z.infer<typeof AggregatorRouteSchema>;
@@ -91,7 +133,8 @@ export const AggregatorQuotaSchema = z.object({
     .min(0)
     .max(1_000_000)
     .default(MODEL_AGGREGATOR_DEFAULT_OUTPUT_RESERVE_TOKENS),
-  groups: z.array(AggregatorQuotaGroupSchema).max(MODEL_AGGREGATOR_MAX_QUOTA_GROUPS),
+  // Legacy standalone groups; new configs attach TPM to target.modelQuotas.
+  groups: z.array(AggregatorQuotaGroupSchema).max(MODEL_AGGREGATOR_MAX_QUOTA_GROUPS).default([]),
   // Client mode: call this shared coordinator base URL.
   coordinatorUrl: z.string().trim().min(1).max(2048).optional(),
   // Shared secret reference in the private secrets snapshot.
@@ -171,6 +214,38 @@ export const AggregatorCodexStatusSchema = z.object({
 });
 export type AggregatorCodexStatus = z.infer<typeof AggregatorCodexStatusSchema>;
 
+export const AGGREGATOR_AGENTS = ["codex", "claude", "traecli", "opencode"] as const;
+export const AggregatorAgentSchema = z.enum(AGGREGATOR_AGENTS);
+export type AggregatorAgent = z.infer<typeof AggregatorAgentSchema>;
+
+export const AggregatorAgentProfileResultSchema = z.object({
+  agent: AggregatorAgentSchema,
+  mode: z.enum(["profile", "replace"]),
+  configPath: z.string(),
+  startCommandPath: z.string().optional(),
+  backupPath: z.string().optional(),
+  catalogPath: z.string().optional(),
+  model: z.string().optional(),
+});
+export type AggregatorAgentProfileResult = z.infer<typeof AggregatorAgentProfileResultSchema>;
+
+export const AggregatorModelEntrySchema = z
+  .object({
+    id: z.string().min(1),
+    targetId: z.string().optional(),
+    upstreamId: z.string().optional(),
+    display_name: z.string().optional(),
+  })
+  .passthrough();
+export type AggregatorModelEntry = z.infer<typeof AggregatorModelEntrySchema>;
+
+export const AggregatorApiImportSchema = z.object({
+  targetCount: z.number().int().nonnegative(),
+  routeCount: z.number().int().nonnegative(),
+  modelCount: z.number().int().nonnegative(),
+});
+export type AggregatorApiImport = z.infer<typeof AggregatorApiImportSchema>;
+
 export const AggregatorImportPreviewSchema = z.object({
   sourceDirectory: z.string(),
   targetCount: z.number().int().nonnegative(),
@@ -204,6 +279,9 @@ export const ModelAggregatorStatusSchema = z.object({
   targetTest: AggregatorTargetTestSchema.optional(),
   codex: AggregatorCodexStatusSchema.optional(),
   importPreview: AggregatorImportPreviewSchema.optional(),
+  models: z.array(AggregatorModelEntrySchema).optional(),
+  agentProfile: AggregatorAgentProfileResultSchema.optional(),
+  apiImport: AggregatorApiImportSchema.optional(),
 });
 export type ModelAggregatorStatus = z.infer<typeof ModelAggregatorStatusSchema>;
 
@@ -232,7 +310,19 @@ export const ModelAggregatorActionSchema = z.discriminatedUnion("type", [
     type: z.literal("writeCodexProfile"),
     makeDefault: z.boolean().optional(),
     writeProfileFile: z.boolean().optional(),
+    configPath: z.string().max(4096).optional(),
+    model: z.string().min(1).max(512).optional(),
   }),
+  z.object({
+    type: z.literal("writeAgentProfile"),
+    agent: AggregatorAgentSchema,
+    mode: z.enum(["profile", "replace"]),
+    configPath: z.string().max(4096).optional(),
+    model: z.string().min(1).max(512).optional(),
+    makeDefault: z.boolean().optional(),
+  }),
+  z.object({ type: z.literal("listModels") }),
+  z.object({ type: z.literal("importApiProviders") }),
   z.object({ type: z.literal("uninstallService") }),
 ]);
 export type ModelAggregatorAction = z.infer<typeof ModelAggregatorActionSchema>;

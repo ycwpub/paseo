@@ -3,6 +3,12 @@ import path from "node:path";
 import os from "node:os";
 import { MODEL_AGGREGATOR_PROVIDER_ID } from "@getpaseo/protocol/model-aggregator";
 
+export function expandHomePath(value: string, userHome = os.homedir()): string {
+  if (value === "~") return userHome;
+  if (value.startsWith("~/")) return path.join(userHome, value.slice(2));
+  return value;
+}
+
 export function codexHome(userHome = os.homedir()): string {
   return process.env.CODEX_HOME ?? path.join(userHome, ".codex");
 }
@@ -118,9 +124,14 @@ export async function writeCodexAggregatorConfig(options: {
   port: number;
   makeDefault?: boolean;
   writeProfileFile?: boolean;
+  configPath?: string;
+  model?: string;
+  catalogPath?: string;
 }): Promise<CodexWriteResult> {
   const userHome = options.userHome ?? os.homedir();
-  const configFile = codexConfigPath(userHome);
+  const configFile = options.configPath
+    ? path.resolve(expandHomePath(options.configPath, userHome))
+    : codexConfigPath(userHome);
   await mkdir(path.dirname(configFile), { recursive: true, mode: 0o700 });
 
   let original = "";
@@ -136,6 +147,12 @@ export async function writeCodexAggregatorConfig(options: {
   let updated = upsertAggregatorProviderToml(original, options.host, options.port);
   if (options.makeDefault) {
     updated = setRootKey(updated, "model_provider", `"${PROVIDER}"`);
+  }
+  if (options.model) {
+    updated = setRootKey(updated, "model", JSON.stringify(options.model));
+  }
+  if (options.catalogPath) {
+    updated = setRootKey(updated, "model_catalog_json", JSON.stringify(options.catalogPath));
   }
   await writeFile(configFile, updated, { mode: 0o600 });
 

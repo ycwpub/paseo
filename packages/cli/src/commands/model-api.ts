@@ -34,7 +34,7 @@ const schema: OutputSchema<ModelApiStatusData> = {
   renderHuman: (result) => {
     const data = result.type === "single" ? result.data : null;
     if (data === null || !data.enabled || data.view === null) {
-      return "模型 API 未开启（请在设置 → Agent 与模型 → 对外提供模型能力中配置）";
+      return "Agent API 未开启（请在设置 → Agent 与模型 → 对外提供 Agent 能力中配置）";
     }
     return JSON.stringify(data.view, null, 2);
   },
@@ -61,8 +61,8 @@ export async function runModelApiStatus(
 
 /** `model-api status` 子命令；读取本机持久化配置，仅提供只读脱敏状态入口。 */
 export function createModelApiCommand(): Command {
-  const command = new Command("model-api").description("模型 API 配置状态（只读，脱敏）（B17）");
-  addJsonOption(command.command("status").description("查看模型 API 配置状态（脱敏）")).action(
+  const command = new Command("model-api").description("Agent API 配置状态（只读，脱敏）（B17）");
+  addJsonOption(command.command("status").description("查看 Agent API 配置状态（脱敏）")).action(
     withOutput(() => runModelApiStatus()),
   );
   return command;

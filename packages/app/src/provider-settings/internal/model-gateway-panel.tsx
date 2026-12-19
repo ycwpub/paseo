@@ -169,8 +169,9 @@ export function ModelGatewayManagement({ serverId }: { serverId: string }) {
       <GatewayStatus state={state.status} error={state.error} />
       <GatewayChecks checks={state.checks} />
       <Text>
-        本机安装支持 macOS 与 Linux，优先复用本机 Python 与
-        LiteLLM，不满足最低版本时才下载对应版本；登录后自动启动。
+        模型协议转换已整合进模型聚合透明代理：新配置请在聚合代理的转发目标中选择上游协议。
+        此处保留独立 LiteLLM 安装与旧配置兼容；本机安装支持 macOS 与 Linux，优先复用本机 Python 与
+        LiteLLM，不满足最低版本时才下载对应版本，登录后自动启动。
       </Text>
       <GatewayInstall form={form} state={state} canInstall={canInstall} diagnostics={diagnostics} />
     </View>

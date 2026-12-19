@@ -19,6 +19,7 @@ export const MODEL_AGGREGATOR_MAX_QUOTA_WAIT_MS = 7 * 24 * 60 * 60 * 1000;
 export const MODEL_AGGREGATOR_DEFAULT_QUOTA_SAFETY_RATIO = 0.85;
 export const MODEL_AGGREGATOR_DEFAULT_OUTPUT_RESERVE_TOKENS = 4096;
 export const MODEL_AGGREGATOR_MAX_QUOTA_GROUPS = 50;
+export const MODEL_AGGREGATOR_MAX_MODEL_CONCURRENCY = 10_000;
 
 export const AggregatorCredentialEnvSchema = z
   .string()
@@ -63,6 +64,9 @@ export const AggregatorTargetSchema = z.object({
   // Full base URL including any base path, e.g. http://127.0.0.1:8790/v1.
   baseUrl: z.string().min(1).max(2048),
   auth: AggregatorAuthSchema,
+  // Upstream wire protocol. When set and different from the incoming endpoint,
+  // the aggregator converts requests and responses between the two protocols.
+  wireApi: z.enum(["responses", "chat_completions", "messages"]).optional(),
   // Optional override for the downstream model list endpoint; defaults to `${baseUrl}/models`.
   modelsUrl: z
     .string()
@@ -85,6 +89,14 @@ export const AggregatorTargetSchema = z.object({
   modelQuotas: z
     .record(z.string().min(1).max(512), z.number().int().min(1).max(100_000_000))
     .optional(),
+  // Per-model task concurrency keyed by upstream model id. All exposed aliases
+  // of the same upstream model share one concurrency limit for this target.
+  modelConcurrency: z
+    .record(
+      z.string().min(1).max(512),
+      z.number().int().min(1).max(MODEL_AGGREGATOR_MAX_MODEL_CONCURRENCY),
+    )
+    .optional(),
 });
 export type AggregatorTarget = z.infer<typeof AggregatorTargetSchema>;
 
@@ -105,6 +117,13 @@ export const AggregatorRouteSchema = z.object({
   // Optional fallback TPM for wildcard/prefix routes whose upstream model has no
   // target.modelQuotas entry; each upstream model still gets its own bucket.
   quotaTpm: z.number().int().min(1).max(100_000_000).optional(),
+  // Optional fallback max concurrency for models without target.modelConcurrency.
+  quotaMaxConcurrency: z
+    .number()
+    .int()
+    .min(1)
+    .max(MODEL_AGGREGATOR_MAX_MODEL_CONCURRENCY)
+    .optional(),
   // Legacy standalone quota group reference; kept only for old configs.
   quotaGroupId: z.string().trim().min(1).max(128).optional(),
 });
@@ -120,6 +139,9 @@ export type AggregatorQuotaGroup = z.infer<typeof AggregatorQuotaGroupSchema>;
 
 export const AggregatorQuotaSchema = z.object({
   enabled: z.boolean(),
+  // Global switch for model task concurrency; has no effect unless a model
+  // concurrency limit is configured on the target or route fallback.
+  concurrencyEnabled: z.boolean().default(false),
   maxWaitMs: z
     .number()
     .int()
@@ -277,6 +299,7 @@ export const ModelAggregatorStatusSchema = z.object({
   restartRequired: z.boolean().optional(),
   config: AggregatorConfigSchema.optional(),
   quotaSecretConfigured: z.boolean().optional(),
+  coordinationSecretConfigured: z.boolean().optional(),
   targets: z.array(AggregatorTargetStatusSchema).optional(),
   checks: z.array(AggregatorCheckSchema).optional(),
   logs: z.string().optional(),

@@ -47,11 +47,11 @@ export function ModelApiEntryPanel({ serverId }: { serverId: string }) {
   if (!supported || (!connected && enabled === null)) return null;
   const status = statusLabel(enabled, error);
   return (
-    <SettingsSection title="对外提供模型能力" testID="model-api-entry-panel">
+    <SettingsSection title="对外提供 Agent 能力" testID="model-api-entry-panel">
       <SettingsCard>
         <SettingsRow
-          label="对外提供模型能力"
-          hint="开启后本机其他程序可通过 loopback 模型 API 调用本机 Agent 模型。"
+          label="对外提供 Agent 能力"
+          hint="开启后本机其他程序可通过 loopback Agent API（兼容 Chat Completions）调用本机 Agent 能力。"
         >
           <Button variant="outline" onPress={openSettings}>
             配置

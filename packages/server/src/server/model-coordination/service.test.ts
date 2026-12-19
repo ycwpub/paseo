@@ -14,18 +14,24 @@ import { buildAggregatorRuntimeExtras } from "./integration.js";
 import { getModelCoordinationService, ModelCoordinationService } from "./service.js";
 
 describe("ModelCoordinationService", () => {
-  it("saves config and write-only secrets into private runtime files", async () => {
-    const directory = await mkdtemp(path.join(tmpdir(), "model-coordination-"));
+  it("auto-generates the local secret and resolves per-host remote secrets", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "model-coordination-home-"));
     try {
-      const service = new ModelCoordinationService(path.dirname(directory), directory);
+      const service = new ModelCoordinationService(home);
       const initial = await service.status();
       expect(initial).toMatchObject({
         supported: true,
         installed: false,
-        running: false,
-        secretConfigured: false,
+        secretConfigured: true,
+        embedded: true,
       });
-      expect(initial.config).toBeUndefined();
+      const localSecret = await service.ensureLocalSecret();
+      expect(localSecret).toMatch(/^paseo-coordination-/u);
+      expect(await service.ensureLocalSecret()).toBe(localSecret);
+      const storedSecrets = JSON.parse(
+        await readFile(path.join(service.directory, "secrets.json"), "utf8"),
+      ) as Record<string, string>;
+      expect(storedSecrets[MODEL_COORDINATION_SECRET_KEY]).toBe(localSecret);
 
       const saved = await service.manage({
         type: "save",
@@ -35,37 +41,28 @@ describe("ModelCoordinationService", () => {
           host: "127.0.0.1",
           port: MODEL_COORDINATION_DEFAULT_PORT,
           autostart: true,
-          coordinatorUrl: "http://10.0.0.2:8792",
+          coordinatorUrl: "http://127.0.0.1:8792",
+          remoteHosts: [{ id: "host-b", name: "开发机 B", url: "http://10.0.0.2:8792" }],
           fallbackLocal: false,
           tpmWaitMs: 30_000,
           lockWaitMs: 0,
         },
-        secret: "shared-secret",
+        // Manual local secrets are ignored; the local secret stays the generated one.
+        secret: "manual-secret",
+        remoteSecrets: { "host-b": "remote-secret-b" },
       });
       expect(saved.secretConfigured).toBe(true);
-      expect(saved.config).toMatchObject({
-        coordinatorUrl: "http://10.0.0.2:8792",
-        fallbackLocal: false,
-        tpmWaitMs: 30_000,
-        lockWaitMs: 0,
-      });
+      expect(saved.remoteSecretHostIds).toEqual(["host-b"]);
+      expect(await service.ensureLocalSecret()).toBe(localSecret);
       expect(await service.clientSettings()).toMatchObject({
-        url: "http://10.0.0.2:8792",
-        secret: "shared-secret",
+        url: `http://127.0.0.1:${MODEL_COORDINATION_DEFAULT_PORT}`,
+        secret: localSecret,
         fallbackLocal: false,
         tpmWaitMs: 30_000,
         lockWaitMs: 0,
-      });
-      const runtime = JSON.parse(
-        await readFile(path.join(directory, "runtime.json"), "utf8"),
-      ) as Record<string, unknown>;
-      expect(runtime).toEqual({
-        host: "127.0.0.1",
-        port: MODEL_COORDINATION_DEFAULT_PORT,
-        secret: "shared-secret",
       });
 
-      const updated = await service.manage({
+      await service.manage({
         type: "save",
         config: {
           version: 1,
@@ -73,23 +70,24 @@ describe("ModelCoordinationService", () => {
           host: "127.0.0.1",
           port: MODEL_COORDINATION_DEFAULT_PORT,
           autostart: true,
+          coordinatorUrl: "http://10.0.0.2:8792",
+          remoteHosts: [{ id: "host-b", name: "开发机 B", url: "http://10.0.0.2:8792" }],
           fallbackLocal: true,
           tpmWaitMs: MODEL_COORDINATION_DEFAULT_TPM_WAIT_MS,
           lockWaitMs: MODEL_COORDINATION_DEFAULT_LOCK_WAIT_MS,
         },
       });
-      expect(updated.secretConfigured).toBe(true);
       expect(await service.clientSettings()).toMatchObject({
-        url: `http://127.0.0.1:${MODEL_COORDINATION_DEFAULT_PORT}`,
-        secret: "shared-secret",
+        url: "http://10.0.0.2:8792",
+        secret: "remote-secret-b",
         fallbackLocal: true,
       });
     } finally {
-      await rm(directory, { recursive: true, force: true });
+      await rm(home, { recursive: true, force: true });
     }
   });
 
-  it("renders macOS and Linux autostart units with the runtime path", () => {
+  it("renders legacy macOS and Linux cleanup units with the runtime path", () => {
     const options = {
       nodePath: "/usr/local/bin/node",
       runnerPath: "/tmp/coord/coordinator.mjs",
@@ -108,10 +106,11 @@ describe("ModelCoordinationService", () => {
     expect(unit).toContain("Restart=always");
   });
 
-  it("injects Ark model TPM rules and coordination settings into aggregator runtime extras", async () => {
+  it("injects Ark model TPM rules and embedded coordination settings into aggregator runtime extras", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "model-coordination-home-"));
     try {
       const service = getModelCoordinationService(home);
+      const localSecret = await service.ensureLocalSecret();
       await service.manage({
         type: "save",
         config: {
@@ -120,11 +119,11 @@ describe("ModelCoordinationService", () => {
           host: "127.0.0.1",
           port: MODEL_COORDINATION_DEFAULT_PORT,
           autostart: true,
+          remoteHosts: [],
           fallbackLocal: true,
           tpmWaitMs: 12_345,
           lockWaitMs: MODEL_COORDINATION_DEFAULT_LOCK_WAIT_MS,
         },
-        secret: "shared-secret",
       });
       const connections: Record<string, ArkConnection> = {
         "ark-main": {
@@ -150,10 +149,13 @@ describe("ModelCoordinationService", () => {
         },
       ]);
       expect(extras.coordination).toEqual({
-        url: `http://127.0.0.1:${MODEL_COORDINATION_DEFAULT_PORT}`,
-        secret: "shared-secret",
+        enabled: true,
+        secret: localSecret,
+        listenHost: "127.0.0.1",
+        listenPort: MODEL_COORDINATION_DEFAULT_PORT,
         fallbackLocal: true,
         tpmWaitMs: 12_345,
+        lockWaitMs: MODEL_COORDINATION_DEFAULT_LOCK_WAIT_MS,
       });
     } finally {
       await rm(home, { recursive: true, force: true });

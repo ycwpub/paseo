@@ -2825,7 +2825,7 @@ export const ko: TranslationResources = {
       workspaces: "워크스페이스",
       providers: "프로바이더",
       usage: "사용량",
-      modelApi: "Model API",
+      modelApi: "Agent API",
       processes: "进程管理",
       systemProcesses: "进程与端口",
       executionProfile: "Execution profile",

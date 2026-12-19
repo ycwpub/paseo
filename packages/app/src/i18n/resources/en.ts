@@ -3023,7 +3023,7 @@ export const en = {
       workspaces: "Workspaces",
       providers: "Providers",
       usage: "Usage",
-      modelApi: "Model API",
+      modelApi: "Agent API",
       processes: "进程管理",
       systemProcesses: "进程与端口",
       executionProfile: "Execution profile",

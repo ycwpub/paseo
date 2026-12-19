@@ -160,7 +160,7 @@ describe("model API chat completions route", () => {
     route(validChatRequest(), disabledResponse.response, vi.fn());
     await vi.waitFor(() => expect(disabledResponse.response.json).toHaveBeenCalledTimes(1));
     expect(disabledResponse.getStatusCode()).toBe(503);
-    expect(disabledResponse.getBody()).toEqual({ error: "model API 未开启" });
+    expect(disabledResponse.getBody()).toEqual({ error: "Agent API 未开启" });
     expect(nativeInfer).not.toHaveBeenCalled();
 
     current = { ...config, enabled: true };

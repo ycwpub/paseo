@@ -19,7 +19,10 @@ import type { ModelInvocation, ModelInvocationService, StartRejectReason } from 
  * 不直接 spawn provider 进程，也不执行客户端 tools。
  */
 
-/** Chat Completions 端点路径，同时作为幂等 id 的 route 分量。 */
+/** Agent Chat Completions 端点路径（对外提供 Agent 能力），同时作为幂等 id 的 route 分量。 */
+export const AGENT_API_CHAT_COMPLETIONS_PATH = "/api/agent/chat/completions";
+
+/** 旧模型 API 路径，保留以兼容现有 Chat Completions 客户端。 */
 export const MODEL_API_CHAT_COMPLETIONS_PATH = "/api/model/chat/completions";
 
 /** 注入的 native 推理 port：request/signal 由 route 提供，进程清理属接线层职责。 */
@@ -60,7 +63,7 @@ function isLoopbackAddress(address: string | undefined): boolean {
 function computeInvocationId(clientToken: string, rawBody: string): string {
   return createHash("sha256")
     .update(clientToken)
-    .update(MODEL_API_CHAT_COMPLETIONS_PATH)
+    .update(AGENT_API_CHAT_COMPLETIONS_PATH)
     .update(rawBody)
     .digest("hex");
 }
@@ -208,12 +211,12 @@ async function handleChatCompletion(
 ): Promise<void> {
   // 1. loopback 守卫：非本机来源一律 403，不读 body、不鉴权。
   if (!isLoopbackAddress(request.socket.remoteAddress)) {
-    response.status(403).json({ error: "model API 只允许本机访问" });
+    response.status(403).json({ error: "Agent API 只允许本机访问" });
     return;
   }
   const config = readRouteConfig(input);
   if (!config?.enabled) {
-    response.status(503).json({ error: "model API 未开启" });
+    response.status(503).json({ error: "Agent API 未开启" });
     return;
   }
 
@@ -267,7 +270,7 @@ async function handleChatCompletion(
 export function createModelApiRoute(input: ModelApiRouteInput): RequestHandler {
   return (request, response) => {
     void handleChatCompletion(input, request, response).catch((error: unknown) => {
-      input.logger.warn({ err: error }, "Model API chat completion handler failed");
+      input.logger.warn({ err: error }, "Agent API chat completion handler failed");
       if (!response.headersSent && !response.destroyed) {
         response.status(500).json({ error: "internal error" });
       }
@@ -282,7 +285,7 @@ function handleInvocationStatus(
 ): void {
   // 状态/取消同样仅 loopback；invocation id 是高熵 digest，本身即 capability。
   if (!isLoopbackAddress(request.socket.remoteAddress)) {
-    response.status(403).json({ error: "model API 只允许本机访问" });
+    response.status(403).json({ error: "Agent API 只允许本机访问" });
     return;
   }
   const id = request.params.id;

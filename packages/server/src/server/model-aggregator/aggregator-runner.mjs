@@ -181,12 +181,20 @@ async function loadSnapshot(force = false) {
 
 const QUOTA_WINDOW_MS = Number(process.env.AGGREGATOR_QUOTA_WINDOW_MS || 60_000);
 const QUOTA_LEASE_TTL_MS = Number(process.env.AGGREGATOR_QUOTA_LEASE_TTL_MS || 600_000);
+const LOCK_LEASE_TTL_MS = Number(process.env.AGGREGATOR_LOCK_TTL_MS || 600_000);
 const QUOTA_COORDINATOR_PATHS = {
   acquire: "/__paseo/quota/acquire",
   settle: "/__paseo/quota/settle",
   release: "/__paseo/quota/release",
   health: "/__paseo/quota/health",
 };
+const LOCK_COORDINATOR_PATHS = {
+  acquire: "/__paseo/locks/acquire",
+  renew: "/__paseo/locks/renew",
+  release: "/__paseo/locks/release",
+  health: "/__paseo/locks/health",
+};
+const MAX_SLICE_TIMEOUT_MS = 300_000;
 
 class QuotaLedger {
   constructor() {
@@ -397,7 +405,188 @@ class QuotaLedger {
   }
 }
 
+class LockManager {
+  constructor() {
+    this.keys = new Map();
+    this.leaseIndex = new Map();
+    this.counter = 0;
+    this.timer = null;
+    this.closed = false;
+  }
+
+  _state(key) {
+    let state = this.keys.get(key);
+    if (!state) {
+      state = { leases: new Map(), waiters: [] };
+      this.keys.set(key, state);
+    }
+    return state;
+  }
+
+  _prune(state, now) {
+    for (const [token, lease] of state.leases) {
+      if (lease.expiresAt <= now) {
+        state.leases.delete(token);
+        this.leaseIndex.delete(token);
+      }
+    }
+  }
+
+  _newToken() {
+    this.counter += 1;
+    return `l_${Date.now().toString(36)}_${this.counter}_${Math.random().toString(36).slice(2, 10)}`;
+  }
+
+  _grant(state, key, ttlMs, now) {
+    const token = this._newToken();
+    const lease = { key, expiresAt: now + ttlMs };
+    state.leases.set(token, lease);
+    this.leaseIndex.set(token, { key, lease });
+    return { token, expiresAt: lease.expiresAt };
+  }
+
+  acquire({ key, limit, ttlMs, timeoutMs, signal }) {
+    const normalized = {
+      key: String(key || "").slice(0, 256),
+      limit: Math.max(1, Math.floor(Number(limit) || 0)),
+      ttlMs: Math.max(1000, Math.floor(Number(ttlMs) || 600_000)),
+      timeoutMs: Math.max(0, Math.floor(Number(timeoutMs) || 0)),
+    };
+    if (!normalized.key || !Number.isFinite(Number(limit))) {
+      return Promise.resolve({ status: "invalid" });
+    }
+    if (signal?.aborted) return Promise.resolve({ status: "cancelled" });
+    const state = this._state(normalized.key);
+    const now = Date.now();
+    this._prune(state, now);
+    if (state.leases.size < normalized.limit) {
+      return Promise.resolve({
+        status: "granted",
+        ...this._grant(state, normalized.key, normalized.ttlMs, now),
+      });
+    }
+    return new Promise((resolve) => {
+      const waiter = {
+        key: normalized.key,
+        limit: normalized.limit,
+        ttlMs: normalized.ttlMs,
+        startedAt: now,
+        deadline: normalized.timeoutMs > 0 ? now + normalized.timeoutMs : Infinity,
+        settled: false,
+        finish: (result) => {
+          if (waiter.settled) return;
+          waiter.settled = true;
+          waiter.cleanup?.();
+          const index = state.waiters.indexOf(waiter);
+          if (index >= 0) state.waiters.splice(index, 1);
+          resolve(result);
+        },
+      };
+      if (signal) {
+        const onAbort = () => waiter.finish({ status: "cancelled" });
+        signal.addEventListener("abort", onAbort, { once: true });
+        waiter.cleanup = () => signal.removeEventListener("abort", onAbort);
+      }
+      state.waiters.push(waiter);
+      log({
+        level: "info",
+        msg: "lock wait",
+        key: normalized.key,
+        limit: normalized.limit,
+        timeoutMs: normalized.timeoutMs,
+      });
+      this._refresh();
+    });
+  }
+
+  renew(key, token, ttlMs) {
+    const record = this.leaseIndex.get(String(token || ""));
+    if (!record || record.key !== key) return undefined;
+    const now = Date.now();
+    record.lease.expiresAt = now + Math.max(1000, Math.floor(Number(ttlMs) || 600_000));
+    this._refresh();
+    return record.lease.expiresAt;
+  }
+
+  release(key, token) {
+    const tokenKey = String(token || "");
+    const record = this.leaseIndex.get(tokenKey);
+    if (!record || record.key !== key) return false;
+    const state = this.keys.get(key);
+    if (state) state.leases.delete(tokenKey);
+    this.leaseIndex.delete(tokenKey);
+    this._refresh();
+    return true;
+  }
+
+  _refresh() {
+    if (this.closed) return;
+    const now = Date.now();
+    for (const [key, state] of this.keys) {
+      this._prune(state, now);
+      for (let i = 0; i < state.waiters.length; ) {
+        const waiter = state.waiters[i];
+        if (waiter.deadline <= now) {
+          state.waiters.splice(i, 1);
+          waiter.finish({ status: "timeout" });
+          continue;
+        }
+        i += 1;
+      }
+      for (let i = 0; i < state.waiters.length; ) {
+        const waiter = state.waiters[i];
+        if (state.leases.size < waiter.limit) {
+          state.waiters.splice(i, 1);
+          waiter.finish({
+            status: "granted",
+            ...this._grant(state, key, waiter.ttlMs, now),
+          });
+          continue;
+        }
+        i += 1;
+      }
+    }
+    this._schedule(now);
+  }
+
+  _schedule(now) {
+    let next = Infinity;
+    for (const state of this.keys.values()) {
+      if (state.waiters.length === 0) continue;
+      for (const lease of state.leases.values()) {
+        if (lease.expiresAt < next) next = lease.expiresAt;
+      }
+      for (const waiter of state.waiters) {
+        if (waiter.deadline < next) next = waiter.deadline;
+      }
+    }
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    if (next === Infinity) return;
+    const delay = Math.max(0, Math.min(next - now, 2_147_483_647));
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this._refresh();
+    }, delay);
+    this.timer.unref?.();
+  }
+
+  close() {
+    this.closed = true;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    for (const state of this.keys.values()) {
+      for (const waiter of state.waiters) waiter.finish({ status: "cancelled" });
+    }
+  }
+}
+
 const quotaLedger = new QuotaLedger();
+const lockManager = new LockManager();
 
 function estimateRequestTokens(body, outputReserveTokens) {
   const raw = body.toString("utf8");
@@ -679,6 +868,40 @@ function resolveTargetModelQuota(snapshot, resolved, body, incomingModel) {
   };
 }
 
+function concurrencyLockId(target, upstreamModel) {
+  return modelQuotaBucketId(target, upstreamModel).replace(/^model:/u, "lock:");
+}
+
+function coordinationLockTimeoutMs(snapshot) {
+  const coordination = snapshot?.coordination || {};
+  const configured = Number(coordination.lockWaitMs);
+  return Number.isFinite(configured) && configured >= 0
+    ? Math.floor(configured)
+    : 24 * 60 * 60 * 1000;
+}
+
+function resolveModelConcurrency(snapshot, resolved, incomingModel) {
+  if (snapshot?.quota?.concurrencyEnabled !== true) return undefined;
+  const target = resolved?.target;
+  if (!target) return undefined;
+  const upstreamModel =
+    (typeof resolved.upstreamModel === "string" && resolved.upstreamModel) || incomingModel || "";
+  const limits =
+    target.modelConcurrency && typeof target.modelConcurrency === "object"
+      ? target.modelConcurrency
+      : {};
+  let limit = upstreamModel ? Number(limits[upstreamModel]) : Number.NaN;
+  if (!Number.isFinite(limit) || limit <= 0) {
+    limit = Number(resolved?.route?.quotaMaxConcurrency);
+  }
+  if (!Number.isFinite(limit) || limit <= 0) return undefined;
+  return {
+    key: concurrencyLockId(target, upstreamModel),
+    limit: Math.max(1, Math.floor(limit)),
+    maxWaitMs: coordinationLockTimeoutMs(snapshot),
+  };
+}
+
 function resolveQuota(snapshot, resolved, body, incomingModel) {
   const modelQuota = resolveModelQuota(snapshot, resolved, body, incomingModel);
   if (modelQuota) return modelQuota;
@@ -768,14 +991,24 @@ async function postQuotaCoordinator({ baseUrl, secret, requestPath, payload, tim
 }
 
 function coordinatorOptions(snapshot, source) {
-  if (source === "model") {
-    const coordination = snapshot?.coordination || {};
+  const coordination = snapshot?.coordination || {};
+  const coordinationRemote =
+    typeof coordination.url === "string" ? coordination.url.replace(/\/+$/u, "") : "";
+  if (coordinationRemote) {
     return {
-      coordinatorUrl:
-        typeof coordination.url === "string" ? coordination.url.replace(/\/+$/u, "") : "",
-      secret: typeof coordination.secret === "string" ? coordination.secret : "",
+      coordinatorUrl: coordinationRemote,
+      secret: typeof coordination.clientSecret === "string" ? coordination.clientSecret : "",
       fallbackLocal: coordination.fallbackLocal !== false,
     };
+  }
+  if (
+    source === "model" ||
+    coordination.enabled === true ||
+    (typeof coordination.secret === "string" && coordination.secret) ||
+    coordination.listenPort !== undefined
+  ) {
+    // Local coordination runs inside this aggregator process and uses its ledger directly.
+    return { coordinatorUrl: "", secret: "", fallbackLocal: coordination.fallbackLocal !== false };
   }
   const quota = snapshot?.quota || {};
   return {
@@ -966,9 +1199,251 @@ const quotaGate = {
   },
 };
 
+function lockLeaseFromLocal(result, key) {
+  if (result.status !== "granted" || typeof result.token !== "string") return result;
+  return {
+    status: "granted",
+    lease: {
+      key,
+      token: result.token,
+      ttlMs: LOCK_LEASE_TTL_MS,
+      remote: false,
+      expiresAt: result.expiresAt,
+    },
+  };
+}
+
+async function acquireLocalConcurrencyLock(args) {
+  const startedAt = Date.now();
+  const result = await lockManager.acquire({
+    key: args.key,
+    limit: args.limit,
+    ttlMs: LOCK_LEASE_TTL_MS,
+    timeoutMs: args.timeoutMs,
+    signal: args.signal,
+  });
+  const wrapped = lockLeaseFromLocal(result, args.key);
+  return wrapped.status === "granted" ? { ...wrapped, waitedMs: Date.now() - startedAt } : wrapped;
+}
+
+function interpretLockGrant(json, context) {
+  const { key, coordinatorUrl, coordinatorSecret, startedAt } = context;
+  if (json.status === "granted" && typeof json.token === "string") {
+    return {
+      status: "granted",
+      lease: {
+        key,
+        token: json.token,
+        ttlMs: LOCK_LEASE_TTL_MS,
+        remote: true,
+        expiresAt: Number.isFinite(Number(json.expiresAt))
+          ? Number(json.expiresAt)
+          : Date.now() + LOCK_LEASE_TTL_MS,
+        coordinatorUrl,
+        coordinatorSecret,
+      },
+      waitedMs: Date.now() - startedAt,
+    };
+  }
+  if (json.status === "timeout") return { status: "timeout", waitedMs: Date.now() - startedAt };
+  log({ level: "warn", msg: "lock coordinator invalid response", response: json });
+  return undefined;
+}
+
+async function lockCoordinatorAttempt(params) {
+  const { coordinatorUrl, secret, key, limit, slice, signal, startedAt } = params;
+  const json = await postQuotaCoordinator({
+    baseUrl: coordinatorUrl,
+    secret,
+    requestPath: LOCK_COORDINATOR_PATHS.acquire,
+    payload: {
+      key,
+      limit,
+      ttlMs: LOCK_LEASE_TTL_MS,
+      timeoutMs: slice,
+    },
+    timeoutMs: slice + 5000,
+    signal,
+  });
+  const interpreted = interpretLockGrant(json, {
+    key,
+    coordinatorUrl,
+    coordinatorSecret: secret,
+    startedAt,
+  });
+  if (!interpreted) throw new Error("invalid lock coordinator response");
+  return interpreted;
+}
+
+function fallbackToLocalLockCoordinator(options, args, startedAt, lastError) {
+  const { secret, fallbackLocal } = options;
+  const { key, limit, timeoutMs, signal } = args;
+  const started = startedAt ?? Date.now();
+  if (!secret) {
+    log({ level: "warn", msg: "lock coordinator secret missing", fallbackLocal });
+    if (!fallbackLocal) return { status: "timeout", waitedMs: 0 };
+  } else if (lastError !== undefined) {
+    log({
+      level: "warn",
+      msg: "lock coordinator unavailable",
+      error: String(lastError?.message || lastError),
+      fallbackLocal,
+    });
+    if (!fallbackLocal) return { status: "timeout", waitedMs: Date.now() - started };
+  }
+  const remaining = timeoutMs <= 0 ? 0 : Math.max(0, timeoutMs - Math.max(0, Date.now() - started));
+  return acquireLocalConcurrencyLock({
+    key,
+    limit,
+    timeoutMs: remaining,
+    signal,
+  });
+}
+
+async function acquireLockFromCoordinator(options, args) {
+  const { coordinatorUrl, secret } = options;
+  const { key, limit, timeoutMs, signal } = args;
+  const startedAt = Date.now();
+  if (!secret) return fallbackToLocalLockCoordinator(options, args, startedAt, undefined);
+  const sliceMs = Math.max(
+    1,
+    Math.min(300_000, Number(process.env.AGGREGATOR_LOCK_SLICE_MS || 60_000)),
+  );
+  const waitForever = timeoutMs <= 0;
+  const deadline = waitForever ? Infinity : startedAt + timeoutMs;
+  let lastError;
+  for (;;) {
+    if (signal?.aborted) return { status: "cancelled" };
+    const remaining = waitForever ? sliceMs : deadline - Date.now();
+    if (!waitForever && remaining <= 0) {
+      return { status: "timeout", waitedMs: Date.now() - startedAt };
+    }
+    const slice = waitForever ? sliceMs : Math.max(1, Math.min(sliceMs, remaining));
+    try {
+      const interpreted = await lockCoordinatorAttempt({
+        coordinatorUrl,
+        secret,
+        key,
+        limit,
+        slice,
+        signal,
+        startedAt,
+      });
+      if (interpreted.status === "timeout") {
+        if (!waitForever && Date.now() >= deadline) {
+          return { status: "timeout", waitedMs: Date.now() - startedAt };
+        }
+        continue;
+      }
+      return interpreted;
+    } catch (error) {
+      if (signal?.aborted) return { status: "cancelled" };
+      lastError = error;
+      break;
+    }
+  }
+  return fallbackToLocalLockCoordinator(options, args, startedAt, lastError);
+}
+
+const lockGate = {
+  async acquire(snapshot, args) {
+    const options = coordinatorOptions(snapshot, "model-concurrency");
+    const result = options.coordinatorUrl
+      ? await acquireLockFromCoordinator(options, args)
+      : await acquireLocalConcurrencyLock(args);
+    if (result.status === "granted" && result.lease) startLockLeaseRenewal(result.lease);
+    return result;
+  },
+
+  async renew(lease) {
+    if (!lease) return;
+    if (!lease.remote) {
+      lockManager.renew(lease.key, lease.token, lease.ttlMs);
+      return;
+    }
+    if (!lease.coordinatorUrl || !lease.coordinatorSecret) return;
+    try {
+      await postQuotaCoordinator({
+        baseUrl: lease.coordinatorUrl,
+        secret: lease.coordinatorSecret,
+        requestPath: LOCK_COORDINATOR_PATHS.renew,
+        payload: { key: lease.key, token: lease.token, ttlMs: lease.ttlMs },
+        timeoutMs: 5000,
+      });
+    } catch (error) {
+      log({
+        level: "warn",
+        msg: "lock coordinator renew failed",
+        error: String(error?.message || error),
+      });
+    }
+  },
+
+  async release(lease) {
+    if (!lease) return;
+    if (lease.timer) {
+      clearInterval(lease.timer);
+      lease.timer = null;
+    }
+    if (!lease.remote) {
+      lockManager.release(lease.key, lease.token);
+      return;
+    }
+    if (!lease.coordinatorUrl || !lease.coordinatorSecret) return;
+    try {
+      await postQuotaCoordinator({
+        baseUrl: lease.coordinatorUrl,
+        secret: lease.coordinatorSecret,
+        requestPath: LOCK_COORDINATOR_PATHS.release,
+        payload: { key: lease.key, token: lease.token },
+        timeoutMs: 5000,
+      });
+    } catch (error) {
+      log({
+        level: "warn",
+        msg: "lock coordinator release failed",
+        error: String(error?.message || error),
+      });
+    }
+  },
+};
+
+function startLockLeaseRenewal(lease) {
+  if (!lease || lease.timer) return;
+  const intervalMs = Math.max(1000, Math.floor(lease.ttlMs / 3));
+  lease.timer = setInterval(() => {
+    void lockGate.renew(lease);
+  }, intervalMs);
+  lease.timer.unref?.();
+}
+
 function sendQuotaTimeout(res, pathname, waitMs) {
   const seconds = Math.max(1, Math.round(waitMs / 1000));
   const message = `模型额度等待超过 ${seconds} 秒，请稍后重试（429 rate limit）`;
+  const retryHeaders = { "retry-after": String(seconds) };
+  if (pathname.includes("/messages")) {
+    sendJson(
+      res,
+      429,
+      { type: "error", error: { type: "rate_limit_error", message } },
+      retryHeaders,
+    );
+    return;
+  }
+  sendJson(
+    res,
+    429,
+    { error: { type: "rate_limit_error", code: "rate_limit_exceeded", message } },
+    retryHeaders,
+  );
+}
+
+function sendConcurrencyTimeout(res, pathname, waitMs) {
+  const seconds = waitMs > 0 ? Math.max(1, Math.round(waitMs / 1000)) : 1;
+  const message =
+    waitMs > 0
+      ? `模型任务并发度等待超过 ${seconds} 秒，请稍后重试（429 rate limit）`
+      : "模型任务并发度暂不可用或等待超时，请稍后重试（429 rate limit）";
   const retryHeaders = { "retry-after": String(seconds) };
   if (pathname.includes("/messages")) {
     sendJson(
@@ -994,9 +1469,23 @@ function secretsMatch(provided, expected) {
   return timingSafeEqual(a, b);
 }
 
-function isCoordinatorAuthorized(req, quota) {
-  if (!quota?.enabled) return false;
-  const expectedSecret = typeof quota.coordinatorSecret === "string" ? quota.coordinatorSecret : "";
+function coordinationAuthSecret(snapshot) {
+  const coordination = snapshot?.coordination;
+  if (
+    coordination &&
+    coordination.enabled !== false &&
+    typeof coordination.secret === "string" &&
+    coordination.secret
+  ) {
+    return coordination.secret;
+  }
+  const quota = snapshot?.quota;
+  if (!quota?.enabled) return "";
+  return typeof quota.coordinatorSecret === "string" ? quota.coordinatorSecret : "";
+}
+
+function isCoordinatorAuthorized(req, snapshot) {
+  const expectedSecret = coordinationAuthSecret(snapshot);
   if (!expectedSecret) return false;
   const authHeader = String(req.headers.authorization || "");
   const provided = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : "";
@@ -1077,16 +1566,100 @@ function handleCoordinatorRelease(res, payload) {
   sendJson(res, 200, { ok: quotaLedger.release(leaseId) });
 }
 
+function abortCoordinatorOnClose(res) {
+  const controller = new AbortController();
+  res.on("close", () => {
+    if (!res.writableEnded) controller.abort();
+  });
+  return controller;
+}
+
+async function handleCoordinatorLockAcquire(res, payload) {
+  const key = typeof payload.key === "string" ? payload.key.slice(0, 256) : "";
+  const limit = Number(payload.limit);
+  const ttlMs = Number(payload.ttlMs);
+  const timeoutMs = Number(payload.timeoutMs ?? 0);
+  if (
+    !key ||
+    !Number.isFinite(limit) ||
+    limit <= 0 ||
+    !Number.isFinite(ttlMs) ||
+    ttlMs < 1000 ||
+    !Number.isFinite(timeoutMs) ||
+    timeoutMs < 0 ||
+    timeoutMs > MAX_SLICE_TIMEOUT_MS
+  ) {
+    sendJson(res, 400, { error: { message: "invalid lock acquire payload" } });
+    return;
+  }
+  const controller = abortCoordinatorOnClose(res);
+  const result = await lockManager.acquire({
+    key,
+    limit,
+    ttlMs,
+    timeoutMs,
+    signal: controller.signal,
+  });
+  if (res.writableEnded || res.destroyed || controller.signal.aborted) return;
+  if (result.status === "granted") {
+    sendJson(res, 200, {
+      status: "granted",
+      token: result.token,
+      expiresAt: result.expiresAt,
+    });
+    return;
+  }
+  if (result.status === "timeout") {
+    sendJson(res, 200, { status: "timeout" });
+    return;
+  }
+  sendJson(res, 400, { status: "invalid" });
+}
+
+function handleCoordinatorLockRenew(res, payload) {
+  const key = typeof payload.key === "string" ? payload.key : "";
+  const token = typeof payload.token === "string" ? payload.token : "";
+  const ttlMs = Number(payload.ttlMs);
+  if (!key || !token) {
+    sendJson(res, 400, { error: { message: "missing key or token" } });
+    return;
+  }
+  const expiresAt = lockManager.renew(key, token, ttlMs);
+  sendJson(res, 200, expiresAt === undefined ? { renewed: false } : { renewed: true, expiresAt });
+}
+
+function handleCoordinatorLockRelease(res, payload) {
+  const key = typeof payload.key === "string" ? payload.key : "";
+  const token = typeof payload.token === "string" ? payload.token : "";
+  if (!key || !token) {
+    sendJson(res, 400, { error: { message: "missing key or token" } });
+    return;
+  }
+  sendJson(res, 200, { ok: lockManager.release(key, token) });
+}
+
 async function handleQuotaCoordinatorRequest(req, res) {
   const snapshot = await loadSnapshot();
-  const quota = snapshot?.quota;
-  if (!isCoordinatorAuthorized(req, quota)) {
+  const url = new URL(req.url || "/", "http://coordination.local");
+  const pathname = url.pathname;
+  if (req.method === "GET" && pathname === "/healthz") {
+    sendJson(res, 200, { ok: true, service: "paseo-model-coordination" });
+    return;
+  }
+  if (!isCoordinatorAuthorized(req, snapshot)) {
     sendJson(res, 401, { error: { message: "unauthorized" } });
     return;
   }
-  const url = new URL(req.url || "/", "http://quota.local");
-  if (url.pathname === QUOTA_COORDINATOR_PATHS.health && req.method === "GET") {
-    sendJson(res, 200, { ok: true, service: "paseo-quota-coordinator" });
+  if (req.method === "GET") {
+    if (pathname === QUOTA_COORDINATOR_PATHS.health) {
+      sendJson(res, 200, { ok: true, service: "paseo-quota-coordinator" });
+      return;
+    }
+    if (pathname === LOCK_COORDINATOR_PATHS.health) {
+      sendJson(res, 200, { ok: true, service: "paseo-model-lock-coordinator" });
+      return;
+    }
+    sendJson(res, 404, { error: { message: "not found" } });
     return;
   }
   if (req.method !== "POST") {
@@ -1095,39 +1668,72 @@ async function handleQuotaCoordinatorRequest(req, res) {
   }
   const payload = await readCoordinatorPayload(req, res);
   if (!payload) return;
-  if (url.pathname === QUOTA_COORDINATOR_PATHS.acquire) {
+  if (pathname === QUOTA_COORDINATOR_PATHS.acquire) {
     await handleCoordinatorAcquire(res, payload);
     return;
   }
-  if (url.pathname === QUOTA_COORDINATOR_PATHS.settle) {
+  if (pathname === QUOTA_COORDINATOR_PATHS.settle) {
     handleCoordinatorSettle(res, payload);
     return;
   }
-  if (url.pathname === QUOTA_COORDINATOR_PATHS.release) {
+  if (pathname === QUOTA_COORDINATOR_PATHS.release) {
     handleCoordinatorRelease(res, payload);
+    return;
+  }
+  if (pathname === LOCK_COORDINATOR_PATHS.acquire) {
+    await handleCoordinatorLockAcquire(res, payload);
+    return;
+  }
+  if (pathname === LOCK_COORDINATOR_PATHS.renew) {
+    handleCoordinatorLockRenew(res, payload);
+    return;
+  }
+  if (pathname === LOCK_COORDINATOR_PATHS.release) {
+    handleCoordinatorLockRelease(res, payload);
     return;
   }
   sendJson(res, 404, { error: { message: "not found" } });
 }
 
-let quotaCoordinatorServer = null;
+let coordinationServer = null;
 
-function startQuotaCoordinatorServer(snapshot) {
-  const quota = snapshot?.quota;
-  if (!quota?.enabled || quota.coordinatorServePort === undefined || quotaCoordinatorServer) {
-    return;
+function coordinationListenTarget(snapshot, mainHost, mainPort) {
+  const coordination = snapshot?.coordination || {};
+  if (
+    coordination.enabled !== false &&
+    typeof coordination.secret === "string" &&
+    coordination.secret &&
+    coordination.listenPort !== undefined
+  ) {
+    const host = coordination.listenHost || "127.0.0.1";
+    const port = Number(coordination.listenPort);
+    if (Number.isInteger(port) && port >= 1024 && port <= 65535) {
+      if (port === mainPort && host === mainHost) return undefined;
+      return { host, port };
+    }
   }
-  const host = quota.coordinatorServeHost || "127.0.0.1";
-  const port = quota.coordinatorServePort;
+  const quota = snapshot?.quota;
+  if (quota?.enabled && quota.coordinatorServePort !== undefined) {
+    return {
+      host: quota.coordinatorServeHost || "127.0.0.1",
+      port: Number(quota.coordinatorServePort),
+    };
+  }
+  return undefined;
+}
+
+function startCoordinationServer(snapshot, mainHost, mainPort) {
+  const target = coordinationListenTarget(snapshot, mainHost, mainPort);
+  if (!target || coordinationServer) return;
   const server = http.createServer((req, res) => {
     void handleQuotaCoordinatorRequest(req, res).catch((error) => {
       log({
         level: "error",
-        msg: "quota coordinator request failed",
+        msg: "coordination request failed",
         error: String(error?.message || error),
       });
       if (!res.headersSent) {
-        sendJson(res, 500, { error: { message: "quota coordinator error" } });
+        sendJson(res, 500, { error: { message: "coordination error" } });
       } else {
         res.destroy();
       }
@@ -1139,14 +1745,1277 @@ function startQuotaCoordinatorServer(snapshot) {
   server.on("error", (error) => {
     log({
       level: "error",
-      msg: "quota coordinator server error",
+      msg: "coordination server error",
       error: String(error?.message || error),
     });
   });
-  server.listen(port, host, () => {
-    log({ msg: "quota coordinator listening", host, port });
+  server.listen(target.port, target.host, () => {
+    log({ msg: "coordination listening", host: target.host, port: target.port });
   });
-  quotaCoordinatorServer = server;
+  coordinationServer = server;
+}
+
+/* --------------------------- protocol conversion -------------------------- */
+
+function inferProtocolFromPath(pathname) {
+  if (pathname === "/messages" || pathname.endsWith("/messages")) return "messages";
+  if (pathname === "/responses" || pathname.endsWith("/responses")) return "responses";
+  if (pathname === "/chat/completions" || pathname.endsWith("/chat/completions"))
+    return "chat_completions";
+  return undefined;
+}
+
+function protocolPath(wireApi) {
+  if (wireApi === "messages") return "/messages";
+  if (wireApi === "responses") return "/responses";
+  return "/chat/completions";
+}
+
+function contentText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((part) => {
+      if (typeof part === "string") return part;
+      if (!part || typeof part !== "object") return "";
+      if (typeof part.text === "string") return part.text;
+      return "";
+    })
+    .filter(Boolean)
+    .join("\n");
+}
+
+function contentImages(content) {
+  if (!Array.isArray(content)) return [];
+  const images = [];
+  for (const part of content) {
+    if (!part || typeof part !== "object") continue;
+    if (part.type === "image_url") {
+      const url = typeof part.image_url === "string" ? part.image_url : part.image_url?.url;
+      if (typeof url === "string" && url) images.push(url);
+    } else if (part.type === "input_image") {
+      const url = typeof part.image_url === "string" ? part.image_url : part.image_url?.url;
+      if (typeof url === "string" && url) images.push(url);
+    } else if (part.type === "image" && part.source) {
+      if (typeof part.source.url === "string") images.push(part.source.url);
+      else if (typeof part.source.data === "string") {
+        const media = part.source.media_type || "image/png";
+        images.push(`data:${media};base64,${part.source.data}`);
+      }
+    }
+  }
+  return images;
+}
+
+function normalizeToolChoice(choice) {
+  if (choice === undefined || choice === null) return undefined;
+  if (typeof choice === "string") return choice;
+  if (typeof choice !== "object") return undefined;
+  if (choice.type === "auto") return "auto";
+  if (choice.type === "any" || choice.type === "required") return "required";
+  if (choice.type === "none") return "none";
+  if (choice.type === "function") return { name: choice.function?.name ?? choice.name };
+  if (choice.type === "tool" && typeof choice.name === "string") return { name: choice.name };
+  if (typeof choice.name === "string") return { name: choice.name };
+  return undefined;
+}
+
+function parseChatCanonical(json) {
+  const canonical = { system: "", messages: [], tools: [], stream: json.stream === true };
+  const systemParts = [];
+  for (const message of Array.isArray(json.messages) ? json.messages : []) {
+    if (!message || typeof message !== "object") continue;
+    if (message.role === "system" || message.role === "developer") {
+      const text = contentText(message.content);
+      if (text) systemParts.push(text);
+      continue;
+    }
+    if (message.role === "tool") {
+      canonical.messages.push({
+        role: "tool",
+        content: contentText(message.content),
+        toolCallId: message.tool_call_id,
+      });
+      continue;
+    }
+    if (message.role === "assistant") {
+      const toolCalls = [];
+      for (const call of Array.isArray(message.tool_calls) ? message.tool_calls : []) {
+        if (!call || typeof call !== "object") continue;
+        toolCalls.push({
+          id: call.id || `call_${toolCalls.length}`,
+          name: call.function?.name || call.name || "",
+          arguments:
+            typeof call.function?.arguments === "string"
+              ? call.function.arguments
+              : JSON.stringify(call.function?.arguments ?? call.arguments ?? {}),
+        });
+      }
+      canonical.messages.push({
+        role: "assistant",
+        content: contentText(message.content),
+        ...(toolCalls.length ? { toolCalls } : {}),
+      });
+      continue;
+    }
+    canonical.messages.push({
+      role: "user",
+      content: contentText(message.content),
+      images: contentImages(message.content),
+    });
+  }
+  canonical.system = systemParts.join("\n\n");
+  for (const tool of Array.isArray(json.tools) ? json.tools : []) {
+    if (!tool || typeof tool !== "object") continue;
+    const fn = tool.function ?? tool;
+    if (typeof fn.name !== "string" || !fn.name) continue;
+    canonical.tools.push({
+      name: fn.name,
+      description: typeof fn.description === "string" ? fn.description : undefined,
+      parameters: fn.parameters ?? { type: "object", properties: {} },
+    });
+  }
+  canonical.toolChoice = normalizeToolChoice(json.tool_choice);
+  canonical.maxTokens =
+    typeof json.max_tokens === "number"
+      ? json.max_tokens
+      : typeof json.max_completion_tokens === "number"
+        ? json.max_completion_tokens
+        : undefined;
+  if (typeof json.temperature === "number") canonical.temperature = json.temperature;
+  if (typeof json.top_p === "number") canonical.topP = json.top_p;
+  if (typeof json.stop === "string") canonical.stop = [json.stop];
+  else if (Array.isArray(json.stop))
+    canonical.stop = json.stop.filter((s) => typeof s === "string");
+  return canonical;
+}
+
+function parseMessagesCanonical(json) {
+  const canonical = { system: "", messages: [], tools: [], stream: json.stream === true };
+  if (typeof json.system === "string") canonical.system = json.system;
+  else if (Array.isArray(json.system)) canonical.system = contentText(json.system);
+  for (const message of Array.isArray(json.messages) ? json.messages : []) {
+    if (!message || typeof message !== "object") continue;
+    const blocks =
+      typeof message.content === "string"
+        ? [{ type: "text", text: message.content }]
+        : Array.isArray(message.content)
+          ? message.content
+          : [];
+    if (message.role === "assistant") {
+      const toolCalls = [];
+      let text = "";
+      for (const block of blocks) {
+        if (!block || typeof block !== "object") continue;
+        if (block.type === "text" || typeof block.text === "string") text += block.text || "";
+        if (block.type === "tool_use") {
+          toolCalls.push({
+            id: block.id || `call_${toolCalls.length}`,
+            name: block.name || "",
+            arguments:
+              typeof block.input === "string" ? block.input : JSON.stringify(block.input ?? {}),
+          });
+        }
+      }
+      canonical.messages.push({
+        role: "assistant",
+        content: text,
+        ...(toolCalls.length ? { toolCalls } : {}),
+      });
+      continue;
+    }
+    const userText = [];
+    const images = [];
+    const toolResults = [];
+    for (const block of blocks) {
+      if (!block || typeof block !== "object") continue;
+      if (block.type === "tool_result") {
+        toolResults.push({
+          role: "tool",
+          content: contentText(block.content),
+          toolCallId: block.tool_use_id,
+        });
+        continue;
+      }
+      if (block.type === "text" || typeof block.text === "string") userText.push(block.text || "");
+      else if (block.type === "image" && block.source) {
+        if (typeof block.source.url === "string") images.push(block.source.url);
+        else if (typeof block.source.data === "string") {
+          images.push(`data:${block.source.media_type || "image/png"};base64,${block.source.data}`);
+        }
+      }
+    }
+    if (userText.length || images.length) {
+      canonical.messages.push({ role: "user", content: userText.join("\n"), images });
+    }
+    canonical.messages.push(...toolResults);
+  }
+  for (const tool of Array.isArray(json.tools) ? json.tools : []) {
+    if (!tool || typeof tool !== "object" || typeof tool.name !== "string" || !tool.name) continue;
+    canonical.tools.push({
+      name: tool.name,
+      description: typeof tool.description === "string" ? tool.description : undefined,
+      parameters: tool.input_schema ?? { type: "object", properties: {} },
+    });
+  }
+  canonical.toolChoice = normalizeToolChoice(json.tool_choice);
+  if (typeof json.max_tokens === "number") canonical.maxTokens = json.max_tokens;
+  if (typeof json.temperature === "number") canonical.temperature = json.temperature;
+  if (typeof json.top_p === "number") canonical.topP = json.top_p;
+  if (Array.isArray(json.stop_sequences))
+    canonical.stop = json.stop_sequences.filter((s) => typeof s === "string");
+  return canonical;
+}
+
+function parseResponsesCanonical(json) {
+  const canonical = { system: "", messages: [], tools: [], stream: json.stream === true };
+  const systemParts = [];
+  if (typeof json.instructions === "string" && json.instructions)
+    systemParts.push(json.instructions);
+  const items =
+    typeof json.input === "string"
+      ? [{ role: "user", content: json.input }]
+      : Array.isArray(json.input)
+        ? json.input
+        : [];
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
+    if (item.type === "function_call") {
+      const last = canonical.messages[canonical.messages.length - 1];
+      const call = {
+        id: item.call_id || item.id || `call_${Math.random().toString(36).slice(2, 8)}`,
+        name: item.name || "",
+        arguments:
+          typeof item.arguments === "string"
+            ? item.arguments
+            : JSON.stringify(item.arguments ?? {}),
+      };
+      if (last && last.role === "assistant") {
+        last.toolCalls = [...(last.toolCalls || []), call];
+      } else {
+        canonical.messages.push({ role: "assistant", content: "", toolCalls: [call] });
+      }
+      continue;
+    }
+    if (item.type === "function_call_output") {
+      canonical.messages.push({
+        role: "tool",
+        content: typeof item.output === "string" ? item.output : contentText(item.output),
+        toolCallId: item.call_id,
+      });
+      continue;
+    }
+    const role = item.role || (item.type === "message" ? item.role : undefined);
+    if (role === "system" || role === "developer") {
+      const text = contentText(item.content);
+      if (text) systemParts.push(text);
+      continue;
+    }
+    if (role === "assistant") {
+      const toolCalls = Array.isArray(item.tool_calls)
+        ? item.tool_calls.map((call, index) => ({
+            id: call.id || `call_${index}`,
+            name: call.function?.name || call.name || "",
+            arguments:
+              typeof call.function?.arguments === "string"
+                ? call.function.arguments
+                : JSON.stringify(call.function?.arguments ?? {}),
+          }))
+        : [];
+      canonical.messages.push({
+        role: "assistant",
+        content: contentText(item.content),
+        ...(toolCalls.length ? { toolCalls } : {}),
+      });
+      continue;
+    }
+    canonical.messages.push({
+      role: "user",
+      content: contentText(item.content),
+      images: contentImages(item.content),
+    });
+  }
+  canonical.system = systemParts.join("\n\n");
+  for (const tool of Array.isArray(json.tools) ? json.tools : []) {
+    if (!tool || typeof tool !== "object") continue;
+    const fn = tool.function ?? tool;
+    if (typeof fn.name !== "string" || !fn.name) continue;
+    canonical.tools.push({
+      name: fn.name,
+      description: typeof fn.description === "string" ? fn.description : undefined,
+      parameters: fn.parameters ?? { type: "object", properties: {} },
+    });
+  }
+  canonical.toolChoice = normalizeToolChoice(json.tool_choice);
+  if (typeof json.max_output_tokens === "number") canonical.maxTokens = json.max_output_tokens;
+  if (typeof json.temperature === "number") canonical.temperature = json.temperature;
+  if (typeof json.top_p === "number") canonical.topP = json.top_p;
+  return canonical;
+}
+
+function parseCanonicalRequest(protocol, json) {
+  if (protocol === "messages") return parseMessagesCanonical(json);
+  if (protocol === "responses") return parseResponsesCanonical(json);
+  return parseChatCanonical(json);
+}
+
+function buildChatRequestBody(canonical, model) {
+  const messages = [];
+  if (canonical.system) messages.push({ role: "system", content: canonical.system });
+  for (const message of canonical.messages) {
+    if (message.role === "tool") {
+      messages.push({
+        role: "tool",
+        tool_call_id: message.toolCallId,
+        content: message.content || "",
+      });
+      continue;
+    }
+    if (message.role === "assistant") {
+      messages.push({
+        role: "assistant",
+        content: message.content || null,
+        ...(message.toolCalls?.length
+          ? {
+              tool_calls: message.toolCalls.map((call) => ({
+                id: call.id,
+                type: "function",
+                function: { name: call.name, arguments: call.arguments },
+              })),
+            }
+          : {}),
+      });
+      continue;
+    }
+    if (message.images?.length) {
+      messages.push({
+        role: "user",
+        content: [
+          ...(message.content ? [{ type: "text", text: message.content }] : []),
+          ...message.images.map((url) => ({ type: "image_url", image_url: { url } })),
+        ],
+      });
+    } else {
+      messages.push({ role: "user", content: message.content || "" });
+    }
+  }
+  const body = {
+    model,
+    messages,
+    ...(canonical.stream ? { stream: true } : {}),
+    ...(canonical.maxTokens !== undefined ? { max_tokens: canonical.maxTokens } : {}),
+    ...(canonical.temperature !== undefined ? { temperature: canonical.temperature } : {}),
+    ...(canonical.topP !== undefined ? { top_p: canonical.topP } : {}),
+    ...(canonical.stop?.length ? { stop: canonical.stop } : {}),
+  };
+  if (canonical.tools?.length) {
+    body.tools = canonical.tools.map((tool) => ({
+      type: "function",
+      function: {
+        name: tool.name,
+        ...(tool.description ? { description: tool.description } : {}),
+        parameters: tool.parameters ?? { type: "object", properties: {} },
+      },
+    }));
+  }
+  if (canonical.toolChoice !== undefined) {
+    if (typeof canonical.toolChoice === "string") body.tool_choice = canonical.toolChoice;
+    else body.tool_choice = { type: "function", function: { name: canonical.toolChoice.name } };
+  }
+  return body;
+}
+
+function buildMessagesRequestBody(canonical, model) {
+  const messages = [];
+  const pushMessage = (role, blocks) => {
+    if (!blocks.length) return;
+    const last = messages[messages.length - 1];
+    if (last && last.role === role) last.content.push(...blocks);
+    else messages.push({ role, content: blocks });
+  };
+  for (const message of canonical.messages) {
+    if (message.role === "tool") {
+      pushMessage("user", [
+        {
+          type: "tool_result",
+          tool_use_id: message.toolCallId,
+          content: [{ type: "text", text: message.content || "" }],
+        },
+      ]);
+      continue;
+    }
+    if (message.role === "assistant") {
+      const blocks = [];
+      if (message.content) blocks.push({ type: "text", text: message.content });
+      for (const call of message.toolCalls || []) {
+        let input = {};
+        try {
+          input = JSON.parse(call.arguments || "{}");
+        } catch {
+          input = {};
+        }
+        blocks.push({ type: "tool_use", id: call.id, name: call.name, input });
+      }
+      pushMessage("assistant", blocks);
+      continue;
+    }
+    const blocks = [];
+    if (message.content) blocks.push({ type: "text", text: message.content });
+    for (const url of message.images || []) {
+      const match = /^data:([^;]+);base64,(.*)$/s.exec(url);
+      blocks.push(
+        match
+          ? {
+              type: "image",
+              source: { type: "base64", media_type: match[1], data: match[2] },
+            }
+          : { type: "image", source: { type: "url", url } },
+      );
+    }
+    pushMessage("user", blocks);
+  }
+  const body = {
+    model,
+    messages,
+    max_tokens: canonical.maxTokens ?? 4096,
+    ...(canonical.system ? { system: canonical.system } : {}),
+    ...(canonical.stream ? { stream: true } : {}),
+    ...(canonical.temperature !== undefined ? { temperature: canonical.temperature } : {}),
+    ...(canonical.topP !== undefined ? { top_p: canonical.topP } : {}),
+    ...(canonical.stop?.length ? { stop_sequences: canonical.stop } : {}),
+  };
+  if (canonical.tools?.length) {
+    body.tools = canonical.tools.map((tool) => ({
+      name: tool.name,
+      ...(tool.description ? { description: tool.description } : {}),
+      input_schema: tool.parameters ?? { type: "object", properties: {} },
+    }));
+  }
+  if (canonical.toolChoice !== undefined) {
+    if (canonical.toolChoice === "auto") body.tool_choice = { type: "auto" };
+    else if (canonical.toolChoice === "required") body.tool_choice = { type: "any" };
+    else if (canonical.toolChoice === "none") body.tool_choice = { type: "none" };
+    else body.tool_choice = { type: "tool", name: canonical.toolChoice.name };
+  }
+  return body;
+}
+
+function buildResponsesRequestBody(canonical, model) {
+  const input = [];
+  for (const message of canonical.messages) {
+    if (message.role === "tool") {
+      input.push({
+        type: "function_call_output",
+        call_id: message.toolCallId,
+        output: message.content || "",
+      });
+      continue;
+    }
+    if (message.role === "assistant") {
+      if (message.content) {
+        input.push({
+          role: "assistant",
+          content: [{ type: "output_text", text: message.content }],
+        });
+      }
+      for (const call of message.toolCalls || []) {
+        input.push({
+          type: "function_call",
+          call_id: call.id,
+          name: call.name,
+          arguments: call.arguments || "{}",
+        });
+      }
+      continue;
+    }
+    const content = [];
+    if (message.content) content.push({ type: "input_text", text: message.content });
+    for (const url of message.images || []) {
+      content.push({ type: "input_image", image_url: url });
+    }
+    input.push({ role: "user", content: content.length ? content : "" });
+  }
+  const body = {
+    model,
+    input,
+    ...(canonical.system ? { instructions: canonical.system } : {}),
+    ...(canonical.stream ? { stream: true } : {}),
+    ...(canonical.maxTokens !== undefined ? { max_output_tokens: canonical.maxTokens } : {}),
+    ...(canonical.temperature !== undefined ? { temperature: canonical.temperature } : {}),
+    ...(canonical.topP !== undefined ? { top_p: canonical.topP } : {}),
+  };
+  if (canonical.tools?.length) {
+    body.tools = canonical.tools.map((tool) => ({
+      type: "function",
+      name: tool.name,
+      ...(tool.description ? { description: tool.description } : {}),
+      parameters: tool.parameters ?? { type: "object", properties: {} },
+    }));
+  }
+  if (canonical.toolChoice !== undefined) {
+    body.tool_choice =
+      typeof canonical.toolChoice === "string"
+        ? canonical.toolChoice
+        : { type: "function", name: canonical.toolChoice.name };
+  }
+  return body;
+}
+
+function buildUpstreamRequestBody(protocol, canonical, model) {
+  if (protocol === "messages") return buildMessagesRequestBody(canonical, model);
+  if (protocol === "responses") return buildResponsesRequestBody(canonical, model);
+  return buildChatRequestBody(canonical, model);
+}
+
+function usageFromRaw(usage) {
+  if (!usage || typeof usage !== "object") return undefined;
+  const input =
+    Number(usage.input_tokens || 0) +
+    Number(usage.cache_creation_input_tokens || 0) +
+    Number(usage.cache_read_input_tokens || 0) +
+    Number(usage.prompt_tokens || 0);
+  const output = Number(usage.output_tokens || 0) + Number(usage.completion_tokens || 0);
+  const total = Number(usage.total_tokens || 0) || input + output;
+  if (!input && !output && !total) return undefined;
+  return { input, output, total };
+}
+
+function normalizeFinishReason(reason) {
+  if (!reason || typeof reason !== "string") return undefined;
+  if (reason === "end_turn" || reason === "stop" || reason === "stop_sequence") return "stop";
+  if (reason === "max_tokens" || reason === "length") return "length";
+  if (reason === "tool_use" || reason === "tool_calls" || reason === "function_call")
+    return "tool_calls";
+  if (reason === "content_filter") return "content_filter";
+  return reason;
+}
+
+function parseResponseCanonical(protocol, json) {
+  const result = {
+    id: json?.id,
+    model: json?.model,
+    text: "",
+    toolCalls: [],
+    finishReason: undefined,
+    usage: undefined,
+  };
+  if (protocol === "messages") {
+    for (const block of Array.isArray(json?.content) ? json.content : []) {
+      if (block?.type === "text") result.text += block.text || "";
+      else if (block?.type === "tool_use") {
+        result.toolCalls.push({
+          id: block.id || `call_${result.toolCalls.length}`,
+          name: block.name || "",
+          arguments: JSON.stringify(block.input ?? {}),
+        });
+      }
+    }
+    result.finishReason = normalizeFinishReason(json?.stop_reason);
+    result.usage = usageFromRaw(json?.usage);
+    return result;
+  }
+  if (protocol === "responses") {
+    for (const item of Array.isArray(json?.output) ? json.output : []) {
+      if (item?.type === "message") {
+        result.text += contentText(item.content);
+      } else if (item?.type === "function_call") {
+        result.toolCalls.push({
+          id: item.call_id || item.id || `call_${result.toolCalls.length}`,
+          name: item.name || "",
+          arguments:
+            typeof item.arguments === "string"
+              ? item.arguments
+              : JSON.stringify(item.arguments ?? {}),
+        });
+      }
+    }
+    result.finishReason =
+      json?.status === "incomplete" ? "length" : result.toolCalls.length ? "tool_calls" : "stop";
+    result.usage = usageFromRaw(json?.usage);
+    return result;
+  }
+  const choice = json?.choices?.[0];
+  const message = choice?.message;
+  if (message) {
+    result.text = contentText(message.content);
+    for (const call of Array.isArray(message.tool_calls) ? message.tool_calls : []) {
+      result.toolCalls.push({
+        id: call.id || `call_${result.toolCalls.length}`,
+        name: call.function?.name || call.name || "",
+        arguments:
+          typeof call.function?.arguments === "string"
+            ? call.function.arguments
+            : JSON.stringify(call.function?.arguments ?? {}),
+      });
+    }
+  }
+  result.finishReason =
+    normalizeFinishReason(choice?.finish_reason) ||
+    (result.toolCalls.length ? "tool_calls" : "stop");
+  result.usage = usageFromRaw(json?.usage);
+  return result;
+}
+
+function finishReasonFor(protocol, finishReason) {
+  if (protocol === "messages") {
+    if (finishReason === "length") return "max_tokens";
+    if (finishReason === "tool_calls") return "tool_use";
+    if (finishReason === "stop") return "end_turn";
+    return finishReason || "end_turn";
+  }
+  if (
+    finishReason === "tool_calls" ||
+    finishReason === "length" ||
+    finishReason === "content_filter"
+  )
+    return finishReason;
+  return "stop";
+}
+
+function buildResponseJson(protocol, result, model, fallbackId) {
+  const id = result.id || fallbackId;
+  const usage = result.usage;
+  if (protocol === "messages") {
+    const content = [];
+    if (result.text) content.push({ type: "text", text: result.text });
+    for (const call of result.toolCalls) {
+      let input = {};
+      try {
+        input = JSON.parse(call.arguments || "{}");
+      } catch {
+        input = {};
+      }
+      content.push({ type: "tool_use", id: call.id, name: call.name, input });
+    }
+    return {
+      id: id || `msg_${Date.now().toString(36)}`,
+      type: "message",
+      role: "assistant",
+      model,
+      content,
+      stop_reason: finishReasonFor("messages", result.finishReason),
+      stop_sequence: null,
+      usage: { input_tokens: usage?.input || 0, output_tokens: usage?.output || 0 },
+    };
+  }
+  if (protocol === "responses") {
+    const output = [];
+    if (result.text || result.toolCalls.length === 0) {
+      output.push({
+        type: "message",
+        id: `msg_${id || Date.now().toString(36)}`,
+        role: "assistant",
+        status: "completed",
+        content: [{ type: "output_text", text: result.text, annotations: [] }],
+      });
+    }
+    for (const call of result.toolCalls) {
+      output.push({
+        type: "function_call",
+        id: `fc_${call.id}`,
+        call_id: call.id,
+        name: call.name,
+        arguments: call.arguments,
+        status: "completed",
+      });
+    }
+    return {
+      id: id || `resp_${Date.now().toString(36)}`,
+      object: "response",
+      created_at: Math.floor(Date.now() / 1000),
+      status: result.finishReason === "length" ? "incomplete" : "completed",
+      model,
+      output,
+      usage: {
+        input_tokens: usage?.input || 0,
+        output_tokens: usage?.output || 0,
+        total_tokens: usage?.total || (usage?.input || 0) + (usage?.output || 0),
+      },
+    };
+  }
+  const message = { role: "assistant", content: result.text || "" };
+  if (result.toolCalls.length) {
+    message.tool_calls = result.toolCalls.map((call, index) => ({
+      index,
+      id: call.id,
+      type: "function",
+      function: { name: call.name, arguments: call.arguments },
+    }));
+  }
+  return {
+    id: id || `chatcmpl_${Date.now().toString(36)}`,
+    object: "chat.completion",
+    created: Math.floor(Date.now() / 1000),
+    model,
+    choices: [
+      {
+        index: 0,
+        message,
+        finish_reason: finishReasonFor("chat_completions", result.finishReason),
+      },
+    ],
+    usage: {
+      prompt_tokens: usage?.input || 0,
+      completion_tokens: usage?.output || 0,
+      total_tokens: usage?.total || (usage?.input || 0) + (usage?.output || 0),
+    },
+  };
+}
+
+function createSseReader(onEvent) {
+  let buffer = "";
+  const flushEvent = (raw) => {
+    let eventName = "";
+    const dataLines = [];
+    for (const line of raw.split(/\r?\n/)) {
+      if (line.startsWith("event:")) eventName = line.slice(6).trim();
+      else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+    }
+    if (dataLines.length || eventName) onEvent(eventName, dataLines.join("\n"));
+  };
+  return {
+    push(chunk) {
+      buffer += chunk;
+      for (;;) {
+        const match = /\r?\n\r?\n/.exec(buffer);
+        if (!match) break;
+        const raw = buffer.slice(0, match.index);
+        buffer = buffer.slice(match.index + match[0].length);
+        flushEvent(raw);
+      }
+    },
+    finish() {
+      if (buffer.trim()) {
+        const raw = buffer;
+        buffer = "";
+        flushEvent(raw);
+      }
+    },
+  };
+}
+
+function createDownstreamStreamWriter(res, protocol, meta) {
+  const id =
+    meta.id ||
+    `${protocol === "messages" ? "msg" : protocol === "responses" ? "resp" : "chatcmpl"}_${Date.now().toString(36)}`;
+  const created = Math.floor(Date.now() / 1000);
+  let started = false;
+  let finished = false;
+  let text = "";
+  let textBlockStarted = false;
+  const toolBlocks = [];
+  const toolByIndex = new Map();
+  let nextBlockIndex = 0;
+  let usage = { input: 0, output: 0, total: 0 };
+  let finishReason = "stop";
+
+  const writeEvent = (event, data) => {
+    if (res.writableEnded || res.destroyed) return;
+    if (event) res.write(`event: ${event}\n`);
+    res.write(`data: ${JSON.stringify(data)}\n\n`);
+  };
+  const start = () => {
+    if (started) return;
+    started = true;
+    if (protocol === "chat_completions") {
+      writeEvent(null, {
+        id,
+        object: "chat.completion.chunk",
+        created,
+        model: meta.model,
+        choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }],
+      });
+    } else if (protocol === "messages") {
+      writeEvent("message_start", {
+        type: "message_start",
+        message: {
+          id,
+          type: "message",
+          role: "assistant",
+          model: meta.model,
+          content: [],
+          stop_reason: null,
+          usage: { input_tokens: 0, output_tokens: 0 },
+        },
+      });
+    } else {
+      writeEvent("response.created", {
+        type: "response.created",
+        response: {
+          id,
+          object: "response",
+          created_at: created,
+          status: "in_progress",
+          model: meta.model,
+          output: [],
+        },
+      });
+    }
+  };
+  const ensureTextBlock = () => {
+    if (textBlockStarted) return;
+    textBlockStarted = true;
+    if (protocol === "messages") {
+      writeEvent("content_block_start", {
+        type: "content_block_start",
+        index: nextBlockIndex,
+        content_block: { type: "text", text: "" },
+      });
+      nextBlockIndex += 1;
+    } else if (protocol === "responses") {
+      writeEvent("response.output_item.added", {
+        type: "response.output_item.added",
+        output_index: 0,
+        item: {
+          type: "message",
+          id: `msg_${id}`,
+          role: "assistant",
+          status: "in_progress",
+          content: [],
+        },
+      });
+      writeEvent("response.content_part.added", {
+        type: "response.content_part.added",
+        item_id: `msg_${id}`,
+        output_index: 0,
+        content_index: 0,
+        part: { type: "output_text", text: "" },
+      });
+    }
+  };
+  return {
+    push(events) {
+      for (const event of events) {
+        if (event.type === "usage" && event.usage) {
+          usage = {
+            input: event.usage.input || usage.input,
+            output: event.usage.output || usage.output,
+            total: event.usage.total || (event.usage.input || 0) + (event.usage.output || 0),
+          };
+          continue;
+        }
+        if (event.type === "finish") {
+          finishReason = normalizeFinishReason(event.reason) || "stop";
+          continue;
+        }
+        if (event.type === "done") continue;
+        start();
+        if (event.type === "text_delta" && event.text) {
+          text += event.text;
+          if (protocol === "chat_completions") {
+            writeEvent(null, {
+              id,
+              object: "chat.completion.chunk",
+              created,
+              model: meta.model,
+              choices: [{ index: 0, delta: { content: event.text }, finish_reason: null }],
+            });
+          } else if (protocol === "messages") {
+            ensureTextBlock();
+            writeEvent("content_block_delta", {
+              type: "content_block_delta",
+              index: 0,
+              delta: { type: "text_delta", text: event.text },
+            });
+          } else {
+            ensureTextBlock();
+            writeEvent("response.output_text.delta", {
+              type: "response.output_text.delta",
+              item_id: `msg_${id}`,
+              output_index: 0,
+              content_index: 0,
+              delta: event.text,
+            });
+          }
+          continue;
+        }
+        if (event.type === "tool_call_start") {
+          let state = toolByIndex.get(event.index);
+          if (!state) {
+            state = {
+              index: event.index,
+              id: event.id || `call_${event.index}`,
+              name: event.name || "",
+              arguments: "",
+              blockIndex: undefined,
+            };
+            toolByIndex.set(event.index, state);
+            toolBlocks.push(state);
+          }
+          if (protocol === "chat_completions") {
+            writeEvent(null, {
+              id,
+              object: "chat.completion.chunk",
+              created,
+              model: meta.model,
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: event.index,
+                        id: state.id,
+                        type: "function",
+                        function: { name: state.name, arguments: "" },
+                      },
+                    ],
+                  },
+                  finish_reason: null,
+                },
+              ],
+            });
+          } else if (protocol === "messages") {
+            state.blockIndex = nextBlockIndex;
+            nextBlockIndex += 1;
+            writeEvent("content_block_start", {
+              type: "content_block_start",
+              index: state.blockIndex,
+              content_block: { type: "tool_use", id: state.id, name: state.name, input: {} },
+            });
+          } else {
+            state.outputIndex = toolBlocks.length - 1;
+            writeEvent("response.output_item.added", {
+              type: "response.output_item.added",
+              output_index: state.outputIndex,
+              item: {
+                type: "function_call",
+                id: `fc_${state.id}`,
+                call_id: state.id,
+                name: state.name,
+                arguments: "",
+                status: "in_progress",
+              },
+            });
+          }
+          continue;
+        }
+        if (event.type === "tool_call_delta") {
+          const state = toolByIndex.get(event.index);
+          if (!state) continue;
+          state.arguments += event.arguments || "";
+          if (protocol === "chat_completions") {
+            writeEvent(null, {
+              id,
+              object: "chat.completion.chunk",
+              created,
+              model: meta.model,
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    tool_calls: [
+                      { index: event.index, function: { arguments: event.arguments || "" } },
+                    ],
+                  },
+                  finish_reason: null,
+                },
+              ],
+            });
+          } else if (protocol === "messages") {
+            writeEvent("content_block_delta", {
+              type: "content_block_delta",
+              index: state.blockIndex,
+              delta: { type: "input_json_delta", partial_json: event.arguments || "" },
+            });
+          } else {
+            writeEvent("response.function_call_arguments.delta", {
+              type: "response.function_call_arguments.delta",
+              item_id: `fc_${state.id}`,
+              output_index: state.outputIndex,
+              delta: event.arguments || "",
+            });
+          }
+          continue;
+        }
+        if (event.type === "error") {
+          writeEvent("error", {
+            type: "error",
+            error: { type: "api_error", message: event.message || "upstream error" },
+          });
+        }
+      }
+    },
+    end() {
+      if (finished) return;
+      finished = true;
+      start();
+      if (protocol === "chat_completions") {
+        writeEvent(null, {
+          id,
+          object: "chat.completion.chunk",
+          created,
+          model: meta.model,
+          choices: [
+            {
+              index: 0,
+              delta: {},
+              finish_reason: finishReasonFor("chat_completions", finishReason),
+            },
+          ],
+          usage: {
+            prompt_tokens: usage.input,
+            completion_tokens: usage.output,
+            total_tokens: usage.total || usage.input + usage.output,
+          },
+        });
+        if (!res.writableEnded && !res.destroyed) res.write("data: [DONE]\n\n");
+      } else if (protocol === "messages") {
+        if (textBlockStarted)
+          writeEvent("content_block_stop", { type: "content_block_stop", index: 0 });
+        for (const state of toolBlocks) {
+          if (state.blockIndex !== undefined) {
+            writeEvent("content_block_stop", {
+              type: "content_block_stop",
+              index: state.blockIndex,
+            });
+          }
+        }
+        writeEvent("message_delta", {
+          type: "message_delta",
+          delta: { stop_reason: finishReasonFor("messages", finishReason), stop_sequence: null },
+          usage: { output_tokens: usage.output },
+        });
+        writeEvent("message_stop", { type: "message_stop" });
+      } else {
+        const output = [];
+        if (textBlockStarted) {
+          output.push({
+            type: "message",
+            id: `msg_${id}`,
+            role: "assistant",
+            status: "completed",
+            content: [{ type: "output_text", text, annotations: [] }],
+          });
+          writeEvent("response.output_text.done", {
+            type: "response.output_text.done",
+            item_id: `msg_${id}`,
+            output_index: 0,
+            content_index: 0,
+            text,
+          });
+          writeEvent("response.content_part.done", {
+            type: "response.content_part.done",
+            item_id: `msg_${id}`,
+            output_index: 0,
+            content_index: 0,
+            part: { type: "output_text", text, annotations: [] },
+          });
+          writeEvent("response.output_item.done", {
+            type: "response.output_item.done",
+            output_index: 0,
+            item: output[0],
+          });
+        }
+        for (const state of toolBlocks) {
+          output.push({
+            type: "function_call",
+            id: `fc_${state.id}`,
+            call_id: state.id,
+            name: state.name,
+            arguments: state.arguments,
+            status: "completed",
+          });
+          writeEvent("response.function_call_arguments.done", {
+            type: "response.function_call_arguments.done",
+            item_id: `fc_${state.id}`,
+            output_index: state.outputIndex,
+            arguments: state.arguments,
+          });
+          writeEvent("response.output_item.done", {
+            type: "response.output_item.done",
+            output_index: state.outputIndex,
+            item: output[state.outputIndex] || {
+              type: "function_call",
+              id: `fc_${state.id}`,
+              call_id: state.id,
+              name: state.name,
+              arguments: state.arguments,
+              status: "completed",
+            },
+          });
+        }
+        const response = {
+          id,
+          object: "response",
+          created_at: created,
+          status: finishReason === "length" ? "incomplete" : "completed",
+          model: meta.model,
+          output,
+          usage: {
+            input_tokens: usage.input,
+            output_tokens: usage.output,
+            total_tokens: usage.total || usage.input + usage.output,
+          },
+        };
+        writeEvent("response.completed", { type: "response.completed", response });
+      }
+      if (!res.writableEnded && !res.destroyed) res.end();
+    },
+  };
+}
+
+function createUpstreamEventParser(protocol, emit) {
+  let currentToolIndex = -1;
+  const toolMap = new Map();
+  const handleJson = (json) => {
+    if (!json || typeof json !== "object") return;
+    if (json.type === "error" || json.error) {
+      emit({ type: "error", message: json.error?.message || json.message || "upstream error" });
+      return;
+    }
+    if (protocol === "messages") {
+      if (json.type === "message_start") {
+        const usage = usageFromRaw(json.message?.usage);
+        if (usage) emit({ type: "usage", usage });
+        return;
+      }
+      if (json.type === "content_block_start") {
+        const block = json.content_block || {};
+        if (block.type === "tool_use") {
+          currentToolIndex += 1;
+          toolMap.set(json.index, currentToolIndex);
+          emit({
+            type: "tool_call_start",
+            index: currentToolIndex,
+            id: block.id,
+            name: block.name,
+          });
+        }
+        return;
+      }
+      if (json.type === "content_block_delta") {
+        if (json.delta?.type === "text_delta" && json.delta.text) {
+          emit({ type: "text_delta", text: json.delta.text });
+        } else if (json.delta?.type === "input_json_delta") {
+          const toolIndex = toolMap.get(json.index);
+          if (toolIndex !== undefined)
+            emit({
+              type: "tool_call_delta",
+              index: toolIndex,
+              arguments: json.delta.partial_json || "",
+            });
+        }
+        return;
+      }
+      if (json.type === "message_delta") {
+        const usage = usageFromRaw(json.usage);
+        if (usage) emit({ type: "usage", usage });
+        if (json.delta?.stop_reason) emit({ type: "finish", reason: json.delta.stop_reason });
+        return;
+      }
+      if (json.type === "message_stop") {
+        emit({ type: "done" });
+      }
+      return;
+    }
+    if (protocol === "responses") {
+      if (json.type === "response.output_item.added" && json.item?.type === "function_call") {
+        const index = json.output_index ?? 0;
+        currentToolIndex += 1;
+        toolMap.set(index, currentToolIndex);
+        emit({
+          type: "tool_call_start",
+          index: currentToolIndex,
+          id: json.item.call_id || json.item.id,
+          name: json.item.name,
+        });
+        return;
+      }
+      if (json.type === "response.output_text.delta") {
+        if (json.delta) emit({ type: "text_delta", text: json.delta });
+        return;
+      }
+      if (json.type === "response.function_call_arguments.delta") {
+        const toolIndex = toolMap.get(json.output_index ?? 0);
+        if (toolIndex !== undefined)
+          emit({ type: "tool_call_delta", index: toolIndex, arguments: json.delta || "" });
+        return;
+      }
+      if (
+        json.type === "response.completed" ||
+        json.type === "response.incomplete" ||
+        json.type === "response.failed"
+      ) {
+        const usage = usageFromRaw(json.response?.usage);
+        if (usage) emit({ type: "usage", usage });
+        const status = json.response?.status;
+        emit({ type: "finish", reason: status === "incomplete" ? "length" : "stop" });
+        emit({ type: "done" });
+        return;
+      }
+      if (json.type === "response.created") return;
+      return;
+    }
+    const choice = json.choices?.[0];
+    if (choice?.delta) {
+      if (choice.delta.content) emit({ type: "text_delta", text: choice.delta.content });
+      for (const call of Array.isArray(choice.delta.tool_calls) ? choice.delta.tool_calls : []) {
+        const index = call.index ?? 0;
+        if (!toolMap.has(index)) {
+          currentToolIndex += 1;
+          toolMap.set(index, currentToolIndex);
+          emit({
+            type: "tool_call_start",
+            index: currentToolIndex,
+            id: call.id || `call_${currentToolIndex}`,
+            name: call.function?.name || call.name || "",
+          });
+        }
+        if (call.function?.arguments) {
+          emit({
+            type: "tool_call_delta",
+            index: toolMap.get(index),
+            arguments: call.function.arguments,
+          });
+        }
+      }
+      if (choice.finish_reason) emit({ type: "finish", reason: choice.finish_reason });
+    }
+    const usage = usageFromRaw(json.usage);
+    if (usage) emit({ type: "usage", usage });
+  };
+
+  if (protocol === "chat_completions") {
+    const reader = createSseReader((_event, data) => {
+      if (!data || data === "[DONE]") return;
+      try {
+        handleJson(JSON.parse(data));
+      } catch {
+        /* ignore malformed frame */
+      }
+    });
+    return { push: (chunk) => reader.push(chunk), finish: () => reader.finish() };
+  }
+  if (protocol === "messages") {
+    const reader = createSseReader((_event, data) => {
+      if (!data) return;
+      try {
+        handleJson(JSON.parse(data));
+      } catch {
+        /* ignore malformed frame */
+      }
+    });
+    return { push: (chunk) => reader.push(chunk), finish: () => reader.finish() };
+  }
+  const reader = createSseReader((_event, data) => {
+    if (!data) return;
+    try {
+      handleJson(JSON.parse(data));
+    } catch {
+      /* ignore malformed frame */
+    }
+  });
+  return { push: (chunk) => reader.push(chunk), finish: () => reader.finish() };
+}
+
+function buildConvertedUpstreamBody(inboundProtocol, targetWireApi, json, upstreamModel) {
+  const canonical = parseCanonicalRequest(inboundProtocol, json);
+  const body = buildUpstreamRequestBody(targetWireApi, canonical, upstreamModel);
+  if (targetWireApi === "responses" && canonical.stream) {
+    body.stream = true;
+  }
+  return body;
 }
 
 /* ------------------------------- forwarding ------------------------------ */
@@ -1216,10 +3085,22 @@ function hasClientCredential(headers) {
   return typeof apiKey === "string" && apiKey.trim().length > 0;
 }
 
-function forward({ req, res, body, resolved, quotaLease, quotaReservedTokens, quotaGroupId }) {
+function forward({
+  req,
+  res,
+  body,
+  resolved,
+  quotaLease,
+  quotaReservedTokens,
+  quotaGroupId,
+  concurrencyLease,
+  concurrencyKey,
+  upstreamPathname,
+  conversion,
+}) {
   const targetUrl = buildUpstreamUrl(
     resolved.target.baseUrl,
-    new URL(req.url, "http://aggregator.local").pathname,
+    upstreamPathname || new URL(req.url, "http://aggregator.local").pathname,
     new URL(req.url, "http://aggregator.local").search,
   );
 
@@ -1243,10 +3124,30 @@ function forward({ req, res, body, resolved, quotaLease, quotaReservedTokens, qu
     }
   }
   if (payload.length) headers["content-length"] = String(payload.length);
+  if (conversion) {
+    headers["content-type"] = "application/json";
+    delete headers["accept-encoding"];
+    if (conversion.to === "messages" && !headers["anthropic-version"]) {
+      headers["anthropic-version"] = "2023-06-01";
+    }
+  }
   stripSyntheticCredentials(headers);
   if (!hasClientCredential(headers)) applyAuth(headers, resolved.target);
 
   let quotaSettled = false;
+  let concurrencyReleased = false;
+  const releaseConcurrency = (reason) => {
+    if (!concurrencyLease || concurrencyReleased) return;
+    concurrencyReleased = true;
+    log({
+      level: "info",
+      msg: "concurrency release",
+      reason,
+      key: concurrencyKey,
+      target: resolved.target.id,
+    });
+    void lockGate.release(concurrencyLease);
+  };
   const settleQuota = (actualTokens) => {
     if (!quotaLease || quotaSettled) return;
     quotaSettled = true;
@@ -1291,25 +3192,10 @@ function forward({ req, res, body, resolved, quotaLease, quotaReservedTokens, qu
         outHeaders[key] = value;
       }
       const collector = quotaLease ? createUsageCollector(outHeaders["content-type"] || "") : null;
-      if (collector) upstreamRes.on("data", (chunk) => collector.feed(chunk));
+      const isSse = String(outHeaders["content-type"] || "").includes("text/event-stream");
       let upstreamCompleted = false;
-      upstreamRes.on("error", (error) => {
-        log({
-          level: "error",
-          msg: "upstream stream error",
-          target: resolved.target.id,
-          error: String(error?.message || error),
-        });
-        if (okStatus) settleQuotaConservative("upstream_stream_error");
-        else releaseQuota("upstream_stream_error");
-      });
-      upstreamRes.on("close", () => {
-        if (upstreamCompleted) return;
-        if (okStatus) settleQuotaConservative("upstream_stream_closed");
-        else releaseQuota("upstream_stream_closed");
-      });
-      upstreamRes.on("end", () => {
-        upstreamCompleted = true;
+
+      const finishQuota = () => {
         if (quotaLease) {
           if (okStatus) {
             const actual = collector?.finish();
@@ -1329,17 +3215,154 @@ function forward({ req, res, body, resolved, quotaLease, quotaReservedTokens, qu
             releaseQuota(`upstream_${statusCode}`);
           }
         }
+        releaseConcurrency("finished");
         log({
           level: "info",
           msg: "forward",
           target: resolved.target.id,
           status: upstreamRes.statusCode,
           ms: Date.now() - started,
-          stream: String(outHeaders["content-type"] || "").includes("text/event-stream"),
+          stream: isSse,
+          converted: conversion ? `${conversion.from}->${conversion.to}` : undefined,
         });
+      };
+
+      upstreamRes.on("error", (error) => {
+        log({
+          level: "error",
+          msg: "upstream stream error",
+          target: resolved.target.id,
+          error: String(error?.message || error),
+        });
+        if (okStatus) settleQuotaConservative("upstream_stream_error");
+        else releaseQuota("upstream_stream_error");
+        releaseConcurrency("upstream_stream_error");
       });
-      res.writeHead(statusCode, outHeaders);
-      upstreamRes.pipe(res);
+      upstreamRes.on("close", () => {
+        if (upstreamCompleted) return;
+        if (okStatus) settleQuotaConservative("upstream_stream_closed");
+        else releaseQuota("upstream_stream_closed");
+        releaseConcurrency("upstream_stream_closed");
+      });
+
+      if (!conversion) {
+        if (collector) upstreamRes.on("data", (chunk) => collector.feed(chunk));
+        upstreamRes.on("end", () => {
+          upstreamCompleted = true;
+          finishQuota();
+        });
+        res.writeHead(statusCode, outHeaders);
+        upstreamRes.pipe(res);
+        return;
+      }
+      if (!okStatus) {
+        res.writeHead(statusCode, outHeaders);
+        upstreamRes.pipe(res);
+        upstreamRes.on("end", () => {
+          upstreamCompleted = true;
+          finishQuota();
+        });
+        return;
+      }
+
+      const requestedStream = conversion.requestedStream === true;
+      if (isSse || requestedStream) {
+        const streamHeaders = { ...outHeaders };
+        delete streamHeaders["content-length"];
+        streamHeaders["content-type"] = "text/event-stream; charset=utf-8";
+        streamHeaders["cache-control"] = "no-cache, no-transform";
+        res.writeHead(statusCode, streamHeaders);
+        const writer = createDownstreamStreamWriter(res, conversion.from, {
+          id: conversion.requestId,
+          model: conversion.requestedModel || resolved.upstreamModel,
+        });
+        let parsedAny = false;
+        if (isSse) {
+          const parser = createUpstreamEventParser(conversion.to, (event) => {
+            writer.push([event]);
+          });
+          upstreamRes.on("data", (chunk) => {
+            if (collector) collector.feed(chunk);
+            parser.push(chunk.toString("utf8"));
+          });
+          upstreamRes.on("end", () => {
+            upstreamCompleted = true;
+            parser.finish();
+            writer.end();
+            finishQuota();
+          });
+        } else {
+          const chunks = [];
+          upstreamRes.on("data", (chunk) => {
+            if (collector) collector.feed(chunk);
+            chunks.push(chunk);
+          });
+          upstreamRes.on("end", () => {
+            upstreamCompleted = true;
+            try {
+              const json = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+              const canonical = parseResponseCanonical(conversion.to, json);
+              const events = [];
+              if (canonical.usage) events.push({ type: "usage", usage: canonical.usage });
+              if (canonical.text) events.push({ type: "text_delta", text: canonical.text });
+              canonical.toolCalls.forEach((call, index) => {
+                events.push({ type: "tool_call_start", index, id: call.id, name: call.name });
+                if (call.arguments)
+                  events.push({ type: "tool_call_delta", index, arguments: call.arguments });
+              });
+              events.push({ type: "finish", reason: canonical.finishReason || "stop" });
+              events.push({ type: "done" });
+              writer.push(events);
+              parsedAny = true;
+            } catch {
+              writer.push([{ type: "error", message: "invalid upstream response" }]);
+            }
+            void parsedAny;
+            writer.end();
+            finishQuota();
+          });
+        }
+        return;
+      }
+
+      // Non-streaming JSON response conversion.
+      const chunks = [];
+      upstreamRes.on("data", (chunk) => {
+        if (collector) collector.feed(chunk);
+        chunks.push(chunk);
+      });
+      upstreamRes.on("end", () => {
+        upstreamCompleted = true;
+        let json;
+        try {
+          json = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        } catch {
+          res.writeHead(502, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: { message: "invalid upstream JSON response" } }));
+          finishQuota();
+          return;
+        }
+        if (json && json.error) {
+          res.writeHead(statusCode, { "content-type": "application/json" });
+          res.end(JSON.stringify(json));
+          finishQuota();
+          return;
+        }
+        const canonical = parseResponseCanonical(conversion.to, json);
+        const downstream = buildResponseJson(
+          conversion.from,
+          canonical,
+          conversion.requestedModel || json.model || resolved.upstreamModel,
+          json.id,
+        );
+        const responseText = JSON.stringify(downstream);
+        res.writeHead(200, {
+          "content-type": "application/json; charset=utf-8",
+          "content-length": String(Buffer.byteLength(responseText)),
+        });
+        res.end(responseText);
+        finishQuota();
+      });
     },
   );
 
@@ -1352,6 +3375,7 @@ function forward({ req, res, body, resolved, quotaLease, quotaReservedTokens, qu
     });
     if (res.headersSent) settleQuotaConservative("upstream_request_error");
     else releaseQuota("upstream_request_error");
+    releaseConcurrency("upstream_request_error");
     if (!res.headersSent) {
       sendJson(res, 502, {
         error: {
@@ -1366,7 +3390,10 @@ function forward({ req, res, body, resolved, quotaLease, quotaReservedTokens, qu
 
   // Client gone: cancel the upstream request promptly.
   req.on("close", () => {
-    if (!res.writableEnded) upstreamReq.destroy();
+    if (!res.writableEnded) {
+      releaseConcurrency("client_closed");
+      upstreamReq.destroy();
+    }
   });
 
   upstreamReq.setTimeout(0);
@@ -1530,6 +3557,58 @@ async function dispatchForward(req, res, snap) {
     return;
   }
 
+  const pathname = new URL(req.url || "/", "http://aggregator.local").pathname;
+  const inboundProtocol = inferProtocolFromPath(pathname);
+  const targetWireApi = resolved.target.wireApi;
+  const needsConversion = Boolean(
+    inboundProtocol && targetWireApi && targetWireApi !== inboundProtocol,
+  );
+  let upstreamPathname;
+  let conversion;
+  if (needsConversion) {
+    let originalJson;
+    try {
+      originalJson = JSON.parse(body.toString("utf8"));
+    } catch {
+      originalJson = undefined;
+    }
+    if (!originalJson || typeof originalJson !== "object" || Array.isArray(originalJson)) {
+      sendJson(res, 400, {
+        error: { type: "aggregator_conversion_error", message: "协议转换需要 JSON 请求体" },
+      });
+      return;
+    }
+    const upstreamModel =
+      resolved.upstreamModel || (typeof originalJson.model === "string" ? originalJson.model : "");
+    let converted;
+    try {
+      converted = buildConvertedUpstreamBody(
+        inboundProtocol,
+        targetWireApi,
+        originalJson,
+        upstreamModel,
+      );
+    } catch (error) {
+      sendJson(res, 400, {
+        error: {
+          type: "aggregator_conversion_error",
+          message: `协议转换失败：${error?.message || error}`,
+        },
+      });
+      return;
+    }
+    body = Buffer.from(JSON.stringify(converted), "utf8");
+    upstreamPathname = protocolPath(targetWireApi);
+    conversion = {
+      from: inboundProtocol,
+      to: targetWireApi,
+      requestedModel:
+        typeof originalJson.model === "string" ? originalJson.model : resolved.upstreamModel,
+      requestedStream: originalJson.stream === true,
+      requestId: converted.id,
+    };
+  }
+
   const quota = resolveQuota(snap, resolved, body, model);
   let lease;
   if (quota) {
@@ -1591,6 +3670,60 @@ async function dispatchForward(req, res, snap) {
     });
   }
 
+  const concurrency = resolveModelConcurrency(snap, resolved, model);
+  let concurrencyLease;
+  if (concurrency) {
+    const abortController = new AbortController();
+    const onClientClose = () => {
+      if (!res.writableEnded) abortController.abort();
+    };
+    res.on("close", onClientClose);
+    const startedAt = Date.now();
+    let result;
+    try {
+      result = await lockGate.acquire(snap, {
+        key: concurrency.key,
+        limit: concurrency.limit,
+        timeoutMs: concurrency.maxWaitMs,
+        signal: abortController.signal,
+      });
+    } finally {
+      res.off("close", onClientClose);
+    }
+    if (result.status === "cancelled" || res.writableEnded || res.destroyed) {
+      if (result.lease) void lockGate.release(result.lease);
+      if (lease) void quotaGate.release(lease);
+      return;
+    }
+    if (result.status !== "granted" || !result.lease) {
+      if (lease) void quotaGate.release(lease);
+      log({
+        level: "warn",
+        msg: "concurrency timeout",
+        routeId: resolved.route.id,
+        key: concurrency.key,
+        limit: concurrency.limit,
+        waitMs: Date.now() - startedAt,
+      });
+      sendConcurrencyTimeout(
+        res,
+        new URL(req.url || "/", "http://aggregator.local").pathname,
+        concurrency.maxWaitMs,
+      );
+      return;
+    }
+    concurrencyLease = result.lease;
+    log({
+      level: "info",
+      msg: "concurrency granted",
+      routeId: resolved.route.id,
+      key: concurrency.key,
+      limit: concurrency.limit,
+      waitedMs: result.waitedMs ?? 0,
+      remote: Boolean(concurrencyLease.remote),
+    });
+  }
+
   try {
     forward({
       req,
@@ -1600,8 +3733,13 @@ async function dispatchForward(req, res, snap) {
       quotaLease: lease,
       quotaReservedTokens: quota?.tokens,
       quotaGroupId: quota?.groupId,
+      concurrencyLease,
+      concurrencyKey: concurrency?.key,
+      upstreamPathname,
+      conversion,
     });
   } catch (error) {
+    if (concurrencyLease) void lockGate.release(concurrencyLease);
     if (lease) void quotaGate.release(lease);
     sendDispatchError(res, error);
   }
@@ -1632,6 +3770,11 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (pathname.startsWith("/__paseo/")) {
+    await handleQuotaCoordinatorRequest(req, res);
+    return;
+  }
+
   if (!isForwardablePath(pathname)) {
     sendJson(res, 404, { error: { message: "not found" } });
     return;
@@ -1647,10 +3790,11 @@ server.keepAliveTimeout = 65_000;
 
 // Load once before listen so a bad snapshot fails fast in tests/services.
 await loadSnapshot(true);
-startQuotaCoordinatorServer(currentSnapshot);
 
 const PORT = Number(process.env.AGGREGATOR_PORT || currentSnapshot?.port || 8791);
 const HOST = process.env.AGGREGATOR_HOST || currentSnapshot?.host || "127.0.0.1";
+
+startCoordinationServer(currentSnapshot, HOST, PORT);
 
 server.listen(PORT, HOST, () => {
   log({ msg: "listening", host: HOST, port: PORT, runtime: RUNTIME_FILE });
@@ -1659,7 +3803,8 @@ server.listen(PORT, HOST, () => {
 for (const signal of ["SIGTERM", "SIGINT"]) {
   process.on(signal, () => {
     quotaLedger.close();
-    quotaCoordinatorServer?.close();
+    lockManager.close();
+    coordinationServer?.close();
     server.close(() => process.exit(0));
   });
 }

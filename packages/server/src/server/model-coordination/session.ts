@@ -3,14 +3,7 @@ import type { SessionInboundMessage, SessionOutboundMessage } from "@getpaseo/pr
 import { getModelCoordinationService } from "./service.js";
 
 function triggersRuntimeRefresh(action: ModelCoordinationAction): boolean {
-  return (
-    action.type === "save" ||
-    action.type === "install" ||
-    action.type === "restart" ||
-    action.type === "stop" ||
-    action.type === "start" ||
-    action.type === "uninstallService"
-  );
+  return action.type === "save" || action.type === "install" || action.type === "uninstallService";
 }
 
 async function manageModelCoordination(

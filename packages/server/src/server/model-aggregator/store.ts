@@ -76,11 +76,15 @@ export function buildRuntimeSnapshot(
         id: target.id,
         name: target.name,
         baseUrl: target.baseUrl,
+        ...(target.wireApi ? { wireApi: target.wireApi } : {}),
         ...(target.modelsUrl ? { modelsUrl: target.modelsUrl } : {}),
         ...(target.models?.length ? { models: target.models } : {}),
         ...(target.modelMapping ? { modelMapping: target.modelMapping } : {}),
         ...(target.modelQuotas && Object.keys(target.modelQuotas).length
           ? { modelQuotas: target.modelQuotas }
+          : {}),
+        ...(target.modelConcurrency && Object.keys(target.modelConcurrency).length
+          ? { modelConcurrency: target.modelConcurrency }
           : {}),
       };
       if (auth.type === "none") {
@@ -112,6 +116,7 @@ export function buildRuntimeSnapshot(
     quota: config.quota
       ? {
           enabled: config.quota.enabled,
+          concurrencyEnabled: config.quota.concurrencyEnabled ?? false,
           maxWaitMs: config.quota.maxWaitMs,
           safetyRatio: config.quota.safetyRatio,
           outputReserveTokens: config.quota.outputReserveTokens,

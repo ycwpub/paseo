@@ -132,7 +132,7 @@ describe("ModelApiSettingsPage", () => {
     fireEvent.click(screen.getByTestId("model-api-save"));
     await waitFor(() =>
       expect(screen.getByTestId("model-api-error").textContent).toContain(
-        "至少需要一个模型别名授权",
+        "至少需要一个 Agent 别名授权",
       ),
     );
     expect(mock.state.saveConfig).not.toHaveBeenCalled();
@@ -141,6 +141,6 @@ describe("ModelApiSettingsPage", () => {
   it("主机不支持时提示升级", () => {
     mock.supported = false;
     render(<ModelApiSettingsPage serverId="host" />);
-    expect(screen.getByText(/不支持对外模型能力/)).toBeTruthy();
+    expect(screen.getByText(/不支持对外 Agent 能力/)).toBeTruthy();
   });
 });

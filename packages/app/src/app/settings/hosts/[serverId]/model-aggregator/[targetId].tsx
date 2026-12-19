@@ -3,7 +3,10 @@ import { useMemo } from "react";
 import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-boundary";
 import SettingsScreen from "@/screens/settings-screen";
 import { normalizeProjectSettingsRouteId } from "@/utils/host-routes";
-import type { AggregatorSourceType } from "@getpaseo/protocol/model-aggregator";
+import {
+  AggregatorSourceTypeSchema,
+  type AggregatorSourceType,
+} from "@getpaseo/protocol/model-aggregator";
 
 export default function SettingsHostModelAggregatorTargetRoute() {
   const params = useLocalSearchParams<{
@@ -14,8 +17,12 @@ export default function SettingsHostModelAggregatorTargetRoute() {
   const serverId = normalizeProjectSettingsRouteId(params.serverId);
   const targetId = normalizeProjectSettingsRouteId(params.targetId) || "new";
   const rawSourceType = normalizeProjectSettingsRouteId(params.sourceType);
-  const newSourceType: AggregatorSourceType | undefined =
-    rawSourceType === "ferry" || rawSourceType === "ark" ? rawSourceType : undefined;
+  const parsedSourceType = rawSourceType
+    ? AggregatorSourceTypeSchema.safeParse(rawSourceType)
+    : undefined;
+  const newSourceType: AggregatorSourceType | undefined = parsedSourceType?.success
+    ? parsedSourceType.data
+    : undefined;
   const view = useMemo(
     () => ({
       kind: "model-aggregator-target" as const,

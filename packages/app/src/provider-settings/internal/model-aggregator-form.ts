@@ -138,6 +138,18 @@ export function createEmptyModel(): AggregatorTargetModelDraft {
   };
 }
 
+function defaultMatchPattern(sourceType: AggregatorSourceType): string {
+  if (sourceType === "ark") return "ark-";
+  if (sourceType === "custom") return "custom-";
+  return "ferry-";
+}
+
+function defaultBaseUrl(sourceType: AggregatorSourceType): string {
+  if (sourceType === "ark") return "https://ark-cn-beijing.bytedance.net/api";
+  if (sourceType === "custom") return "";
+  return "http://127.0.0.1:8790/v1";
+}
+
 export function createEmptyTarget(
   sourceType: AggregatorSourceType = "ferry",
   id?: string,
@@ -147,10 +159,7 @@ export function createEmptyTarget(
     id: targetId,
     name: "",
     sourceType,
-    baseUrl:
-      sourceType === "ark"
-        ? "https://ark-cn-beijing.bytedance.net/api"
-        : "http://127.0.0.1:8790/v1",
+    baseUrl: defaultBaseUrl(sourceType),
     wireApis: [...AGGREGATOR_DEFAULT_WIRE_APIS],
     authKind: "bearer",
     headerName: "",
@@ -165,7 +174,7 @@ export function createEmptyTarget(
     renamesText: "",
     matchEnabled: true,
     matchType: "prefix",
-    matchPattern: sourceType === "ark" ? "ark-" : "ferry-",
+    matchPattern: defaultMatchPattern(sourceType),
     matchPriority: sourceType === "ark" ? "90" : "100",
     matchModelOverride: "",
     quotaTpm: "",
@@ -748,7 +757,7 @@ function targetDraftFromConfig(
       .join("\n"),
     matchEnabled: match?.enabled ?? true,
     matchType: match?.match ?? "prefix",
-    matchPattern: match?.pattern || prefix || (sourceType === "ark" ? "ark-" : "ferry-"),
+    matchPattern: match?.pattern || prefix || defaultMatchPattern(sourceType),
     matchPriority: String(match?.priority ?? 100 - index),
     matchModelOverride: match?.modelOverride ?? "",
     quotaTpm: match?.quotaTpm ? String(match.quotaTpm) : "",
@@ -849,7 +858,7 @@ export function validateTargetExtras(target: AggregatorTargetDraft): FormIssue[]
     }
   }
   const seenEndpoints = new Set<string>();
-  const modelKeyLabel = target.sourceType === "ferry" ? "模型 ID " : "接入点";
+  const modelKeyLabel = target.sourceType === "ark" ? "接入点" : "模型 ID ";
   for (const model of target.models) {
     const endpoint = model.endpoint.trim();
     const hasMetadata =

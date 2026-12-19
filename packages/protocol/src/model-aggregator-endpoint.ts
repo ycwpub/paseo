@@ -67,6 +67,7 @@ export function aggregatorModelsPath(query: AggregatorModelListQuery = {}): stri
  * Unified upstream wire API suffix mapping by source type.
  *
  * Ferry keeps its `/v1` base and appends the standard OpenAI/Anthropic paths.
+ * Custom third-party sources use the same standard paths under their own base.
  * Ark stores the shared `/api` prefix and resolves the protocol-specific
  * `/v3` or `/compatible/v1` path per wire API.
  */
@@ -83,6 +84,11 @@ export const AGGREGATOR_WIRE_API_PATHS: Record<
     responses: "/v3/responses",
     chat_completions: "/v3/chat/completions",
     messages: "/compatible/v1/messages",
+  },
+  custom: {
+    responses: "/responses",
+    chat_completions: "/chat/completions",
+    messages: "/messages",
   },
 };
 

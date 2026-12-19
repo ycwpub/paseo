@@ -176,6 +176,11 @@ const WIRE_API_PATHS = {
     chat_completions: "/v3/chat/completions",
     messages: "/compatible/v1/messages",
   },
+  custom: {
+    responses: "/responses",
+    chat_completions: "/chat/completions",
+    messages: "/messages",
+  },
 };
 const WIRE_APIS = new Set(["responses", "chat_completions", "messages"]);
 const AGENT_TYPES = new Set(["codex", "claude", "traecli", "opencode"]);
@@ -2167,6 +2172,7 @@ function collectTargetModelEntries(target, options = {}) {
     };
     for (const upstreamId of target.models || []) add(undefined, upstreamId);
     // Ark has no model list API; its models are manual entries only.
+    // Ferry and custom third-party sources may expose a model list endpoint.
     if (target.sourceType === "ark") {
       resolve([...entries.values()]);
       return;

@@ -362,6 +362,42 @@ it("opens a target detail page and adds Ferry/Ark targets through navigation", a
   expect(fixture.push).toHaveBeenCalledWith(
     "/settings/hosts/test/model-aggregator/new?sourceType=ark",
   );
+  await page.getByTestId("agg-add-custom-target").click();
+  expect(fixture.push).toHaveBeenCalledWith(
+    "/settings/hosts/test/model-aggregator/new?sourceType=custom",
+  );
+});
+
+it("creates and saves a custom third-party source from the new target page", async () => {
+  mount(<ModelAggregatorTargetPage serverId="test" targetId="new" newSourceType="custom" />);
+  await waitFor(() =>
+    expect((screen.getByTestId("agg-target-name") as HTMLInputElement).value).toBe("自定义三方源"),
+  );
+  expect(screen.getAllByText("自定义三方源").length).toBeGreaterThan(0);
+  expect(screen.getByTestId("agg-source-custom")).toBeTruthy();
+  await page.getByTestId("agg-target-name").fill("团队第三方网关");
+  await page.getByTestId("agg-target-base-url").fill("https://thirdparty.example/v1");
+  await page.getByTestId("agg-target-prefix").fill("tp-");
+  await page.getByTestId("agg-target-match-pattern").fill("tp-");
+  await page.getByTestId("agg-add-model").click();
+  await page.getByTestId("agg-model-endpoint-0").fill("gpt-5");
+  await screen.findByDisplayValue("gpt-5");
+  await page.getByTestId("agg-target-save").click();
+  await waitFor(() =>
+    expect(fixture.request.mock.calls.some((call) => call[0]?.type === "save")).toBe(true),
+  );
+  const saveCall = fixture.request.mock.calls.find((call) => call[0]?.type === "save");
+  const saved = saveCall?.[0].config.targets.find(
+    (target: { sourceType: string }) => target.sourceType === "custom",
+  );
+  expect(saved).toMatchObject({
+    name: "团队第三方网关",
+    sourceType: "custom",
+    baseUrl: "https://thirdparty.example/v1",
+    modelMapping: { prefix: "tp-" },
+    match: { enabled: true, match: "prefix", pattern: "tp-" },
+    models: [{ endpoint: "gpt-5" }],
+  });
 });
 
 it("keeps the pulled model list when status polling refreshes without models", async () => {

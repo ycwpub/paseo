@@ -53,7 +53,7 @@ export const AggregatorAuthSchema = z.discriminatedUnion("type", [
 ]);
 export type AggregatorAuth = z.infer<typeof AggregatorAuthSchema>;
 
-export const AggregatorSourceTypeSchema = z.enum(["ferry", "ark"]);
+export const AggregatorSourceTypeSchema = z.enum(["ferry", "ark", "custom"]);
 export type AggregatorSourceType = z.infer<typeof AggregatorSourceTypeSchema>;
 
 export const AggregatorMatchSchema = z.enum(["exact", "prefix", "wildcard"]);

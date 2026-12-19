@@ -1,4 +1,5 @@
 import { router, type Href } from "expo-router";
+import type { AggregatorSourceType } from "@getpaseo/protocol/model-aggregator";
 import { arkPageParent, type ArkPage } from "@/provider-settings/internal/ark-page-route";
 import type { Scope, ScopeFilters } from "@/usage/usage-scope-model";
 import {
@@ -63,7 +64,7 @@ export type SettingsView =
       kind: "model-aggregator-target";
       serverId: string;
       targetId: string;
-      newSourceType?: "ferry" | "ark";
+      newSourceType?: AggregatorSourceType;
     }
   | { kind: "model-api"; serverId: string }
   | { kind: "memory-page"; serverId: string; page: HostMemorySettingsPage }

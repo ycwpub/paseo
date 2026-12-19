@@ -31,7 +31,7 @@ import {
   useAggregatorStyles,
   type ActionFeedback,
 } from "./model-aggregator-host";
-import { ChoiceButton, StatusBadge, TextField } from "./model-aggregator-controls";
+import { ChoiceButton, SourceTypeBadge, StatusBadge, TextField } from "./model-aggregator-controls";
 import { AggregatorAgentCard } from "./model-aggregator-agent-card";
 import { ModelCoordinationPanel } from "./model-coordination-panel";
 import { ModelGatewayManagement } from "./model-gateway-panel";
@@ -105,12 +105,7 @@ function TargetSummaryCardRow({
     <View style={styles.block} testID={`agg-target-${index}`}>
       <View style={styles.row}>
         <Text style={styles.cardTitle}>{target.name || target.id}</Text>
-        <StatusBadge
-          ok={target.sourceType === "ferry"}
-          okText="Ferry 源"
-          badText="方舟源"
-          styles={styles}
-        />
+        <SourceTypeBadge sourceType={target.sourceType} styles={styles} />
         {defaultTarget ? <StatusBadge ok okText="默认目标" badText="" styles={styles} /> : null}
         <View style={styles.grow} />
         <Button size="sm" variant="default" onPress={onOpen} testID={`agg-open-target-${index}`}>
@@ -426,7 +421,7 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
             ) : null}
           </View>
           <Text style={styles.hint}>
-            代理入口：{listenUrl || "—"} · 上游使用 Ferry / 方舟模型名请求该地址。
+            代理入口：{listenUrl || "—"} · 上游使用 Ferry / 方舟 / 自定义三方源模型名请求该地址。
           </Text>
           {status?.pid ? (
             <Text style={styles.hint}>
@@ -578,8 +573,8 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
               <Text style={styles.cardTitle}>转发目标</Text>
               <Text style={styles.hint}>
                 每个下游源都是一个独立转发目标：Ferry 源自带 ferry
-                前缀模型列表，方舟源手动接入模型并使用统一的 ark
-                前缀；上游使用聚合代理返回的模型名（ferry 开头 / ark 开头）发起请求。
+                前缀模型列表，方舟源手动接入模型并使用统一的 ark 前缀，自定义三方源可对接任意 OpenAI
+                / Anthropic 兼容网关并自行配置模型前缀；上游使用聚合代理返回的模型名发起请求。
               </Text>
               <View style={styles.row}>
                 <Button
@@ -598,10 +593,20 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
                 >
                   新增方舟源
                 </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onPress={() => addTarget("custom")}
+                  testID="agg-add-custom-target"
+                >
+                  新增自定义三方源
+                </Button>
               </View>
               <View style={styles.spacer} />
               {form.targets.length === 0 ? (
-                <Text style={styles.hint}>还没有转发目标，请先新增 Ferry 源或方舟源。</Text>
+                <Text style={styles.hint}>
+                  还没有转发目标，请先新增 Ferry 源、方舟源或自定义三方源。
+                </Text>
               ) : null}
               {form.targets.map((target, index) => (
                 <TargetSummaryCardRow
@@ -680,7 +685,7 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
                     label="输入上游请求的模型名"
                     value={testModel}
                     onChangeText={setTestModel}
-                    placeholder="ferry-xxx 或 ark-xxx"
+                    placeholder="ferry-xxx、ark-xxx 或自定义前缀"
                     testID="aggregator-test-model"
                   />
                 </View>
@@ -714,8 +719,8 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
                 </Button>
               </View>
               <Text style={styles.hint}>
-                调用聚合代理 /v1/models，汇总 Ferry /
-                方舟等下游模型并按每个目标的模型前缀与重命名规则输出。
+                调用聚合代理 /v1/models，汇总 Ferry / 方舟 /
+                自定义三方源等下游模型并按每个目标的模型前缀与重命名规则输出。
               </Text>
               {conflicts.length > 0 ? (
                 <View testID="aggregator-model-conflicts">
@@ -743,7 +748,7 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
               ) : (
                 <Text style={styles.hint}>
                   {models
-                    ? "当前没有模型；请检查 Ferry 模型列表地址、方舟手动模型配置，或点击「拉取列表」。"
+                    ? "当前没有模型；请检查 Ferry 模型列表地址、方舟手动模型配置、自定义三方源的模型列表或手动模型，或点击「拉取列表」。"
                     : "尚未拉取模型列表。"}
                 </Text>
               )}

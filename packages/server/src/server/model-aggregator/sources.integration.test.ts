@@ -55,6 +55,16 @@ describe("aggregator runner source types (end-to-end)", () => {
           }
           return;
         }
+        if (req.url === "/custom/v1/models") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              object: "list",
+              data: [{ id: "thirdparty", display_name: "Custom Third Party" }],
+            }),
+          );
+          return;
+        }
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ ok: true }));
       });
@@ -122,6 +132,17 @@ describe("aggregator runner source types (end-to-end)", () => {
           modelMapping: { prefix: "ark-m-" },
           match: { enabled: true, match: "prefix", pattern: "ark-m-", priority: 88 },
         },
+        {
+          id: "custom",
+          name: "Custom Third Party",
+          sourceType: "custom",
+          baseUrl: `http://127.0.0.1:${upstreamPort}/custom/v1`,
+          wireApi: "chat_completions",
+          auth: { type: "none" },
+          models: ["manual"],
+          modelMapping: { prefix: "custom-" },
+          match: { enabled: true, match: "prefix", pattern: "custom-", priority: 87 },
+        },
       ],
       routes: [],
     };
@@ -164,8 +185,15 @@ describe("aggregator runner source types (end-to-end)", () => {
     };
     // Priority sorts all downstream models together; ties preserve target and entry order.
     const ids = json.data.map((entry) => entry.id);
-    expect(ids).toEqual(["ark-r-ep-resp", "ferry-codex-only", "ark-c-ep-chat", "ark-m-ep-msg"]);
-    expect(json.data.map((entry) => entry.priority)).toEqual([120, 100, 100, 50]);
+    expect(ids).toEqual([
+      "ark-r-ep-resp",
+      "ferry-codex-only",
+      "ark-c-ep-chat",
+      "custom-manual",
+      "custom-thirdparty",
+      "ark-m-ep-msg",
+    ]);
+    expect(json.data.map((entry) => entry.priority)).toEqual([120, 100, 100, 100, 100, 50]);
     const arkModel = json.data.find((entry) => entry.id === "ark-r-ep-resp")!;
     expect(arkModel).toMatchObject({
       display_name: "DeepSeek V4.1 Flash",
@@ -180,6 +208,9 @@ describe("aggregator runner source types (end-to-end)", () => {
     expect(captured.some((request) => request.url === "/api/models")).toBe(false);
     const modelsRequest = captured.find((request) => request.url === "/v1/models");
     expect(modelsRequest?.headers["user-agent"]).toBe("codex");
+    const customModelsRequest = captured.find((request) => request.url === "/custom/v1/models");
+    expect(customModelsRequest).toBeTruthy();
+    expect(String(customModelsRequest?.headers["user-agent"] ?? "")).not.toMatch(/codex/i);
   });
 
   it("filters model lists by wire API and forwards the agent identity", async () => {
@@ -235,7 +266,7 @@ describe("aggregator runner source types (end-to-end)", () => {
     expect(captured.slice(before)).toHaveLength(0);
   });
 
-  it("applies unified ferry / ark wire API suffix mappings and strips model prefix", async () => {
+  it("applies unified ferry / ark / custom wire API suffix mappings and strips model prefix", async () => {
     const cases: Array<{
       incoming: string;
       model: string;
@@ -265,6 +296,12 @@ describe("aggregator runner source types (end-to-end)", () => {
         model: "ark-m-ep-msg",
         upstreamPath: "/api/compatible/v1/messages",
         upstreamModel: "ep-msg",
+      },
+      {
+        incoming: "/v1/chat/completions",
+        model: "custom-thirdparty",
+        upstreamPath: "/custom/v1/chat/completions",
+        upstreamModel: "thirdparty",
       },
     ];
     for (const testCase of cases) {

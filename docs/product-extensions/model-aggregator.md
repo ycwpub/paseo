@@ -33,8 +33,13 @@ Paseo 生成的 Agent 配置使用的占位凭据 `aggregator` 会被识别并�
   API 返回、展示名、上下文窗口 token 数可选）；Base URL 只填公共前缀（如
   `https://ark-cn-beijing.bytedance.net/api`），不包含 `/v3`。对外模型默认使用可自定义的
   统一 `ark-` 前缀。
+- **自定义三方源（`custom`）**：对接任意兼容 OpenAI / Anthropic 协议的三方网关，自行填写
+  Base URL（如 `https://api.example.com/v1`）、认证方式、模型前缀与匹配条件（默认 `custom-`）。
+  既可拉取模型列表（默认 `baseUrl + /models`，也可配置 `modelsUrl`），也可手动添加模型。
+  与 Ferry 不同，拉取模型列表不附带 `User-Agent: codex`，沿用目标自身认证配置。
 - Wire API 后缀按来源类型统一映射：
-  - Ferry：Responses → `/responses`，Chat Completions → `/chat/completions`，Messages → `/messages`；
+  - Ferry 与自定义三方源：Responses → `/responses`，Chat Completions → `/chat/completions`，
+    Messages → `/messages`；
   - 方舟：Responses → `/v3/responses`，Chat Completions → `/v3/chat/completions`，
     Messages → `/compatible/v1/messages`。
     旧配置中带 `/api/v3` 的方舟 Base URL 会在表单加载时归一化为 `/api`，保存校验会拒绝仍包含
@@ -65,9 +70,10 @@ Paseo 生成的 Agent 配置使用的占位凭据 `aggregator` 会被识别并�
 对应协议的 `wire_api` 与 `agent` 参数（Codex/TRAE CLI 用 `responses`、Claude 用 `messages`、
 OpenCode 用 `chat_completions`）；界面上的模型列表拉取保持不带过滤以展示全部模型。
 
-接口会并发拉取 Ferry 等光环目标的 `modelsUrl`（默认 `baseUrl + /models`，支持 OpenAI `data`
-与 `models` 两种列表字段；Ferry 源带的请求头按 `agent` 传递，缺省 `User-Agent: codex`），
-并合并各目标静态/手动 `models` 条目（结构化条目包含 `endpoint`、
+接口会并发拉取 Ferry 与自定义三方源等目标的 `modelsUrl`（默认 `baseUrl + /models`，
+支持 OpenAI `data` 与 `models` 两种列表字段；Ferry 源带的请求头按 `agent` 传递，
+缺省 `User-Agent: codex`，自定义三方源不带该身份头），并合并各目标静态/手动 `models` 条目
+（结构化条目包含 `endpoint`、
 `modelName`、`displayName`、`contextWindow`、`tokensPerMinute`、`maxConcurrency`、
 `reasoningEfforts`、`priority`），按目标顺序去重后返回
 `{ object: "list", data: [...] }`，条目附带 `target_id` 与 `upstream_id`，并向 Codex 目录
@@ -82,6 +88,8 @@ OpenCode 用 `chat_completions`）；界面上的模型列表拉取保持不带�
 运行时 `/v1/models` 发现动态模型重名时仍只返回首个目标的条目，并在响应的 `conflicts`
 字段列出重名模型与来源目标，同时写入告警日志，提示为下游配置不同前缀。
 
+转发目标列表提供「新增 Ferry 源」「新增方舟源」「新增自定义三方源」三个入口，目标三级页面
+可在 Ferry 源、方舟源与自定义三方源之间切换来源类型并按来源显示对应提示。
 页面提供目标与匹配条件的新增、编辑、启用/禁用、测试路由、测试目标、健康检查、日志、
 启停、重启、刷新模型列表、导入既有代理、导入 API 模型提供方、写入/替换多 Agent 配置；
 窄屏下操作区纵向堆叠。导入可读取本机或开发机既有 `~/.codex-model-aggregator` 配置并展示预览，
@@ -222,7 +230,7 @@ Linux 未开启 linger 时提示登录前不保证启动；其他平台明确提
 ## 验证范围
 
 隔离测试使用模拟上游，覆盖路由优先级、目标匹配条件、规则开关、未匹配、请求透传、模型映射、
-Ferry/方舟协议后缀映射、方舟无 `/v3` Base URL 校验、手动模型元数据与每模型额度/并发/推理级别、
+Ferry/方舟/自定义三方源协议后缀映射、方舟无 `/v3` Base URL 校验、自定义三方源模型列表与手动模型、手动模型元数据与每模型额度/并发/推理级别、
 SSE 增量与取消、密钥脱敏、文件权限、自启文件生成、旧配置导入、Codex 写入备份、
 配置存储与状态查询；额度令牌桶覆盖排队放行、取消等待、60 秒窗口超时 429 与自动
 续跑特征匹配、三种协议 usage 结算、上游 429 释放、未配置模型 TPM 时开启开关不限流

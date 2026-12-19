@@ -248,6 +248,7 @@ test("列表、关注名单和原始消息展示头像名称，点击用户查�
   await expect
     .element(page.getByTestId("workbench-user-profile"))
     .toHaveTextContent("研发部 / 应用团队");
+  await expect.element(page.getByTestId("workbench-profile-user-id")).toHaveTextContent("person");
   expect(request).toHaveBeenCalledWith({ op: "profile", accountId: "account", userId: "person" });
   expect(request).not.toHaveBeenCalledWith(expect.objectContaining({ op: "complete" }));
   expect(document.querySelector('[data-testid="workbench-source-one"]')).toBeNull();
@@ -291,6 +292,7 @@ test("资料读取失败可重试，缺失邮箱与部门明确显示不可用",
   await expect
     .element(page.getByTestId("workbench-user-profile"))
     .toHaveTextContent("当前身份无法读取部门");
+  await expect.element(page.getByTestId("workbench-profile-user-id")).toHaveTextContent("person");
 });
 
 test("资料在途切换账号时关闭并忽略旧结果，窄屏资料卡不横向溢出", async () => {

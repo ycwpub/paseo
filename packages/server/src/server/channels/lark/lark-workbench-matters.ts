@@ -136,6 +136,7 @@ export function buildChatMatter(input: {
       : (existing?.summaryRevision ?? 1),
     sourceDigest: digest,
     subMatters: existing?.subMatters ?? [],
+    ...(existing?.settings ? { settings: existing.settings } : {}),
   };
 }
 

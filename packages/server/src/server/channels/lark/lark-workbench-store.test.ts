@@ -884,4 +884,29 @@ describe("private Lark workbench inbox persistence", () => {
       completed: true,
     });
   });
+  it("persists per-matter routing settings across message updates and restarts", async () => {
+    const { home, store } = await setup();
+    await ingest(store);
+    const matter = store.matters({ op: "matters", accountId: "account-a" }).matters[0]!;
+    await store.updateMatterSettings("account-a", matter.id, {
+      projectId: "matter-ai-project",
+      model: "matter-ai-model",
+      summaryProjectId: "matter-summary-project",
+      summaryModel: "matter-summary-model",
+    });
+    await ingest(
+      store,
+      message({ messageId: "301", content: "更新后的消息", createTime: 1760000005000 }),
+    );
+    const updated = store.matters({ op: "matters", accountId: "account-a" }).matters[0]!;
+    expect(updated.settings).toEqual({
+      projectId: "matter-ai-project",
+      model: "matter-ai-model",
+      summaryProjectId: "matter-summary-project",
+      summaryModel: "matter-summary-model",
+    });
+    const reopened = new LarkWorkbenchStore(home);
+    await reopened.initialize();
+    expect(reopened.matter("account-a", matter.id)?.settings).toEqual(updated.settings);
+  });
 });

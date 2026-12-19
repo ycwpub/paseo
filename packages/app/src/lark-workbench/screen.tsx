@@ -145,7 +145,7 @@ function HostWorkbench({ serverId }: { serverId: string }) {
           {identity.accounts.find((entry) => entry.id === account?.accountId)?.state ??
             "等待个人身份"}
           {account
-            ? ` · 默认 Project：${account.defaultProjectId ?? "未设置"} · 模型：${account.defaultModel ?? account.defaultModelScenarioId ?? "Project 默认"}`
+            ? ` · 其他 AI Project：${account.defaultProjectId ?? "未设置"} · 总结 Project：${account.summaryProjectId ?? account.defaultProjectId ?? "未设置"}`
             : ""}
         </Text>
         {workbench.error ? (

@@ -5,6 +5,7 @@ import type {
   LarkWorkbenchConversation,
   LarkWorkbenchConversationSettings,
   LarkWorkbenchMatter,
+  LarkWorkbenchMatterSettings,
   LarkWorkbenchMeetingItem,
   LarkWorkbenchMessage,
   LarkWorkbenchProfile,
@@ -32,6 +33,10 @@ const configFields = {
   defaultProvider: optionalId,
   defaultModel: optionalId,
   defaultModelScenarioId: optionalId,
+  summaryProjectId: optionalId,
+  summaryProvider: optionalId,
+  summaryModel: optionalId,
+  summaryModelScenarioId: optionalId,
   watchedChatIds: z.array(id).max(1000).optional(),
   watchedUserIds: z.array(id).max(1000).optional(),
   watchedBotIds: z.array(id).max(1000).optional(),
@@ -64,6 +69,10 @@ export const LarkWorkbenchConversationSettingsSchema: z.ZodType<LarkWorkbenchCon
     provider: optionalId,
     model: optionalId,
     modelScenarioId: optionalId,
+    summaryProjectId: optionalId,
+    summaryProvider: optionalId,
+    summaryModel: optionalId,
+    summaryModelScenarioId: optionalId,
     substituteModeId: optionalId,
     substitute: z
       .object({
@@ -73,6 +82,16 @@ export const LarkWorkbenchConversationSettingsSchema: z.ZodType<LarkWorkbenchCon
       })
       .optional(),
   });
+export const LarkWorkbenchMatterSettingsSchema: z.ZodType<LarkWorkbenchMatterSettings> = z.object({
+  projectId: optionalId,
+  provider: optionalId,
+  model: optionalId,
+  modelScenarioId: optionalId,
+  summaryProjectId: optionalId,
+  summaryProvider: optionalId,
+  summaryModel: optionalId,
+  summaryModelScenarioId: optionalId,
+});
 export const LarkWorkbenchConversationSchema: z.ZodType<LarkWorkbenchConversation> = z.object({
   accountId: id,
   chatId: id,
@@ -195,6 +214,7 @@ export const LarkWorkbenchMatterSchema: z.ZodType<LarkWorkbenchMatter> = z.objec
   summaryRevision: z.number().int().nonnegative().default(0),
   sourceDigest: z.string().optional(),
   subMatters: z.array(LarkWorkbenchSubMatterSchema).default([]),
+  settings: LarkWorkbenchMatterSettingsSchema.optional(),
 });
 export const LarkWorkbenchActionSchema: z.ZodType<LarkWorkbenchAction> = z.discriminatedUnion(
   "op",
@@ -301,6 +321,7 @@ export const LarkWorkbenchActionSchema: z.ZodType<LarkWorkbenchAction> = z.discr
       accountId: id,
       chatId: id,
       threadId: id.optional(),
+      matterId: id.optional(),
       prompt: z.string().max(64000).optional(),
       kind: z.enum(["summary", "reply"]),
       agentId: id.optional(),
@@ -312,6 +333,12 @@ export const LarkWorkbenchActionSchema: z.ZodType<LarkWorkbenchAction> = z.discr
       subMatterIds: z.array(id).max(200).optional(),
       sendMode: z.enum(["review", "auto"]),
       prompt: z.string().max(64000).optional(),
+    }),
+    z.object({
+      op: z.literal("matter_settings"),
+      accountId: id,
+      matterId: id,
+      settings: LarkWorkbenchMatterSettingsSchema,
     }),
   ],
 );

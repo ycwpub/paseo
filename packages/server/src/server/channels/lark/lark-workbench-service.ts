@@ -16,7 +16,7 @@ import { personalErrorCode, safePersonalError, LarkUserError } from "./user-sess
 import { isIgnoredWorkbenchMessage } from "./lark-workbench-rules.js";
 import { LarkWorkbenchStore, type LarkWorkbenchIngestEntry } from "./lark-workbench-store.js";
 import { buildWorkbenchContacts } from "./lark-workbench-contacts.js";
-import { effectiveWorkbenchModel } from "./lark-workbench-model.js";
+import { effectiveWorkbenchRouting } from "@getpaseo/protocol/channel/lark/workbench-routing";
 import { LarkWorkbenchProfiles } from "./lark-workbench-profiles.js";
 import {
   MATTER_SUMMARY_MAX_CALLS,
@@ -42,6 +42,16 @@ export interface WorkbenchAIInput extends LarkWorkbenchSourceScope {
   awaitResult?: boolean;
   agentId?: string;
   onAgent: (agentId: string) => Promise<void>;
+}
+function sameWorkbenchRouting(
+  left: { provider?: string | null; model?: string | null; modelScenarioId?: string | null },
+  right: { provider?: string | null; model?: string | null; modelScenarioId?: string | null },
+) {
+  return (
+    (left.provider ?? null) === (right.provider ?? null) &&
+    (left.model ?? null) === (right.model ?? null) &&
+    (left.modelScenarioId ?? null) === (right.modelScenarioId ?? null)
+  );
 }
 const cursorSchema = z.object({
   accountId: z.string(),
@@ -409,7 +419,13 @@ export class LarkWorkbenchService {
       const settings = this.store
         .conversations(accountId)
         .find((conversation) => conversation.chatId === chatId)?.settings;
-      const projectId = settings?.projectId ?? config.defaultProjectId;
+      const routing = effectiveWorkbenchRouting({
+        config,
+        conversation: settings,
+        matter: matter.settings,
+        task: "summary",
+      });
+      const { projectId, provider, model, modelScenarioId } = routing;
       if (!projectId) {
         await this.store.updateMatterSummary({
           accountId,
@@ -422,8 +438,11 @@ export class LarkWorkbenchService {
         });
         return;
       }
-      const selection = effectiveWorkbenchModel(config, settings);
-      const summaryBindingKey = this.summaryBindingKey(accountId, chatId, projectId, selection);
+      const summaryBindingKey = this.summaryBindingKey(accountId, chatId, projectId, {
+        provider,
+        model,
+        modelScenarioId,
+      });
       bindingKey = summaryBindingKey;
       const messages = this.store.matterMessages(accountId, chatId);
       let before = MATTER_SUMMARY_SURROUNDING;
@@ -453,9 +472,9 @@ export class LarkWorkbenchService {
           accountId,
           chatId,
           projectId,
-          provider: selection.provider,
-          model: selection.model,
-          modelScenarioId: selection.modelScenarioId,
+          provider,
+          model,
+          modelScenarioId,
           messageIds: context.sourceMessageIds,
           prompt: buildMatterSummaryPrompt({
             matter,
@@ -689,10 +708,42 @@ export class LarkWorkbenchService {
           throw new LarkUserError("个人账号不存在。");
         if (action.config.enabled)
           this.options.identity.runtime.requireConnection(action.accountId);
+        const previousConfig = this.store.config(action.accountId);
         await this.store.configure({
           ...action.config,
           accountId: action.accountId,
         });
+        const nextConfig = this.store.config(action.accountId);
+        const conversations = this.store.conversations(action.accountId);
+        for (const matter of this.store.mattersForAccount(action.accountId)) {
+          if (matter.completed) continue;
+          const conversation = conversations.find(
+            (entry) => entry.chatId === matter.chatId,
+          )?.settings;
+          const before = effectiveWorkbenchRouting({
+            config: previousConfig,
+            conversation,
+            matter: matter.settings,
+            task: "summary",
+          });
+          const after = effectiveWorkbenchRouting({
+            config: nextConfig,
+            conversation,
+            matter: matter.settings,
+            task: "summary",
+          });
+          if (before.projectId === after.projectId && sameWorkbenchRouting(before, after)) continue;
+          await this.store.updateMatterSummary({
+            accountId: action.accountId,
+            chatId: matter.chatId,
+            patch: {
+              summaryStatus: "pending",
+              summaryError: null,
+              summaryContextDigests: undefined,
+            },
+          });
+          this.scheduleMatterSummary(action.accountId, matter.chatId, 0, true);
+        }
         if (action.config.enabled !== undefined) {
           this.warmed.delete(action.accountId);
           this.warmRevision.set(
@@ -704,7 +755,7 @@ export class LarkWorkbenchService {
               this.warmAccount(action.accountId),
             );
         }
-        for (const conversation of this.store.conversations(action.accountId)) {
+        for (const conversation of conversations) {
           if (conversation.settings?.substitute)
             await this.options.bindConversation(
               action.accountId,
@@ -795,7 +846,36 @@ export class LarkWorkbenchService {
           settings,
         });
         result.conversations = this.store.conversations(action.accountId);
-        this.scheduleMatterSummary(action.accountId, action.chatId, 0);
+        const config = this.store.config(action.accountId);
+        const previousSummary = effectiveWorkbenchRouting({
+          config,
+          conversation: existing?.settings,
+          task: "summary",
+        });
+        const nextSummary = effectiveWorkbenchRouting({
+          config,
+          conversation: settings,
+          task: "summary",
+        });
+        if (
+          previousSummary.projectId !== nextSummary.projectId ||
+          !sameWorkbenchRouting(previousSummary, nextSummary)
+        ) {
+          const matter = this.store.matterByChat(action.accountId, action.chatId);
+          if (matter)
+            await this.store.updateMatterSummary({
+              accountId: action.accountId,
+              chatId: action.chatId,
+              patch: {
+                summaryStatus: "pending",
+                summaryError: null,
+                summaryContextDigests: undefined,
+              },
+            });
+          this.scheduleMatterSummary(action.accountId, action.chatId, 0, true);
+        } else {
+          this.scheduleMatterSummary(action.accountId, action.chatId, 0);
+        }
         return result;
       }
       case "ai": {
@@ -804,7 +884,20 @@ export class LarkWorkbenchService {
         const settings = this.store
           .conversations(action.accountId)
           .find((c) => c.chatId === action.chatId)?.settings;
-        const projectId = settings?.projectId ?? config.defaultProjectId;
+        const matter = action.matterId
+          ? this.store.matter(action.accountId, action.matterId)
+          : undefined;
+        if (action.matterId) {
+          if (!matter) throw new LarkUserError("事项不存在。");
+          if (matter.chatId !== action.chatId) throw new LarkUserError("事项不属于当前会话。");
+        }
+        const routing = effectiveWorkbenchRouting({
+          config,
+          conversation: settings,
+          matter: matter?.settings,
+          task: "ai",
+        });
+        const projectId = routing.projectId;
         if (!projectId) throw new LarkUserError("运行 AI 前请先选择可用的 Project。");
         const messages = this.store
           .messages({
@@ -829,11 +922,12 @@ export class LarkWorkbenchService {
           threadId: action.threadId,
           messageIds: messages.map((m) => m.messageId),
         };
-        const { provider, model, modelScenarioId } = effectiveWorkbenchModel(config, settings);
+        const { provider, model, modelScenarioId } = routing;
         const key = JSON.stringify([
           action.accountId,
           action.chatId,
           action.threadId ?? "",
+          ...(action.matterId ? ["matter", action.matterId] : []),
           projectId,
           provider,
           model,
@@ -890,6 +984,34 @@ export class LarkWorkbenchService {
       }
       case "handle_matter":
         return this.handleMatter(requestId, action);
+      case "matter_settings": {
+        this.enabled(action.accountId);
+        const matter = this.store.matter(action.accountId, action.matterId);
+        if (!matter) throw new LarkUserError("事项不存在。");
+        const previous = matter.settings ?? {};
+        const settings = { ...previous, ...action.settings };
+        await this.store.updateMatterSettings(action.accountId, action.matterId, settings);
+        const summaryChanged =
+          (previous.summaryProjectId ?? null) !== (settings.summaryProjectId ?? null) ||
+          (previous.summaryProvider ?? null) !== (settings.summaryProvider ?? null) ||
+          (previous.summaryModel ?? null) !== (settings.summaryModel ?? null) ||
+          (previous.summaryModelScenarioId ?? null) !== (settings.summaryModelScenarioId ?? null);
+        if (summaryChanged) {
+          await this.store.updateMatterSummary({
+            accountId: action.accountId,
+            chatId: matter.chatId,
+            patch: {
+              summaryStatus: "pending",
+              summaryError: null,
+              summaryContextDigests: undefined,
+            },
+          });
+          this.scheduleMatterSummary(action.accountId, matter.chatId, 0, true);
+        }
+        Object.assign(result, this.store.matters({ op: "matters", accountId: action.accountId }));
+        result.sync = this.store.syncStatus(action.accountId);
+        return result;
+      }
     }
   }
   // oxlint-disable-next-line complexity -- Matter handling builds source scope, routes the Agent and either drafts or delivers the result.
@@ -904,7 +1026,13 @@ export class LarkWorkbenchService {
     const settings = this.store
       .conversations(action.accountId)
       .find((conversation) => conversation.chatId === matter.chatId)?.settings;
-    const projectId = settings?.projectId ?? config.defaultProjectId;
+    const routing = effectiveWorkbenchRouting({
+      config,
+      conversation: settings,
+      matter: matter.settings,
+      task: "ai",
+    });
+    const { projectId, provider, model, modelScenarioId } = routing;
     if (!projectId) throw new LarkUserError("指派 AI 处理前请先选择可用的 Project。");
     const selectedSubMatterIds = [...new Set(action.subMatterIds ?? [])];
     const subMatters = selectedSubMatterIds.length
@@ -931,7 +1059,6 @@ export class LarkWorkbenchService {
       threadId,
       messageIds: messages.map((message) => message.messageId),
     };
-    const { provider, model, modelScenarioId } = effectiveWorkbenchModel(config, settings);
     const key = JSON.stringify([
       "matter-handle",
       action.accountId,

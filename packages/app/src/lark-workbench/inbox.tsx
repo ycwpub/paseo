@@ -21,6 +21,7 @@ import {
   MessageCircle,
   MessagesSquare,
   SlidersHorizontal,
+  Sparkles,
   UserRound,
   Users,
   X,
@@ -28,6 +29,9 @@ import {
 import { withUnistyles } from "react-native-unistyles";
 import type {
   LarkWorkbenchAction,
+  LarkWorkbenchAssistantBrief,
+  LarkWorkbenchAssistantDigest,
+  LarkWorkbenchAssistantStatus,
   LarkWorkbenchConfig,
   LarkWorkbenchContact,
   LarkWorkbenchConversation,
@@ -62,6 +66,7 @@ import { useWorkbenchLocalReady, useWorkbenchLocalState } from "./local-state";
 import { WorkbenchResizeHandle } from "./resize-handle";
 import { WorkbenchAvatar, WorkbenchIdentity, WorkbenchProfileCard } from "./people";
 import { WorkbenchContacts } from "./contacts";
+import { WorkbenchAssistant } from "./assistant";
 import { WorkbenchMessageContent } from "./workbench-message-content";
 import { MatterRoutingEditor } from "./settings";
 import { pickedImageToSendImage } from "./workbench-media";
@@ -73,6 +78,7 @@ const navigationIconIdle = (theme: Theme) => ({ color: theme.colors.foregroundMu
 
 const NAVIGATION_ICONS = {
   all: withUnistyles(Inbox),
+  assistant: withUnistyles(Sparkles),
   board: withUnistyles(ClipboardList),
   contacts: withUnistyles(Contact),
   history: withUnistyles(History),
@@ -96,6 +102,7 @@ function viewHintText(filter: WorkbenchView): string | null {
   if (filter === "history") return "已完成人工事项 · 可查看原文或恢复";
   if (filter === "board") return "仅展示 AI 已总结事项 · 可完成或委派 AI 处理";
   if (filter === "meeting") return "会议按即将开始与已完成分组展示";
+  if (filter === "assistant") return "个人只读助理 · 整理消息与补充上下文";
   return null;
 }
 
@@ -124,6 +131,13 @@ function handoffStatusText(handoff: {
   return handoff.receipt?.error ?? "AI 已处理，等待发送结果";
 }
 
+function assistantBriefText(brief: LarkWorkbenchAssistantBrief): string {
+  if (brief.status === "used") return `助理补充上下文：${brief.summary ?? brief.notes ?? "已使用"}`;
+  if (brief.status === "error")
+    return `助理补充上下文失败（已直接执行）：${brief.error ?? "未知错误"}`;
+  return "助理未补充上下文";
+}
+
 function routingSourceLabel(source: "matter" | "conversation" | "account" | null): string {
   if (source === "matter") return "事项专属";
   if (source === "conversation") return "会话专属";
@@ -142,7 +156,7 @@ function navigationCount(id: WorkbenchView, counts?: LarkWorkbenchCounts) {
   if (!counts) return undefined;
   if (id === "history") return counts.completed;
   if (id === "board") return counts.summarized;
-  if (id === "contacts") return undefined;
+  if (id === "contacts" || id === "assistant") return undefined;
   return counts[id as LarkWorkbenchFilter];
 }
 
@@ -221,6 +235,8 @@ interface InboxProps {
   counts?: LarkWorkbenchCounts;
   sync?: LarkWorkbenchSyncStatus;
   tasks?: LarkWorkbenchResponse["tasks"];
+  assistantStatus?: LarkWorkbenchAssistantStatus;
+  assistantDigest?: LarkWorkbenchAssistantDigest;
   request: WorkbenchRequest;
   onRefresh: () => void;
   onOpenAgent: (agentId: string) => void;
@@ -250,7 +266,7 @@ function AccountInbox(props: InboxProps) {
   const [substitutePicker, setSubstitutePicker] = useState(false);
   const onQueryChange = props.onQueryChange;
   useEffect(() => {
-    if (filter === "contacts") return;
+    if (filter === "contacts" || filter === "assistant") return;
     let completed: boolean | undefined;
     let summarized: boolean | undefined;
     if (filter === "history") completed = true;
@@ -349,7 +365,10 @@ function AccountInbox(props: InboxProps) {
             current.receipt?.state === receipt?.state &&
             current.receipt?.messageId === receipt?.messageId &&
             current.receipt?.error === receipt?.error &&
-            current.error === next.error
+            current.error === next.error &&
+            current.assistantBrief?.status === next.assistantBrief?.status &&
+            current.assistantBrief?.summary === next.assistantBrief?.summary &&
+            current.assistantBrief?.error === next.assistantBrief?.error
           )
             continue;
           setHandoffState(matterId, {
@@ -566,7 +585,7 @@ function AccountInbox(props: InboxProps) {
     conversations: props.conversations,
   }).filter((message) => {
     if (cutoff && message.createTime < cutoff) return false;
-    if (filter === "contacts") return false;
+    if (filter === "contacts" || filter === "assistant") return false;
     if (filter === "bot_private")
       return !message.outbound && message.chatType === "private" && message.senderType === "bot";
     if (filter === "messages") return true;
@@ -581,7 +600,7 @@ function AccountInbox(props: InboxProps) {
     ...follow,
   }).filter((matter) => {
     if (cutoff && matter.lastMessageAt < cutoff) return false;
-    if (filter === "contacts") return false;
+    if (filter === "contacts" || filter === "assistant") return false;
     if (filter === "board") return matter.categories.length > 0 && matter.summary.trim().length > 0;
     if (filter === "history") return matter.completed && matter.categories.length > 0;
     if (filter === "all") return matter.categories.length > 0;
@@ -591,6 +610,7 @@ function AccountInbox(props: InboxProps) {
   });
   const topGroupVisible =
     filter !== "contacts" &&
+    filter !== "assistant" &&
     filter !== "meeting" &&
     !boardMode &&
     !follow.chatId &&
@@ -750,6 +770,18 @@ function AccountInbox(props: InboxProps) {
     if (selectedMatter && !selectedMatter.messageIds.includes(message.messageId))
       setSelectedMatterId(null);
     setSelectedId(message.id);
+    setPanel("source");
+  }
+  function openAssistantMatter(matterId: string) {
+    setFollow({});
+    setFilter("all");
+    setSelectedId(null);
+    const matter = (props.matters ?? []).find((entry) => entry.id === matterId);
+    if (matter) {
+      void selectMatter(matter);
+      return;
+    }
+    setSelectedMatterId(matterId);
     setPanel("source");
   }
   async function locateSource(messageId: string) {
@@ -1250,6 +1282,67 @@ function AccountInbox(props: InboxProps) {
       <Text style={styles.muted}>选择一条事项查看关联消息、发送回复或交给 AI 处理。</Text>
     </View>
   );
+  if (filter === "assistant")
+    return (
+      <View style={styles.root} testID="lark-workbench-inbox">
+        {error ? (
+          <Text accessibilityRole="alert" style={styles.error}>
+            {error}
+          </Text>
+        ) : null}
+        {compact ? (
+          <ScrollView horizontal contentContainerStyle={styles.navigationContent}>
+            {navigationItems.map((item) => (
+              <NavigationItem
+                key={item.id}
+                id={item.id}
+                label={item.label}
+                active={item.id === filter}
+                count={navigationCount(item.id, props.counts)}
+                onPress={() => {
+                  setFilter(item.id);
+                  setSelectedId(null);
+                  setSelectedMatterId(null);
+                }}
+              />
+            ))}
+          </ScrollView>
+        ) : null}
+        <View style={styles.body}>
+          {!compact ? (
+            <ScrollView style={styles.navigation} contentContainerStyle={styles.navigationContent}>
+              {navigationItems.map((item) => (
+                <NavigationItem
+                  key={item.id}
+                  id={item.id}
+                  label={item.label}
+                  active={item.id === filter}
+                  count={navigationCount(item.id, props.counts)}
+                  onPress={() => {
+                    setFilter(item.id);
+                    setSelectedId(null);
+                    setSelectedMatterId(null);
+                  }}
+                />
+              ))}
+            </ScrollView>
+          ) : null}
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <WorkbenchAssistant
+              key={props.accountId}
+              accountId={props.accountId}
+              config={props.config}
+              status={props.assistantStatus}
+              digest={props.assistantDigest}
+              request={props.request}
+              onOpenAgent={props.onOpenAgent}
+              onOpenMatter={openAssistantMatter}
+              onRefresh={props.onRefresh}
+            />
+          </View>
+        </View>
+      </View>
+    );
   return (
     <View style={styles.root} testID="lark-workbench-inbox">
       {error ? (
@@ -3156,6 +3249,13 @@ function AiPanel(
                 <Text style={styles.muted}>
                   处理结果 · {handoff.sendMode === "auto" ? "直接发送" : "审核后发送"}
                 </Text>
+                {handoff.assistantBrief ? (
+                  <Text
+                    style={handoff.assistantBrief.status === "error" ? styles.error : styles.muted}
+                  >
+                    {assistantBriefText(handoff.assistantBrief)}
+                  </Text>
+                ) : null}
                 {handoff.status === "running" ? (
                   <Text style={styles.muted}>AI 正在处理，可打开 AI 会话查看实时进度。</Text>
                 ) : null}

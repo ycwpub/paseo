@@ -10,6 +10,14 @@ const requestSchema = z.object({
   text: z.string(),
   state: z.enum(["sending", "unknown"]),
 });
+const assistantBriefSchema = z.object({
+  status: z.enum(["used", "skipped", "error"]),
+  summary: z.string().optional(),
+  relatedMessageIds: z.array(z.string()).optional(),
+  relatedMatterIds: z.array(z.string()).optional(),
+  notes: z.string().optional(),
+  error: z.string().optional(),
+});
 const handoffSchema = z.object({
   matterId: z.string(),
   chatId: z.string(),
@@ -20,6 +28,7 @@ const handoffSchema = z.object({
   clientRequestId: z.string(),
   status: z.enum(["running", "ready", "error"]).optional(),
   error: z.string().nullable().optional(),
+  assistantBrief: assistantBriefSchema.optional(),
   receipt: z
     .object({
       state: z.enum(["sending", "sent", "failed", "unknown"]),

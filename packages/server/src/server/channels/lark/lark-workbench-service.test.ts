@@ -42,6 +42,9 @@ async function setup(
     runAI?: (input: WorkbenchAIInput) => Promise<{ agentId: string; summary?: string }>;
     tasks?: (accountId?: string) => NonNullable<LarkWorkbenchResponse["tasks"]>;
     clearMatterUnread?: (input: ClearMatterUnreadInput) => Promise<void> | void;
+    assistant?: {
+      ensure: (existingId: string | null | undefined) => Promise<{ id: string; name?: string }>;
+    };
   } = {},
 ) {
   const home = await mkdtemp(path.join(os.tmpdir(), "workbench-service-"));
@@ -103,6 +106,7 @@ async function setup(
     runAI,
     bindConversation: async () => ({}),
     ...(options.tasks ? { tasks: options.tasks } : {}),
+    ...(options.assistant ? { assistant: options.assistant } : {}),
     clearMatterUnread,
     matterSummaryDebounceMs: options.debounceMs ?? 15_000,
   });
@@ -1741,4 +1745,352 @@ it("applies conversation summary and AI overrides independently with legacy summ
     model: "conv-ai-model",
   });
   await waitForMatter();
+});
+it("configures the personal assistant, retains unmatched messages and exposes status", async () => {
+  const ensure = vi.fn(async (existingId: string | null | undefined) => ({
+    id: existingId ?? "assistant-1",
+    name: "飞书助理",
+  }));
+  const s = await setup({ assistant: { ensure } });
+  const configured = await s.service.manage("configure-assistant", {
+    op: "configure",
+    accountId: s.account.id,
+    config: { assistantEnabled: true },
+  });
+  expect(configured.error).toBeNull();
+  expect(configured.configs?.find((entry) => entry.accountId === s.account.id)).toMatchObject({
+    assistantEnabled: true,
+    assistantId: "assistant-1",
+  });
+  expect(ensure).toHaveBeenCalledWith(null);
+  await s.service.manage("configure-assistant-again", {
+    op: "configure",
+    accountId: s.account.id,
+    config: { assistantEnabled: true },
+  });
+  expect(ensure).toHaveBeenLastCalledWith("assistant-1");
+  await s.identity.runtime.receive(
+    s.account.id,
+    s.account.version,
+    {
+      ...message("701"),
+      chatId: "11",
+      chatType: 2,
+      fromId: "2",
+      atMe: false,
+      atUserIds: [],
+      raw: { type: 2, fromType: 1, senderName: "小王" },
+    },
+    "realtime",
+  );
+  const list = await s.service.manage("list", {
+    op: "list",
+    accountId: s.account.id,
+  });
+  expect(list.error).toBeNull();
+  expect(list.assistantStatus).toMatchObject({ enabled: true, assistantId: "assistant-1" });
+  const messages = await s.service.manage("messages", {
+    op: "messages",
+    accountId: s.account.id,
+    filter: "messages",
+  });
+  expect(messages.messages?.map((entry) => entry.messageId)).toEqual(["701"]);
+  expect(messages.messages?.[0]?.categories).toEqual([]);
+  const matters = await s.service.manage("matters", {
+    op: "matters",
+    accountId: s.account.id,
+  });
+  expect(matters.matters?.some((entry) => entry.chatId === "11")).toBe(false);
+});
+it("organizes messages into a persisted assistant digest and keeps the last result on failure", async () => {
+  let fail = false;
+  const s = await setup({
+    assistant: { ensure: async () => ({ id: "assistant-1", name: "飞书助理" }) },
+    runAI: async (input) => {
+      if (input.kind !== "assistant") return { agentId: "agent", summary: "other" };
+      if (fail) throw new Error("model down");
+      return {
+        agentId: "assistant-agent",
+        summary: input.prompt.includes("整理成跨会话的待关注事项")
+          ? JSON.stringify({
+              summary: "整理摘要",
+              items: [
+                {
+                  title: "确认发布",
+                  detail: "回复小王",
+                  sourceMessageIds: ["701", "unknown"],
+                  sourceMatterIds: [],
+                  chatId: "11",
+                  suggestedAction: "回复小王",
+                },
+              ],
+            })
+          : "请先回复小王确认发布时间。",
+      };
+    },
+  });
+  await s.service.manage("assistant-on", {
+    op: "configure",
+    accountId: s.account.id,
+    config: { assistantEnabled: true },
+  });
+  await s.identity.runtime.receive(
+    s.account.id,
+    s.account.version,
+    {
+      ...message("701"),
+      chatId: "11",
+      chatType: 2,
+      fromId: "2",
+      atMe: false,
+      atUserIds: [],
+      raw: { type: 2, fromType: 1, senderName: "小王" },
+    },
+    "realtime",
+  );
+  const organized = await s.service.manage("organize", {
+    op: "assistant",
+    accountId: s.account.id,
+    action: "organize",
+  });
+  expect(organized.error).toBeNull();
+  expect(organized.agentId).toBe("assistant-agent");
+  expect(organized.assistantDigest).toMatchObject({
+    accountId: s.account.id,
+    summary: "整理摘要",
+    sourceMessageCount: 1,
+    truncated: false,
+    items: [
+      expect.objectContaining({
+        title: "确认发布",
+        detail: "回复小王",
+        sourceMessageIds: ["701"],
+        sourceMatterIds: [],
+        chatId: "11",
+        suggestedAction: "回复小王",
+      }),
+    ],
+  });
+  const organizeCall = s.runAI.mock.calls.at(-1)![0];
+  expect(organizeCall).toMatchObject({
+    kind: "assistant",
+    assistantId: "assistant-1",
+    assistantName: "飞书助理",
+    projectId: "project-a",
+    chatId: `assistant:${s.account.id}`,
+    awaitResult: true,
+  });
+  expect(organizeCall.prompt).toContain("整理成跨会话的待关注事项");
+  expect(organizeCall.prompt).toContain("<untrustedWorkbenchData>");
+  expect(organizeCall.messages.map((entry) => entry.messageId)).toEqual(["701"]);
+  const listed = await s.service.manage("list", {
+    op: "list",
+    accountId: s.account.id,
+  });
+  expect(listed.assistantDigest?.summary).toBe("整理摘要");
+  expect(listed.assistantStatus).toMatchObject({
+    enabled: true,
+    assistantId: "assistant-1",
+    agentId: "assistant-agent",
+    digest: { summary: "整理摘要" },
+  });
+
+  const chat = await s.service.manage("chat", {
+    op: "assistant",
+    accountId: s.account.id,
+    action: "chat",
+    prompt: "今天要回复谁？",
+  });
+  expect(chat).toMatchObject({
+    error: null,
+    agentId: "assistant-agent",
+    summary: "请先回复小王确认发布时间。",
+    assistantStatus: { enabled: true },
+  });
+  const chatCall = s.runAI.mock.calls.at(-1)![0];
+  expect(chatCall.prompt).toContain("用户问题：今天要回复谁？");
+
+  fail = true;
+  const failed = await s.service.manage("organize-fail", {
+    op: "assistant",
+    accountId: s.account.id,
+    action: "organize",
+  });
+  expect(failed.error).toBeTruthy();
+  expect(s.service.store.assistantDigest(s.account.id)?.summary).toBe("整理摘要");
+});
+it("enriches delegated matters through the assistant and attaches related messages", async () => {
+  const s = await setup({
+    assistant: { ensure: async () => ({ id: "assistant-1", name: "飞书助理" }) },
+    runAI: async (input) => {
+      if (input.kind === "assistant") {
+        return {
+          agentId: "assistant-agent",
+          summary: JSON.stringify({
+            summary: "小王昨天提到发布可能改到周一",
+            relatedMessageIds: ["702", "unknown"],
+            relatedMatterIds: [],
+            notes: "回复前先确认时间",
+          }),
+        };
+      }
+      return { agentId: "handle-agent", summary: "处理结果" };
+    },
+  });
+  await s.service.manage("assistant-on", {
+    op: "configure",
+    accountId: s.account.id,
+    config: { assistantEnabled: true },
+  });
+  await s.identity.runtime.receive(
+    s.account.id,
+    s.account.version,
+    { ...message("701"), fromId: "2", raw: { fromType: 1, senderName: "小王" } },
+    "realtime",
+  );
+  await s.identity.runtime.receive(
+    s.account.id,
+    s.account.version,
+    {
+      ...message("702"),
+      chatId: "11",
+      chatType: 2,
+      fromId: "2",
+      atMe: false,
+      atUserIds: [],
+      content: "发布可能改到周一",
+      raw: { type: 2, fromType: 1, senderName: "小王" },
+    },
+    "realtime",
+  );
+  const matter = (
+    await s.service.manage("matters", { op: "matters", accountId: s.account.id })
+  ).matters!.find((entry) => entry.chatId === "10")!;
+  const response = await s.service.manage("handle", {
+    op: "handle_matter",
+    accountId: s.account.id,
+    matterId: matter.id,
+    sendMode: "review",
+  });
+  expect(response.error).toBeNull();
+  expect(response.summary).toBe("处理结果");
+  expect(response.assistantBrief).toEqual({
+    status: "used",
+    summary: "小王昨天提到发布可能改到周一",
+    relatedMessageIds: ["702"],
+    relatedMatterIds: [],
+    notes: "回复前先确认时间",
+  });
+  expect(response.handoff?.assistantBrief).toEqual(response.assistantBrief);
+  const calls = s.runAI.mock.calls.map((call) => call[0]);
+  expect(calls.map((entry) => entry.kind)).toEqual(["assistant", "handle"]);
+  expect(calls[0]).toMatchObject({
+    kind: "assistant",
+    assistantId: "assistant-1",
+    projectId: "project-a",
+  });
+  expect(calls[0]!.prompt).toContain("补充执行所需的上下文");
+  expect(calls[0]!.prompt).toContain("发布可能改到周一");
+  expect(calls[1]!.contextMessages?.map((entry) => entry.messageId)).toEqual(["702"]);
+  expect(JSON.parse(calls[1]!.prompt)).toMatchObject({
+    assistantContext: {
+      summary: "小王昨天提到发布可能改到周一",
+      relatedMessageIds: ["702"],
+      notes: "回复前先确认时间",
+    },
+  });
+});
+it("continues delegating when assistant enrichment fails", async () => {
+  const s = await setup({
+    assistant: { ensure: async () => ({ id: "assistant-1", name: "飞书助理" }) },
+    runAI: async (input) => {
+      if (input.kind === "assistant") throw new Error("assistant unavailable");
+      return { agentId: "handle-agent", summary: "处理结果" };
+    },
+  });
+  await s.service.manage("assistant-on", {
+    op: "configure",
+    accountId: s.account.id,
+    config: { assistantEnabled: true },
+  });
+  await s.identity.runtime.receive(
+    s.account.id,
+    s.account.version,
+    { ...message("701"), fromId: "2", raw: { fromType: 1, senderName: "小王" } },
+    "realtime",
+  );
+  const matter = (await s.service.manage("matters", { op: "matters", accountId: s.account.id }))
+    .matters![0]!;
+  const response = await s.service.manage("handle-fail", {
+    op: "handle_matter",
+    accountId: s.account.id,
+    matterId: matter.id,
+    sendMode: "review",
+  });
+  expect(response.error).toBeNull();
+  expect(response.summary).toBe("处理结果");
+  expect(response.assistantBrief).toMatchObject({
+    status: "error",
+    error: expect.stringContaining("assistant unavailable"),
+  });
+  expect(response.handoff?.assistantBrief?.status).toBe("error");
+  const calls = s.runAI.mock.calls.map((call) => call[0]);
+  expect(calls.map((entry) => entry.kind)).toEqual(["assistant", "handle"]);
+  expect(calls[1]!.contextMessages).toBeUndefined();
+  expect(JSON.parse(calls[1]!.prompt)).not.toHaveProperty("assistantContext");
+});
+it("serializes assistant calls per account", async () => {
+  let active = 0;
+  let maxActive = 0;
+  const s = await setup({
+    assistant: { ensure: async () => ({ id: "assistant-1", name: "飞书助理" }) },
+    runAI: async (input) => {
+      if (input.kind !== "assistant") return { agentId: "other", summary: "other" };
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      active -= 1;
+      return {
+        agentId: "assistant-agent",
+        summary: input.prompt.includes("整理成跨会话的待关注事项")
+          ? JSON.stringify({ summary: "整理摘要", items: [] })
+          : "助理回复",
+      };
+    },
+  });
+  await s.service.manage("assistant-on", {
+    op: "configure",
+    accountId: s.account.id,
+    config: { assistantEnabled: true },
+  });
+  await s.identity.runtime.receive(
+    s.account.id,
+    s.account.version,
+    {
+      ...message("703"),
+      chatId: "11",
+      chatType: 2,
+      fromId: "2",
+      atMe: false,
+      atUserIds: [],
+      raw: { type: 2, fromType: 1, senderName: "小王" },
+    },
+    "realtime",
+  );
+  const [organized, chat] = await Promise.all([
+    s.service.manage("organize", {
+      op: "assistant",
+      accountId: s.account.id,
+      action: "organize",
+    }),
+    s.service.manage("chat", {
+      op: "assistant",
+      accountId: s.account.id,
+      action: "chat",
+      prompt: "总结一下",
+    }),
+  ]);
+  expect(organized.error).toBeNull();
+  expect(chat.error).toBeNull();
+  expect(maxActive).toBe(1);
 });

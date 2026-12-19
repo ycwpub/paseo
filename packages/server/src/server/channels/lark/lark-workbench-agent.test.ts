@@ -4,6 +4,7 @@ import type { AgentStorage } from "../../agent/agent-storage.js";
 import type { AgentManager } from "../../agent/agent-manager.js";
 import type { BoundCreateAgentCommand } from "../../agent/create-agent/create.js";
 import type { LarkCommandNativeTarget } from "./lark-command-native-runner.js";
+import type { LarkWorkbenchMessage } from "@getpaseo/protocol/channel/lark/workbench-types";
 import { workbenchAgentRunner } from "./lark-workbench-agent.js";
 
 it("creates a real Project Agent and applies model changes on a same-scope linked Agent", async () => {
@@ -230,4 +231,90 @@ it("persists admission failures in the linked Agent timeline", async () => {
       }),
     ),
   );
+});
+
+it("tags the personal assistant agent and appends related untrusted context", async () => {
+  const create = vi.fn(async () => ({ snapshot: { id: "assistant-agent" } }));
+  const runAgent = vi.fn(async () => ({ finalText: "ok" }));
+  const manager = {
+    runAgent,
+    appendTimelineItem: vi.fn(async () => ({})),
+  } as unknown as AgentManager;
+  let targetAssistantId: string | undefined;
+  const runner = workbenchAgentRunner({
+    manager,
+    storage: { get: async () => null } as unknown as AgentStorage,
+    logger: pino({ level: "silent" }),
+    getWorkspace: async () => ({ projectId: "project" }),
+    onError: vi.fn(),
+    createAgent: create as unknown as BoundCreateAgentCommand,
+    target: async (input) => {
+      targetAssistantId = input.assistantId;
+      return {
+        kind: "assistant",
+        assistantId: "assistant-1",
+        provider: "claude",
+        model: "model",
+        cwd: "/project",
+        workspaceId: "workspace",
+      };
+    },
+    resolve: (_target, initialPrompt, labels) =>
+      ({
+        provider: "claude",
+        model: "model",
+        cwd: "/project",
+        initialPrompt,
+        labels,
+      }) as LarkCommandNativeTarget,
+  });
+  const result = await runner({
+    accountId: "account",
+    chatId: "assistant:account",
+    projectId: "project",
+    messageIds: ["m1"],
+    kind: "assistant",
+    assistantId: "assistant-1",
+    assistantName: "飞书助理",
+    awaitResult: true,
+    prompt: "Return JSON",
+    messages: [
+      {
+        messageId: "m1",
+        chatId: "chat",
+        senderId: "user-1",
+        content: "source message",
+        createTime: 1,
+        deleted: false,
+      } as LarkWorkbenchMessage,
+    ],
+    contextMessages: [
+      {
+        messageId: "m2",
+        chatId: "chat-2",
+        senderId: "user-2",
+        content: "关联背景",
+        createTime: 2,
+        deleted: false,
+      } as LarkWorkbenchMessage,
+    ],
+    onAgent: vi.fn(async () => {}),
+  });
+  expect(targetAssistantId).toBe("assistant-1");
+  expect(result).toEqual({ agentId: "assistant-agent", summary: "ok" });
+  expect(create).toHaveBeenCalledWith(
+    expect.objectContaining({
+      labels: expect.objectContaining({
+        assistantId: "assistant-1",
+        assistantName: "飞书助理",
+        "lark.workbenchKind": "assistant",
+      }),
+      config: expect.objectContaining({
+        systemPrompt: expect.stringContaining("read-only personal Lark workbench assistant"),
+      }),
+    }),
+  );
+  const prompt = runAgent.mock.calls[0]![1] as string;
+  expect(prompt).toContain("Related context messages");
+  expect(prompt).toContain("关联背景");
 });

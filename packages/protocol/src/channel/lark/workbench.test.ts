@@ -76,6 +76,9 @@ describe("Lark workbench wire contract", () => {
     },
     { op: "handle_matter", accountId: "a", matterId: "m1", sendMode: "review", detach: true },
     { op: "handoff", accountId: "a", matterId: "m1" },
+    { op: "assistant", accountId: "a", action: "status" },
+    { op: "assistant", accountId: "a", action: "organize" },
+    { op: "assistant", accountId: "a", action: "chat", prompt: "今天要回复谁？" },
     {
       op: "matter_settings",
       accountId: "a",
@@ -221,6 +224,60 @@ describe("Lark workbench wire contract", () => {
         },
       }).payload.handoff?.agentId,
     ).toBeUndefined();
+  });
+
+  it("preserves assistant digest, status and handoff brief payloads", () => {
+    const digest = {
+      accountId: "a",
+      generatedAt: "2026-12-20T00:00:00.000Z",
+      summary: "整理摘要",
+      items: [
+        {
+          id: "assistant-item-1",
+          title: "确认发布",
+          detail: "回复小王",
+          sourceMessageIds: ["m1"],
+          sourceMatterIds: ["matter-1"],
+          suggestedAction: "回复小王",
+        },
+      ],
+      sourceMessageCount: 3,
+      truncated: false,
+    };
+    const brief = {
+      status: "used",
+      summary: "小王昨天提到发布时间变化",
+      relatedMessageIds: ["m2"],
+      relatedMatterIds: ["matter-2"],
+    };
+    const response = LarkWorkbenchResponseSchema.parse({
+      type: "channel.lark.workbench.manage.response",
+      payload: {
+        requestId: "r",
+        error: null,
+        assistantStatus: { enabled: true, assistantId: "assistant-1", digest },
+        assistantDigest: digest,
+        assistantBrief: brief,
+        handoff: {
+          matterId: "m1",
+          chatId: "c1",
+          text: "处理结果",
+          sendMode: "review",
+          clientRequestId: "handoff-1",
+          assistantBrief: brief,
+        },
+      },
+    });
+    expect(response.payload.assistantStatus).toMatchObject({
+      enabled: true,
+      assistantId: "assistant-1",
+      digest: { summary: "整理摘要" },
+    });
+    expect(response.payload.assistantDigest?.items[0]).toMatchObject({
+      title: "确认发布",
+      sourceMessageIds: ["m1"],
+    });
+    expect(response.payload.handoff?.assistantBrief).toEqual(brief);
   });
 
   it("accepts unknown object fields for protocol evolution", () => {

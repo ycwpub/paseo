@@ -38,7 +38,8 @@ describe("飞书工作台状态", () => {
     expect(navigationItems.map((item) => item.label)).toContain("历史事项");
     expect(navigationItems.map((item) => item.label)).toContain("事项看板");
     expect(navigationItems.map((item) => item.label)).toContain("联系人");
-    expect(navigationItems).toHaveLength(11);
+    expect(navigationItems.map((item) => item.label)).toContain("AI 助理");
+    expect(navigationItems).toHaveLength(12);
   });
   it("合并重复分类消息为同一个事项并采用服务端最新完成状态", () => {
     const merged = mergeWorkbenchMessages([message()], [message({ completed: true })]);

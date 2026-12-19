@@ -62,6 +62,24 @@ const empty = (): Snapshot => ({
 });
 const millis = (n: number) => (n > 0 && n < 1e12 ? n * 1000 : n);
 
+// Persisted JSON drops undefined-valued fields, so a reopened snapshot and a freshly built
+// record differ in own-property presence even when nothing observable changed.
+function stripUndefined(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stripUndefined);
+  if (value !== null && typeof value === "object") {
+    const result: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (entry !== undefined) result[key] = stripUndefined(entry);
+    }
+    return result;
+  }
+  return value;
+}
+
+function isSameStoredValue(left: unknown, right: unknown): boolean {
+  return isDeepStrictEqual(stripUndefined(left), stripUndefined(right));
+}
+
 function meeting(raw: Record<string, unknown>): LarkWorkbenchMeeting | undefined {
   const structured = raw.meeting ?? raw.meetingInfo ?? raw.meeting_info;
   if (structured && typeof structured === "object") {
@@ -170,7 +188,7 @@ export class LarkWorkbenchStore {
     return this.apply((state) => {
       const old = state.configs.find((c) => c.accountId === config.accountId);
       const next = { enabled: false, ...old, ...config };
-      if (old && isDeepStrictEqual(old, next)) return { result: next, changed: false };
+      if (old && isSameStoredValue(old, next)) return { result: next, changed: false };
       state.configs = [...state.configs.filter((c) => c.accountId !== config.accountId), next];
       return { result: next, changed: true };
     });
@@ -234,7 +252,7 @@ export class LarkWorkbenchStore {
         (c) => c.accountId === value.accountId && c.chatId === value.chatId,
       );
       const next = { ...old, ...value, settings: value.settings ?? old?.settings };
-      if (old && isDeepStrictEqual(old, next)) return { result: next, changed: false };
+      if (old && isSameStoredValue(old, next)) return { result: next, changed: false };
       state.conversations = [
         ...state.conversations.filter(
           (c) => c.accountId !== value.accountId || c.chatId !== value.chatId,
@@ -323,7 +341,7 @@ export class LarkWorkbenchStore {
       );
       // Warm/history sync replays already-stored messages; rewriting the entire snapshot for
       // an identical record burned a full core and hundreds of MB of disk writes per replay.
-      if (old && hasConversation && isDeepStrictEqual(old, value)) {
+      if (old && hasConversation && isSameStoredValue(old, value)) {
         return { result: old, changed: false };
       }
       state.messages = [
@@ -452,7 +470,7 @@ export class LarkWorkbenchStore {
   setSync(value: LarkWorkbenchSyncStatus) {
     return this.apply((state) => {
       const old = state.sync.find((s) => s.accountId === value.accountId);
-      if (old && isDeepStrictEqual(old, value)) return { result: undefined, changed: false };
+      if (old && isSameStoredValue(old, value)) return { result: undefined, changed: false };
       state.sync = [...state.sync.filter((s) => s.accountId !== value.accountId), value];
       return { result: undefined, changed: true };
     });
@@ -469,7 +487,7 @@ export class LarkWorkbenchStore {
       const old = state.receipts.find(
         (r) => r.accountId === value.accountId && r.clientRequestId === value.clientRequestId,
       );
-      if (old && isDeepStrictEqual(old, value)) return { result: undefined, changed: false };
+      if (old && isSameStoredValue(old, value)) return { result: undefined, changed: false };
       state.receipts = [
         ...state.receipts.filter(
           (r) => r.accountId !== value.accountId || r.clientRequestId !== value.clientRequestId,

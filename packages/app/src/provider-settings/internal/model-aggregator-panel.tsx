@@ -35,6 +35,7 @@ import {
 import { ChoiceButton, SourceTypeBadge, StatusBadge, TextField } from "./model-aggregator-controls";
 import { AggregatorAgentCard } from "./model-aggregator-agent-card";
 import { ModelCoordinationPanel } from "./model-coordination-panel";
+import { MODEL_LIST_PAGE_SIZE, ModelListPager, paginateModelList } from "./model-list-pagination";
 import { buildModelAggregatorTargetSettingsRoute } from "@/utils/host-feature-routes";
 
 function matchTypeLabel(matchType: AggregatorTargetDraft["matchType"]): string {
@@ -130,6 +131,21 @@ function modelDetailLines(model: AggregatorModelEntry): string[] {
     push(key, value);
   }
   return lines;
+}
+
+function modelMatchesQuery(model: AggregatorModelEntry, needle: string): boolean {
+  const raw = model as Record<string, unknown>;
+  const candidates = [
+    model.id,
+    raw.display_name,
+    raw.model_name,
+    raw.name,
+    raw.targetId ?? raw.target_id,
+    raw.upstreamId ?? raw.upstream_id,
+  ];
+  return candidates.some(
+    (value) => typeof value === "string" && value.toLocaleLowerCase().includes(needle),
+  );
 }
 
 function checkGlyph(status: string): string {
@@ -236,6 +252,13 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
   const [showLogs, setShowLogs] = useState(false);
   const [testModel, setTestModel] = useState("");
   const [testResult, setTestResult] = useState<string | null>(null);
+  const [modelQuery, setModelQuery] = useState("");
+  const [modelPage, setModelPage] = useState(0);
+
+  const handleModelQuery = useCallback((value: string) => {
+    setModelQuery(value);
+    setModelPage(0);
+  }, []);
 
   useEffect(() => {
     if (host.status && !form) setForm(formFromStatus(host.status));
@@ -468,6 +491,14 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
   const modelList = models ?? [];
   const conflicts = status?.modelConflicts ?? [];
   const formIssues = useMemo(() => (form ? validateForm(form) : []), [form]);
+  const {
+    pageCount: modelPageCount,
+    currentPage: currentModelPage,
+    visible: visibleModels,
+    matchedCount: matchedModelCount,
+  } = paginateModelList(modelList, modelQuery, modelMatchesQuery, modelPage);
+  const previousModelPage = () => setModelPage(Math.max(0, currentModelPage - 1));
+  const nextModelPage = () => setModelPage(Math.min(modelPageCount - 1, currentModelPage + 1));
 
   if (!enabled) return null;
 
@@ -802,10 +833,24 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
               ) : null}
               {modelList.length > 0 ? (
                 <View style={styles.checksWrap}>
-                  <Text style={styles.hint}>
-                    共 {modelList.length} 个模型，展示全部模型与字段。
+                  <TextField
+                    label="搜索模型"
+                    value={modelQuery}
+                    onChangeText={handleModelQuery}
+                    placeholder="按模型 ID、展示名、模型名、来源目标或上游 ID 搜索"
+                    testID="aggregator-model-search"
+                  />
+                  <Text style={styles.hint} testID="aggregator-model-summary">
+                    {modelQuery.trim()
+                      ? `共 ${modelList.length} 个模型，匹配 ${matchedModelCount} 个（每页 ${MODEL_LIST_PAGE_SIZE} 条）。`
+                      : `共 ${modelList.length} 个模型，展示全部模型与字段（每页 ${MODEL_LIST_PAGE_SIZE} 条）。`}
                   </Text>
-                  {modelList.map((model) => {
+                  {visibleModels.length === 0 ? (
+                    <Text style={styles.hint} testID="aggregator-model-search-empty">
+                      没有匹配的模型。
+                    </Text>
+                  ) : null}
+                  {visibleModels.map((model) => {
                     const details = modelDetailLines(model);
                     return (
                       <View
@@ -821,6 +866,14 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
                       </View>
                     );
                   })}
+                  <ModelListPager
+                    currentPage={currentModelPage}
+                    pageCount={modelPageCount}
+                    onPrevious={previousModelPage}
+                    onNext={nextModelPage}
+                    styles={styles}
+                    testIDPrefix="aggregator-model-pager"
+                  />
                 </View>
               ) : (
                 <Text style={styles.hint}>

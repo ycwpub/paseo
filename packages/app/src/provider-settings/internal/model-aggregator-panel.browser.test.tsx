@@ -433,7 +433,7 @@ it("keeps the pulled model list when status polling refreshes without models", a
   expect(screen.queryByText("尚未拉取模型列表。")).toBeNull();
 });
 
-it("renders every pulled model with all metadata fields", async () => {
+it("paginates pulled models ten per page and searches across all metadata", async () => {
   const models = Array.from({ length: 65 }, (_, index) => ({
     id: `model-${index}`,
     targetId: "ark",
@@ -461,14 +461,41 @@ it("renders every pulled model with all metadata fields", async () => {
     expect((screen.getByTestId("aggregator-port") as HTMLInputElement).value).toBe("8791"),
   );
   await page.getByRole("button", { name: "拉取列表", exact: true }).click();
-  await waitFor(() => expect(screen.getByText("共 65 个模型，展示全部模型与字段。")).toBeTruthy());
-  expect(screen.getByText("model-64")).toBeTruthy();
+  await waitFor(() =>
+    expect(screen.getByText("共 65 个模型，展示全部模型与字段（每页 10 条）。")).toBeTruthy(),
+  );
+  expect(screen.getByText("model-0")).toBeTruthy();
+  expect(screen.getByText("model-9")).toBeTruthy();
+  expect(screen.queryByText("model-10")).toBeNull();
+  expect(screen.getByText("展示名：模型 0")).toBeTruthy();
+  expect(screen.getByText("上游 ID：ep-0")).toBeTruthy();
+  expect(screen.getByText("TPM：1000")).toBeTruthy();
+  expect(screen.getAllByText("上下文窗口：200000").length).toBe(10);
+  expect(screen.getAllByText("最大并发：4").length).toBe(10);
+  expect(screen.getAllByText("推理级别：low / high").length).toBe(10);
+  expect(screen.getByTestId("aggregator-model-pager-status").textContent).toBe("第 1 / 7 页");
+
+  await page.getByTestId("aggregator-model-pager-next").click();
+  await waitFor(() => expect(screen.getByText("model-10")).toBeTruthy());
+  expect(screen.queryByText("model-0")).toBeNull();
+  expect(screen.getByTestId("aggregator-model-pager-status").textContent).toBe("第 2 / 7 页");
+
+  await page.getByTestId("aggregator-model-search").fill("model-64");
+  await waitFor(() => expect(screen.getByText("model-64")).toBeTruthy());
+  expect(screen.queryByText("model-10")).toBeNull();
   expect(screen.getByText("展示名：模型 64")).toBeTruthy();
   expect(screen.getByText("上游 ID：ep-64")).toBeTruthy();
-  expect(screen.getAllByText("上下文窗口：200000").length).toBe(65);
   expect(screen.getByText("TPM：1064")).toBeTruthy();
-  expect(screen.getAllByText("最大并发：4").length).toBe(65);
-  expect(screen.getAllByText("推理级别：low / high").length).toBe(65);
+  expect(screen.getByText("共 65 个模型，匹配 1 个（每页 10 条）。")).toBeTruthy();
+  expect(screen.queryByTestId("aggregator-model-pager-status")).toBeNull();
+
+  await page.getByTestId("aggregator-model-search").fill("不存在");
+  await waitFor(() => expect(screen.getByText("没有匹配的模型。")).toBeTruthy());
+
+  await page.getByTestId("aggregator-model-search").fill("");
+  await waitFor(() =>
+    expect(screen.getByText("共 65 个模型，展示全部模型与字段（每页 10 条）。")).toBeTruthy(),
+  );
   expect(screen.queryByText(/仅显示前 60 个/u)).toBeNull();
 });
 
@@ -857,6 +884,71 @@ it("syncs Ferry models by keeping surviving manual config, removing expired mode
       contextWindow: 128_000,
     },
   ]);
+});
+
+it("paginates target model config rows ten per page and searches by model fields", async () => {
+  const ferryModels = Array.from({ length: 12 }, (_, index) => ({
+    endpoint: `ferry-model-${index}`,
+    modelName: `Ferry 模型 ${index}`,
+    displayName: "",
+  }));
+  const ferryWithModels = { ...ferryTarget, models: ferryModels };
+  const pagedStatus: ModelAggregatorStatus = {
+    ...statusFixture,
+    config: {
+      ...statusFixture.config!,
+      targets: [arkTarget, ferryWithModels],
+    },
+    targets: [
+      { ...arkTarget, secretConfigured: true },
+      { ...ferryWithModels, secretConfigured: false },
+    ],
+  };
+  fixture.request.mockImplementation(async () => ({ result: pagedStatus, error: null }));
+  mount(<ModelAggregatorTargetPage serverId="test" targetId="ferry" />);
+  await waitFor(() =>
+    expect((screen.getByTestId("agg-target-name") as HTMLInputElement).value).toBe("Ferry"),
+  );
+  expect(screen.getByText("共 12 个模型（每页 10 条）。")).toBeTruthy();
+  expect((screen.getByTestId("agg-model-endpoint-0") as HTMLInputElement).value).toBe(
+    "ferry-model-0",
+  );
+  expect(screen.getByTestId("agg-model-9")).toBeTruthy();
+  expect(screen.queryByTestId("agg-model-10")).toBeNull();
+  expect(screen.getByTestId("agg-model-pager-status").textContent).toBe("第 1 / 2 页");
+
+  await page.getByTestId("agg-model-pager-next").click();
+  await waitFor(() => expect(screen.getByTestId("agg-model-10")).toBeTruthy());
+  expect(screen.queryByTestId("agg-model-0")).toBeNull();
+  expect(screen.getByText("模型 12")).toBeTruthy();
+  expect((screen.getByTestId("agg-model-endpoint-11") as HTMLInputElement).value).toBe(
+    "ferry-model-11",
+  );
+  expect(screen.getByTestId("agg-model-pager-status").textContent).toBe("第 2 / 2 页");
+
+  await page.getByTestId("agg-model-display-name-11").fill("分页编辑展示名");
+  await page.getByTestId("agg-model-search").fill("ferry-model-11");
+  await waitFor(() => expect(screen.getByTestId("agg-model-11")).toBeTruthy());
+  expect(screen.queryByTestId("agg-model-10")).toBeNull();
+  expect(screen.getByText("共 12 个模型，匹配 1 个（每页 10 条）。")).toBeTruthy();
+  expect(screen.queryByTestId("agg-model-pager-status")).toBeNull();
+
+  await page.getByTestId("agg-model-search").fill("不存在");
+  await waitFor(() => expect(screen.getByText("没有匹配的模型。")).toBeTruthy());
+
+  await page.getByTestId("agg-target-save").click();
+  await waitFor(() =>
+    expect(fixture.request.mock.calls.some((call) => call[0]?.type === "save")).toBe(true),
+  );
+  const saveCall = fixture.request.mock.calls.find((call) => call[0]?.type === "save");
+  const savedFerry = saveCall?.[0].config.targets.find(
+    (target: { id: string }) => target.id === "ferry",
+  );
+  expect(savedFerry.models[11]).toMatchObject({
+    endpoint: "ferry-model-11",
+    modelName: "Ferry 模型 11",
+    displayName: "分页编辑展示名",
+  });
 });
 
 it("shows port validation and stays usable at a narrow viewport", async () => {

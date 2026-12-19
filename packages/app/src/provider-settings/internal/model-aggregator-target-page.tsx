@@ -30,6 +30,7 @@ import {
   type ActionFeedback,
 } from "./model-aggregator-host";
 import { ChoiceButton, SourceTypeBadge, TextField } from "./model-aggregator-controls";
+import { MODEL_LIST_PAGE_SIZE, ModelListPager, paginateModelList } from "./model-list-pagination";
 import {
   buildModelAggregatorSettingsRoute,
   buildModelAggregatorTargetSettingsRoute,
@@ -248,6 +249,8 @@ export function ModelAggregatorTargetPage({
     targetId === "new" ? null : targetId,
   );
   const [feedback, setFeedback] = useState<ActionFeedback | null>(null);
+  const [modelQuery, setModelQuery] = useState("");
+  const [modelPage, setModelPage] = useState(0);
   const initializedRef = useRef(false);
 
   useEffect(() => {
@@ -315,10 +318,18 @@ export function ModelAggregatorTargetPage({
 
   const addModel = useCallback(() => {
     if (!activeTargetId) return;
+    const nextIndex = target?.models.length ?? 0;
+    setModelQuery("");
+    setModelPage(Math.floor(nextIndex / MODEL_LIST_PAGE_SIZE));
     setForm((current) =>
       patchActiveTargetForm(current, activeTargetId, (models) => [...models, createEmptyModel()]),
     );
-  }, [activeTargetId]);
+  }, [activeTargetId, target]);
+
+  const handleModelQuery = useCallback((value: string) => {
+    setModelQuery(value);
+    setModelPage(0);
+  }, []);
 
   const removeModel = useCallback(
     (index: number) => {
@@ -400,6 +411,8 @@ export function ModelAggregatorTargetPage({
           }
         : current,
     );
+    setModelQuery("");
+    setModelPage(0);
     const changes: string[] = [];
     if (added > 0) changes.push(`新增 ${added} 个`);
     if (removed > 0) changes.push(`移除 ${removed} 个过期模型`);
@@ -514,6 +527,23 @@ export function ModelAggregatorTargetPage({
   const isNew = targetId === "new";
   const exposedIds = exposedModelIdsForDraft(target);
   const defaultPrefix = sourceTypeDefaultPrefix(target.sourceType);
+  const indexedModels = target.models.map((model, index) => ({ model, index }));
+  const {
+    pageCount: modelPageCount,
+    currentPage: currentModelPage,
+    visible: visibleModels,
+    matchedCount: matchedModelCount,
+  } = paginateModelList(
+    indexedModels,
+    modelQuery,
+    ({ model }, needle) =>
+      [model.endpoint, model.modelName, model.displayName].some((value) =>
+        value.toLocaleLowerCase().includes(needle),
+      ),
+    modelPage,
+  );
+  const previousModelPage = () => setModelPage(Math.max(0, currentModelPage - 1));
+  const nextModelPage = () => setModelPage(Math.min(modelPageCount - 1, currentModelPage + 1));
 
   return (
     <SettingsSection title={isNew ? "新增转发目标" : `转发目标 · ${target.name || target.id}`}>
@@ -762,8 +792,29 @@ export function ModelAggregatorTargetPage({
         <Text style={styles.hint}>{modelConfigHint(target.sourceType)}</Text>
         {target.models.length === 0 ? (
           <Text style={styles.hint}>{emptyModelsHint(target.sourceType)}</Text>
+        ) : (
+          <>
+            <View style={styles.spacer} />
+            <TextField
+              label="搜索模型"
+              value={modelQuery}
+              onChangeText={handleModelQuery}
+              placeholder="按模型 ID、模型名或展示名搜索"
+              testID="agg-model-search"
+            />
+            <Text style={styles.hint} testID="agg-model-summary">
+              {modelQuery.trim()
+                ? `共 ${target.models.length} 个模型，匹配 ${matchedModelCount} 个（每页 ${MODEL_LIST_PAGE_SIZE} 条）。`
+                : `共 ${target.models.length} 个模型（每页 ${MODEL_LIST_PAGE_SIZE} 条）。`}
+            </Text>
+          </>
+        )}
+        {target.models.length > 0 && visibleModels.length === 0 ? (
+          <Text style={styles.hint} testID="agg-model-search-empty">
+            没有匹配的模型。
+          </Text>
         ) : null}
-        {target.models.map((model, index) => (
+        {visibleModels.map(({ model, index }) => (
           <View
             style={styles.block}
             // oxlint-disable-next-line react/no-array-index-key -- Draft rows can temporarily share empty endpoints while being edited.
@@ -862,6 +913,14 @@ export function ModelAggregatorTargetPage({
             />
           </View>
         ))}
+        <ModelListPager
+          currentPage={currentModelPage}
+          pageCount={modelPageCount}
+          onPrevious={previousModelPage}
+          onNext={nextModelPage}
+          styles={styles}
+          testIDPrefix="agg-model-pager"
+        />
       </SettingsCard>
 
       <SettingsCard>

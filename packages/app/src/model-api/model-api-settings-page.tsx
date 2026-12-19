@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
+import type { AgentModelDefinition } from "@getpaseo/protocol/agent-types";
 import {
   MODEL_API_DEFAULT_DEADLINE_MS,
   MODEL_API_DEFAULT_MAX_BODY_BYTES,
@@ -14,8 +15,14 @@ import {
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
-import { SelectField } from "@/components/ui/select-field";
+import {
+  SelectField,
+  type SelectFieldDisplay,
+  type SelectFieldOption,
+} from "@/components/ui/select-field";
 import { Switch } from "@/components/ui/switch";
+import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { filterSelectableModels } from "@/provider-selection/model-catalog";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import {
@@ -224,16 +231,41 @@ function StatusCard({
   );
 }
 
+function buildModelOptions(
+  models: readonly AgentModelDefinition[],
+  currentModel: string,
+): SelectFieldOption<string>[] {
+  const options: SelectFieldOption<string>[] = models.map((model) => ({
+    id: model.id,
+    value: model.id,
+    label: model.label,
+    description: model.description ?? model.id,
+  }));
+  if (currentModel.trim() && !options.some((option) => option.value === currentModel)) {
+    options.push({
+      id: currentModel,
+      value: currentModel,
+      label: currentModel,
+      description: "当前已配置模型",
+    });
+  }
+  return options;
+}
+
 function GrantRow({
   grant,
   index,
   saving,
+  providerModels,
+  modelsLoading,
   onPatchGrant,
   onRemoveGrant,
 }: {
   grant: GrantDraft;
   index: number;
   saving: boolean;
+  providerModels: readonly AgentModelDefinition[];
+  modelsLoading: boolean;
   onPatchGrant: (id: string, value: Partial<GrantDraft>) => void;
   onRemoveGrant: (id: string) => void;
 }) {
@@ -246,6 +278,17 @@ function GrantRow({
     [grant.id, onPatchGrant],
   );
   const remove = useCallback(() => onRemoveGrant(grant.id), [grant.id, onRemoveGrant]);
+  const modelOptions = useMemo(
+    () => buildModelOptions(providerModels, grant.model),
+    [grant.model, providerModels],
+  );
+  const modelDisplay = useMemo<SelectFieldDisplay | null>(() => {
+    if (!grant.model) return null;
+    const selected = modelOptions.find((option) => option.value === grant.model);
+    return selected
+      ? { label: selected.label, description: selected.description }
+      : { label: grant.model };
+  }, [grant.model, modelOptions]);
   return (
     <View style={styles.grantRow}>
       <View style={styles.grow}>
@@ -262,12 +305,18 @@ function GrantRow({
       </View>
       <View style={styles.grow}>
         <Field label="本机 Agent 模型 ID">
-          <FormTextInput
+          <SelectField
             value={grant.model}
-            onChangeText={changeModel}
-            editable={!saving}
-            placeholder="例如 claude-sonnet-4-5"
-            autoCapitalize="none"
+            selectedDisplay={modelDisplay}
+            options={modelOptions}
+            onChange={changeModel}
+            disabled={saving}
+            loading={modelsLoading}
+            placeholder="选择模型"
+            title="本机 Agent 模型 ID"
+            label="本机 Agent 模型 ID"
+            emptyText="该 Agent 暂无可用模型"
+            field={false}
             testID={`model-api-grant-model-${index}`}
           />
         </Field>
@@ -294,6 +343,8 @@ function BasicConfigSection({
   isRefreshing,
   providerOptions,
   providerDisplay,
+  providerModels,
+  modelsLoading,
   onDraftChange,
   onProviderChange,
   onTokenChange,
@@ -313,6 +364,8 @@ function BasicConfigSection({
   isRefreshing: boolean;
   providerOptions: { id: string; value: string; label: string }[];
   providerDisplay: { label: string };
+  providerModels: readonly AgentModelDefinition[];
+  modelsLoading: boolean;
   onDraftChange: (value: Partial<Draft>) => void;
   onProviderChange: (value: string) => void;
   onTokenChange: (value: string) => void;
@@ -387,6 +440,8 @@ function BasicConfigSection({
               grant={grant}
               index={index}
               saving={saving}
+              providerModels={providerModels}
+              modelsLoading={modelsLoading}
               onPatchGrant={onPatchGrant}
               onRemoveGrant={onRemoveGrant}
             />
@@ -484,6 +539,7 @@ function StatusViewSection({ statusView }: { statusView: ModelApiStatusView }) {
 export function ModelApiSettingsPage({ serverId }: { serverId: string }) {
   const supported = useHostFeature(serverId, "modelApi");
   const connected = useHostRuntimeIsConnected(serverId);
+  const providerSnapshot = useProvidersSnapshot(serverId, { enabled: supported && connected });
   const {
     config,
     configLoading,
@@ -517,7 +573,17 @@ export function ModelApiSettingsPage({ serverId }: { serverId: string }) {
   const patchGrant = useCallback((id: string, value: Partial<GrantDraft>) => {
     setDraft((current) => ({
       ...current,
-      grants: current.grants.map((grant) => (grant.id === id ? { ...grant, ...value } : grant)),
+      grants: current.grants.map((grant) => {
+        if (grant.id !== id) return grant;
+        const next = { ...grant, ...value };
+        if (value.model !== undefined && value.alias === undefined) {
+          const alias = grant.alias.trim();
+          if (!alias || alias === grant.model.trim()) {
+            next.alias = value.model.trim();
+          }
+        }
+        return next;
+      }),
     }));
   }, []);
 
@@ -600,6 +666,10 @@ export function ModelApiSettingsPage({ serverId }: { serverId: string }) {
     () => ({ label: MODEL_API_PROVIDER_LABELS[draft.provider] ?? draft.provider }),
     [draft.provider],
   );
+  const providerModels = useMemo(() => {
+    const entry = providerSnapshot.entries?.find((item) => item.provider === draft.provider);
+    return filterSelectableModels(entry?.models ?? null) ?? [];
+  }, [draft.provider, providerSnapshot.entries]);
   const changeProvider = useCallback((value: string) => patch({ provider: value }), [patch]);
   const handleSave = useCallback(() => {
     void submit();
@@ -641,6 +711,8 @@ export function ModelApiSettingsPage({ serverId }: { serverId: string }) {
         isRefreshing={isRefreshing}
         providerOptions={providerOptions}
         providerDisplay={providerDisplay}
+        providerModels={providerModels}
+        modelsLoading={providerSnapshot.isLoading}
         onDraftChange={patch}
         onProviderChange={changeProvider}
         onTokenChange={setToken}

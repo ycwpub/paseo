@@ -1,5 +1,12 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 model-api-model-dropdown
+
+对外提供 Agent 能力配置页的「本机 Agent 模型 ID」改为下拉列表，选项来自当前 Provider 的 Agent 模型快照（仅可选模型），已保存但不在列表中的模型保留为当前配置选项；选择模型时「Agent 别名」若为空或仍与旧模型 ID 同名则自动同步为新模型 ID，自定义别名保持不变。
+
+Owned：`packages/app/src/model-api/model-api-settings-page.tsx`、`model-api-settings-page.test.tsx`。
+验证：model API 配置页 7 项单测通过；app typecheck、改动文件 oxlint 与 oxfmt 通过。未提交、未合并，未重启共享 6767 daemon。
+
 ## 2026-12-19 model-aggregator-ferry-codex-priority
 
 聚合代理拉取 Ferry 模型列表统一使用 codex 身份（`User-Agent: codex`），Ferry 源返回 codex 模型 ID（`ferry-...`）而非 Claude ID；目标三级页提示与模型 ID 占位同步为 codex 示例。支持为下游指定模型设置列表优先级 `priority`：默认 100，数值越大越靠前，相同优先级保持原有顺序（目标顺序、目标内手动模型在前再上游列表顺序），所有下游源模型合并后统一排序；表单、协议校验、运行时快照与 `/v1/models` 输出均携带优先级，条目输出 `priority` 字段。

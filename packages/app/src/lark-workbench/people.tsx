@@ -145,6 +145,10 @@ export function WorkbenchProfileCard({
                 avatarUrl={profile?.avatarUrl || avatarUrl}
                 size={56}
               />
+              <Text style={styles.muted}>用户 ID</Text>
+              <Text selectable style={styles.text} testID="workbench-profile-user-id">
+                {profile?.userId || userId}
+              </Text>
               {loading ? (
                 <Text accessibilityLiveRegion="polite" style={styles.muted}>
                   正在读取资料…

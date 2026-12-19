@@ -365,6 +365,29 @@ describe("private Lark workbench inbox persistence", () => {
     ]);
   });
 
+  it("does not rewrite the snapshot when replaying unchanged messages or conversations", async () => {
+    const { store } = await setup();
+    const conversation = {
+      accountId: "account-a",
+      chatId: "100",
+      chatType: "group" as const,
+      name: "100",
+    };
+    await store.conversation(conversation);
+    const input = message();
+    await ingest(store, input);
+    const afterFirstIngest = (await stat(store.filePath)).ino;
+
+    await ingest(store, input);
+    expect((await stat(store.filePath)).ino).toBe(afterFirstIngest);
+
+    await store.conversation(conversation);
+    expect((await stat(store.filePath)).ino).toBe(afterFirstIngest);
+
+    await ingest(store, message({ messageId: "301" }));
+    expect((await stat(store.filePath)).ino).not.toBe(afterFirstIngest);
+  });
+
   it("persists private atomic snapshots without account credentials", async () => {
     const { store } = await setup();
     await Promise.all([ingest(store), ingest(store, message({ messageId: "301" }))]);

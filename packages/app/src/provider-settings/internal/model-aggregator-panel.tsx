@@ -10,6 +10,7 @@ import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import {
   AGGREGATOR_AGENTS,
   type AggregatorAgent,
+  type AggregatorModelEntry,
   type AggregatorSourceType,
 } from "@getpaseo/protocol/model-aggregator";
 import {
@@ -34,7 +35,6 @@ import {
 import { ChoiceButton, SourceTypeBadge, StatusBadge, TextField } from "./model-aggregator-controls";
 import { AggregatorAgentCard } from "./model-aggregator-agent-card";
 import { ModelCoordinationPanel } from "./model-coordination-panel";
-import { ModelGatewayManagement } from "./model-gateway-panel";
 import { buildModelAggregatorTargetSettingsRoute } from "@/utils/host-feature-routes";
 
 function matchTypeLabel(matchType: AggregatorTargetDraft["matchType"]): string {
@@ -61,6 +61,75 @@ function routeTestUrlText(result: {
     return `跟随入站协议（${urls}）`;
   }
   return "未知";
+}
+
+const modelKnownFields = new Set([
+  "id",
+  "object",
+  "owned_by",
+  "targetId",
+  "target_id",
+  "upstreamId",
+  "upstream_id",
+  "display_name",
+  "model_name",
+  "name",
+  "context_window",
+  "priority",
+  "tokens_per_minute",
+  "max_concurrency",
+  "source_type",
+  "wire_apis",
+  "supported_reasoning_levels",
+]);
+
+function formatModelValue(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  return JSON.stringify(value);
+}
+
+function modelDetailLines(model: AggregatorModelEntry): string[] {
+  const raw = model as Record<string, unknown>;
+  const targetId = raw.targetId ?? raw.target_id;
+  const upstreamId = raw.upstreamId ?? raw.upstream_id;
+  const lines: string[] = [];
+  const push = (label: string, value: unknown) => {
+    if (value === undefined || value === null || value === "") return;
+    if (Array.isArray(value) && value.length === 0) return;
+    lines.push(`${label}：${formatModelValue(value)}`);
+  };
+  push("来源目标", targetId);
+  push("上游 ID", upstreamId);
+  push("归属", raw.owned_by);
+  push("展示名", raw.display_name);
+  push("模型名", raw.model_name ?? raw.name);
+  push("来源类型", raw.source_type);
+  push("上下文窗口", raw.context_window);
+  push("优先级", raw.priority);
+  push("TPM", raw.tokens_per_minute);
+  push("最大并发", raw.max_concurrency);
+  if (Array.isArray(raw.wire_apis)) push("下游协议", raw.wire_apis.join(" / "));
+  if (Array.isArray(raw.supported_reasoning_levels)) {
+    const efforts = raw.supported_reasoning_levels
+      .map((entry) => {
+        if (typeof entry === "string") return entry;
+        if (entry && typeof entry === "object") {
+          const effort = (entry as { effort?: unknown }).effort;
+          return typeof effort === "string" ? effort : undefined;
+        }
+        return undefined;
+      })
+      .filter((entry): entry is string => Boolean(entry));
+    if (efforts.length) push("推理级别", efforts.join(" / "));
+  }
+  for (const [key, value] of Object.entries(raw)) {
+    if (modelKnownFields.has(key)) continue;
+    if (value === undefined || value === null || value === "") continue;
+    if (Array.isArray(value) && value.length === 0) continue;
+    push(key, value);
+  }
+  return lines;
 }
 
 function checkGlyph(status: string): string {
@@ -159,7 +228,6 @@ function TargetSummaryCardRow({
 
 export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
   const enabled = useHostFeature(serverId, "modelAggregator");
-  const gatewayEnabled = useHostFeature(serverId, "modelGateway");
   const host = useAggregatorHost(serverId, enabled);
   const daemonConfig = useDaemonConfig(serverId);
   const styles = useAggregatorStyles();
@@ -734,16 +802,25 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
               ) : null}
               {modelList.length > 0 ? (
                 <View style={styles.checksWrap}>
-                  {modelList.slice(0, 60).map((model) => (
-                    <Text key={`${model.id}-${model.targetId ?? ""}`} style={styles.mono}>
-                      {model.id}
-                      {model.targetId ? ` · ${model.targetId}` : ""}
-                      {model.display_name ? ` · ${model.display_name}` : ""}
-                    </Text>
-                  ))}
-                  {modelList.length > 60 ? (
-                    <Text style={styles.hint}>仅显示前 60 个，共 {modelList.length} 个模型。</Text>
-                  ) : null}
+                  <Text style={styles.hint}>
+                    共 {modelList.length} 个模型，展示全部模型与字段。
+                  </Text>
+                  {modelList.map((model) => {
+                    const details = modelDetailLines(model);
+                    return (
+                      <View
+                        key={`${model.id}-${model.targetId ?? model.target_id ?? ""}`}
+                        style={styles.block}
+                      >
+                        <Text style={styles.mono}>{model.id}</Text>
+                        {details.map((line) => (
+                          <Text key={line} style={styles.hint}>
+                            {line}
+                          </Text>
+                        ))}
+                      </View>
+                    );
+                  })}
                 </View>
               ) : (
                 <Text style={styles.hint}>
@@ -779,17 +856,14 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
             onWrite={handleWriteAgentProfile}
           />
         ) : null}
-        {gatewayEnabled ? (
-          <SettingsCard>
-            <Text style={styles.cardTitle}>协议转换（旧版 LiteLLM 兼容）</Text>
-            <Text style={styles.hint}>
-              新配置建议直接在转发目标中选择上游 Wire
-              API，由模型聚合代理内置完成协议转换；这里保留旧版独立 LiteLLM
-              代理的安装、启停、日志与诊断兼容入口。
-            </Text>
-            <ModelGatewayManagement serverId={serverId} />
-          </SettingsCard>
-        ) : null}
+        <SettingsCard>
+          <Text style={styles.cardTitle}>协议转换（内置）</Text>
+          <Text style={styles.hint}>
+            聚合代理在同一个入口内置协议转换：下游目标 Wire API
+            数组包含入站协议时直接透传，不包含时自动转换为数组首个支持的协议，并同步转换请求体、响应
+            JSON 与 SSE 流式事件。不再需要独立的 LiteLLM 监听端口。
+          </Text>
+        </SettingsCard>
         <View style={styles.spacer} />
       </View>
     </ScrollView>

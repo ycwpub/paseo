@@ -433,12 +433,54 @@ it("keeps the pulled model list when status polling refreshes without models", a
   expect(screen.queryByText("尚未拉取模型列表。")).toBeNull();
 });
 
-it("embeds coordination and legacy gateway sections inside the aggregator page", async () => {
+it("renders every pulled model with all metadata fields", async () => {
+  const models = Array.from({ length: 65 }, (_, index) => ({
+    id: `model-${index}`,
+    targetId: "ark",
+    target_id: "ark",
+    upstreamId: `ep-${index}`,
+    upstream_id: `ep-${index}`,
+    display_name: `模型 ${index}`,
+    model_name: `deepseek-${index}`,
+    context_window: 200_000,
+    priority: index,
+    tokens_per_minute: 1000 + index,
+    max_concurrency: 4,
+    source_type: "ark",
+    wire_apis: ["responses", "chat_completions"],
+    supported_reasoning_levels: [{ effort: "low" }, { effort: "high" }],
+  }));
+  fixture.request.mockImplementation(async (action: { type: string }) => {
+    if (action.type === "listModels") {
+      return { result: { ...statusFixture, models }, error: null };
+    }
+    return { result: statusFixture, error: null };
+  });
+  mountPanel();
+  await waitFor(() =>
+    expect((screen.getByTestId("aggregator-port") as HTMLInputElement).value).toBe("8791"),
+  );
+  await page.getByRole("button", { name: "拉取列表", exact: true }).click();
+  await waitFor(() => expect(screen.getByText("共 65 个模型，展示全部模型与字段。")).toBeTruthy());
+  expect(screen.getByText("model-64")).toBeTruthy();
+  expect(screen.getByText("展示名：模型 64")).toBeTruthy();
+  expect(screen.getByText("上游 ID：ep-64")).toBeTruthy();
+  expect(screen.getAllByText("上下文窗口：200000").length).toBe(65);
+  expect(screen.getByText("TPM：1064")).toBeTruthy();
+  expect(screen.getAllByText("最大并发：4").length).toBe(65);
+  expect(screen.getAllByText("推理级别：low / high").length).toBe(65);
+  expect(screen.queryByText(/仅显示前 60 个/u)).toBeNull();
+});
+
+it("embeds coordination and built-in protocol conversion inside the aggregator page", async () => {
   mountPanel();
   await waitFor(() => {
     expect(screen.getByTestId("model-coordination-panel")).toBeTruthy();
-    expect(screen.getByText("协议转换（旧版 LiteLLM 兼容）")).toBeTruthy();
+    expect(screen.getByText("协议转换（内置）")).toBeTruthy();
   });
+  expect(screen.queryByText("协议转换（旧版 LiteLLM 兼容）")).toBeNull();
+  expect(screen.queryByTestId("coordination-port")).toBeNull();
+  expect(screen.queryByTestId("coordination-host")).toBeNull();
   expect(screen.getAllByText(/模型聚合代理/).length).toBeGreaterThan(0);
   expect(screen.queryByText("模型聚合透明代理")).toBeNull();
 });
@@ -495,7 +537,7 @@ it("integrates agents at the aggregate proxy level and exposes three protocols p
   expect(screen.getByTestId("agg-wire-chat")).toBeTruthy();
   expect(screen.getByTestId("agg-wire-messages")).toBeTruthy();
   expect(screen.getByText(/可多选下游原生支持的协议/u)).toBeTruthy();
-  expect(screen.getByText(/不在数组内的协议会返回「协议不支持」/u)).toBeTruthy();
+  expect(screen.getByText(/入站协议不在数组内时自动转换为数组首个协议/u)).toBeTruthy();
 
   await page.getByTestId("agg-wire-chat").click();
   await page.getByTestId("agg-target-save").click();

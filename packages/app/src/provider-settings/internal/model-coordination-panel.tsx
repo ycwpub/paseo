@@ -308,7 +308,6 @@ export function ModelCoordinationPanel({ serverId }: PanelProps) {
   };
   const handleTpmWait = (value: string) => patch({ tpmWaitMs: value.replace(/[^0-9]/g, "") });
   const handleLockWait = (value: string) => patch({ lockWaitMs: value.replace(/[^0-9]/g, "") });
-  const handlePort = (value: string) => patch({ port: value.replace(/[^0-9]/g, "") });
 
   return (
     <SettingsCard>
@@ -321,7 +320,8 @@ export function ModelCoordinationPanel({ serverId }: PanelProps) {
           </Text>
         </View>
         <Text style={styles.hint}>
-          协调服务由模型聚合代理进程统一提供模型 TPM 令牌桶与任务并发锁。本机共享密钥由 Paseo
+          协调服务由模型聚合代理进程统一提供模型 TPM 令牌桶与任务并发锁，共用模型聚合代理端口并通过
+          /model/control 路径区分，不再单独监听端口。本机共享密钥由 Paseo
           自动生成；需要其他主机共用协调服务时，先在对方主机点击「复制本机密钥」，回到本机直接在协调服务地址填写对方
           IP:端口，并粘贴密钥。
         </Text>
@@ -370,33 +370,11 @@ export function ModelCoordinationPanel({ serverId }: PanelProps) {
           />
         </View>
 
-        <View style={styles.row}>
-          <View style={styles.flex1}>
-            <Field label="本机监听地址">
-              <FormTextInput
-                value={current.host}
-                onChangeText={(value) => patch({ host: value })}
-                testID="coordination-host"
-              />
-            </Field>
-          </View>
-          <View style={styles.flex1}>
-            <Field label="本机监听端口">
-              <FormTextInput
-                value={current.port}
-                onChangeText={handlePort}
-                keyboardType="number-pad"
-                testID="coordination-port"
-              />
-            </Field>
-          </View>
-        </View>
-
         <Field label="协调服务地址（留空使用本机；其他主机直接填 IP:端口）">
           <FormTextInput
             value={current.coordinatorUrl}
             onChangeText={handleCoordinatorUrl}
-            placeholder="例如 10.0.0.2:8792 或 http://10.0.0.2:8792"
+            placeholder="例如 10.0.0.2:8791 或 http://10.0.0.2:8791"
             autoCapitalize="none"
             autoCorrect={false}
             testID="coordination-url"

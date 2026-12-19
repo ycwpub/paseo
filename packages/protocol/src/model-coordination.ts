@@ -16,15 +16,17 @@ export const MODEL_COORDINATION_MAX_LOCK_WAIT_MS = 7 * 24 * 60 * 60 * 1000;
 export const MODEL_COORDINATION_SECRET_KEY = "model-coordination";
 export const MODEL_COORDINATION_MAX_REMOTE_HOSTS = 50;
 
-export const MODEL_COORDINATION_HEALTH_PATH = "/healthz";
-export const MODEL_COORDINATION_QUOTA_ACQUIRE_PATH = "/__paseo/quota/acquire";
-export const MODEL_COORDINATION_QUOTA_SETTLE_PATH = "/__paseo/quota/settle";
-export const MODEL_COORDINATION_QUOTA_RELEASE_PATH = "/__paseo/quota/release";
-export const MODEL_COORDINATION_QUOTA_HEALTH_PATH = "/__paseo/quota/health";
-export const MODEL_COORDINATION_LOCK_ACQUIRE_PATH = "/__paseo/locks/acquire";
-export const MODEL_COORDINATION_LOCK_RENEW_PATH = "/__paseo/locks/renew";
-export const MODEL_COORDINATION_LOCK_RELEASE_PATH = "/__paseo/locks/release";
-export const MODEL_COORDINATION_LOCK_HEALTH_PATH = "/__paseo/locks/health";
+/** Path prefix served by the main model aggregator port. */
+export const MODEL_COORDINATION_CONTROL_PREFIX = "/model/control";
+export const MODEL_COORDINATION_HEALTH_PATH = `${MODEL_COORDINATION_CONTROL_PREFIX}/health`;
+export const MODEL_COORDINATION_QUOTA_ACQUIRE_PATH = `${MODEL_COORDINATION_CONTROL_PREFIX}/quota/acquire`;
+export const MODEL_COORDINATION_QUOTA_SETTLE_PATH = `${MODEL_COORDINATION_CONTROL_PREFIX}/quota/settle`;
+export const MODEL_COORDINATION_QUOTA_RELEASE_PATH = `${MODEL_COORDINATION_CONTROL_PREFIX}/quota/release`;
+export const MODEL_COORDINATION_QUOTA_HEALTH_PATH = `${MODEL_COORDINATION_CONTROL_PREFIX}/quota/health`;
+export const MODEL_COORDINATION_LOCK_ACQUIRE_PATH = `${MODEL_COORDINATION_CONTROL_PREFIX}/locks/acquire`;
+export const MODEL_COORDINATION_LOCK_RENEW_PATH = `${MODEL_COORDINATION_CONTROL_PREFIX}/locks/renew`;
+export const MODEL_COORDINATION_LOCK_RELEASE_PATH = `${MODEL_COORDINATION_CONTROL_PREFIX}/locks/release`;
+export const MODEL_COORDINATION_LOCK_HEALTH_PATH = `${MODEL_COORDINATION_CONTROL_PREFIX}/locks/health`;
 
 const HostSchema = z
   .string()
@@ -66,6 +68,8 @@ export type ModelCoordinationRemoteHost = z.infer<typeof ModelCoordinationRemote
 export const ModelCoordinationConfigSchema = z.object({
   version: z.literal(1),
   enabled: z.boolean().default(true),
+  // Legacy fields retained for reading old configs; coordination now always
+  // shares the model aggregator listen address under /model/control.
   host: HostSchema.default("127.0.0.1"),
   port: z.number().int().min(1024).max(65535).default(MODEL_COORDINATION_DEFAULT_PORT),
   nodePath: z.string().max(4096).optional(),
@@ -191,9 +195,6 @@ export const AggregatorCoordinationSnapshotSchema = z.object({
   url: z.string().min(1).optional(),
   /** Secret used when calling the remote coordination target. */
   clientSecret: z.string().optional(),
-  /** Optional dedicated coordination listener served by the aggregator process. */
-  listenHost: z.string().min(1).max(253).optional(),
-  listenPort: z.number().int().min(1024).max(65535).optional(),
   fallbackLocal: z.boolean(),
   tpmWaitMs: z.number().int().min(0),
   lockWaitMs: z.number().int().min(0).optional(),

@@ -106,6 +106,8 @@ describe("aggregator runner source types (end-to-end)", () => {
               priority: 120,
             },
           },
+          modelQuotas: { "ep-resp": 120_000 },
+          modelConcurrency: { "ep-resp": 4 },
           modelMapping: { prefix: "ark-r-" },
           match: { enabled: true, match: "prefix", pattern: "ark-r-", priority: 90 },
         },
@@ -199,6 +201,14 @@ describe("aggregator runner source types (end-to-end)", () => {
       display_name: "DeepSeek V4.1 Flash",
       model_name: "deepseek-v4-1-flash-261214",
       context_window: 200_000,
+      targetId: "ark-responses",
+      target_id: "ark-responses",
+      upstreamId: "ep-resp",
+      upstream_id: "ep-resp",
+      source_type: "ark",
+      wire_apis: ["responses"],
+      tokens_per_minute: 120_000,
+      max_concurrency: 4,
       supported_reasoning_levels: [
         { effort: "low", description: "low" },
         { effort: "high", description: "high" },
@@ -213,7 +223,7 @@ describe("aggregator runner source types (end-to-end)", () => {
     expect(String(customModelsRequest?.headers["user-agent"] ?? "")).not.toMatch(/codex/i);
   });
 
-  it("filters model lists by wire API and forwards the agent identity", async () => {
+  it("lists every enabled target model regardless of wire API and forwards the agent identity", async () => {
     const responsesRes = await fetch(`${baseUrl}/v1/models?wire_api=responses`);
     expect(responsesRes.status).toBe(200);
     const responsesJson = (await responsesRes.json()) as {
@@ -222,6 +232,10 @@ describe("aggregator runner source types (end-to-end)", () => {
     expect(responsesJson.data.map((entry) => entry.id)).toEqual([
       "ark-r-ep-resp",
       "ferry-codex-only",
+      "ark-c-ep-chat",
+      "custom-manual",
+      "custom-thirdparty",
+      "ark-m-ep-msg",
     ]);
 
     const messagesBefore = captured.length;
@@ -230,7 +244,14 @@ describe("aggregator runner source types (end-to-end)", () => {
     const messagesJson = (await messagesRes.json()) as {
       data: Array<{ id: string }>;
     };
-    expect(messagesJson.data.map((entry) => entry.id)).toEqual(["claude-only", "ark-m-ep-msg"]);
+    expect(messagesJson.data.map((entry) => entry.id)).toEqual([
+      "ark-r-ep-resp",
+      "claude-only",
+      "ark-c-ep-chat",
+      "custom-manual",
+      "custom-thirdparty",
+      "ark-m-ep-msg",
+    ]);
     const catalogRequest = captured
       .slice(messagesBefore)
       .find((request) => request.url === "/v1/models");
@@ -252,18 +273,26 @@ describe("aggregator runner source types (end-to-end)", () => {
     });
   });
 
-  it("rejects protocols outside a target's supported array", async () => {
+  it("converts protocols outside a target's supported array to its first native wire API", async () => {
     const before = captured.length;
     const response = await fetch(`${baseUrl}/v1/messages`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model: "ark-c-ep-chat", input: "hi", messages: [] }),
+      body: JSON.stringify({
+        model: "ark-c-ep-chat",
+        max_tokens: 32,
+        messages: [{ role: "user", content: "hi" }],
+      }),
     });
-    expect(response.status).toBe(400);
-    const json = (await response.json()) as { error?: { type?: string; message?: string } };
-    expect(json.error?.type).toBe("aggregator_unsupported_protocol");
-    expect(json.error?.message).toContain("协议不支持");
-    expect(captured.slice(before)).toHaveLength(0);
+    expect(response.status).toBe(200);
+    const json = (await response.json()) as { type?: string; role?: string };
+    expect(json).toMatchObject({ type: "message", role: "assistant" });
+    const forwarded = captured.slice(before);
+    expect(forwarded).toHaveLength(1);
+    expect(forwarded[0]?.url).toBe("/api/v3/chat/completions");
+    const upstreamBody = JSON.parse(forwarded[0]!.body) as Record<string, unknown>;
+    expect(upstreamBody.model).toBe("ep-chat");
+    expect(upstreamBody.messages).toEqual([{ role: "user", content: "hi" }]);
   });
 
   it("applies unified ferry / ark / custom wire API suffix mappings and strips model prefix", async () => {

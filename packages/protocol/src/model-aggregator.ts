@@ -125,9 +125,10 @@ export const AggregatorTargetSchema = z.object({
   // new configs write wireApis and mirror the first entry here.
   wireApi: z.enum(["responses", "chat_completions", "messages"]).optional(),
   // Downstream native wire API protocols supported by this target. The
-  // aggregator passes matching inbound protocols through unchanged and rejects
-  // protocols outside this array. Missing values in legacy configs fall back to
-  // the legacy wireApi (or responses when both are absent).
+  // aggregator passes matching inbound protocols through unchanged and converts
+  // protocols outside this array to the first supported protocol. Missing values
+  // in legacy configs fall back to the legacy wireApi (or responses when both
+  // are absent).
   wireApis: z
     .array(z.enum(["responses", "chat_completions", "messages"]))
     .min(1)
@@ -329,8 +330,17 @@ export const AggregatorModelEntrySchema = z
   .object({
     id: z.string().min(1),
     targetId: z.string().optional(),
+    target_id: z.string().optional(),
     upstreamId: z.string().optional(),
+    upstream_id: z.string().optional(),
     display_name: z.string().optional(),
+    model_name: z.string().optional(),
+    context_window: z.number().int().positive().optional(),
+    priority: z.number().int().optional(),
+    tokens_per_minute: z.number().int().positive().optional(),
+    max_concurrency: z.number().int().positive().optional(),
+    source_type: z.string().optional(),
+    wire_apis: z.array(z.string()).optional(),
   })
   .passthrough();
 export type AggregatorModelEntry = z.infer<typeof AggregatorModelEntrySchema>;

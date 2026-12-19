@@ -530,8 +530,8 @@ export function ModelAggregatorTargetPage({
             </ChoiceButton>
           </View>
           <Text style={styles.hint}>
-            可多选下游原生支持的协议；聚合代理按上游入站协议直接透传，不在数组内的协议会返回「协议不支持」。
-            新目标默认支持三种协议，未配置的历史目标缺省按 Responses 归一化。
+            可多选下游原生支持的协议；聚合代理优先按上游入站协议直接透传，入站协议不在数组内时自动转换为数组首个协议（请求、响应与
+            SSE 流均会转换）。 新目标默认支持三种协议，未配置的历史目标缺省按 Responses 归一化。
           </Text>
           <Text style={styles.hint}>
             Ferry、自定义三方源与方舟使用统一的 Wire API 映射：Responses → /responses 或

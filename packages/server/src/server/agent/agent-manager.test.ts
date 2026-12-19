@@ -10926,3 +10926,107 @@ test("Ark overload auto-continue stops after five automatic attempts and surface
     rmSync(workdir, { recursive: true, force: true });
   }
 });
+
+test("holds the model concurrency lease for one foreground turn and releases it on completion", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-model-lock-"));
+  const client = new TestAgentClient();
+  const release = vi.fn(async () => {});
+  const acquire = vi.fn(async () => ({ release }));
+  const manager = new AgentManager({
+    clients: { codex: client },
+    logger,
+    acquireModelConcurrencyLease: acquire,
+  });
+  try {
+    const agent = await manager.createAgent(
+      { provider: "codex", cwd: workdir, model: "gpt-5.2-codex" },
+      undefined,
+      {},
+    );
+    const result = await manager.runAgent(agent.id, "hello");
+    expect(result.canceled).not.toBe(true);
+    expect(acquire).toHaveBeenCalledOnce();
+    expect(acquire).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentId: agent.id,
+        provider: "codex",
+        model: "gpt-5.2-codex",
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    expect(release).toHaveBeenCalledOnce();
+  } finally {
+    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("waits for the model concurrency lease before starting the provider turn", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-model-lock-wait-"));
+  let session: TestAgentSession | undefined;
+  const client = new (class extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      session = new TestAgentSession(config);
+      return session;
+    }
+  })();
+  const gate = deferred<{ release: () => Promise<void> }>();
+  const release = vi.fn(async () => {});
+  const acquire = vi.fn(() => gate.promise);
+  const manager = new AgentManager({
+    clients: { codex: client },
+    logger,
+    acquireModelConcurrencyLease: acquire,
+  });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {});
+    const startSpy = vi.spyOn(session!, "startTurn");
+    const run = manager.runAgent(agent.id, "hello");
+    await vi.waitFor(() => expect(acquire).toHaveBeenCalledOnce());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(startSpy).not.toHaveBeenCalled();
+    gate.resolve({ release });
+    await run;
+    expect(startSpy).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledOnce();
+  } finally {
+    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("cancels a queued model concurrency wait without starting the provider turn", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-model-lock-cancel-"));
+  let session: TestAgentSession | undefined;
+  const client = new (class extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      session = new TestAgentSession(config);
+      return session;
+    }
+  })();
+  const acquire = vi.fn(
+    ({ signal }: { signal: AbortSignal }) =>
+      new Promise<{ release: () => Promise<void> }>((_resolve, reject) => {
+        if (signal.aborted) reject(new Error("aborted"));
+        signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      }),
+  );
+  const manager = new AgentManager({
+    clients: { codex: client },
+    logger,
+    acquireModelConcurrencyLease: acquire,
+  });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {});
+    const startSpy = vi.spyOn(session!, "startTurn");
+    const controller = new AbortController();
+    const run = manager.runAgent(agent.id, "hello", { startupSignal: controller.signal });
+    await vi.waitFor(() => expect(acquire).toHaveBeenCalledOnce());
+    controller.abort();
+    await expect(run).rejects.toThrow(/aborted/i);
+    expect(startSpy).not.toHaveBeenCalled();
+  } finally {
+    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});

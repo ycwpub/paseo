@@ -23,12 +23,17 @@ const en = {
     name: "Display name",
     metadataModel: "Model name (returned by API)",
     contextWindow: "Context window in tokens (optional)",
+    tokensPerMinute: "Tokens per minute (optional)",
+    maxConcurrency: "Max concurrent tasks (optional)",
     reasoningEfforts: "Reasoning levels (optional)",
     overloadAutoContinueSeconds: "Overload auto-continue interval (seconds)",
   },
   overloadAutoContinueHint:
     "When the Ark model returns overload errors such as 3004 or 429 Too Many Requests, wait this long before automatically sending “Continue”. Defaults to 60 seconds when blank.",
   overloadAutoContinuePlaceholder: "60",
+  modelLimitHint:
+    "Leave blank for no limit. TPM applies through the transparent aggregation proxy; max concurrency is acquired for every agent conversation.",
+  modelLimitPlaceholder: "Unlimited",
   reasoningEffortsHint:
     "Comma-separated reasoning effort levels, e.g. low, medium, high. The first level is the default for Codex and TRAE CLI.",
   credentialHint:
@@ -91,6 +96,8 @@ const en = {
     agents: "Select at least one agent.",
     name: "Enter a name or leave it blank.",
     contextWindow: "Enter a positive whole number of tokens.",
+    tokensPerMinute: "Enter a whole number of tokens per minute greater than 0.",
+    maxConcurrency: "Enter a whole number of concurrent tasks greater than 0.",
     overloadAutoContinueSeconds: "Enter a whole number of seconds from 1 to 3600.",
   },
   errors: {
@@ -138,12 +145,17 @@ const zhCN: typeof en = {
     name: "展示名",
     metadataModel: "模型名称（API 返回）",
     contextWindow: "上下文窗口 token 数（可选）",
+    tokensPerMinute: "每分钟 token 数（可选）",
+    maxConcurrency: "任务并发度（可选）",
     reasoningEfforts: "推理级别（可选）",
     overloadAutoContinueSeconds: "过载自动继续间隔（秒）",
   },
   overloadAutoContinueHint:
     "方舟模型返回 3004 或 429 Too Many Requests 等访问量过大错误时，等待该间隔后自动发送“继续”。留空默认 60 秒。",
   overloadAutoContinuePlaceholder: "60",
+  modelLimitHint:
+    "留空表示不限制。TPM 经透明聚合代理生效；任务并发度会在每次智能体对话前申请并发锁。",
+  modelLimitPlaceholder: "不限制",
   reasoningEffortsHint:
     "逗号分隔的推理级别，例如 low, medium, high。第一个级别作为 Codex 和 TRAE CLI 的默认级别。",
   credentialHint: "填写环境变量名称，例如 MODEL_API_KEY。请勿粘贴密钥值。",
@@ -191,6 +203,8 @@ const zhCN: typeof en = {
     agents: "请至少选择一个智能体。",
     name: "请填写名称或留空。",
     contextWindow: "请填写正整数 token 数。",
+    tokensPerMinute: "请填写大于 0 的整数 token/分钟。",
+    maxConcurrency: "请填写大于 0 的整数并发度。",
     overloadAutoContinueSeconds: "请填写 1 到 3600 之间的整数秒数。",
   },
   errors: {

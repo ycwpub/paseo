@@ -93,6 +93,8 @@ function ArkModelEditor({
       endpoint: (value: string) => change("endpoint", value),
       name: (value: string) => change("name", value),
       contextWindow: (value: string) => change("contextWindow", value),
+      tokensPerMinute: (value: string) => change("tokensPerMinute", value.replace(/[^0-9]/g, "")),
+      maxConcurrency: (value: string) => change("maxConcurrency", value.replace(/[^0-9]/g, "")),
       reasoningEfforts: (value: string) => change("reasoningEfforts", value),
     }),
     [change],
@@ -160,6 +162,34 @@ function ArkModelEditor({
             invalid={Boolean(fieldErrors.contextWindow)}
             accessibilityLabel={t("arkConnections.fields.contextWindow")}
             testID="ark-contextWindow"
+          />
+        </Field>
+        <Field
+          label={t("arkConnections.fields.tokensPerMinute")}
+          error={fieldErrors.tokensPerMinute}
+          hint={t("arkConnections.modelLimitHint")}
+        >
+          <FormTextInput
+            value={values.tokensPerMinute}
+            onChangeText={textChanges.tokensPerMinute}
+            editable={busy !== "save"}
+            keyboardType="number-pad"
+            placeholder={t("arkConnections.modelLimitPlaceholder")}
+            invalid={Boolean(fieldErrors.tokensPerMinute)}
+            accessibilityLabel={t("arkConnections.fields.tokensPerMinute")}
+            testID="ark-tokensPerMinute"
+          />
+        </Field>
+        <Field label={t("arkConnections.fields.maxConcurrency")} error={fieldErrors.maxConcurrency}>
+          <FormTextInput
+            value={values.maxConcurrency}
+            onChangeText={textChanges.maxConcurrency}
+            editable={busy !== "save"}
+            keyboardType="number-pad"
+            placeholder={t("arkConnections.modelLimitPlaceholder")}
+            invalid={Boolean(fieldErrors.maxConcurrency)}
+            accessibilityLabel={t("arkConnections.fields.maxConcurrency")}
+            testID="ark-maxConcurrency"
           />
         </Field>
         <Field

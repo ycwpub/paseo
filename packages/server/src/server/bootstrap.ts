@@ -410,6 +410,10 @@ import { TaskLockService } from "./task-lock/service.js";
 import { mountTaskLockRoutes } from "./task-lock/routes.js";
 import { TaskLockCoordinator, isLoopbackTaskLockHost } from "./task-lock/coordinator.js";
 import { isLocalTaskLockServer } from "@getpaseo/protocol/task-lock";
+import { getModelAggregatorService } from "./model-aggregator/service.js";
+import { buildAggregatorRuntimeExtras } from "./model-coordination/integration.js";
+import { ModelCoordinationClient } from "./model-coordination/client.js";
+import { resolveArkModelLimit } from "./model-coordination/ark-limits.js";
 import { WorkspaceAutoName } from "./workspace-auto-name.js";
 import { createGitMutationService } from "./session/git-mutation/git-mutation-service.js";
 import { workspaceIdsOnCheckout } from "./workspace-directory.js";
@@ -1083,6 +1087,19 @@ async function assemblePaseoDaemon({
       browserToolsBroker.revokePendingRequests();
     }
     browserEgressEnforced = next.externalProxy.enabled;
+  });
+
+  const modelAggregatorService = getModelAggregatorService(config.paseoHome);
+  modelAggregatorService.setRuntimeExtrasProvider(() =>
+    buildAggregatorRuntimeExtras(config.paseoHome, daemonConfigStore.get().arkConnections),
+  );
+  daemonConfigStore.onChange(() => {
+    void modelAggregatorService.refreshRuntime().catch((error) => {
+      logger.warn({ err: error }, "Failed to refresh model aggregator runtime extras");
+    });
+  });
+  void modelAggregatorService.refreshRuntime().catch((error) => {
+    logger.warn({ err: error }, "Failed to initialize model aggregator runtime extras");
   });
 
   const serverId = getOrCreateServerId(config.paseoHome, { logger });
@@ -1935,6 +1952,10 @@ async function assemblePaseoDaemon({
       };
     },
   );
+  const modelCoordinationClient = new ModelCoordinationClient({
+    home: config.paseoHome,
+    logger,
+  });
   const agentManager: AgentManager = new AgentManager({
     runWorkspaceActivity,
     runWorkspaceLaunch: (id, run) =>
@@ -1971,6 +1992,18 @@ async function assemblePaseoDaemon({
       const seconds =
         daemonConfigStore.get().arkConnections?.[connectionId]?.overloadAutoContinueSeconds;
       return seconds === undefined ? undefined : seconds * 1000;
+    },
+    acquireModelConcurrencyLease: async ({ provider, model, signal }) => {
+      const limit = resolveArkModelLimit(daemonConfigStore.get().arkConnections, {
+        provider,
+        model,
+      });
+      if (!limit?.maxConcurrency) return null;
+      return modelCoordinationClient.acquireLock({
+        key: limit.key,
+        limit: limit.maxConcurrency,
+        signal,
+      });
     },
     resolveWorkspaceProjectResourceApproval: async (workspaceId, cwd) => {
       const workspace = await workspaceRegistry.get(workspaceId);

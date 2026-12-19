@@ -136,7 +136,7 @@ describe("aggregator form model", () => {
     const { config, secrets } = buildSavePayload(form);
     expect(config.quota).toMatchObject({
       enabled: true,
-      maxWaitMs: 60_000,
+      maxWaitMs: 86_400_000,
       safetyRatio: 0.85,
       outputReserveTokens: 4096,
       groups: [{ id: "ark-main", name: "方舟主接入点", tpm: 120000 }],
@@ -156,7 +156,7 @@ describe("aggregator form model", () => {
       { id: "g1", name: "组2", tpm: "0" },
     ];
     form.routes[0]!.quotaGroupId = "missing";
-    form.quotaMaxWaitMs = "999999";
+    form.quotaMaxWaitMs = "604800001";
     form.quotaSafetyRatio = "1.5";
     form.quotaOutputReserveTokens = "-1";
     let fields = validateForm(form).map((issue) => issue.field);

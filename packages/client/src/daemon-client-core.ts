@@ -3074,6 +3074,16 @@ export class DaemonClientCore {
     });
   }
 
+  requestModelCoordination(
+    action: import("@getpaseo/protocol/model-coordination").ModelCoordinationAction,
+  ) {
+    return this.sendCorrelatedSessionRequest({
+      message: { type: "model_coordination.manage.request", action },
+      responseType: "model_coordination.manage.response",
+      timeout: 90000,
+    });
+  }
+
   supportsPersonaParity(): boolean {
     return this.isConnected && this.getLastServerInfoMessage()?.features?.personaParity === true;
   }

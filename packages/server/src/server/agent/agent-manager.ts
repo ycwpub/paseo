@@ -807,6 +807,13 @@ export interface AgentManagerOptions {
     agentId: string;
     connectionId?: string;
   }) => number | undefined;
+  /** Acquires a per-model concurrency lease before a provider turn; null means unlimited. */
+  acquireModelConcurrencyLease?: (input: {
+    agentId: string;
+    provider: string;
+    model?: string | null;
+    signal: AbortSignal;
+  }) => Promise<{ release: () => Promise<void> } | null>;
 }
 
 export type ActiveTurnSteerDispatchResult =
@@ -1646,6 +1653,9 @@ export class AgentManager {
   private readonly resolveArkOverloadAutoContinueMs:
     | AgentManagerOptions["resolveArkOverloadAutoContinueMs"]
     | undefined;
+  private readonly acquireModelConcurrencyLease:
+    | AgentManagerOptions["acquireModelConcurrencyLease"]
+    | undefined;
   private acceptingAgentRegistrations = true;
   private readonly runWorkspaceActivity?: WorkspaceActivityRunner;
   private readonly runWorkspaceLaunch?: WorkspaceActivityRunner;
@@ -1681,6 +1691,7 @@ export class AgentManager {
     this.resolvePaseoToolPolicy = options.resolvePaseoToolPolicy ?? (() => undefined);
     this.resolveWorkspaceProjectResourceApproval = options.resolveWorkspaceProjectResourceApproval;
     this.resolveArkOverloadAutoContinueMs = options.resolveArkOverloadAutoContinueMs;
+    this.acquireModelConcurrencyLease = options.acquireModelConcurrencyLease;
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
     this.logger = options.logger.child({ module: "agent", component: "agent-manager" });
     this.rescueTimeouts = {
@@ -6496,10 +6507,12 @@ export class AgentManager {
     }
   }
 
+  // oxlint-disable-next-line complexity
   private async startPendingForegroundTurn(params: ForegroundTurnStartParams): Promise<{
     turnId: string;
     effectivePrompt: AgentPromptInput;
     turnGitBaseline: TurnGitBaseline | null;
+    modelConcurrencyLease: { release: () => Promise<void> } | null;
   } | null> {
     const { agent, agentId, pendingRun, prompt, options, promptStart } = params;
     if (promptStart?.admit?.() === false) {
@@ -6511,6 +6524,7 @@ export class AgentManager {
     const signal = options?.startupSignal;
     let invokedProvider = false;
     let startedTurnId: string | undefined;
+    let modelConcurrencyLease: { release: () => Promise<void> } | null = null;
     try {
       const turnGitBaseline = await awaitAdmission(
         this.captureTurnGitBaselineForAgent(agent),
@@ -6550,6 +6564,11 @@ export class AgentManager {
       signal?.throwIfAborted();
       if (pendingRun.settled) throw new Error("Agent run was canceled during admission");
       await this.assertOriginalRunAdmission(agentId, options?.originalSession);
+      modelConcurrencyLease = await this.acquireRunModelConcurrencyLease(
+        agent,
+        options,
+        pendingRun,
+      );
       this.trackPendingSubmittedPrompt(options, effectivePrompt);
       // Startup cancellation belongs to admission and must not be persisted or replayed.
       const { startupSignal: _startupSignal, ...recoveryOptions } = providerOptions ?? {};
@@ -6576,8 +6595,12 @@ export class AgentManager {
         this.clearPendingSubmittedPrompt(options);
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);
       }
-      return { turnId: result.turnId, effectivePrompt, turnGitBaseline };
+      return { turnId: result.turnId, effectivePrompt, turnGitBaseline, modelConcurrencyLease };
     } catch (error) {
+      if (modelConcurrencyLease) {
+        await modelConcurrencyLease.release();
+        modelConcurrencyLease = null;
+      }
       await this.cleanupFailedForegroundStart({
         ...params,
         invokedProvider,
@@ -6638,10 +6661,11 @@ export class AgentManager {
     options?: AgentRunOptions;
     nativeInput?: RecoveryNativeInput;
     recoveryCheck?: RecoveryCheckpoint;
-  }): Promise<string> {
+  }): Promise<{ turnId: string; modelConcurrencyLease: { release: () => Promise<void> } | null }> {
     const { agent, session, agentId, pendingRun, composer, prompt, options } = params;
     let invokedProvider = false;
     let startedTurnId: string | undefined;
+    let modelConcurrencyLease: { release: () => Promise<void> } | null = null;
     try {
       const turnGitBaseline = await this.captureTurnGitBaselineForAgent(agent);
       await this.checkPendingRecovery(agent, pendingRun, session, params.recoveryCheck);
@@ -6672,6 +6696,11 @@ export class AgentManager {
       await this.invocationAccounting?.beforeStart(agent, pendingRun.token, options);
       await this.checkPendingRecovery(agent, pendingRun, session, params.recoveryCheck);
       this.assertPendingRecoveryOwner(agent, pendingRun, session, params.recoveryCheck);
+      modelConcurrencyLease = await this.acquireRunModelConcurrencyLease(
+        agent,
+        options,
+        pendingRun,
+      );
       invokedProvider = true;
       this.runLiveness.phase(agent, pendingRun, "startup");
       this.confirmedRecovery.capture(agent, pendingRun.token, {
@@ -6712,8 +6741,12 @@ export class AgentManager {
           this.turnGitBaselineKey(agent.id, result.turnId),
           turnGitBaseline,
         );
-      return result.turnId;
+      return { turnId: result.turnId, modelConcurrencyLease };
     } catch (error) {
+      if (modelConcurrencyLease) {
+        await modelConcurrencyLease.release();
+        modelConcurrencyLease = null;
+      }
       return this.settleForegroundTurnStartupFailure({
         agent,
         session,
@@ -7135,6 +7168,50 @@ export class AgentManager {
     this.emitState(agent, { persist: !options?.originalSession });
   }
 
+  private async acquireRunModelConcurrencyLease(
+    agent: ActiveManagedAgent,
+    options: AgentPromptSubmissionOptions | undefined,
+    pendingRun: PendingForegroundRun,
+  ): Promise<{ release: () => Promise<void> } | null> {
+    const acquire = this.acquireModelConcurrencyLease;
+    if (!acquire) return null;
+    const controller = new AbortController();
+    const startupSignal = options?.startupSignal;
+    const abort = (reason: string) => {
+      if (!controller.signal.aborted) controller.abort(new Error(reason));
+    };
+    const onStartupAbort = () =>
+      abort("Agent run canceled while waiting for model concurrency lock");
+    if (startupSignal?.aborted)
+      abort("Agent run canceled while waiting for model concurrency lock");
+    else startupSignal?.addEventListener("abort", onStartupAbort, { once: true });
+    void pendingRun.settledPromise.then(() => {
+      abort("Agent run settled while waiting for model concurrency lock");
+      return undefined;
+    });
+    let lease: { release: () => Promise<void> } | null = null;
+    try {
+      lease = await acquire({
+        agentId: agent.id,
+        provider: agent.provider,
+        model: agent.runtimeInfo?.model ?? agent.config.model ?? null,
+        signal: controller.signal,
+      });
+    } finally {
+      startupSignal?.removeEventListener("abort", onStartupAbort);
+    }
+    if (!lease) return null;
+    if (pendingRun.settled || startupSignal?.aborted) {
+      await lease.release();
+      throw new Error(
+        pendingRun.settled
+          ? "Agent run was canceled before admission"
+          : "Agent run was canceled while waiting for model concurrency lock",
+      );
+    }
+    return lease;
+  }
+
   streamAgent(
     agentId: string,
     prompt: AgentPromptInput,
@@ -7231,64 +7308,68 @@ export class AgentManager {
         yield canceledEvent;
         return;
       }
-      const { turnId, effectivePrompt, turnGitBaseline } = startedTurn;
-      if (turnGitBaseline)
-        this.turnGitBaselines.set(this.turnGitBaselineKey(agentId, turnId), turnGitBaseline);
-      composer?.bindTurn?.(agentId, pendingRun.token, turnId);
-
-      if (isReplacement) {
-        agent.pendingReplacement = false;
-      }
-      const turnStartedAt = new Date();
-      this.runs.settleForegroundStart(pendingRun, { status: "started", turnId });
-      agent.activeForegroundTurnId = turnId;
-      this.openActiveTurn(agent, turnId, turnStartedAt);
-      agent.attention = { requiresAttention: false };
-      agent.lifecycle = "running";
-      this.touchUpdatedAt(agent);
-      // AgentManager owns the accepted-turn boundary. Publish liveness before the canonical
-      // prompt so clients can retire optimistic activity without painting an idle frame.
-      // The provider's duplicate start for this turn is suppressed at the ingestion boundary.
-      this.dispatchStream(
-        agent.id,
-        { type: "turn_started", provider: agent.provider, turnId },
-        { timestamp: turnStartedAt.toISOString() },
-      );
-      this.publishAcceptedForegroundPrompt(agent, pendingRun, effectivePrompt, turnId, options);
-      this.emitState(agent);
-      this.logger.trace(
-        {
-          agentId,
-          provider: agent.provider,
-          sessionId: agent.persistence?.sessionId ?? undefined,
-          turnId,
-          lifecycle: agent.lifecycle,
-          activeForegroundTurnId: agent.activeForegroundTurnId,
-        },
-        "agent.manager.stream.start",
-      );
-
-      turnStream = this.runs.createTurnStream(turnId);
-      this.runs.addWaiter(agent, turnStream.waiter);
-
+      const { turnId, effectivePrompt, turnGitBaseline, modelConcurrencyLease } = startedTurn;
       try {
-        const acceptedTurnStartedEvent: AgentStreamEvent = {
-          type: "turn_started",
-          provider: agent.provider,
-          turnId,
-        };
-        yield acceptedTurnStartedEvent;
-        for await (const event of turnStream.events(isTurnTerminalEvent)) {
-          yield event;
+        if (turnGitBaseline)
+          this.turnGitBaselines.set(this.turnGitBaselineKey(agentId, turnId), turnGitBaseline);
+        composer?.bindTurn?.(agentId, pendingRun.token, turnId);
+
+        if (isReplacement) {
+          agent.pendingReplacement = false;
+        }
+        const turnStartedAt = new Date();
+        this.runs.settleForegroundStart(pendingRun, { status: "started", turnId });
+        agent.activeForegroundTurnId = turnId;
+        this.openActiveTurn(agent, turnId, turnStartedAt);
+        agent.attention = { requiresAttention: false };
+        agent.lifecycle = "running";
+        this.touchUpdatedAt(agent);
+        // AgentManager owns the accepted-turn boundary. Publish liveness before the canonical
+        // prompt so clients can retire optimistic activity without painting an idle frame.
+        // The provider's duplicate start for this turn is suppressed at the ingestion boundary.
+        this.dispatchStream(
+          agent.id,
+          { type: "turn_started", provider: agent.provider, turnId },
+          { timestamp: turnStartedAt.toISOString() },
+        );
+        this.publishAcceptedForegroundPrompt(agent, pendingRun, effectivePrompt, turnId, options);
+        this.emitState(agent);
+        this.logger.trace(
+          {
+            agentId,
+            provider: agent.provider,
+            sessionId: agent.persistence?.sessionId ?? undefined,
+            turnId,
+            lifecycle: agent.lifecycle,
+            activeForegroundTurnId: agent.activeForegroundTurnId,
+          },
+          "agent.manager.stream.start",
+        );
+
+        turnStream = this.runs.createTurnStream(turnId);
+        this.runs.addWaiter(agent, turnStream.waiter);
+
+        try {
+          const acceptedTurnStartedEvent: AgentStreamEvent = {
+            type: "turn_started",
+            provider: agent.provider,
+            turnId,
+          };
+          yield acceptedTurnStartedEvent;
+          for await (const event of turnStream.events(isTurnTerminalEvent)) {
+            yield event;
+          }
+        } finally {
+          if (turnStream) {
+            this.runs.deleteWaiter(agent, turnStream.waiter);
+          }
+          this.runs.settleForegroundRun(agentId, pendingRun.token);
+          if (!agent.activeForegroundTurnId) {
+            await this.refreshRuntimeInfo(agent);
+          }
         }
       } finally {
-        if (turnStream) {
-          this.runs.deleteWaiter(agent, turnStream.waiter);
-        }
-        this.runs.settleForegroundRun(agentId, pendingRun.token);
-        if (!agent.activeForegroundTurnId) {
-          await this.refreshRuntimeInfo(agent);
-        }
+        await modelConcurrencyLease?.release();
       }
     }.call(this);
 
@@ -7365,10 +7446,10 @@ export class AgentManager {
     this.touchUpdatedAt(agent);
     this.emitState(agent);
 
+    // oxlint-disable-next-line complexity
     const streamForwarder = async function* streamForwarder(this: AgentManager) {
-      let turnId: string;
       let turnStream: ReturnType<AgentRunState["createTurnStream"]> | null = null;
-      turnId = await this.startOwnedForegroundTurn({
+      const startedOwned = await this.startOwnedForegroundTurn({
         agent,
         session,
         agentId,
@@ -7379,100 +7460,106 @@ export class AgentManager {
         nativeInput,
         recoveryCheck,
       });
+      const { turnId, modelConcurrencyLease } = startedOwned;
       try {
-        this.assertPendingRecoveryOwner(agent, pendingRun, session, recoveryCheck);
-      } catch (error) {
-        await this.settleForegroundTurnStartupFailure({
-          agent,
-          session,
-          agentId,
-          pendingRun,
-          composer,
-          invokedProvider: true,
-          startedTurnId: turnId,
-          error,
-        });
-        throw error;
-      }
-
-      if (isReplacement) {
-        agent.pendingReplacement = false;
-      }
-      const turnStartedAt = new Date();
-      this.runs.settleForegroundStart(pendingRun, { status: "started", turnId });
-      composer?.bindTurn?.(agentId, pendingRun.token, turnId);
-      agent.activeForegroundTurnId = turnId;
-      this.openActiveTurn(agent, turnId, turnStartedAt, recoveryCheck);
-      agent.lifecycle = "running";
-      this.touchUpdatedAt(agent);
-      // AgentManager owns the accepted-turn boundary. Publish liveness before the canonical
-      // prompt so clients can retire optimistic activity without painting an idle frame.
-      // The provider's duplicate start for this turn is suppressed at the ingestion boundary.
-      this.dispatchStream(
-        agent.id,
-        { type: "turn_started", provider: agent.provider, turnId },
-        { timestamp: turnStartedAt.toISOString() },
-      );
-      const stagedSubmittedPromptEcho = options?.clientMessageId
-        ? pendingRun.stagedEvents.find(
-            (event): event is Extract<AgentStreamEvent, { type: "timeline" }> =>
-              event.type === "timeline" &&
-              event.item.type === "user_message" &&
-              event.item.clientMessageId === options.clientMessageId,
-          )
-        : undefined;
-      if (options?.clientMessageId) {
-        void this.recordSubmittedPrompt(agent, prompt, options.clientMessageId, "accepted", {
-          messageId: options.clientMessageId,
-          turnId,
-          providerMessageId:
-            stagedSubmittedPromptEcho?.item.type === "user_message"
-              ? stagedSubmittedPromptEcho.item.messageId
-              : undefined,
-        });
-      }
-      for (const stagedEvent of pendingRun.stagedEvents.splice(0)) {
-        const isAcceptedTurnStart =
-          stagedEvent.type === "turn_started" && getAgentStreamEventTurnId(stagedEvent) === turnId;
-        if (isAcceptedTurnStart || stagedEvent === stagedSubmittedPromptEcho) {
-          continue;
+        try {
+          this.assertPendingRecoveryOwner(agent, pendingRun, session, recoveryCheck);
+        } catch (error) {
+          await this.settleForegroundTurnStartupFailure({
+            agent,
+            session,
+            agentId,
+            pendingRun,
+            composer,
+            invokedProvider: true,
+            startedTurnId: turnId,
+            error,
+          });
+          throw error;
         }
-        this.enqueueSessionEvent(agent.id, stagedEvent);
-      }
-      this.emitState(agent);
-      this.logger.trace(
-        {
-          agentId,
-          provider: agent.provider,
-          sessionId: agent.persistence?.sessionId ?? undefined,
-          turnId,
-          lifecycle: agent.lifecycle,
-          activeForegroundTurnId: agent.activeForegroundTurnId,
-        },
-        "agent.manager.stream.start",
-      );
 
-      turnStream = this.runs.createTurnStream(turnId);
-      this.runs.addWaiter(agent, turnStream.waiter);
+        if (isReplacement) {
+          agent.pendingReplacement = false;
+        }
+        const turnStartedAt = new Date();
+        this.runs.settleForegroundStart(pendingRun, { status: "started", turnId });
+        composer?.bindTurn?.(agentId, pendingRun.token, turnId);
+        agent.activeForegroundTurnId = turnId;
+        this.openActiveTurn(agent, turnId, turnStartedAt, recoveryCheck);
+        agent.lifecycle = "running";
+        this.touchUpdatedAt(agent);
+        // AgentManager owns the accepted-turn boundary. Publish liveness before the canonical
+        // prompt so clients can retire optimistic activity without painting an idle frame.
+        // The provider's duplicate start for this turn is suppressed at the ingestion boundary.
+        this.dispatchStream(
+          agent.id,
+          { type: "turn_started", provider: agent.provider, turnId },
+          { timestamp: turnStartedAt.toISOString() },
+        );
+        const stagedSubmittedPromptEcho = options?.clientMessageId
+          ? pendingRun.stagedEvents.find(
+              (event): event is Extract<AgentStreamEvent, { type: "timeline" }> =>
+                event.type === "timeline" &&
+                event.item.type === "user_message" &&
+                event.item.clientMessageId === options.clientMessageId,
+            )
+          : undefined;
+        if (options?.clientMessageId) {
+          void this.recordSubmittedPrompt(agent, prompt, options.clientMessageId, "accepted", {
+            messageId: options.clientMessageId,
+            turnId,
+            providerMessageId:
+              stagedSubmittedPromptEcho?.item.type === "user_message"
+                ? stagedSubmittedPromptEcho.item.messageId
+                : undefined,
+          });
+        }
+        for (const stagedEvent of pendingRun.stagedEvents.splice(0)) {
+          const isAcceptedTurnStart =
+            stagedEvent.type === "turn_started" &&
+            getAgentStreamEventTurnId(stagedEvent) === turnId;
+          if (isAcceptedTurnStart || stagedEvent === stagedSubmittedPromptEcho) {
+            continue;
+          }
+          this.enqueueSessionEvent(agent.id, stagedEvent);
+        }
+        this.emitState(agent);
+        this.logger.trace(
+          {
+            agentId,
+            provider: agent.provider,
+            sessionId: agent.persistence?.sessionId ?? undefined,
+            turnId,
+            lifecycle: agent.lifecycle,
+            activeForegroundTurnId: agent.activeForegroundTurnId,
+          },
+          "agent.manager.stream.start",
+        );
 
-      try {
-        const acceptedTurnStartedEvent: AgentStreamEvent = {
-          type: "turn_started",
-          provider: agent.provider,
-          turnId,
-        };
-        yield acceptedTurnStartedEvent;
-        for await (const event of turnStream.events(isTurnTerminalEvent)) {
-          yield event;
+        turnStream = this.runs.createTurnStream(turnId);
+        this.runs.addWaiter(agent, turnStream.waiter);
+
+        try {
+          const acceptedTurnStartedEvent: AgentStreamEvent = {
+            type: "turn_started",
+            provider: agent.provider,
+            turnId,
+          };
+          yield acceptedTurnStartedEvent;
+          for await (const event of turnStream.events(isTurnTerminalEvent)) {
+            yield event;
+          }
+        } finally {
+          if (turnStream) {
+            this.runs.deleteWaiter(agent, turnStream.waiter);
+          }
+          this.runs.settleForegroundRun(agentId, pendingRun.token);
+          if (!agent.activeForegroundTurnId) {
+            await this.refreshRuntimeInfo(agent);
+          }
         }
       } finally {
-        if (turnStream) {
-          this.runs.deleteWaiter(agent, turnStream.waiter);
-        }
-        this.runs.settleForegroundRun(agentId, pendingRun.token);
-        if (!agent.activeForegroundTurnId) {
-          await this.refreshRuntimeInfo(agent);
-        }
+        await modelConcurrencyLease?.release();
       }
     }.call(this);
 

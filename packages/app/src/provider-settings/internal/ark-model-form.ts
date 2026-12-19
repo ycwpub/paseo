@@ -10,6 +10,8 @@ export interface ArkModelValues {
   endpoint: string;
   name: string;
   contextWindow: string;
+  tokensPerMinute: string;
+  maxConcurrency: string;
   reasoningEfforts: string;
   agents: ArkAgent[];
 }
@@ -17,6 +19,7 @@ export interface ArkModelValues {
 type ConnectionModel = NonNullable<ArkConnection["models"]>[string];
 type BoundModel = ConnectionModel & { agents: ArkAgent[] };
 
+// oxlint-disable-next-line complexity
 export function initialArkModelValues(
   model?: ConnectionModel,
   agents: ArkAgent[] = [],
@@ -25,6 +28,8 @@ export function initialArkModelValues(
     endpoint: model?.endpoint ?? "",
     name: model?.name ?? "",
     contextWindow: model?.contextWindow?.toString() ?? "",
+    tokensPerMinute: model?.tokensPerMinute?.toString() ?? "",
+    maxConcurrency: model?.maxConcurrency?.toString() ?? "",
     reasoningEfforts: model?.metadata?.reasoningEfforts?.join(", ") ?? "",
     agents: model?.agents ?? agents,
   };
@@ -48,6 +53,8 @@ function editedModel(values: ArkModelValues, previous?: ConnectionModel): BoundM
     endpoint: values.endpoint,
     name: values.name.trim() || undefined,
     contextWindow: values.contextWindow ? Number(values.contextWindow) : undefined,
+    tokensPerMinute: values.tokensPerMinute.trim() ? Number(values.tokensPerMinute) : undefined,
+    maxConcurrency: values.maxConcurrency.trim() ? Number(values.maxConcurrency) : undefined,
     metadata: Object.keys(metadata).length ? metadata : undefined,
     agents: values.agents,
     agentSettings: previous?.agentSettings,

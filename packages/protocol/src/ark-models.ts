@@ -7,6 +7,8 @@ export const ARK_DEFAULT_WIRE_API = "responses";
 export const ARK_DEFAULT_ADD_TERMINAL = false;
 export const ARK_DEFAULT_OVERLOAD_AUTO_CONTINUE_SECONDS = 60;
 export const ARK_OVERLOAD_AUTO_CONTINUE_SECONDS_MAX = 3600;
+export const ARK_MODEL_TOKENS_PER_MINUTE_MAX = 100_000_000;
+export const ARK_MODEL_MAX_CONCURRENCY_MAX = 10_000;
 
 export const ArkAgentSchema = z.enum(ARK_AGENTS);
 export const WireApiSchema = z.enum(ARK_WIRE_APIS);
@@ -65,6 +67,9 @@ export const ArkModelSchema = z.object({
   name: z.string().min(1).optional(),
   metadata: ArkModelMetadataSchema.optional(),
   contextWindow: z.number().int().positive().optional(),
+  // Optional per-model rate limits; blank/absent means unlimited.
+  tokensPerMinute: z.number().int().min(1).max(ARK_MODEL_TOKENS_PER_MINUTE_MAX).optional(),
+  maxConcurrency: z.number().int().min(1).max(ARK_MODEL_MAX_CONCURRENCY_MAX).optional(),
   agents: ArkAgentBindingsSchema.optional(),
   // COMPAT(modelAgentSettings): absent bindings inherit legacy provider settings.
   agentSettings: z.partialRecord(ArkAgentSchema, ArkAgentSettingsSchema).optional(),

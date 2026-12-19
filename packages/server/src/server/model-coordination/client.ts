@@ -1,0 +1,552 @@
+import type { Logger } from "pino";
+import {
+  MODEL_COORDINATION_HEALTH_PATH,
+  MODEL_COORDINATION_LOCK_ACQUIRE_PATH,
+  MODEL_COORDINATION_LOCK_RENEW_PATH,
+  MODEL_COORDINATION_LOCK_RELEASE_PATH,
+  MODEL_COORDINATION_QUOTA_ACQUIRE_PATH,
+  MODEL_COORDINATION_QUOTA_RELEASE_PATH,
+  MODEL_COORDINATION_QUOTA_SETTLE_PATH,
+} from "@getpaseo/protocol/model-coordination";
+import { LocalModelCoordinator } from "./local-coordinator.js";
+import {
+  getModelCoordinationService,
+  type ModelCoordinationClientSettings,
+  type ModelCoordinationService,
+} from "./service.js";
+
+const DEFAULT_LOCK_TTL_MS = 10 * 60 * 1000;
+const REMOTE_SLICE_MS = 60_000;
+const MAX_SLICE_MS = 300_000;
+const RENEW_REQUEST_TIMEOUT_MS = 5000;
+
+export class ModelCoordinationTimeoutError extends Error {
+  constructor(readonly key: string) {
+    super(`Timed out waiting for model concurrency lock "${key}"`);
+    this.name = "ModelCoordinationTimeoutError";
+  }
+}
+
+class ModelCoordinationAbortError extends Error {
+  constructor(message: string, cause?: unknown) {
+    super(message, cause === undefined ? undefined : { cause });
+    this.name = "ModelCoordinationAbortError";
+  }
+}
+
+export class ModelCoordinationUnavailableError extends Error {
+  constructor(
+    message: string,
+    readonly cause?: unknown,
+  ) {
+    super(message);
+    this.name = "ModelCoordinationUnavailableError";
+  }
+}
+
+export interface ModelConcurrencyLease {
+  key: string;
+  token: string;
+  expiresAt: number;
+  release: () => Promise<void>;
+}
+
+export interface ModelQuotaLease {
+  groupId: string;
+  leaseId: string;
+  remote: boolean;
+  settle: (actualTokens?: number) => Promise<void>;
+  release: () => Promise<void>;
+}
+
+export interface AcquireModelQuotaInput {
+  groupId: string;
+  limitTokens: number;
+  tokens: number;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+export interface AcquireModelLockInput {
+  key: string;
+  limit: number;
+  ttlMs?: number;
+  waitTimeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+export interface ModelCoordinationClientOptions {
+  home?: string;
+  service?: ModelCoordinationService;
+  local?: LocalModelCoordinator;
+  fetch?: typeof globalThis.fetch;
+  now?: () => number;
+  sliceMs?: number;
+  logger?: Pick<Logger, "warn" | "info" | "debug">;
+  settingsProvider?: () => Promise<ModelCoordinationClientSettings>;
+}
+
+type RemoteQuotaAttempt =
+  | { kind: "lease"; lease: ModelQuotaLease }
+  | { kind: "result"; result: { status: "timeout" | "cancelled" } }
+  | { kind: "unavailable"; error: unknown };
+
+type RemoteLockAttempt =
+  | { kind: "lease"; lease: ModelConcurrencyLease }
+  | { kind: "unavailable"; error: unknown };
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    (timer as unknown as { unref?: () => void }).unref?.();
+  });
+}
+
+export class ModelCoordinationClient {
+  private readonly service: ModelCoordinationService;
+  private readonly local: LocalModelCoordinator;
+  private readonly fetchImpl: typeof globalThis.fetch;
+  private readonly now: () => number;
+  private readonly sliceMs: number;
+  private readonly logger: Pick<Logger, "warn" | "info" | "debug"> | undefined;
+  private readonly settingsProvider: () => Promise<ModelCoordinationClientSettings>;
+
+  constructor(options: ModelCoordinationClientOptions = {}) {
+    this.service = options.service ?? getModelCoordinationService(options.home);
+    this.local = options.local ?? new LocalModelCoordinator(options.logger);
+    this.fetchImpl = options.fetch ?? globalThis.fetch;
+    this.now = options.now ?? (() => Date.now());
+    this.sliceMs = Math.max(1, Math.min(MAX_SLICE_MS, options.sliceMs ?? REMOTE_SLICE_MS));
+    this.logger = options.logger;
+    this.settingsProvider = options.settingsProvider ?? (() => this.service.clientSettings());
+  }
+
+  settings(): Promise<ModelCoordinationClientSettings> {
+    return this.settingsProvider();
+  }
+
+  async acquireQuota(
+    input: AcquireModelQuotaInput,
+  ): Promise<ModelQuotaLease | { status: "timeout" | "cancelled" }> {
+    const settings = await this.settings();
+    const timeoutMs = Math.max(0, Math.floor(input.timeoutMs ?? settings.tpmWaitMs));
+    const deadline = this.now() + timeoutMs;
+    if (input.signal?.aborted) return { status: "cancelled" };
+    const remoteReady = Boolean(settings.url && settings.secret);
+    if (remoteReady) {
+      const attempt = await this.tryAcquireRemoteQuota(settings, input, deadline);
+      if (attempt.kind === "lease") return attempt.lease;
+      if (attempt.kind === "result") return attempt.result;
+      this.logger?.warn(
+        { err: attempt.error, groupId: input.groupId, fallbackLocal: settings.fallbackLocal },
+        "Model quota coordinator unavailable",
+      );
+      if (!settings.fallbackLocal) return { status: "timeout" };
+    } else if (settings.url && !settings.fallbackLocal) {
+      this.logger?.warn(
+        { groupId: input.groupId },
+        "Model quota coordinator secret missing and local fallback disabled",
+      );
+      return { status: "timeout" };
+    }
+    return this.acquireLocalQuota(input, deadline);
+  }
+
+  async acquireLock(input: AcquireModelLockInput): Promise<ModelConcurrencyLease> {
+    const settings = await this.settings();
+    const ttlMs = input.ttlMs ?? DEFAULT_LOCK_TTL_MS;
+    const waitTimeoutMs = Math.max(0, Math.floor(input.waitTimeoutMs ?? settings.lockWaitMs));
+    const deadline = waitTimeoutMs > 0 ? this.now() + waitTimeoutMs : Infinity;
+    if (input.signal?.aborted) throw this.abortLock(input.key);
+    if (settings.url && settings.secret) {
+      const attempt = await this.tryAcquireRemoteLock(settings, input, ttlMs, deadline);
+      if (attempt.kind === "lease") return attempt.lease;
+      this.logger?.warn(
+        { err: attempt.error, key: input.key, fallbackLocal: settings.fallbackLocal },
+        "Model lock coordinator unavailable",
+      );
+      if (!settings.fallbackLocal) {
+        throw new ModelCoordinationUnavailableError(
+          `模型协调服务不可达，且已禁用本地回退：${(attempt.error as Error)?.message ?? "未知错误"}`,
+          attempt.error,
+        );
+      }
+    } else if (settings.url && !settings.fallbackLocal) {
+      throw new ModelCoordinationUnavailableError("模型协调服务缺少共享密钥，且已禁用本地回退");
+    }
+    return this.acquireLocalLock(input, ttlMs, deadline);
+  }
+
+  private abortLock(key: string, cause?: unknown): ModelCoordinationAbortError {
+    return new ModelCoordinationAbortError(`Model concurrency lock aborted for "${key}"`, cause);
+  }
+
+  private async tryAcquireRemoteQuota(
+    settings: ModelCoordinationClientSettings,
+    input: AcquireModelQuotaInput,
+    deadline: number,
+  ): Promise<RemoteQuotaAttempt> {
+    for (;;) {
+      if (input.signal?.aborted) return { kind: "result", result: { status: "cancelled" } };
+      const remaining = deadline - this.now();
+      if (remaining <= 0) return { kind: "result", result: { status: "timeout" } };
+      const slice = Math.max(0, Math.min(this.sliceMs, remaining));
+      try {
+        const response = await this.postRemote({
+          url: settings.url!,
+          secret: settings.secret!,
+          requestPath: MODEL_COORDINATION_QUOTA_ACQUIRE_PATH,
+          payload: {
+            groupId: input.groupId,
+            limitTokens: input.limitTokens,
+            tokens: input.tokens,
+            timeoutMs: slice,
+          },
+          timeoutMs: slice + 5000,
+          signal: input.signal,
+        });
+        if (response.status === "granted" && typeof response.leaseId === "string") {
+          return {
+            kind: "lease",
+            lease: this.remoteQuotaLease(settings, input.groupId, response.leaseId),
+          };
+        }
+        if (response.status === "timeout" && this.now() >= deadline) {
+          return { kind: "result", result: { status: "timeout" } };
+        }
+        if (response.status === "timeout") continue;
+        if (response.status === "cancelled") {
+          return { kind: "result", result: { status: "cancelled" } };
+        }
+        throw new Error("协调服务返回了无效的令牌响应");
+      } catch (error) {
+        if (input.signal?.aborted) return { kind: "result", result: { status: "cancelled" } };
+        return { kind: "unavailable", error };
+      }
+    }
+  }
+
+  private async tryAcquireRemoteLock(
+    settings: ModelCoordinationClientSettings,
+    input: AcquireModelLockInput,
+    ttlMs: number,
+    deadline: number,
+  ): Promise<RemoteLockAttempt> {
+    for (;;) {
+      if (input.signal?.aborted) throw this.abortLock(input.key);
+      const remaining = deadline === Infinity ? Infinity : deadline - this.now();
+      if (remaining <= 0) throw new ModelCoordinationTimeoutError(input.key);
+      const slice =
+        remaining === Infinity ? this.sliceMs : Math.max(0, Math.min(this.sliceMs, remaining));
+      try {
+        const response = await this.postRemote({
+          url: settings.url!,
+          secret: settings.secret!,
+          requestPath: MODEL_COORDINATION_LOCK_ACQUIRE_PATH,
+          payload: { key: input.key, limit: input.limit, ttlMs, timeoutMs: slice },
+          timeoutMs: slice + 5000,
+          signal: input.signal,
+        });
+        if (
+          response.status === "granted" &&
+          typeof response.token === "string" &&
+          typeof response.expiresAt === "number"
+        ) {
+          return {
+            kind: "lease",
+            lease: this.remoteLockLease(
+              settings,
+              input.key,
+              response.token,
+              response.expiresAt,
+              ttlMs,
+            ),
+          };
+        }
+        if (response.status === "timeout" && deadline !== Infinity && this.now() >= deadline) {
+          throw new ModelCoordinationTimeoutError(input.key);
+        }
+        if (response.status === "timeout") continue;
+        if (response.status === "cancelled") throw this.abortLock(input.key);
+        throw new Error("协调服务返回了无效的模型锁响应");
+      } catch (error) {
+        if (
+          error instanceof ModelCoordinationTimeoutError ||
+          error instanceof ModelCoordinationAbortError
+        ) {
+          throw error;
+        }
+        if (input.signal?.aborted) throw this.abortLock(input.key, error);
+        return { kind: "unavailable", error };
+      }
+    }
+  }
+
+  private remoteLockLease(
+    settings: ModelCoordinationClientSettings,
+    key: string,
+    token: string,
+    expiresAt: number,
+    ttlMs: number,
+  ): ModelConcurrencyLease {
+    return this.createLease(key, token, expiresAt, ttlMs, {
+      renew: async (nextTtlMs) => {
+        try {
+          const renewed = await this.postRemote({
+            url: settings.url!,
+            secret: settings.secret!,
+            requestPath: MODEL_COORDINATION_LOCK_RENEW_PATH,
+            payload: { key, token, ttlMs: nextTtlMs },
+            timeoutMs: RENEW_REQUEST_TIMEOUT_MS,
+          });
+          return renewed.renewed && typeof renewed.expiresAt === "number"
+            ? renewed.expiresAt
+            : null;
+        } catch (error) {
+          this.logger?.warn({ err: error, key }, "Failed to renew remote model lock");
+          return undefined;
+        }
+      },
+      release: async () => {
+        await this.postRemote({
+          url: settings.url!,
+          secret: settings.secret!,
+          requestPath: MODEL_COORDINATION_LOCK_RELEASE_PATH,
+          payload: { key, token },
+          timeoutMs: RENEW_REQUEST_TIMEOUT_MS,
+        });
+      },
+    });
+  }
+
+  private async acquireLocalQuota(
+    input: AcquireModelQuotaInput,
+    deadline: number,
+  ): Promise<ModelQuotaLease | { status: "timeout" | "cancelled" }> {
+    const remaining = Math.max(0, deadline - this.now());
+    const local = await this.local.acquireQuota({
+      groupId: input.groupId,
+      limitTokens: input.limitTokens,
+      tokens: input.tokens,
+      timeoutMs: remaining,
+      signal: input.signal,
+    });
+    if (local.status !== "granted" || !local.leaseId) {
+      return { status: local.status === "cancelled" ? "cancelled" : "timeout" };
+    }
+    return this.localQuotaLease(input.groupId, local.leaseId);
+  }
+
+  private async acquireLocalLock(
+    input: AcquireModelLockInput,
+    ttlMs: number,
+    deadline: number,
+  ): Promise<ModelConcurrencyLease> {
+    const remaining = deadline === Infinity ? 0 : Math.max(0, deadline - this.now());
+    const local = await this.local.acquireLock({
+      key: input.key,
+      limit: input.limit,
+      ttlMs,
+      timeoutMs: remaining,
+      signal: input.signal,
+    });
+    if (local.status === "cancelled") throw this.abortLock(input.key);
+    if (local.status !== "granted" || !local.token || typeof local.expiresAt !== "number") {
+      throw new ModelCoordinationTimeoutError(input.key);
+    }
+    return this.createLease(input.key, local.token, local.expiresAt, ttlMs, {
+      renew: (nextTtlMs) => this.local.renewLock(input.key, local.token!, nextTtlMs) ?? null,
+      release: async () => {
+        this.local.releaseLock(input.key, local.token!);
+      },
+    });
+  }
+
+  private localQuotaLease(groupId: string, leaseId: string): ModelQuotaLease {
+    let released = false;
+    return {
+      groupId,
+      leaseId,
+      remote: false,
+      settle: async (actualTokens) => {
+        if (released) return;
+        this.local.settleQuota(leaseId, actualTokens);
+      },
+      release: async () => {
+        if (released) return;
+        released = true;
+        this.local.releaseQuota(leaseId);
+      },
+    };
+  }
+
+  private remoteQuotaLease(
+    settings: ModelCoordinationClientSettings,
+    groupId: string,
+    leaseId: string,
+  ): ModelQuotaLease {
+    let released = false;
+    return {
+      groupId,
+      leaseId,
+      remote: true,
+      settle: async (actualTokens) => {
+        if (released) return;
+        try {
+          await this.postRemote({
+            url: settings.url!,
+            secret: settings.secret!,
+            requestPath: MODEL_COORDINATION_QUOTA_SETTLE_PATH,
+            payload: { leaseId, tokens: actualTokens },
+            timeoutMs: RENEW_REQUEST_TIMEOUT_MS,
+          });
+        } catch (error) {
+          this.logger?.warn({ err: error, leaseId }, "Failed to settle remote model quota");
+        }
+      },
+      release: async () => {
+        if (released) return;
+        released = true;
+        try {
+          await this.postRemote({
+            url: settings.url!,
+            secret: settings.secret!,
+            requestPath: MODEL_COORDINATION_QUOTA_RELEASE_PATH,
+            payload: { leaseId },
+            timeoutMs: RENEW_REQUEST_TIMEOUT_MS,
+          });
+        } catch (error) {
+          this.logger?.warn({ err: error, leaseId }, "Failed to release remote model quota");
+        }
+      },
+    };
+  }
+
+  private createLease(
+    key: string,
+    token: string,
+    expiresAt: number,
+    ttlMs: number,
+    backend: {
+      renew: (ttlMs: number) => Promise<number | null | undefined> | number | null | undefined;
+      release: () => Promise<void>;
+    },
+  ): ModelConcurrencyLease {
+    let released = false;
+    let currentExpiresAt = expiresAt;
+    const timer = setInterval(
+      () => {
+        if (released) return;
+        void (async () => {
+          try {
+            const next = await backend.renew(ttlMs);
+            if (typeof next === "number") currentExpiresAt = next;
+            else if (next === null && !released) {
+              this.logger?.warn({ key }, "Remote model concurrency lock was lost");
+              clearInterval(timer);
+            }
+          } catch (error) {
+            this.logger?.warn({ err: error, key }, "Failed to renew model concurrency lock");
+          }
+        })();
+      },
+      Math.max(50, Math.floor(ttlMs / 3)),
+    );
+    (timer as unknown as { unref?: () => void }).unref?.();
+    return {
+      key,
+      token,
+      expiresAt: currentExpiresAt,
+      release: async () => {
+        if (released) return;
+        released = true;
+        clearInterval(timer);
+        try {
+          await backend.release();
+        } catch (error) {
+          this.logger?.warn({ err: error, key }, "Failed to release model concurrency lock");
+        }
+      },
+    };
+  }
+
+  private async postRemote(input: {
+    url: string;
+    secret: string;
+    requestPath: string;
+    payload: Record<string, unknown>;
+    timeoutMs: number;
+    signal?: AbortSignal;
+  }): Promise<Record<string, unknown>> {
+    const url = `${input.url.replace(/\/+$/u, "")}${input.requestPath}`;
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(
+      () => {
+        timedOut = true;
+        controller.abort();
+      },
+      Math.max(1000, input.timeoutMs),
+    );
+    const onAbort = () => controller.abort();
+    if (input.signal) {
+      if (input.signal.aborted) controller.abort();
+      else input.signal.addEventListener("abort", onAbort, { once: true });
+    }
+    try {
+      const response = await this.fetchImpl(url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${input.secret}`,
+        },
+        body: JSON.stringify(input.payload),
+        signal: controller.signal,
+      });
+      const text = await response.text();
+      let json: Record<string, unknown>;
+      try {
+        json = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        json = {};
+      }
+      if (!response.ok) {
+        throw new Error(`model coordination HTTP ${response.status}: ${text.slice(0, 200)}`);
+      }
+      return json ?? {};
+    } catch (error) {
+      if (timedOut) {
+        const timeoutError = new Error("model coordination request timed out", { cause: error });
+        (timeoutError as Error & { code?: string }).code = "COORDINATOR_TIMEOUT";
+        throw timeoutError;
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      input.signal?.removeEventListener("abort", onAbort);
+    }
+  }
+
+  async health(): Promise<boolean> {
+    const settings = await this.settings();
+    if (!settings.url || !settings.secret) return false;
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 1500);
+      const response = await this.fetchImpl(
+        `${settings.url.replace(/\/+$/u, "")}${MODEL_COORDINATION_HEALTH_PATH}`,
+        { signal: controller.signal },
+      );
+      clearTimeout(timer);
+      return response.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  close(): void {
+    this.local.close();
+  }
+}
+
+export { defaultSleep as sleep };

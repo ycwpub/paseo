@@ -17,6 +17,7 @@ import {
   saveSecrets,
   publicTargets,
   writeRuntimeSnapshot,
+  type AggregatorRuntimeExtras,
   type SecretMap,
 } from "./store.js";
 import { validateAggregatorConfig, explainRoute, defaultAggregatorConfig } from "./routing.js";
@@ -40,6 +41,7 @@ export class ModelAggregatorService {
   readonly directory: string;
   readonly userHome: string;
   private readonly autostart: AggregatorAutostart;
+  private extrasProvider?: () => Promise<AggregatorRuntimeExtras> | AggregatorRuntimeExtras;
 
   constructor(userHome: string = os.homedir(), directory?: string) {
     this.userHome = userHome;
@@ -49,6 +51,20 @@ export class ModelAggregatorService {
 
   private paths() {
     return aggregatorPaths(this.directory);
+  }
+
+  setRuntimeExtrasProvider(
+    provider: () => Promise<AggregatorRuntimeExtras> | AggregatorRuntimeExtras,
+  ): void {
+    this.extrasProvider = provider;
+  }
+
+  /** Rebuild runtime.json so injected model limits and coordination settings take effect. */
+  async refreshRuntime(extras?: AggregatorRuntimeExtras): Promise<void> {
+    const config = await loadAggregatorConfig(this.directory).catch(() => undefined);
+    if (!config) return;
+    const secrets = await loadSecrets(this.directory).catch(() => ({}));
+    await this.writeRuntime(config, secrets, extras);
   }
 
   async manage(action: ModelAggregatorAction): Promise<ModelAggregatorStatus> {
@@ -172,8 +188,20 @@ export class ModelAggregatorService {
     return this.status();
   }
 
-  private async writeRuntime(config: AggregatorConfig, secrets: SecretMap): Promise<void> {
-    await writeRuntimeSnapshot(this.directory, config, secrets);
+  private async writeRuntime(
+    config: AggregatorConfig,
+    secrets: SecretMap,
+    presetExtras?: AggregatorRuntimeExtras,
+  ): Promise<void> {
+    let extras = presetExtras;
+    if (!extras && this.extrasProvider) {
+      try {
+        extras = await this.extrasProvider();
+      } catch {
+        extras = undefined;
+      }
+    }
+    await writeRuntimeSnapshot(this.directory, config, secrets, extras);
   }
 
   private async requireConfig(): Promise<AggregatorConfig> {

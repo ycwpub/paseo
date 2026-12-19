@@ -107,6 +107,17 @@ function targetRuntimeModels(target: AggregatorTarget) {
   };
 }
 
+function runtimeTargetSecret(
+  auth: AggregatorConfig["targets"][number]["auth"],
+  secrets: SecretMap,
+  resolvedEnv?: Readonly<Record<string, string>>,
+): string {
+  if (auth.type === "none") return "";
+  const secretRefValue = auth.secretRef ? (secrets[auth.secretRef] ?? "") : "";
+  if (secretRefValue) return secretRefValue;
+  return auth.envKey ? (resolvedEnv?.[auth.envKey]?.trim() ?? "") : "";
+}
+
 /**
  * Build the private runtime snapshot consumed by the standalone runner.
  * Credential material is resolved here and embedded only in runtime.json (0600).
@@ -115,6 +126,7 @@ export function buildRuntimeSnapshot(
   config: AggregatorConfig,
   secrets: SecretMap,
   extras?: AggregatorRuntimeExtras,
+  resolvedEnv?: Readonly<Record<string, string>>,
 ) {
   return {
     host: config.host,
@@ -149,7 +161,7 @@ export function buildRuntimeSnapshot(
           auth: { type: "none" },
         };
       }
-      const secret = auth.secretRef ? (secrets[auth.secretRef] ?? "") : "";
+      const secret = runtimeTargetSecret(auth, secrets, resolvedEnv);
       const envKey = auth.envKey ? { envKey: auth.envKey } : {};
       if (auth.type === "bearer") {
         return {
@@ -202,8 +214,9 @@ export async function writeRuntimeSnapshot(
   config: AggregatorConfig,
   secrets: SecretMap,
   extras?: AggregatorRuntimeExtras,
+  resolvedEnv?: Readonly<Record<string, string>>,
 ): Promise<void> {
-  const snapshot = buildRuntimeSnapshot(config, secrets, extras);
+  const snapshot = buildRuntimeSnapshot(config, secrets, extras, resolvedEnv);
   await writePrivateFileAtomic(
     aggregatorPaths(directory).runtime,
     JSON.stringify(snapshot, null, 2),

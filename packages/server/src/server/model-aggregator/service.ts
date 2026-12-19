@@ -51,14 +51,41 @@ import {
 import { importApiProvidersIntoAggregator } from "./import-api-providers.js";
 import { AGGREGATOR_RUNNER_SOURCE } from "./runner-source.js";
 import { writePrivateFileAtomic } from "../private-files.js";
+import { resolveArkCredential } from "../ark/ark-credentials.js";
 
 const execFileAsync = promisify(execFile);
 const PLATFORM_SUPPORTED = process.platform === "darwin" || process.platform === "linux";
 const LOG_LIMIT_CHARS = 12_000;
 
+type CredentialResolver = (name: string) => Promise<{ value?: string }>;
+
 function isQuotaSecretConfigured(config: AggregatorConfig | undefined, secrets: SecretMap) {
   const ref = config?.quota?.coordinatorSecretRef;
   return Boolean(ref && secrets[ref]);
+}
+
+/**
+ * Resolve envKey-backed target credentials once so runtime.json and the service
+ * unit still receive them when Paseo's daemon (launchd/GUI) lacks the variable
+ * that only a login shell exports.
+ */
+async function resolveTargetEnvValues(
+  targets: AggregatorConfig["targets"],
+  resolveCredential: CredentialResolver,
+): Promise<Record<string, string>> {
+  const values: Record<string, string> = {};
+  for (const target of targets) {
+    const auth = target.auth;
+    if (auth.type === "none" || !auth.envKey || auth.envKey in values) continue;
+    try {
+      const credential = await resolveCredential(auth.envKey);
+      const value = credential.value?.trim();
+      if (value) values[auth.envKey] = value;
+    } catch {
+      /* Leave the key to the service environment when it cannot be resolved. */
+    }
+  }
+  return values;
 }
 
 export class ModelAggregatorService {
@@ -68,11 +95,17 @@ export class ModelAggregatorService {
   private extrasProvider?: () => Promise<AggregatorRuntimeExtras> | AggregatorRuntimeExtras;
   private apiProvidersProvider?: () => Record<string, ArkConnection>;
   private catalogTimer?: NodeJS.Timeout;
+  private readonly resolveCredential: CredentialResolver;
 
-  constructor(userHome: string = os.homedir(), directory?: string) {
+  constructor(
+    userHome: string = os.homedir(),
+    directory?: string,
+    options: { resolveCredential?: CredentialResolver } = {},
+  ) {
     this.userHome = userHome;
     this.directory = directory ?? aggregatorDirectory(userHome);
     this.autostart = new AggregatorAutostart(userHome);
+    this.resolveCredential = options.resolveCredential ?? resolveArkCredential;
   }
 
   private paths() {
@@ -166,7 +199,8 @@ export class ModelAggregatorService {
         const secrets = await loadSecrets(this.directory);
         const target = config.targets.find((item) => item.id === action.targetId);
         if (!target) throw new Error("转发目标不存在，请刷新后重试。");
-        const targetTest = await probeTarget(target, secrets);
+        const envValues = await resolveTargetEnvValues([target], this.resolveCredential);
+        const targetTest = await probeTarget(target, secrets, envValues);
         return this.status({ targetTest });
       }
       case "importExisting": {
@@ -278,17 +312,9 @@ export class ModelAggregatorService {
     saveSecrets(this.directory, secrets);
     saveAggregatorConfig(this.directory, config);
     await writePrivateFileAtomic(this.paths().runner, AGGREGATOR_RUNNER_SOURCE);
-    await this.writeRuntime(config, secrets);
+    const environment = await resolveTargetEnvValues(config.targets, this.resolveCredential);
+    await this.writeRuntime(config, secrets, undefined, environment);
 
-    const environment: Record<string, string> = {};
-    for (const target of config.targets) {
-      const auth = target.auth;
-      if (auth.type === "none" || !auth.envKey) continue;
-      const value = process.env[auth.envKey];
-      if (typeof value === "string" && value.trim()) {
-        environment[auth.envKey] = value.trim();
-      }
-    }
     await this.autostart.writeUnit({
       nodePath,
       runnerPath: this.paths().runner,
@@ -307,6 +333,7 @@ export class ModelAggregatorService {
     config: AggregatorConfig,
     secrets: SecretMap,
     presetExtras?: AggregatorRuntimeExtras,
+    presetEnv?: Readonly<Record<string, string>>,
   ): Promise<void> {
     let extras = presetExtras;
     if (!extras && this.extrasProvider) {
@@ -316,7 +343,9 @@ export class ModelAggregatorService {
         extras = undefined;
       }
     }
-    await writeRuntimeSnapshot(this.directory, config, secrets, extras);
+    const envValues =
+      presetEnv ?? (await resolveTargetEnvValues(config.targets, this.resolveCredential));
+    await writeRuntimeSnapshot(this.directory, config, secrets, extras, envValues);
   }
 
   private async requireConfig(): Promise<AggregatorConfig> {
@@ -537,18 +566,27 @@ async function detectPid(runnerPath: string): Promise<number | undefined> {
   }
 }
 
+function probeTargetSecret(
+  auth: AggregatorConfig["targets"][number]["auth"],
+  secrets: SecretMap,
+  resolvedEnv?: Readonly<Record<string, string>>,
+): string {
+  if (auth.type === "none") return "";
+  const envValue = auth.envKey
+    ? process.env[auth.envKey]?.trim() || resolvedEnv?.[auth.envKey]?.trim()
+    : "";
+  return envValue || (auth.secretRef ? (secrets[auth.secretRef] ?? "") : "");
+}
+
 async function probeTarget(
   target: AggregatorConfig["targets"][number],
   secrets: SecretMap,
+  resolvedEnv?: Readonly<Record<string, string>>,
 ): Promise<{ targetId: string; ok: boolean; status?: number; ms?: number; error?: string }> {
   const started = Date.now();
   const headers: Record<string, string> = {};
   const auth = target.auth;
-  const secret =
-    auth.type === "none"
-      ? ""
-      : (auth.envKey ? process.env[auth.envKey]?.trim() : "") ||
-        (auth.secretRef ? (secrets[auth.secretRef] ?? "") : "");
+  const secret = probeTargetSecret(auth, secrets, resolvedEnv);
   if (auth.type === "bearer" && secret) headers.authorization = `Bearer ${secret}`;
   if (auth.type === "header" && secret)
     headers[auth.headerName] = `${auth.valuePrefix ?? ""}${secret}`;

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -79,6 +79,31 @@ describe("ModelAggregatorService (isolated home)", () => {
     expect(JSON.stringify(runtime)).toContain(SECRET);
     const secretsOnDisk = JSON.parse(await readFile(path.join(dir, "secrets.json"), "utf8"));
     expect(secretsOnDisk["t1-key"]).toBe(SECRET);
+  });
+
+  it("embeds envKey credentials resolved via the login shell into the runtime snapshot", async () => {
+    const config = makeConfig({
+      targets: [
+        {
+          id: "t1",
+          name: "Env auth",
+          baseUrl: "http://127.0.0.1:39174/v1",
+          auth: { type: "bearer", envKey: "TEST_AGG_ENV_KEY" },
+        },
+      ],
+    });
+    const resolver = vi.fn(async () => ({ value: "login-shell-secret" }));
+    const envService = new ModelAggregatorService(home, dir, { resolveCredential: resolver });
+    const status = await envService.manage({ type: "save", config });
+
+    expect(JSON.stringify(status)).not.toContain("login-shell-secret");
+    expect(resolver).toHaveBeenCalledWith("TEST_AGG_ENV_KEY");
+    const runtime = JSON.parse(await readFile(path.join(dir, "runtime.json"), "utf8"));
+    expect(runtime.targets[0].auth).toEqual({
+      type: "bearer",
+      secret: "login-shell-secret",
+      envKey: "TEST_AGG_ENV_KEY",
+    });
   });
 
   it("keeps an existing secret when a later save omits it", async () => {

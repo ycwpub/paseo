@@ -34,6 +34,17 @@ Owned：`packages/protocol/src/model-aggregator.ts`、`packages/server/src/serve
 Owned：`packages/protocol/src/model-aggregator.ts`、`packages/server/src/server/model-aggregator/{conversion-runtime.ts,service.ts,store.ts,aggregator-runner.mjs,runner-source.ts,runner.integration.test.ts,sources.integration.test.ts,conversion-runtime.test.ts}`、`packages/app/src/provider-settings/internal/{model-conversion-runtime-panel.tsx,model-aggregator-host.ts,model-aggregator-panel.tsx,model-aggregator-panel.browser.test.tsx}`、`docs/product-extensions/{model-aggregator.md,model-gateway.md}`。
 验证：聚合代理/运行器/转换运行环境/模型网关定向测试、聚合面板 Chromium 浏览器定向测试、protocol/server typecheck、改动文件 oxlint 与 oxfmt 通过。未重启共享 6767 daemon。
 
+## 2026-12-19 model-source-openai-model-name
+
+OpenAI 格式模型源（含模型聚合代理 `/v1/models`）默认使用上游条目的模型名作为模型显示名：依次读取
+`display_name`、`name`、`model_name`，均缺失时回退模型 ID；仍可叠加模型源 `labelPrefix`。同一模型 ID
+同时存在模型源与旧配置 `models` 标签时，以模型源的聚合模型名为默认显示名；Paseo 模型管理的重命名
+（`modelLabels`）最后覆盖，作为二次重命名，不改写模型 ID 与上游元数据。配置 `models` 替换运行时发现时，
+模型源中未配置的新模型仍会追加到模型列表，避免旧 Ferry 模型配置屏蔽模型聚合代理的新模型。
+
+Owned：`packages/server/src/server/agent/model-sources/parser.ts`、`parser.test.ts`、`packages/server/src/server/agent/provider-registry.ts`、`provider-registry.model-sources.test.ts`；文档 `docs/product-extensions/model-aggregator.md`。
+验证：model-sources 解析/服务/模型源叠加定向测试 27 项、server typecheck、改动文件 oxlint 与 oxfmt 通过。未重启共享 6767 daemon。
+
 ## 2026-12-19 model-aggregator-control-conversion
 
 统一模型协调服务与模型聚合代理共用同一监听端口，通过 `/model/control` 路径提供健康检查

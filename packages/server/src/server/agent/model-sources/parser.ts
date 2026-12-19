@@ -123,9 +123,14 @@ function parseOpenAiModels(payload: unknown, labelPrefix: string | undefined): S
     if (!isRecord(entry)) continue;
     const id = asNonEmptyString(entry.id);
     if (!id) continue;
+    const upstreamLabel =
+      asNonEmptyString(entry.display_name) ??
+      asNonEmptyString(entry.name) ??
+      asNonEmptyString(entry.model_name) ??
+      id;
     models.push({
       id,
-      label: applyLabelPrefix(id, labelPrefix),
+      label: applyLabelPrefix(upstreamLabel, labelPrefix),
       ...(asNonEmptyString(entry.description)
         ? { description: asNonEmptyString(entry.description) }
         : {}),

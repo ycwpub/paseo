@@ -68,6 +68,23 @@ describe("model source parser", () => {
     ]);
   });
 
+  test("uses the upstream model name for openai entries and falls back to the id", () => {
+    const models = parseModelSourcePayload("openai", {
+      data: [
+        { id: "ledger-ep-20261214193227-fjkqw", display_name: "DeepSeek-V4.1-Flash" },
+        { id: "named-model", name: "Named Model" },
+        { id: "model-with-model-name", model_name: "Model Name Fallback" },
+        { id: "planned-model" },
+      ],
+    });
+    expect(models).toEqual([
+      { id: "ledger-ep-20261214193227-fjkqw", label: "DeepSeek-V4.1-Flash" },
+      { id: "named-model", label: "Named Model" },
+      { id: "model-with-model-name", label: "Model Name Fallback" },
+      { id: "planned-model", label: "planned-model" },
+    ]);
+  });
+
   test("parses custom mappings with nested items and optional fields", () => {
     const models = parseModelSourcePayload(
       "custom",

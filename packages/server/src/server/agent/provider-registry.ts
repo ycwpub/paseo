@@ -427,6 +427,18 @@ function resolveConfiguredModels(
   });
 }
 
+function applySourceModelLabels(
+  models: AgentModelDefinition[],
+  sourceModels: readonly SourceModel[],
+): AgentModelDefinition[] {
+  if (sourceModels.length === 0) return models;
+  const labels = new Map(sourceModels.map((model) => [model.id, model.label]));
+  return models.map((model) => {
+    const label = labels.get(model.id);
+    return label === undefined || label === model.label ? model : { ...model, label };
+  });
+}
+
 function mergeModels(
   provider: AgentProvider,
   profileModels: ProviderProfileModel[],
@@ -445,16 +457,22 @@ function mergeModels(
   const sourceModels = (options?.sourceModels ?? []).filter(
     (model) => model.hidden !== true || options?.shownModelIds?.has(model.id) === true,
   );
+  // Model sources own the default display name; configured labels are the fallback and
+  // modelLabels (user renames) are applied last.
+  const finalize = (models: AgentModelDefinition[]) =>
+    applyProviderModelManagement(applySourceModelLabels(models, sourceModels), management);
   // Decide replacement before filtering: excluding all configured models must not restore discovery.
   if (profileModels.length > 0 && options?.profileModelsAreAdditive !== true) {
-    return applyProviderModelManagement(
-      mergeModelAdditions(
-        provider,
-        filterProviderModels(profileModels, management).map((model) => mapModel(provider, model)),
-        additions,
-      ),
-      management,
+    const configuredModels = mergeModelAdditions(
+      provider,
+      filterProviderModels(profileModels, management).map((model) => mapModel(provider, model)),
+      additions,
     );
+    const configuredIds = new Set(configuredModels.map((model) => model.id));
+    const extraSourceModels = sourceModels
+      .filter((model) => !configuredIds.has(model.id))
+      .map((model) => mapModel(provider, model));
+    return finalize([...configuredModels, ...extraSourceModels]);
   }
 
   const withSourceModels = mergeModelAdditions(
@@ -462,12 +480,11 @@ function mergeModels(
     filterProviderModels(baseModels, management),
     sourceModels.map((model) => mapModel(provider, model)),
   );
-  return applyProviderModelManagement(
+  return finalize(
     mergeModelAdditions(provider, withSourceModels, [
       ...filterProviderModels(profileModels, management),
       ...additions,
     ]),
-    management,
   );
 }
 

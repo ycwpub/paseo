@@ -1,5 +1,12 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 model-aggregator-default-model-dropdown
+
+模型聚合代理「Agent 接入」的默认模型改为可搜索下拉框，展示聚合模型目录中的全部模型（取消仅保留前 12 个的截断），下方模型 ID 输入框保留用于手动填写。
+
+Owned：`packages/app/src/provider-settings/internal/model-aggregator-agent-card.tsx` 及对应浏览器测试。
+验证：聚合面板 Chromium 浏览器定向测试、app typecheck、改动文件 oxlint 与 oxfmt 通过。
+
 ## 2026-12-19 model-aggregator-agent-protocol
 
 Agent 接入不再绑定单个下游转发目标：目标三级页面移除 Agent 接入卡片，聚合代理整体配置页保留唯一入口，模型建议合并全部下游模型，生成配置统一指向聚合代理入口与 `/v1/models`。聚合代理始终对上游提供 Responses、Chat Completions、Messages 三种协议：移除目标页面「透明透传」选项，目标 `wireApi` 必填并选择下游原生协议，历史缺失值在表单、运行器快照与运行时统一归一化为 `responses`，入站协议不同时始终走内置转换；运行器 URL 解析不再按入站协议透传。取代 2026-12-19 model-aggregator-wire-default 的默认透明透传。

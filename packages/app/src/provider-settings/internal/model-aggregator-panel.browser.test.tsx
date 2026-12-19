@@ -450,6 +450,30 @@ it("integrates agents at the aggregate proxy level and exposes three protocols p
   ).toBeTruthy();
 });
 
+it("offers every aggregated model in the default model dropdown", async () => {
+  const ferryModels = Array.from({ length: 34 }, (_, index) => ({
+    id: `ferry-model-${index + 1}`,
+    targetId: "ferry",
+  }));
+  fixture.request.mockImplementation(async () => ({
+    result: { ...statusFixture, models: ferryModels },
+    error: null,
+  }));
+  mountPanel();
+  await waitFor(() => expect(screen.getByTestId("aggregator-agent-model-select")).toBeTruthy());
+  await page.getByTestId("aggregator-agent-model-select").click();
+  const lastOption = page.getByRole("button", { name: "ferry-model-34", exact: true });
+  await expect.element(lastOption).toBeVisible();
+  expect(page.getByRole("button", { name: "ferry-model-12", exact: true })).toBeTruthy();
+  expect(document.querySelectorAll("[data-combobox-option-index]")).toHaveLength(34);
+  await lastOption.click();
+  await waitFor(() =>
+    expect((screen.getByTestId("aggregator-agent-model") as HTMLInputElement).value).toBe(
+      "ferry-model-34",
+    ),
+  );
+});
+
 it("renders nothing and sends no status request on hosts without the capability", async () => {
   fixture.supported = false;
   mountPanel();

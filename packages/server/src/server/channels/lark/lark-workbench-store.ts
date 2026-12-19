@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type {
   LarkWorkbenchAction,
@@ -120,26 +121,40 @@ export class LarkWorkbenchStore {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
     // Interrupted sends have unknown results and must never be automatically replayed.
-    await this.mutate((state) => {
-      for (const receipt of state.receipts)
-        if (receipt.state === "sending") {
-          receipt.state = "unknown";
-          receipt.error = "发送已中断、结果未知，请先在飞书核对，不会自动重发。";
-        }
+    await this.apply((state) => {
+      let changed = false;
+      state.receipts = state.receipts.map((receipt) => {
+        if (receipt.state !== "sending") return receipt;
+        changed = true;
+        return {
+          ...receipt,
+          state: "unknown",
+          error: "发送已中断、结果未知，请先在飞书核对，不会自动重发。",
+        };
+      });
+      return { result: undefined, changed };
     });
   }
-  private async mutate<T>(fn: (state: Snapshot) => T): Promise<T> {
+  private async apply<T>(fn: (state: Snapshot) => { result: T; changed: boolean }): Promise<T> {
     const task = this.tail.then(async () => {
-      const next = structuredClone(this.state);
+      // Shallow copy: the snapshot holds hundreds of MB of raw messages; cloning it on every
+      // mutation made one incoming message cost seconds of CPU. Mutations replace fields/arrays
+      // instead of mutating nested objects in place.
+      const next = { ...this.state };
       // oxlint-disable-next-line promise/no-callback-in-promise -- This synchronous transaction callback runs inside the serialized write queue.
-      const result = fn(next);
-      // oxlint-disable-next-line promise/no-callback-in-promise -- The atomic write returns a Promise; it is not a callback API.
-      await writePrivateFileAtomic(this.filePath, JSON.stringify(next));
-      this.state = next;
+      const { result, changed } = fn(next);
+      if (changed) {
+        // oxlint-disable-next-line promise/no-callback-in-promise -- The atomic write returns a Promise; it is not a callback API.
+        await writePrivateFileAtomic(this.filePath, JSON.stringify(next));
+        this.state = next;
+      }
       return structuredClone(result);
     });
     this.tail = task.catch(() => undefined);
     return task;
+  }
+  private mutate<T>(fn: (state: Snapshot) => T): Promise<T> {
+    return this.apply((state) => ({ result: fn(state), changed: true }));
   }
   config(accountId: string) {
     return structuredClone(
@@ -152,11 +167,12 @@ export class LarkWorkbenchStore {
     );
   }
   async configure(config: Pick<LarkWorkbenchConfig, "accountId"> & Partial<LarkWorkbenchConfig>) {
-    return this.mutate((state) => {
+    return this.apply((state) => {
       const old = state.configs.find((c) => c.accountId === config.accountId);
       const next = { enabled: false, ...old, ...config };
+      if (old && isDeepStrictEqual(old, next)) return { result: next, changed: false };
       state.configs = [...state.configs.filter((c) => c.accountId !== config.accountId), next];
-      return next;
+      return { result: next, changed: true };
     });
   }
   profile(accountId: string, accountVersion: number, userId: string) {
@@ -213,18 +229,19 @@ export class LarkWorkbenchStore {
     );
   }
   async conversation(value: LarkWorkbenchConversation) {
-    return this.mutate((state) => {
+    return this.apply((state) => {
       const old = state.conversations.find(
         (c) => c.accountId === value.accountId && c.chatId === value.chatId,
       );
       const next = { ...old, ...value, settings: value.settings ?? old?.settings };
+      if (old && isDeepStrictEqual(old, next)) return { result: next, changed: false };
       state.conversations = [
         ...state.conversations.filter(
           (c) => c.accountId !== value.accountId || c.chatId !== value.chatId,
         ),
         next,
       ];
-      return next;
+      return { result: next, changed: true };
     });
   }
   async ingest(input: {
@@ -235,9 +252,9 @@ export class LarkWorkbenchStore {
     source: LarkWorkbenchMessage["source"];
   }) {
     // oxlint-disable-next-line complexity -- Preserve source fields, categories and manual completion in one atomic snapshot mutation.
-    return this.mutate((state) => {
+    return this.apply((state) => {
       const config = state.configs.find((c) => c.accountId === input.accountId);
-      if (!config?.enabled) return undefined;
+      if (!config?.enabled) return { result: undefined, changed: false };
       const m = input.message;
       const old = state.messages.find(
         (v) => v.accountId === input.accountId && v.messageId === m.messageId,
@@ -301,22 +318,32 @@ export class LarkWorkbenchStore {
         deleted: m.raw.status === 2 || m.raw.isDeleted === true || old?.deleted,
         edited: old?.edited || Boolean(old && old.content !== m.content),
       };
+      const hasConversation = state.conversations.some(
+        (c) => c.accountId === input.accountId && c.chatId === m.chatId,
+      );
+      // Warm/history sync replays already-stored messages; rewriting the entire snapshot for
+      // an identical record burned a full core and hundreds of MB of disk writes per replay.
+      if (old && hasConversation && isDeepStrictEqual(old, value)) {
+        return { result: old, changed: false };
+      }
       state.messages = [
         ...state.messages.filter(
           (v) => v.accountId !== input.accountId || v.messageId !== m.messageId,
         ),
         value,
       ];
-      if (
-        !state.conversations.some((c) => c.accountId === input.accountId && c.chatId === m.chatId)
-      )
-        state.conversations.push({
-          accountId: input.accountId,
-          chatId: m.chatId,
-          chatType: value.chatType,
-          name: m.chatId,
-        });
-      return value;
+      if (!hasConversation) {
+        state.conversations = [
+          ...state.conversations,
+          {
+            accountId: input.accountId,
+            chatId: m.chatId,
+            chatType: value.chatType,
+            name: m.chatId,
+          },
+        ];
+      }
+      return { result: value, changed: true };
     });
   }
   messages(action: Extract<LarkWorkbenchAction, { op: "messages" }>) {
@@ -403,23 +430,31 @@ export class LarkWorkbenchStore {
     });
   }
   complete(accountId: string, messageIds: string[], completed: boolean) {
-    return this.mutate((state) => {
-      for (const m of state.messages)
-        if (
-          m.accountId === accountId &&
-          (messageIds.includes(m.messageId) || messageIds.includes(m.id))
-        ) {
-          m.completed = completed;
-          m.completedAt = completed ? new Date().toISOString() : null;
-        }
+    const ids = new Set(messageIds);
+    return this.apply((state) => {
+      let changed = false;
+      state.messages = state.messages.map((m) => {
+        if (m.accountId !== accountId || (!ids.has(m.messageId) && !ids.has(m.id))) return m;
+        if (m.completed === completed) return m;
+        changed = true;
+        return {
+          ...m,
+          completed,
+          completedAt: completed ? new Date().toISOString() : null,
+        };
+      });
+      return { result: undefined, changed };
     });
   }
   syncStatus(accountId: string) {
     return structuredClone(this.state.sync.find((s) => s.accountId === accountId));
   }
   setSync(value: LarkWorkbenchSyncStatus) {
-    return this.mutate((state) => {
+    return this.apply((state) => {
+      const old = state.sync.find((s) => s.accountId === value.accountId);
+      if (old && isDeepStrictEqual(old, value)) return { result: undefined, changed: false };
       state.sync = [...state.sync.filter((s) => s.accountId !== value.accountId), value];
+      return { result: undefined, changed: true };
     });
   }
   receipt(accountId: string, clientRequestId: string) {
@@ -430,21 +465,28 @@ export class LarkWorkbenchStore {
     );
   }
   putReceipt(value: LarkWorkbenchSendReceipt & { text: string }) {
-    return this.mutate((state) => {
+    return this.apply((state) => {
+      const old = state.receipts.find(
+        (r) => r.accountId === value.accountId && r.clientRequestId === value.clientRequestId,
+      );
+      if (old && isDeepStrictEqual(old, value)) return { result: undefined, changed: false };
       state.receipts = [
         ...state.receipts.filter(
           (r) => r.accountId !== value.accountId || r.clientRequestId !== value.clientRequestId,
         ),
         value,
       ];
+      return { result: undefined, changed: true };
     });
   }
   binding(key: string) {
     return this.state.bindings[key];
   }
   bind(key: string, agentId: string) {
-    return this.mutate((state) => {
-      state.bindings[key] = agentId;
+    return this.apply((state) => {
+      if (state.bindings[key] === agentId) return { result: undefined, changed: false };
+      state.bindings = { ...state.bindings, [key]: agentId };
+      return { result: undefined, changed: true };
     });
   }
 }

@@ -12,6 +12,7 @@ import type {
   LarkWorkbenchCounts,
   LarkWorkbenchMatter,
   LarkWorkbenchMessage,
+  LarkWorkbenchProfile,
   LarkWorkbenchResponse,
 } from "@getpaseo/protocol/channel/lark/workbench-types";
 import { WorkbenchInbox } from "@/lark-workbench/inbox";
@@ -164,6 +165,7 @@ function mountWorkbench(
     matters?: LarkWorkbenchMatter[];
     messages?: LarkWorkbenchMessage[];
     conversations?: LarkWorkbenchConversation[];
+    profiles?: LarkWorkbenchProfile[];
     counts?: LarkWorkbenchCounts;
     modes?: readonly { id: string; name: string }[];
     onQueryChange?: (query: unknown) => void;
@@ -194,7 +196,7 @@ function mountWorkbench(
             { accountId, chatId: "chat", chatType: "group", name: "项目群" },
           ]
         }
-        profiles={[{ accountId, userId: "person", name: "小王" }]}
+        profiles={options.profiles ?? [{ accountId, userId: "person", name: "小王" }]}
         counts={options.counts}
         request={request}
         onRefresh={options.onRefresh ?? vi.fn()}
@@ -352,6 +354,33 @@ test("资料在途切换账号时关闭并忽略旧结果，窄屏资料卡不�
     )
     .toBe(0);
   await page.screenshot({ path: "/tmp/paseo-lark-workbench-profile-narrow-20261217.png" });
+});
+
+test("私聊事项在会话名是数字时展示对方头像和名称", async () => {
+  await page.viewport(1500, 950);
+  const chatId = "7408149966784348164";
+  const counterpartId = "7405405100732956700";
+  mountWorkbench({
+    matters: [
+      matterFixture({
+        chatId,
+        chatType: "private",
+        chatName: chatId,
+        categories: ["private"],
+        previewSenderId: counterpartId,
+        previewSenderName: "李志红",
+        preview: "这周先不加了，等下周再加",
+      }),
+    ],
+    conversations: [
+      { accountId: "account", chatId, chatType: "private", name: chatId, counterpartId },
+    ],
+    profiles: [{ accountId: "account", userId: counterpartId, name: "李志红", avatarUrl: avatar }],
+  });
+  const matter = page.getByTestId("workbench-matter-matter-one");
+  await expect.element(matter).toHaveTextContent("李志红");
+  await expect.element(matter).not.toHaveTextContent(chatId);
+  await expect.element(page.getByRole("img", { name: "李志红的头像" })).toBeVisible();
 });
 
 test("私聊本人发出的消息仍展示真实对方的头像名称，资料请求不指向本人", async () => {

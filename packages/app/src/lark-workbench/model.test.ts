@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type { LarkWorkbenchMessage } from "@getpaseo/protocol/channel/lark/workbench-types";
+import type {
+  LarkWorkbenchMatter,
+  LarkWorkbenchMessage,
+} from "@getpaseo/protocol/channel/lark/workbench-types";
 import {
   draftKey,
+  filterWorkbenchMatters,
   filterWorkbenchMessages,
+  mergeWorkbenchMatters,
   mergeWorkbenchMessages,
   navigationItems,
 } from "./model";
@@ -75,5 +80,46 @@ describe("飞书工作台状态", () => {
     expect(filterWorkbenchMessages(items, { ...scope, search: "小王" })).toEqual(items);
     expect(filterWorkbenchMessages(items, { ...scope, search: "研发" })).toEqual(items);
     expect(filterWorkbenchMessages(items, { ...scope, search: "其他资料" })).toEqual([]);
+  });
+  it("合并事项分页并按账号、会话和发送者筛选", () => {
+    const matter = (overrides: Partial<LarkWorkbenchMatter> = {}): LarkWorkbenchMatter => ({
+      id: "matter",
+      accountId: "account",
+      accountVersion: 1,
+      chatId: "chat",
+      chatType: "group",
+      categories: ["mention"],
+      messageIds: ["m1", "m2"],
+      messageCount: 2,
+      senderIds: ["person"],
+      preview: "补充说明",
+      previewSenderId: "person",
+      previewSenderName: "小王",
+      firstMessageAt: 1,
+      lastMessageAt: 2,
+      completed: false,
+      summary: "",
+      summaryStatus: "pending",
+      summarySourceMessageIds: [],
+      summaryRevision: 1,
+      subMatters: [],
+      ...overrides,
+    });
+    const merged = mergeWorkbenchMatters(
+      [matter()],
+      [matter({ completed: true, lastMessageAt: 3 })],
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0].completed).toBe(true);
+    expect(
+      filterWorkbenchMatters(
+        [
+          matter(),
+          matter({ id: "foreign", accountId: "other" }),
+          matter({ id: "another", chatId: "else" }),
+        ],
+        { accountId: "account", chatId: "chat", senderId: "person" },
+      ).map((item) => item.id),
+    ).toEqual(["matter"]);
   });
 });

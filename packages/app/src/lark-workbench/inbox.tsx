@@ -7,6 +7,7 @@ import type {
   LarkWorkbenchConfig,
   LarkWorkbenchConversation,
   LarkWorkbenchCounts,
+  LarkWorkbenchMatter,
   LarkWorkbenchMessage,
   LarkWorkbenchProfile,
   LarkWorkbenchResponse,
@@ -17,6 +18,7 @@ import { FormTextInput } from "@/components/ui/form-field";
 import { formatSystemDateTime } from "@/utils/system-clock";
 import {
   draftKey,
+  filterWorkbenchMatters,
   filterWorkbenchMessages,
   mergeWorkbenchMessages,
   navigationItems,
@@ -34,6 +36,7 @@ interface InboxProps {
   accountId: string;
   config: LarkWorkbenchConfig;
   messages: LarkWorkbenchMessage[];
+  matters?: LarkWorkbenchMatter[];
   conversations: LarkWorkbenchConversation[];
   profiles?: LarkWorkbenchProfile[];
   counts?: LarkWorkbenchCounts;
@@ -77,14 +80,19 @@ function AccountInbox(props: InboxProps) {
   }, [filter, status, search, onQueryChange]);
   const [follow, setFollow] = useState<{ chatId?: string; senderId?: string }>({});
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedMatterId, setSelectedMatterId] = useState<string | null>(null);
   const [panel, setPanel] = useState<"source" | "ai">("source");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [checked, setChecked] = useState<string[]>([]);
+  const [checkedMatters, setCheckedMatters] = useState<string[]>([]);
+  const matterMode =
+    props.matters !== undefined && filter !== "messages" && filter !== "bot_private";
   const [range, setRange] = useState(0);
   const [grouped, setGrouped] = useState(false);
   const [addFollow, setAddFollow] = useState(false);
   const [sources, setSources] = useState<LarkWorkbenchMessage[]>([]);
+  const matterSelection = useRef(0);
   const [person, setPerson] =
     useState<Pick<LarkWorkbenchProfile, "userId" | "name" | "avatarUrl">>();
   const openProfile = useCallback((userId: string, name: string, avatarUrl?: string) => {
@@ -103,7 +111,12 @@ function AccountInbox(props: InboxProps) {
       avatarUrl: profile?.avatarUrl || message.senderAvatarUrl,
     };
   }
-  function chatIdentity(message: LarkWorkbenchMessage) {
+  function chatIdentity(
+    message: Pick<
+      LarkWorkbenchMessage,
+      "accountId" | "chatId" | "chatType" | "outbound" | "senderId" | "chatName" | "senderAvatarUrl"
+    >,
+  ) {
     const chat = props.conversations.find(
       (entry) => entry.accountId === props.accountId && entry.chatId === message.chatId,
     );
@@ -147,6 +160,18 @@ function AccountInbox(props: InboxProps) {
   const selected =
     props.messages.find((message) => message.id === selectedId) ??
     sources.find((message) => message.id === selectedId);
+  const knownMessages = Array.from(
+    new Map([...props.messages, ...sources].map((message) => [message.id, message])).values(),
+  );
+  const matterList = props.matters ?? [];
+  const selectedMatter = matterMode
+    ? matterList.find((matter) => matter.id === selectedMatterId)
+    : undefined;
+  const linkedMatterMessages = selectedMatter
+    ? knownMessages
+        .filter((message) => selectedMatter.messageIds.includes(message.messageId))
+        .sort((a, b) => a.createTime - b.createTime)
+    : undefined;
   const conversation = props.conversations.find((chat) => chat.chatId === selected?.chatId);
   const visible = filterWorkbenchMessages(props.messages, {
     accountId: props.accountId,
@@ -164,30 +189,47 @@ function AccountInbox(props: InboxProps) {
       return false;
     return status === "any" || message.completed === (status === "completed");
   });
+  const visibleMatters = filterWorkbenchMatters(matterList, {
+    accountId: props.accountId,
+    ...follow,
+  }).filter((matter) => {
+    if (range && matter.lastMessageAt < Date.now() - range * 86400000) return false;
+    if (filter === "history") return matter.completed && matter.categories.length > 0;
+    if (filter === "all") return matter.categories.length > 0;
+    if (filter === "messages" || filter === "bot_private") return false;
+    if (!matter.categories.includes(filter)) return false;
+    return status === "any" || matter.completed === (status === "completed");
+  });
   const rows = grouped
     ? visible
         .slice()
         .sort((a, b) => a.chatId.localeCompare(b.chatId) || b.createTime - a.createTime)
     : visible;
+  const matterRows = grouped
+    ? visibleMatters
+        .slice()
+        .sort((a, b) => a.chatId.localeCompare(b.chatId) || b.lastMessageAt - a.lastMessageAt)
+    : visibleMatters;
   const selectedMessages = visible.filter(
     (message) => checked.includes(message.id) && message.categories.length > 0,
   );
-  const availableUsers = [
-    ...new Map(
-      props.messages
-        .filter(
-          (message) => message.accountId === props.accountId && /^\d+$/u.test(message.senderId),
-        )
-        .map((message) => [
-          message.senderId,
-          {
-            id: message.senderId,
-            value: message.senderId,
-            label: message.senderName ?? message.senderId,
-          },
-        ]),
-    ).values(),
-  ];
+  const selectedMatters = visibleMatters.filter((matter) => checkedMatters.includes(matter.id));
+  const users = new Map<string, { id: string; value: string; label: string }>();
+  const addUser = (userId: string, name?: string) => {
+    if (!/^\d+$/u.test(userId)) return;
+    const label = name || profiles.get(userId)?.name || userId;
+    const existing = users.get(userId);
+    if (!existing || (existing.label === userId && label !== userId))
+      users.set(userId, { id: userId, value: userId, label });
+  };
+  for (const message of knownMessages) addUser(message.senderId, message.senderName);
+  for (const profile of props.profiles ?? [])
+    if (profile.accountId === props.accountId) addUser(profile.userId, profile.name);
+  for (const matter of props.matters ?? []) {
+    for (const senderId of matter.senderIds) addUser(senderId);
+    if (matter.previewSenderId) addUser(matter.previewSenderId);
+  }
+  const availableUsers = Array.from(users.values());
   async function act(action: LarkWorkbenchAction) {
     setBusy(true);
     setError(null);
@@ -197,6 +239,14 @@ function AccountInbox(props: InboxProps) {
           const result = await props.request({
             ...action,
             messageIds: action.messageIds.slice(index, index + 500),
+          });
+          if (result.error) throw new Error(result.error);
+        }
+      } else if (action.op === "complete_matter") {
+        for (let index = 0; index < action.matterIds.length; index += 500) {
+          const result = await props.request({
+            ...action,
+            matterIds: action.matterIds.slice(index, index + 500),
           });
           if (result.error) throw new Error(result.error);
         }
@@ -211,13 +261,55 @@ function AccountInbox(props: InboxProps) {
       if (alive.current) setBusy(false);
     }
   }
+  async function selectMatter(matter: LarkWorkbenchMatter) {
+    const token = ++matterSelection.current;
+    setSelectedMatterId(matter.id);
+    setSelectedId(null);
+    setPanel("source");
+    setError(null);
+    const cached = knownMessages.filter((message) => matter.messageIds.includes(message.messageId));
+    const cachedIds = new Set(cached.map((message) => message.messageId));
+    const missing = matter.messageIds.filter((id) => !cachedIds.has(id));
+    let fetched: LarkWorkbenchMessage[] = [];
+    if (missing.length) {
+      setBusy(true);
+      try {
+        for (let index = 0; index < missing.length; index += 500) {
+          const response = await props.request({
+            op: "messages",
+            accountId: props.accountId,
+            filter: "messages",
+            messageIds: missing.slice(index, index + 500),
+            limit: 500,
+          });
+          if (!alive.current || token !== matterSelection.current) return;
+          if (response.error) throw new Error(response.error);
+          fetched.push(...(response.messages ?? []));
+        }
+        recordSources(fetched);
+      } catch (reason) {
+        if (alive.current && token === matterSelection.current)
+          setError(reason instanceof Error ? reason.message : String(reason));
+        return;
+      } finally {
+        if (alive.current) setBusy(false);
+      }
+    }
+    if (!alive.current || token !== matterSelection.current) return;
+    const latest = [...cached, ...fetched].sort((a, b) => b.createTime - a.createTime)[0];
+    if (latest) setSelectedId(latest.id);
+    else setError("事项关联的消息尚未缓存或已不可访问。");
+  }
+  function selectSourceMessage(message: LarkWorkbenchMessage) {
+    if (selectedMatter && !selectedMatter.messageIds.includes(message.messageId))
+      setSelectedMatterId(null);
+    setSelectedId(message.id);
+    setPanel("source");
+  }
   async function locateSource(messageId: string) {
-    const current = [...props.messages, ...sources].find(
-      (message) => message.messageId === messageId,
-    );
+    const current = knownMessages.find((message) => message.messageId === messageId);
     if (current) {
-      setSelectedId(current.id);
-      setPanel("source");
+      selectSourceMessage(current);
       return;
     }
     if (!selected) return;
@@ -240,8 +332,7 @@ function AccountInbox(props: InboxProps) {
         recordSources(response.messages ?? []);
         const source = response.messages?.find((message) => message.messageId === messageId);
         if (source) {
-          setSelectedId(source.id);
-          setPanel("source");
+          selectSourceMessage(source);
           return;
         }
         if (!response.hasMore || !response.cursor) break;
@@ -311,21 +402,41 @@ function AccountInbox(props: InboxProps) {
           当前账号：{props.accountId} ·{" "}
           {selected.threadId ? `话题 ${selected.threadId}` : "当前会话"}
         </Text>
+        {selectedMatter ? (
+          <Text style={styles.title}>事项 · {selectedMatter.messageCount} 条消息</Text>
+        ) : null}
         <View style={styles.row}>
-          <Button
-            variant="outline"
-            disabled={busy}
-            onPress={() =>
-              void act({
-                op: "complete",
-                accountId: props.accountId,
-                messageIds: [selected.messageId],
-                completed: !selected.completed,
-              })
-            }
-          >
-            {selected.completed ? "恢复为未完成" : "标记已完成"}
-          </Button>
+          {selectedMatter ? (
+            <Button
+              variant="outline"
+              disabled={busy}
+              onPress={() =>
+                void act({
+                  op: "complete_matter",
+                  accountId: props.accountId,
+                  matterIds: [selectedMatter.id],
+                  completed: !selectedMatter.completed,
+                })
+              }
+            >
+              {selectedMatter.completed ? "恢复事项为未完成" : "标记事项已完成"}
+            </Button>
+          ) : (
+            <Button
+              variant="outline"
+              disabled={busy}
+              onPress={() =>
+                void act({
+                  op: "complete",
+                  accountId: props.accountId,
+                  messageIds: [selected.messageId],
+                  completed: !selected.completed,
+                })
+              }
+            >
+              {selected.completed ? "恢复为未完成" : "标记已完成"}
+            </Button>
+          )}
           {props.onConfigureConversation && conversation ? (
             <Button variant="ghost" onPress={() => props.onConfigureConversation?.(conversation)}>
               会话设置
@@ -333,7 +444,13 @@ function AccountInbox(props: InboxProps) {
           ) : null}
           {compact ? (
             <>
-              <Button variant="ghost" onPress={() => setSelectedId(null)}>
+              <Button
+                variant="ghost"
+                onPress={() => {
+                  setSelectedId(null);
+                  setSelectedMatterId(null);
+                }}
+              >
                 返回列表
               </Button>
               <Button variant="ghost" onPress={() => setPanel("source")}>
@@ -351,7 +468,9 @@ function AccountInbox(props: InboxProps) {
             (task) =>
               task.accountId === props.accountId &&
               task.chatId === selected.chatId &&
-              task.messageId === selected.messageId,
+              (selectedMatter
+                ? selectedMatter.messageIds.includes(task.messageId)
+                : task.messageId === selected.messageId),
           )
           .map((task) => (
             <View key={task.id} style={styles.row}>
@@ -368,11 +487,14 @@ function AccountInbox(props: InboxProps) {
       <View style={styles.body}>
         {!compact || panel === "source" ? (
           <SourcePanel
-            key={`source:${selected.chatId}:${selected.threadId ?? ""}`}
+            key={`source:${selectedMatter?.id ?? selected.chatId}:${selected.threadId ?? ""}`}
             {...props}
             selected={selected}
+            matter={selectedMatter}
+            matterMessages={linkedMatterMessages}
             onProfile={openProfile}
             onContext={recordSources}
+            onSelectSource={(messageId) => void locateSource(messageId)}
             panelFlex={compact ? 1 : sourceFlex}
           />
         ) : null}
@@ -390,6 +512,7 @@ function AccountInbox(props: InboxProps) {
           <AiPanel
             key={`ai:${selected.chatId}:${selected.threadId ?? ""}`}
             {...props}
+            messages={matterMode ? knownMessages : props.messages}
             selected={selected}
             panelFlex={compact ? 1 : 2 - sourceFlex}
             onSelectSource={(id) => void locateSource(id)}
@@ -399,7 +522,7 @@ function AccountInbox(props: InboxProps) {
     </>
   ) : (
     <View style={styles.content}>
-      <Text style={styles.muted}>选择一条消息查看原始内容、发送回复或交给 AI 处理。</Text>
+      <Text style={styles.muted}>选择一条事项查看关联消息、发送回复或交给 AI 处理。</Text>
     </View>
   );
   return (
@@ -637,52 +760,101 @@ function AccountInbox(props: InboxProps) {
                   {grouped ? "按时间排列" : "按会话分组"}
                 </Button>
               </View>
-              <View style={styles.row}>
-                <Button
-                  variant="ghost"
-                  onPress={() =>
-                    setChecked(
-                      visible
-                        .filter((message) => message.categories.length > 0)
-                        .map((message) => message.id),
-                    )
-                  }
-                >
-                  选择当前已加载消息
-                </Button>
-                <Button variant="ghost" onPress={() => setChecked([])}>
-                  清除选择
-                </Button>
-                <Text style={styles.muted}>已选 {selectedMessages.length} 条事项</Text>
-                <Button
-                  variant="outline"
-                  disabled={busy || !selectedMessages.length}
-                  onPress={() =>
-                    void act({
-                      op: "complete",
-                      accountId: props.accountId,
-                      messageIds: selectedMessages.map((message) => message.messageId),
-                      completed: true,
-                    })
-                  }
-                >
-                  完成所选事项
-                </Button>
-                <Button
-                  variant="ghost"
-                  disabled={busy || !selectedMessages.length}
-                  onPress={() =>
-                    void act({
-                      op: "complete",
-                      accountId: props.accountId,
-                      messageIds: selectedMessages.map((message) => message.messageId),
-                      completed: false,
-                    })
-                  }
-                >
-                  恢复所选事项
-                </Button>
-              </View>
+              {matterMode ? (
+                <View style={styles.row}>
+                  <Button
+                    variant="ghost"
+                    onPress={() => setCheckedMatters(visibleMatters.map((matter) => matter.id))}
+                  >
+                    选择当前已加载事项
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    onPress={() => {
+                      setChecked([]);
+                      setCheckedMatters([]);
+                    }}
+                  >
+                    清除选择
+                  </Button>
+                  <Text style={styles.muted}>已选 {selectedMatters.length} 个事项</Text>
+                  <Button
+                    variant="outline"
+                    disabled={busy || !selectedMatters.length}
+                    onPress={() =>
+                      void act({
+                        op: "complete_matter",
+                        accountId: props.accountId,
+                        matterIds: selectedMatters.map((matter) => matter.id),
+                        completed: true,
+                      })
+                    }
+                  >
+                    完成所选事项
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    disabled={busy || !selectedMatters.length}
+                    onPress={() =>
+                      void act({
+                        op: "complete_matter",
+                        accountId: props.accountId,
+                        matterIds: selectedMatters.map((matter) => matter.id),
+                        completed: false,
+                      })
+                    }
+                  >
+                    恢复所选事项
+                  </Button>
+                </View>
+              ) : (
+                <View style={styles.row}>
+                  <Button
+                    variant="ghost"
+                    onPress={() =>
+                      setChecked(
+                        visible
+                          .filter((message) => message.categories.length > 0)
+                          .map((message) => message.id),
+                      )
+                    }
+                  >
+                    选择当前已加载消息
+                  </Button>
+                  <Button variant="ghost" onPress={() => setChecked([])}>
+                    清除选择
+                  </Button>
+                  <Text style={styles.muted}>已选 {selectedMessages.length} 条事项</Text>
+                  <Button
+                    variant="outline"
+                    disabled={busy || !selectedMessages.length}
+                    onPress={() =>
+                      void act({
+                        op: "complete",
+                        accountId: props.accountId,
+                        messageIds: selectedMessages.map((message) => message.messageId),
+                        completed: true,
+                      })
+                    }
+                  >
+                    完成所选事项
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    disabled={busy || !selectedMessages.length}
+                    onPress={() =>
+                      void act({
+                        op: "complete",
+                        accountId: props.accountId,
+                        messageIds: selectedMessages.map((message) => message.messageId),
+                        completed: false,
+                      })
+                    }
+                  >
+                    恢复所选事项
+                  </Button>
+                </View>
+              )}
               <Button
                 variant="outline"
                 disabled={busy || props.busy}
@@ -698,90 +870,198 @@ function AccountInbox(props: InboxProps) {
               {props.sync?.error ? <Text style={styles.error}>{props.sync.error}</Text> : null}
             </View>
             <ScrollView>
-              {rows.map((message, index) => (
-                <View key={message.id}>
-                  {grouped && rows[index - 1]?.chatId !== message.chatId ? (
-                    <Text style={[styles.title, styles.card]}>
-                      {message.chatName ?? message.chatId}
-                    </Text>
+              {matterMode ? (
+                <>
+                  {matterRows.map((matter, index) => {
+                    const previewSenderId = matter.previewSenderId;
+                    const previewSender = previewSenderId
+                      ? profiles.get(previewSenderId)
+                      : undefined;
+                    const previewSenderName =
+                      previewSender?.name || matter.previewSenderName || previewSenderId || "";
+                    return (
+                      <View key={matter.id}>
+                        {grouped && matterRows[index - 1]?.chatId !== matter.chatId ? (
+                          <Text style={[styles.title, styles.card]}>
+                            {matter.chatName ?? matter.chatId}
+                          </Text>
+                        ) : null}
+                        <Button
+                          variant="ghost"
+                          accessibilityLabel={`选择事项 ${matter.id}`}
+                          onPress={() =>
+                            setCheckedMatters((value) =>
+                              value.includes(matter.id)
+                                ? value.filter((id) => id !== matter.id)
+                                : [...value, matter.id],
+                            )
+                          }
+                        >
+                          {checkedMatters.includes(matter.id) ? "已选择" : "选择"}
+                        </Button>
+                        <View
+                          style={[styles.card, selectedMatterId === matter.id && styles.selected]}
+                        >
+                          {chatIdentity({
+                            accountId: matter.accountId,
+                            chatId: matter.chatId,
+                            chatType: matter.chatType,
+                            outbound: false,
+                            senderId: matter.previewSenderId ?? matter.senderIds[0] ?? "",
+                          })}
+                          {matter.chatType === "group" && previewSenderId ? (
+                            <WorkbenchIdentity
+                              name={previewSenderName}
+                              avatarUrl={previewSender?.avatarUrl}
+                              size={24}
+                              secondary
+                              onPress={() =>
+                                openProfile(
+                                  previewSenderId,
+                                  previewSenderName,
+                                  previewSender?.avatarUrl,
+                                )
+                              }
+                            />
+                          ) : null}
+                          <Pressable
+                            highlightStyle={styles.selected}
+                            accessibilityRole="button"
+                            testID={`workbench-matter-${matter.id}`}
+                            onPress={() => void selectMatter(matter)}
+                            style={styles.messageBody}
+                          >
+                            <Text style={styles.muted}>
+                              {matter.chatName ?? matter.chatId} · {matter.messageCount} 条消息 ·{" "}
+                              {matter.subMatters.length} 个子事项 ·{" "}
+                              {formatSystemDateTime(matter.lastMessageAt, {
+                                month: "numeric",
+                                day: "numeric",
+                                hour: "numeric",
+                                minute: "2-digit",
+                                ...(new Date(matter.lastMessageAt).getFullYear() !==
+                                new Date().getFullYear()
+                                  ? { year: "numeric" }
+                                  : {}),
+                              })}
+                            </Text>
+                            <Text numberOfLines={3} style={styles.text}>
+                              {matter.preview}
+                            </Text>
+                            <Text style={styles.muted}>
+                              {matter.categories
+                                .map(
+                                  (category) =>
+                                    navigationItems.find((item) => item.id === category)?.label,
+                                )
+                                .join(" · ")}
+                              {matter.completed ? " · 已完成" : ""}
+                            </Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                    );
+                  })}
+                  {!visibleMatters.length ? (
+                    <Text style={[styles.muted, styles.content]}>当前范围没有事项</Text>
                   ) : null}
-                  {message.categories.length > 0 ? (
-                    <Button
-                      variant="ghost"
-                      accessibilityLabel={`选择事项 ${message.id}`}
-                      onPress={() =>
-                        setChecked((value) =>
-                          value.includes(message.id)
-                            ? value.filter((id) => id !== message.id)
-                            : [...value, message.id],
-                        )
-                      }
-                    >
-                      {checked.includes(message.id) ? "已选择" : "选择"}
+                  {props.hasMore ? (
+                    <Button variant="ghost" disabled={props.busy} onPress={props.onLoadMore}>
+                      加载更多事项
                     </Button>
                   ) : null}
-                  <View style={[styles.card, selectedId === message.id && styles.selected]}>
-                    {chatIdentity(message)}
-                    {message.chatType === "group" ? (
-                      <WorkbenchIdentity
-                        name={sender(message).name}
-                        avatarUrl={sender(message).avatarUrl}
-                        size={24}
-                        secondary
-                        onPress={() =>
-                          openProfile(
-                            message.senderId,
-                            sender(message).name,
-                            sender(message).avatarUrl,
-                          )
-                        }
-                      />
-                    ) : null}
-                    <Pressable
-                      highlightStyle={styles.selected}
-                      accessibilityRole="button"
-                      testID={`workbench-message-${message.id}`}
-                      onPress={() => setSelectedId(message.id)}
-                      style={styles.messageBody}
-                    >
-                      <Text style={styles.muted}>
-                        {message.chatName ?? message.chatId} ·{" "}
-                        {formatSystemDateTime(message.createTime, {
-                          month: "numeric",
-                          day: "numeric",
-                          hour: "numeric",
-                          minute: "2-digit",
-                          ...(new Date(message.createTime).getFullYear() !==
-                          new Date().getFullYear()
-                            ? { year: "numeric" }
-                            : {}),
-                        })}
-                      </Text>
-                      <Text numberOfLines={3} style={styles.text}>
-                        {message.deleted ? "消息已撤回" : message.content}
-                      </Text>
-                      <Text style={styles.muted}>
-                        {message.categories
-                          .map(
-                            (category) =>
-                              navigationItems.find((item) => item.id === category)?.label,
-                          )
-                          .join(" · ")}
-                        {message.completed ? " · 已完成" : ""}
-                        {message.edited ? " · 已更新" : ""}
-                      </Text>
-                    </Pressable>
-                  </View>
-                </View>
-              ))}
-              {!visible.length ? (
-                <Text style={[styles.muted, styles.content]}>当前范围没有消息</Text>
-              ) : null}
-              {props.hasMore ? (
-                <Button variant="ghost" disabled={props.busy} onPress={props.onLoadMore}>
-                  加载更多消息
-                </Button>
-              ) : null}
+                </>
+              ) : (
+                <>
+                  {rows.map((message, index) => (
+                    <View key={message.id}>
+                      {grouped && rows[index - 1]?.chatId !== message.chatId ? (
+                        <Text style={[styles.title, styles.card]}>
+                          {message.chatName ?? message.chatId}
+                        </Text>
+                      ) : null}
+                      {message.categories.length > 0 ? (
+                        <Button
+                          variant="ghost"
+                          accessibilityLabel={`选择事项 ${message.id}`}
+                          onPress={() =>
+                            setChecked((value) =>
+                              value.includes(message.id)
+                                ? value.filter((id) => id !== message.id)
+                                : [...value, message.id],
+                            )
+                          }
+                        >
+                          {checked.includes(message.id) ? "已选择" : "选择"}
+                        </Button>
+                      ) : null}
+                      <View style={[styles.card, selectedId === message.id && styles.selected]}>
+                        {chatIdentity(message)}
+                        {message.chatType === "group" ? (
+                          <WorkbenchIdentity
+                            name={sender(message).name}
+                            avatarUrl={sender(message).avatarUrl}
+                            size={24}
+                            secondary
+                            onPress={() =>
+                              openProfile(
+                                message.senderId,
+                                sender(message).name,
+                                sender(message).avatarUrl,
+                              )
+                            }
+                          />
+                        ) : null}
+                        <Pressable
+                          highlightStyle={styles.selected}
+                          accessibilityRole="button"
+                          testID={`workbench-message-${message.id}`}
+                          onPress={() => {
+                            setSelectedMatterId(null);
+                            setSelectedId(message.id);
+                          }}
+                          style={styles.messageBody}
+                        >
+                          <Text style={styles.muted}>
+                            {message.chatName ?? message.chatId} ·{" "}
+                            {formatSystemDateTime(message.createTime, {
+                              month: "numeric",
+                              day: "numeric",
+                              hour: "numeric",
+                              minute: "2-digit",
+                              ...(new Date(message.createTime).getFullYear() !==
+                              new Date().getFullYear()
+                                ? { year: "numeric" }
+                                : {}),
+                            })}
+                          </Text>
+                          <Text numberOfLines={3} style={styles.text}>
+                            {message.deleted ? "消息已撤回" : message.content}
+                          </Text>
+                          <Text style={styles.muted}>
+                            {message.categories
+                              .map(
+                                (category) =>
+                                  navigationItems.find((item) => item.id === category)?.label,
+                              )
+                              .join(" · ")}
+                            {message.completed ? " · 已完成" : ""}
+                            {message.edited ? " · 已更新" : ""}
+                          </Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                  ))}
+                  {!visible.length ? (
+                    <Text style={[styles.muted, styles.content]}>当前范围没有消息</Text>
+                  ) : null}
+                  {props.hasMore ? (
+                    <Button variant="ghost" disabled={props.busy} onPress={props.onLoadMore}>
+                      加载更多消息
+                    </Button>
+                  ) : null}
+                </>
+              )}
             </ScrollView>
           </View>
         ) : null}
@@ -809,16 +1089,34 @@ function AccountInbox(props: InboxProps) {
   );
 }
 
+function summaryStatusLabel(status: LarkWorkbenchMatter["summaryStatus"]) {
+  if (status === "updating") return "总结更新中";
+  if (status === "ready") return "总结已更新";
+  if (status === "error") return "总结更新失败";
+  if (status === "unconfigured") return "未配置总结模型";
+  return "等待更新总结";
+}
+function summaryPlaceholder(matter: LarkWorkbenchMatter) {
+  if (matter.summaryStatus === "updating") return "正在根据最新消息更新事项总结和子事项。";
+  if (matter.summaryStatus === "unconfigured")
+    return "请先在飞书工作台设置中配置默认 Project 与模型，然后点击“更新总结”。";
+  if (matter.summaryStatus === "error") return "总结生成失败，可点击“更新总结”重试。";
+  return "尚未生成事项总结，可点击“更新总结”。";
+}
+// oxlint-disable-next-line complexity -- Presentation includes summary, sub-matters, source history and inherited reply state.
 function SourcePanel(
   props: InboxProps & {
     selected: LarkWorkbenchMessage;
+    matter?: LarkWorkbenchMatter;
+    matterMessages?: LarkWorkbenchMessage[];
     panelFlex: number;
     onContext: (messages: LarkWorkbenchMessage[]) => void;
     onProfile: (userId: string, name: string, avatarUrl?: string) => void;
+    onSelectSource?: (messageId: string) => void;
   },
 ) {
   const styles = useWorkbenchStyles();
-  const { selected, request, accountId, onContext } = props;
+  const { selected, request, accountId, onContext, matter } = props;
   const key = draftKey(props.serverId, props.accountId, selected.chatId, selected.threadId, "lark");
   const text = useWorkbenchLocalState((state) => state.drafts[key] ?? "");
   const pending = useWorkbenchLocalState((state) => state.requests[key]);
@@ -835,6 +1133,7 @@ function SourcePanel(
     .map((message) => JSON.stringify([message.id, message.content, message.deleted]))
     .join("|");
   useEffect(() => {
+    if (matter) return;
     let current = true;
     void request({
       op: "messages",
@@ -858,7 +1157,7 @@ function SourcePanel(
     return () => {
       current = false;
     };
-  }, [request, accountId, selected.chatId, selected.threadId, version, onContext]);
+  }, [request, accountId, selected.chatId, selected.threadId, version, onContext, matter]);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -898,6 +1197,24 @@ function SourcePanel(
       if (alive.current) setBusy(false);
     }
   }
+  async function refreshSummary() {
+    if (!matter) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const response = await props.request({
+        op: "refresh_matter",
+        accountId: props.accountId,
+        matterId: matter.id,
+      });
+      if (response.error) throw new Error(response.error);
+      if (alive.current) props.onRefresh();
+    } catch (reason) {
+      if (alive.current) setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  }
   async function loadHistory() {
     setBusy(true);
     setError(null);
@@ -925,71 +1242,140 @@ function SourcePanel(
   let historyLabel = "读取此会话历史";
   if (history)
     historyLabel = history.state === "complete" ? "已读取可访问历史" : "继续读取更早历史";
+  const displayedMessages = matter
+    ? (props.matterMessages ?? [selected])
+    : Array.from(
+        new Map(
+          [...context, selected].map((message) => [
+            message.id,
+            props.messages.find((item) => item.id === message.id) ?? message,
+          ]),
+        ).values(),
+      ).sort((a, b) => a.createTime - b.createTime);
   return (
     <View style={[styles.panel, { flex: props.panelFlex }]}>
       <ScrollView contentContainerStyle={styles.content}>
-        <Text style={styles.title}>原始飞书消息</Text>
-        <Button
-          variant="ghost"
-          disabled={busy || history?.state === "complete"}
-          onPress={() => void loadHistory()}
-        >
-          {historyLabel}
-        </Button>
-        <Text style={styles.muted}>
-          当前展示已加载上下文
-          {history
-            ? ` · ${history.state === "complete" ? "历史读取完成" : "历史尚未完整读取"}`
-            : ""}
-          。历史浏览不会触发替身任务。
-        </Text>
-        {Array.from(
-          new Map(
-            [...context, selected].map((message) => [
-              message.id,
-              props.messages.find((item) => item.id === message.id) ?? message,
-            ]),
-          ).values(),
-        )
-          .sort((a, b) => a.createTime - b.createTime)
-          .map((message) => (
-            <View
-              style={[styles.card, message.id === selected.id && styles.selected]}
-              key={message.id}
-              testID={`workbench-source-${message.id}`}
+        {matter ? (
+          <>
+            <Text style={styles.title}>事项总结</Text>
+            <Text style={styles.muted}>
+              {summaryStatusLabel(matter.summaryStatus)}
+              {matter.summaryUpdatedAt
+                ? ` · ${formatSystemDateTime(Date.parse(matter.summaryUpdatedAt) || 0)}`
+                : ""}
+            </Text>
+            <Button
+              variant="outline"
+              disabled={busy || matter.summaryStatus === "updating"}
+              onPress={() => void refreshSummary()}
             >
-              <WorkbenchIdentity
-                name={
-                  props.profiles?.find(
-                    (profile) =>
-                      profile.accountId === accountId && profile.userId === message.senderId,
-                  )?.name ||
-                  message.senderName ||
-                  message.senderId
-                }
-                avatarUrl={
-                  props.profiles?.find(
-                    (profile) =>
-                      profile.accountId === accountId && profile.userId === message.senderId,
-                  )?.avatarUrl || message.senderAvatarUrl
-                }
-                secondary
-                size={32}
-                onPress={() =>
-                  props.onProfile(
-                    message.senderId,
-                    message.senderName || message.senderId,
-                    message.senderAvatarUrl,
-                  )
-                }
-              />
-              <Text style={styles.muted}>{formatSystemDateTime(message.createTime)}</Text>
-              <Text selectable style={styles.text}>
-                {message.deleted ? "消息已撤回" : message.content}
+              {matter.summaryStatus === "updating" ? "总结更新中" : "更新总结"}
+            </Button>
+            {matter.summaryError ? (
+              <Text accessibilityRole="alert" style={styles.error}>
+                {matter.summaryError}
               </Text>
-              {message.edited ? <Text style={styles.muted}>消息已更新，总结需刷新</Text> : null}
-            </View>
-          ))}
+            ) : null}
+            <Text selectable style={styles.text}>
+              {matter.summary || summaryPlaceholder(matter)}
+            </Text>
+            <Text style={styles.title}>子事项 · {matter.subMatters.length}</Text>
+            {matter.subMatters.length ? (
+              matter.subMatters.map((subMatter) => (
+                <View
+                  key={subMatter.id}
+                  style={styles.card}
+                  testID={`workbench-submatter-${subMatter.id}`}
+                >
+                  <Text style={styles.title}>
+                    {subMatter.title} · {subMatter.status === "done" ? "已完成" : "未完成"}
+                  </Text>
+                  {subMatter.summary ? (
+                    <Text selectable style={styles.text}>
+                      {subMatter.summary}
+                    </Text>
+                  ) : null}
+                  {subMatter.messageIds.length ? (
+                    <View style={styles.row}>
+                      {subMatter.messageIds.slice(0, 5).map((messageId, index) => (
+                        <Button
+                          key={messageId}
+                          variant="ghost"
+                          onPress={() => props.onSelectSource?.(messageId)}
+                        >
+                          查看消息 {index + 1}
+                        </Button>
+                      ))}
+                    </View>
+                  ) : null}
+                </View>
+              ))
+            ) : (
+              <Text style={styles.muted}>尚无子事项，更新总结后由 AI 从对话中拆分。</Text>
+            )}
+          </>
+        ) : null}
+        <Text style={styles.title}>{matter ? "事项关联消息" : "原始飞书消息"}</Text>
+        {matter ? (
+          <Text style={styles.muted}>
+            本事项由 {matter.messageCount} 条消息组成，已与事项一同保存在本机。
+          </Text>
+        ) : (
+          <>
+            <Button
+              variant="ghost"
+              disabled={busy || history?.state === "complete"}
+              onPress={() => void loadHistory()}
+            >
+              {historyLabel}
+            </Button>
+            <Text style={styles.muted}>
+              当前展示已加载上下文
+              {history
+                ? ` · ${history.state === "complete" ? "历史读取完成" : "历史尚未完整读取"}`
+                : ""}
+              。历史浏览不会触发替身任务。
+            </Text>
+          </>
+        )}
+        {displayedMessages.map((message) => (
+          <View
+            style={[styles.card, message.id === selected.id && styles.selected]}
+            key={message.id}
+            testID={`workbench-source-${message.id}`}
+          >
+            <WorkbenchIdentity
+              name={
+                props.profiles?.find(
+                  (profile) =>
+                    profile.accountId === accountId && profile.userId === message.senderId,
+                )?.name ||
+                message.senderName ||
+                message.senderId
+              }
+              avatarUrl={
+                props.profiles?.find(
+                  (profile) =>
+                    profile.accountId === accountId && profile.userId === message.senderId,
+                )?.avatarUrl || message.senderAvatarUrl
+              }
+              secondary
+              size={32}
+              onPress={() =>
+                props.onProfile(
+                  message.senderId,
+                  message.senderName || message.senderId,
+                  message.senderAvatarUrl,
+                )
+              }
+            />
+            <Text style={styles.muted}>{formatSystemDateTime(message.createTime)}</Text>
+            <Text selectable style={styles.text}>
+              {message.deleted ? "消息已撤回" : message.content}
+            </Text>
+            {message.edited ? <Text style={styles.muted}>消息已更新，总结需刷新</Text> : null}
+          </View>
+        ))}
         <View style={styles.row}>
           <Button
             variant="ghost"

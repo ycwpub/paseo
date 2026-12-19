@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -396,5 +396,233 @@ describe("private Lark workbench inbox persistence", () => {
     expect(snapshot).not.toHaveProperty("credentials");
     expect((await stat(store.filePath)).mode & 0o777).toBe(0o600);
     expect((await stat(path.dirname(store.filePath))).mode & 0o777).toBe(0o700);
+  });
+  it("aggregates multiple messages into one persisted matter and counts matters instead of raw messages", async () => {
+    const { home, store } = await setup();
+    const base = 1_760_000_000_000;
+    await ingest(store, message({ messageId: "300", content: "请处理报销", createTime: base }));
+    await ingest(
+      store,
+      message({
+        messageId: "301",
+        content: "补充发票信息",
+        createTime: base + 60_000,
+        categories: ["mention"],
+        atUserIds: ["400"],
+        raw: { type: 2, fromType: 1, content: { text: "补充发票信息" } },
+      }),
+    );
+    const result = store.matters({ op: "matters", accountId: "account-a" });
+    expect(result.matters).toEqual([
+      expect.objectContaining({
+        chatId: "100",
+        messageIds: ["300", "301"],
+        messageCount: 2,
+        preview: "补充发票信息",
+      }),
+    ]);
+    expect(result.counts).toMatchObject({ all: 1, messages: 2, mention: 1, completed: 0 });
+    const reopened = new LarkWorkbenchStore(home);
+    await reopened.initialize();
+    expect(reopened.matters({ op: "matters", accountId: "account-a" }).matters[0]).toMatchObject({
+      messageIds: ["300", "301"],
+    });
+    expect(reopened.matters({ op: "matters", accountId: "account-a" }).matters).toHaveLength(1);
+  });
+  it("searches linked messages and returns associated messages for a matter", async () => {
+    const { store } = await setup();
+    const base = 1_760_000_000_000;
+    await ingest(store, message({ messageId: "300", content: "第一封邮件", createTime: base }));
+    await ingest(
+      store,
+      message({ messageId: "301", content: "包含关键字 报销明细", createTime: base + 1_000 }),
+    );
+    await ingest(
+      store,
+      message({ messageId: "302", chatId: "101", content: "其他会话", createTime: base + 500 }),
+    );
+    const result = store.matters({
+      op: "matters",
+      accountId: "account-a",
+      search: "报销明细",
+    });
+    expect(result.matters).toHaveLength(1);
+    expect(result.matters[0].messageIds).toEqual(["300", "301"]);
+    const linked = store.messages({
+      op: "messages",
+      accountId: "account-a",
+      filter: "messages",
+      messageIds: result.matters[0].messageIds,
+    });
+    expect(linked.messages.map((m) => m.messageId).sort()).toEqual(["300", "301"]);
+  });
+  it("completes and restores every message linked to a matter and syncs manual message completion", async () => {
+    const { store } = await setup();
+    const base = 1_760_000_000_000;
+    await ingest(store, message({ messageId: "300", createTime: base }));
+    await ingest(store, message({ messageId: "301", createTime: base + 1_000 }));
+    const matter = store.matters({ op: "matters", accountId: "account-a" }).matters[0];
+    await store.completeMatter("account-a", [matter.id], true);
+    expect(
+      store.matters({ op: "matters", accountId: "account-a", completed: true }).matters,
+    ).toHaveLength(1);
+    expect(
+      store
+        .messages({ op: "messages", accountId: "account-a", filter: "messages" })
+        .messages.every((m) => m.completed),
+    ).toBe(true);
+    await store.completeMatter("account-a", [matter.id], false);
+    expect(store.matters({ op: "matters", accountId: "account-a" }).counts.completed).toBe(0);
+    await store.complete("account-a", ["300"], true);
+    expect(store.matters({ op: "matters", accountId: "account-a" }).matters[0].completed).toBe(
+      false,
+    );
+    await store.complete("account-a", ["301"], true);
+    expect(
+      store.matters({ op: "matters", accountId: "account-a", completed: true }).matters,
+    ).toHaveLength(1);
+  });
+  it("backfills matters for snapshots saved before matters existed", async () => {
+    const { home } = await setup();
+    const file = path.join(home, "channels", "lark-workbench.json");
+    const existing = JSON.parse(await readFile(file, "utf8"));
+    delete existing.matters;
+    existing.messages = [
+      {
+        id: "legacy",
+        accountId: "account-a",
+        accountVersion: 1,
+        messageId: "legacy",
+        chatId: "100",
+        chatType: "group",
+        senderId: "200",
+        content: "旧消息",
+        createTime: 1_000,
+        outbound: false,
+        source: "history",
+        categories: ["mention"],
+        completed: false,
+      },
+    ];
+    await writeFile(file, JSON.stringify(existing));
+    const store = new LarkWorkbenchStore(home);
+    await store.initialize();
+    const result = store.matters({ op: "matters", accountId: "account-a" });
+    expect(result.matters).toHaveLength(1);
+    expect(result.matters[0]).toMatchObject({
+      messageIds: ["legacy"],
+      messageCount: 1,
+      preview: "旧消息",
+    });
+  });
+  it("persists AI summaries, sub-matters and guarded revisions", async () => {
+    const { home, store } = await setup();
+    await ingest(store);
+    const matter = store.matters({ op: "matters", accountId: "account-a" }).matters[0]!;
+    expect(matter.summaryStatus).toBe("pending");
+    expect(matter.summaryRevision).toBe(1);
+    const applied = await store.updateMatterSummary({
+      accountId: "account-a",
+      chatId: matter.chatId,
+      expectedRevision: 1,
+      patch: {
+        summary: "需要处理报销",
+        summaryStatus: "ready",
+        summaryError: null,
+        summaryUpdatedAt: "2026-12-19T02:00:00.000Z",
+        summarySourceMessageIds: ["300"],
+        summaryContextDigests: { "300": "digest" },
+        subMatters: [
+          {
+            id: "sub-1",
+            title: "准备发票",
+            summary: "周五前提交发票",
+            status: "open",
+            messageIds: ["300"],
+            updatedAt: "2026-12-19T02:00:00.000Z",
+          },
+        ],
+      },
+    });
+    expect(applied).toBe(true);
+    expect(
+      await store.updateMatterSummary({
+        accountId: "account-a",
+        chatId: matter.chatId,
+        expectedRevision: 0,
+        patch: { summary: "过期结果" },
+      }),
+    ).toBe(false);
+    expect(
+      store.matters({ op: "matters", accountId: "account-a", search: "准备发票" }).matters,
+    ).toHaveLength(1);
+    const reopened = new LarkWorkbenchStore(home);
+    await reopened.initialize();
+    const persisted = reopened.matters({ op: "matters", accountId: "account-a" }).matters[0]!;
+    expect(persisted).toMatchObject({
+      summary: "需要处理报销",
+      summaryStatus: "ready",
+      summaryUpdatedAt: "2026-12-19T02:00:00.000Z",
+      summarySourceMessageIds: ["300"],
+      summaryRevision: 1,
+    });
+    expect(persisted.subMatters).toHaveLength(1);
+  });
+  it("reopens a completed chat matter when a new inbound message updates it", async () => {
+    const { store } = await setup();
+    await ingest(store);
+    const matter = store.matters({ op: "matters", accountId: "account-a" }).matters[0]!;
+    await store.completeMatter("account-a", [matter.id], true);
+    await ingest(
+      store,
+      message({
+        messageId: "301",
+        content: "新的 @ 消息",
+        createTime: 1760000005000,
+        atMe: true,
+      }),
+    );
+    const updated = store.matters({ op: "matters", accountId: "account-a" }).matters[0]!;
+    expect(updated.id).toBe(matter.id);
+    expect(updated.completed).toBe(false);
+    expect(updated.messageIds).toEqual(["300", "301"]);
+    expect(updated.summaryStatus).toBe("pending");
+    expect(updated.summaryRevision).toBe(2);
+  });
+  it("migrates legacy split matters into one chat-level matter", async () => {
+    const { home, store } = await setup();
+    await ingest(store, message({ messageId: "300", createTime: 1760000000000 }));
+    await ingest(
+      store,
+      message({ messageId: "301", createTime: 1760000000000 + 3 * 60 * 60_000, threadId: "t1" }),
+    );
+    const file = path.join(home, "channels", "lark-workbench.json");
+    const snapshot = JSON.parse(await readFile(file, "utf8"));
+    delete snapshot.mattersVersion;
+    snapshot.matters = snapshot.matters.map((matter: Record<string, unknown>) => ({
+      ...matter,
+      id: `legacy-${String(matter.id)}`,
+      threadId: "legacy",
+      completed: true,
+      summary: undefined,
+      summaryStatus: undefined,
+      summaryError: undefined,
+      summaryUpdatedAt: undefined,
+      summarySourceMessageIds: undefined,
+      summaryContextDigests: undefined,
+      summaryRevision: undefined,
+      sourceDigest: undefined,
+      subMatters: undefined,
+    }));
+    await writeFile(file, JSON.stringify(snapshot));
+    const migrated = new LarkWorkbenchStore(home);
+    await migrated.initialize();
+    const result = migrated.matters({ op: "matters", accountId: "account-a" });
+    expect(result.matters).toHaveLength(1);
+    expect(result.matters[0]).toMatchObject({
+      chatId: "100",
+      messageIds: ["300", "301"],
+      completed: true,
+    });
   });
 });

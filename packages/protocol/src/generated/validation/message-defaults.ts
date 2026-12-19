@@ -1432,6 +1432,29 @@ export const SESSION_OUTBOUND_DEFAULTS: Readonly<Record<string, DefaultsNode>> =
     k: "o",
     p: { payload: { k: "o", p: { modes: { k: "a", e: d82 } } } },
   },
+  "channel.lark.workbench.manage.response": {
+    k: "o",
+    p: {
+      payload: {
+        k: "o",
+        p: {
+          matters: {
+            k: "a",
+            e: {
+              k: "o",
+              p: {
+                summary: { k: "d", v: "" },
+                summaryStatus: { k: "d", v: "pending" },
+                summarySourceMessageIds: { k: "d", v: [] },
+                summaryRevision: { k: "d", v: 0 },
+                subMatters: { k: "d", v: [] },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
   "channel.wecom.manage.response": {
     k: "o",
     p: { payload: { k: "o", p: { tasks: { k: "a", e: d83 } } } },

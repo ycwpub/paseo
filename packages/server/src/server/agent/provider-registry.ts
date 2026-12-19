@@ -39,6 +39,7 @@ import type {
 } from "./provider-launch-config.js";
 import { ClaudeAgentClient } from "./providers/claude/agent.js";
 import { CodexAppServerAgentClient } from "./providers/codex-app-server-agent.js";
+import type { CodexCatalogModelInput } from "./providers/codex/model-catalog.js";
 import { CopilotACPAgentClient } from "./providers/copilot-acp-agent.js";
 import { CursorACPAgentClient } from "./providers/cursor-acp-agent.js";
 import { GenericACPAgentClient } from "./providers/generic-acp-agent.js";
@@ -154,6 +155,7 @@ interface ProviderClientFactoryOptions extends Pick<
 > {
   openCodeBridge?: OpenCodeBridge;
   resolveModelAlias?: (modelId: string) => string;
+  modelCatalogModels?: () => readonly CodexCatalogModelInput[];
   customProvider?: {
     id: string;
     label: string;
@@ -251,6 +253,7 @@ const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
       workspaceGitService: options?.workspaceGitService,
       customProvider: options?.customProvider,
       resolveModelAlias: options?.resolveModelAlias,
+      modelCatalogModels: options?.modelCatalogModels,
     }),
   copilot: (logger, runtimeSettings) =>
     new CopilotACPAgentClient({
@@ -932,6 +935,49 @@ function resolveRegisteredProvider(input: RegisteredProvider): ResolvedProvider 
   };
 }
 
+function toCodexCatalogModel(model: ProviderProfileModel | SourceModel): CodexCatalogModelInput {
+  const source = model as SourceModel;
+  return {
+    id: model.id,
+    label: model.label,
+    ...(model.description ? { description: model.description } : {}),
+    ...(model.thinkingOptions ? { thinkingOptions: model.thinkingOptions } : {}),
+    ...(source.defaultThinkingOptionId
+      ? { defaultThinkingOptionId: source.defaultThinkingOptionId }
+      : {}),
+    ...(source.contextWindowMaxTokens
+      ? { contextWindowMaxTokens: source.contextWindowMaxTokens }
+      : {}),
+  };
+}
+
+function buildProviderCatalogModels(
+  providerId: string,
+  override: ProviderOverride | undefined,
+  options: Pick<BuildProviderRegistryOptions, "modelSourceModels" | "resolveModelAlias">,
+): CodexCatalogModelInput[] {
+  const configured = [...(override?.models ?? []), ...(override?.additionalModels ?? [])];
+  if (configured.length === 0) return [];
+  const models: Array<ProviderProfileModel | SourceModel> = [
+    ...configured,
+    ...(options.modelSourceModels?.(providerId) ?? []),
+  ];
+  const entries: CodexCatalogModelInput[] = [];
+  const seen = new Set<string>();
+  const add = (entry: CodexCatalogModelInput) => {
+    if (!entry.id || seen.has(entry.id)) return;
+    seen.add(entry.id);
+    entries.push(entry);
+  };
+  for (const model of models) {
+    const entry = toCodexCatalogModel(model);
+    add(entry);
+    const alias = options.resolveModelAlias?.(providerId, model.id);
+    if (alias && alias !== model.id) add({ ...entry, id: alias });
+  }
+  return entries;
+}
+
 function buildResolvedBuiltinProviders(
   providerOverrides: Record<string, ProviderOverride>,
   runtimeSettings: AgentProviderRuntimeSettingsMap | undefined,
@@ -942,6 +988,7 @@ function buildResolvedBuiltinProviders(
     | "ompRuntime"
     | "openCodeBridge"
     | "resolveModelAlias"
+    | "modelSourceModels"
   >,
   isDev: boolean,
 ): Map<string, ResolvedProvider> {
@@ -969,6 +1016,7 @@ function buildResolvedBuiltinProviders(
             resolveModelAlias: options.resolveModelAlias
               ? (modelId) => options.resolveModelAlias!(definition.id, modelId)
               : undefined,
+            modelCatalogModels: () => buildProviderCatalogModels(definition.id, override, options),
           }),
         contract: PROVIDER_CONTRACTS[definition.id] ?? UNSUPPORTED_PROVIDER_CONTRACT,
       }),
@@ -1153,7 +1201,7 @@ function addBaseDerivedProvider(
   override: ProviderOverride,
   options: Pick<
     BuildProviderRegistryOptions,
-    "managedProcesses" | "openCodeBridge" | "resolveModelAlias"
+    "managedProcesses" | "openCodeBridge" | "resolveModelAlias" | "modelSourceModels"
   >,
 ): void {
   const baseProvider = resolvedProviders.get(baseProviderId);
@@ -1185,6 +1233,7 @@ function addBaseDerivedProvider(
         resolveModelAlias: options.resolveModelAlias
           ? (modelId) => options.resolveModelAlias!(providerId, modelId)
           : undefined,
+        modelCatalogModels: () => buildProviderCatalogModels(providerId, override, options),
         customProvider: {
           id: providerId,
           label: override.label ?? providerId,
@@ -1200,7 +1249,7 @@ function addDerivedProviders(
   providerOverrides: Record<string, ProviderOverride>,
   options: Pick<
     BuildProviderRegistryOptions,
-    "managedProcesses" | "openCodeBridge" | "resolveModelAlias"
+    "managedProcesses" | "openCodeBridge" | "resolveModelAlias" | "modelSourceModels"
   >,
 ): void {
   for (const [providerId, override] of Object.entries(providerOverrides)) {
@@ -1254,6 +1303,7 @@ export function buildProviderRegistry(
       ompRuntime: options?.ompRuntime,
       openCodeBridge: options?.openCodeBridge,
       resolveModelAlias: options?.resolveModelAlias,
+      modelSourceModels: options?.modelSourceModels,
     },
     options?.isDev === true,
   );
@@ -1286,6 +1336,7 @@ export function buildProviderRegistry(
     managedProcesses: options?.managedProcesses,
     openCodeBridge: options?.openCodeBridge,
     resolveModelAlias: options?.resolveModelAlias,
+    modelSourceModels: options?.modelSourceModels,
   });
 
   return Object.fromEntries(

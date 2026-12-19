@@ -42,7 +42,8 @@ function applyLabelPrefix(label: string, prefix: string | undefined): string {
 function normalizeEfforts(value: unknown): string[] {
   if (Array.isArray(value)) {
     return value.flatMap((entry) => {
-      const id = asNonEmptyString(entry)?.toLowerCase();
+      const raw = isRecord(entry) ? entry.effort : entry;
+      const id = asNonEmptyString(raw)?.toLowerCase();
       return id ? [id] : [];
     });
   }
@@ -56,11 +57,13 @@ function normalizeEfforts(value: unknown): string[] {
 
 function buildThinkingOptions(
   efforts: string[],
+  preferredDefault?: string,
 ): Pick<SourceModel, "thinkingOptions" | "defaultThinkingOptionId"> {
   const unique = [...new Set(efforts)];
   if (unique.length === 0) return {};
   let defaultId = unique[unique.length - 1]!;
-  if (unique.includes("xhigh")) defaultId = "xhigh";
+  if (preferredDefault && unique.includes(preferredDefault)) defaultId = preferredDefault;
+  else if (unique.includes("xhigh")) defaultId = "xhigh";
   else if (unique.includes("max")) defaultId = "max";
   const thinkingOptions = unique.map((id) => {
     const label = EFFORT_LABELS[id] ?? id.charAt(0).toUpperCase() + id.slice(1);
@@ -123,12 +126,19 @@ function parseOpenAiModels(payload: unknown, labelPrefix: string | undefined): S
     if (!isRecord(entry)) continue;
     const id = asNonEmptyString(entry.id);
     if (!id) continue;
+    const rawLabel = asNonEmptyString(entry.display_name) ?? asNonEmptyString(entry.name) ?? id;
+    const contextWindowMaxTokens = parseContextWindow(entry.context_window ?? entry.contextWindow);
+    const efforts = sortEfforts(normalizeEfforts(entry.supported_reasoning_levels));
+    const defaultReasoning = asNonEmptyString(entry.default_reasoning_level)?.toLowerCase();
     models.push({
       id,
-      label: applyLabelPrefix(id, labelPrefix),
+      label: applyLabelPrefix(rawLabel, labelPrefix),
       ...(asNonEmptyString(entry.description)
         ? { description: asNonEmptyString(entry.description) }
         : {}),
+      ...(contextWindowMaxTokens !== undefined ? { contextWindowMaxTokens } : {}),
+      ...buildThinkingOptions(efforts, defaultReasoning),
+      ...(entry.hidden === true ? { hidden: true } : {}),
     });
   }
   return models;

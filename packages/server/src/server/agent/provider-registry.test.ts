@@ -25,6 +25,7 @@ const CLAUDE_CUSTOM_THINKING_FIELDS = {
 const mockState = vi.hoisted(() => {
   interface ConstructorEntry {
     runtimeSettings?: unknown;
+    deps?: unknown;
 
     commandsRpcType?: unknown;
   }
@@ -150,9 +151,9 @@ vi.mock("./providers/codex-app-server-agent.js", () => ({
     readonly provider = "codex";
     readonly runtimeSettings?: unknown;
 
-    constructor(_logger: unknown, runtimeSettings?: unknown) {
+    constructor(_logger: unknown, runtimeSettings?: unknown, deps?: unknown) {
       this.runtimeSettings = runtimeSettings;
-      mockState.constructorArgs.codex.push({ runtimeSettings });
+      mockState.constructorArgs.codex.push({ runtimeSettings, deps });
     }
 
     async createSession(): Promise<never> {
@@ -521,6 +522,61 @@ const logger = createTestLogger();
 
 beforeEach(() => {
   mockState.reset();
+});
+
+test("passes configured and model-source metadata to the Codex model catalog", () => {
+  const registry = buildProviderRegistry(logger, {
+    providerOverrides: {
+      codex: {
+        models: [
+          {
+            id: "ledger-ep-20261214193227-fjkqw",
+            label: "DeepSeek V4.1 Flash（团队方舟 · 聚合代理）",
+            thinkingOptions: [
+              { id: "high", label: "High", isDefault: true },
+              { id: "low", label: "Low" },
+            ],
+          },
+        ],
+      },
+    },
+    modelSourceModels: (provider) =>
+      provider === "codex"
+        ? [
+            {
+              id: "ep-20261214193227-fjkqw",
+              label: "方舟接入点",
+              contextWindowMaxTokens: 200000,
+              thinkingOptions: [{ id: "high", label: "High", isDefault: true }],
+            },
+          ]
+        : [],
+    resolveModelAlias: (provider, modelId) =>
+      provider === "codex" && modelId === "ep-20261214193227-fjkqw"
+        ? "ledger-ep-20261214193227-fjkqw"
+        : modelId,
+  });
+  registry.codex.createClient(logger);
+
+  const deps = mockState.constructorArgs.codex.at(-1)?.deps as {
+    modelCatalogModels?: () => unknown[];
+  };
+  expect(deps.modelCatalogModels?.()).toEqual([
+    {
+      id: "ledger-ep-20261214193227-fjkqw",
+      label: "DeepSeek V4.1 Flash（团队方舟 · 聚合代理）",
+      thinkingOptions: [
+        { id: "high", label: "High", isDefault: true },
+        { id: "low", label: "Low" },
+      ],
+    },
+    {
+      id: "ep-20261214193227-fjkqw",
+      label: "方舟接入点",
+      contextWindowMaxTokens: 200000,
+      thinkingOptions: [{ id: "high", label: "High", isDefault: true }],
+    },
+  ]);
 });
 
 test.each(

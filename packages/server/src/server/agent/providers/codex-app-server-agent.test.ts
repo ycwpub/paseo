@@ -3030,6 +3030,110 @@ describe("Codex app-server provider", () => {
     },
   );
 
+  test("passes a generated model catalog so custom/aggregator models keep metadata", async () => {
+    const catalogDirectory = mkdtempSync(path.join(tmpdir(), "paseo-codex-catalog-"));
+    const spawned: Array<{ command: string; args: string[] }> = [];
+    const appServer = createFakeCodexAppServer({
+      "thread/resume": () => ({ thread: { id: "archived-thread-id" } }),
+    });
+    const provider = new CodexAppServerAgentClient(createTestLogger(), undefined, {
+      appServerProcess: {
+        resolvePrefix: async () => ({ command: "/opt/codex/bin/codex", args: ["--profile", "x"] }),
+        spawn: ({ command, args }) => {
+          spawned.push({ command, args });
+          return appServer.child;
+        },
+      },
+      modelCatalogDirectory: catalogDirectory,
+      modelCatalogModels: () => [
+        {
+          id: "ledger-ep-20261214193227-fjkqw",
+          label: "DeepSeek V4.1 Flash（团队方舟 · 聚合代理）",
+          contextWindowMaxTokens: 200000,
+          thinkingOptions: [
+            { id: "high", label: "High", isDefault: true },
+            { id: "low", label: "Low" },
+          ],
+        },
+      ],
+    });
+    const internals = castInternals<{
+      goalsEnabledPromise: Promise<boolean> | null;
+      autoReviewEnabledPromise: Promise<boolean> | null;
+    }>(provider);
+    internals.goalsEnabledPromise = Promise.resolve(false);
+    internals.autoReviewEnabledPromise = Promise.resolve(false);
+
+    const session = await provider.resumeSession(archivedThreadHandle());
+    try {
+      const catalogPath = path.join(catalogDirectory, "codex.json");
+      expect(spawned[0]?.args).toEqual([
+        "--profile",
+        "x",
+        "app-server",
+        "-c",
+        `model_catalog_json=${JSON.stringify(catalogPath)}`,
+      ]);
+      const catalog = JSON.parse(readFileSync(catalogPath, "utf8"));
+      expect(catalog.models[0]).toMatchObject({
+        slug: "ledger-ep-20261214193227-fjkqw",
+        display_name: "DeepSeek V4.1 Flash（团队方舟 · 聚合代理）",
+        context_window: 200000,
+        default_reasoning_level: "high",
+      });
+      expect(catalog.models[0].supported_reasoning_levels).toEqual([
+        { effort: "high", description: "high" },
+        { effort: "low", description: "low" },
+      ]);
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+      rmSync(catalogDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps an explicit model catalog override from the provider command", async () => {
+    const catalogDirectory = mkdtempSync(path.join(tmpdir(), "paseo-codex-catalog-"));
+    const spawned: Array<string[]> = [];
+    const appServer = createFakeCodexAppServer({
+      "thread/resume": () => ({ thread: { id: "archived-thread-id" } }),
+    });
+    const provider = new CodexAppServerAgentClient(createTestLogger(), undefined, {
+      appServerProcess: {
+        resolvePrefix: async () => ({
+          command: "/opt/codex/bin/codex",
+          args: ["-c", 'model_catalog_json="/existing/models.json"'],
+        }),
+        spawn: ({ args }) => {
+          spawned.push(args);
+          return appServer.child;
+        },
+      },
+      modelCatalogDirectory: catalogDirectory,
+      modelCatalogModels: () => [{ id: "ledger-ep-20261214193227-fjkqw", label: "Ledger" }],
+    });
+    const internals = castInternals<{
+      goalsEnabledPromise: Promise<boolean> | null;
+      autoReviewEnabledPromise: Promise<boolean> | null;
+    }>(provider);
+    internals.goalsEnabledPromise = Promise.resolve(false);
+    internals.autoReviewEnabledPromise = Promise.resolve(false);
+
+    const session = await provider.resumeSession(archivedThreadHandle());
+    try {
+      expect(spawned[0]).toEqual([
+        "-c",
+        'model_catalog_json="/existing/models.json"',
+        "app-server",
+      ]);
+      expect(existsSync(path.join(catalogDirectory, "codex.json"))).toBe(false);
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+      rmSync(catalogDirectory, { recursive: true, force: true });
+    }
+  });
+
   test("emits usage_observed on account/rateLimits/updated", async () => {
     const appServer = createFakeCodexAppServer();
     const session = new CodexAppServerAgentSession(

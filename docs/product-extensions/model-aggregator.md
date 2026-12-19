@@ -137,6 +137,13 @@ Agent 接入位于聚合代理整体配置页（不绑定单个转发目标，�
 `modelSources` 可一键指向聚合代理 `/v1/models`（按 Agent 携带 `wire_api` 与 `agent` 查询参数）
 并定期缓存。模型前缀只在聚合代理的每个下游目标上配置，用于避免多个下游的
 模型名冲突，不在 Paseo 模型源接入处再设置统一前缀。
+Paseo 的通用 OpenAI 模型源会读取聚合代理 `/v1/models` 的 `display_name`、`context_window`、
+`supported_reasoning_levels` 与 `default_reasoning_level`。当 Codex provider 配置了
+`models` / `additionalModels` 时，Paseo 会把配置模型与模型源模型（含 `modelAliases`
+指向的有效 ID）生成独立的 `model_catalog_json` 缓存文件，并在启动 Codex app-server 时用
+`-c model_catalog_json=...` 传入，使 `ledger-` 等聚合模型拥有完整元数据，不再触发 Codex
+缺失模型元数据的回退告警。已在命令参数中显式指定 `model_catalog_json` 的 provider、
+Aiden Codex 与方舟受管 provider 保持原有目录来源。
 
 ## 每模型额度与任务并发度
 

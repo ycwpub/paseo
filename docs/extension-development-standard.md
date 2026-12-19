@@ -2981,6 +2981,19 @@ initial-value behavior so an empty prompt regression cannot be hidden by a contr
   without a partial result or completeness marker, and unchanged private storage. Current-account
   live acceptance reads the full directory without starting WS, triggering tasks, or sending messages.
 
+## Codex 聚合模型目录元数据
+
+- Codex provider 配置了模型（`models` / `additionalModels`）时，会把配置模型与
+  `modelSources` 模型中带别名的有效 ID 合并，生成私有 `model_catalog_json`（位于
+  `$PASEO_HOME/cache/codex-model-catalogs/<provider>.json`），并在启动 app-server 时通过
+  `-c model_catalog_json=...` 传入，避免聚合模型或自定义模型触发 Codex 的缺失元数据回退告警。
+- 现有 provider 命令已声明 `model_catalog_json`、Aiden Codex 与 Ark 受管 provider 保持原样；
+  未配置模型的 provider 不注入目录，保留 Codex 原生模型目录。
+- 通用 OpenAI 模型源解析同时读取 `display_name` / `name`、`context_window`、
+  `supported_reasoning_levels` 与 `default_reasoning_level`，让来自聚合代理的模型在 Paseo
+  与 Codex 目录中保留上下文和推理级别元数据。
+- 覆盖模型目录生成、显式目录覆盖、OpenAI 模型源元数据与 provider registry 合并的定向测试。
+
 ## Model rate coordination
 
 - Ark model entries accept optional `tokensPerMinute` and `maxConcurrency`. Empty values stay

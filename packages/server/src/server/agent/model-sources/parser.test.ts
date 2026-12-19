@@ -68,6 +68,33 @@ describe("model source parser", () => {
     ]);
   });
 
+  test("parses openai metadata from the aggregator model list", () => {
+    const models = parseModelSourcePayload("openai", {
+      data: [
+        {
+          id: "ledger-ep-20261214193227-fjkqw",
+          display_name: "DeepSeek V4.1 Flash（团队方舟 · 聚合代理）",
+          description: "团队方舟模型",
+          context_window: 200000,
+          supported_reasoning_levels: [{ effort: "low" }, { effort: "high" }],
+        },
+      ],
+    });
+    expect(models).toEqual([
+      {
+        id: "ledger-ep-20261214193227-fjkqw",
+        label: "DeepSeek V4.1 Flash（团队方舟 · 聚合代理）",
+        description: "团队方舟模型",
+        contextWindowMaxTokens: 200000,
+        thinkingOptions: [
+          { id: "low", label: "Low" },
+          { id: "high", label: "High", isDefault: true },
+        ],
+        defaultThinkingOptionId: "high",
+      },
+    ]);
+  });
+
   test("parses custom mappings with nested items and optional fields", () => {
     const models = parseModelSourcePayload(
       "custom",

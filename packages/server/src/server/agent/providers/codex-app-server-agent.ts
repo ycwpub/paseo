@@ -184,6 +184,9 @@ import {
 } from "./codex/command-terminal-state.js";
 import { composeCodexDeveloperInstructions } from "./codex/current-request-instructions.js";
 import { CodexRuntimeOptionsSchema, type CodexRuntimeOptions } from "./codex/runtime-options.js";
+import { buildCodexModelCatalog, type CodexCatalogModelInput } from "./codex/model-catalog.js";
+import { resolvePaseoHome } from "../../paseo-home.js";
+import { writePrivateFileAtomic } from "../../private-files.js";
 import { resolveCodexSessionHome } from "./codex/session-home.js";
 import {
   applyAidenLauncherModel,
@@ -416,6 +419,10 @@ interface CodexAppServerAgentDeps {
   customCodexConfig?: CodexCustomProviderConfig | null;
   /** Runtime-only alias resolution for retired model IDs; never persisted to agent config. */
   resolveModelAlias?: (modelId: string) => string;
+  /** Models exposed to this provider; generates Codex metadata for custom/aggregator models. */
+  modelCatalogModels?: () => readonly CodexCatalogModelInput[];
+  /** Overrides where generated Codex catalogs are stored (used by tests). */
+  modelCatalogDirectory?: string;
   voiceToolsEnabled?: boolean;
   // The CODEX_HOME the session's app-server runs with; prompts and skills are read from it.
   codexHome?: string;
@@ -774,6 +781,25 @@ async function checkCodexLaunchAvailable(launch: ResolvedProviderLaunch) {
 
 function resolveCodexHomeDir(env: NodeJS.ProcessEnv): string {
   return env.CODEX_HOME ?? path.join(os.homedir(), ".codex");
+}
+
+function hasModelCatalogOverride(args: readonly string[]): boolean {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? "";
+    if (arg === "-c" || arg === "--config") {
+      if (args[index + 1]?.trim().startsWith("model_catalog_json")) return true;
+      continue;
+    }
+    let inline = "";
+    if (arg.startsWith("--config=")) inline = arg.slice("--config=".length);
+    else if (arg.startsWith("-c")) inline = arg.slice(2);
+    if (inline.trim().startsWith("model_catalog_json")) return true;
+  }
+  return false;
+}
+
+function codexCatalogProviderFileName(providerId: string): string {
+  return providerId.replace(/[^A-Za-z0-9._-]+/g, "_") || CODEX_PROVIDER;
 }
 
 function decodeEscapedChar(next: string): string {
@@ -10860,6 +10886,35 @@ export class CodexAppServerAgentClient implements AgentClient {
       ? applyAidenLauncherModel(launchPrefix.args, options.model)
       : launchPrefix.args;
     const args = [...launcherArgs, "app-server"];
+    if (
+      !isAidenCodex &&
+      !hasModelCatalogOverride(args) &&
+      !this.runtimeSettings?.env?.PASEO_ARK_CONNECTION_ID
+    ) {
+      const modelCatalog = this.deps.modelCatalogModels?.() ?? [];
+      if (modelCatalog.length > 0) {
+        const providerId = this.deps.customProvider?.id ?? CODEX_PROVIDER;
+        const catalogDirectory =
+          this.deps.modelCatalogDirectory ??
+          path.join(resolvePaseoHome(), "cache", "codex-model-catalogs");
+        const catalogPath = path.join(
+          catalogDirectory,
+          `${codexCatalogProviderFileName(providerId)}.json`,
+        );
+        try {
+          await writePrivateFileAtomic(
+            catalogPath,
+            JSON.stringify(buildCodexModelCatalog(modelCatalog), null, 2),
+          );
+          args.push("-c", `model_catalog_json=${JSON.stringify(catalogPath)}`);
+        } catch (error) {
+          this.logger.warn(
+            { err: error, provider: providerId },
+            "Failed to write Codex model catalog; using Codex model metadata defaults",
+          );
+        }
+      }
+    }
     if (options.disabledSkillPaths?.length) {
       // SessionFlags apply canonical document selectors without changing user config.
       args.push(

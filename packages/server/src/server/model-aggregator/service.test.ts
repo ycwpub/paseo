@@ -105,12 +105,17 @@ describe("ModelAggregatorService (isolated home)", () => {
     await expect(readFile(path.join(dir, "aggregator.json"), "utf8")).rejects.toThrow();
   });
 
-  it("explains a route via testRoute and builds the upstream url", async () => {
+  it("explains a transparent route via testRoute with all protocol urls", async () => {
     await service.manage({ type: "save", config: makeConfig(), secrets: { "t1-key": SECRET } });
     const status = await service.manage({ type: "testRoute", model: "demo-model-x" });
     expect(status.routeTest?.matched).toBe(true);
     expect(status.routeTest?.targetId).toBe("t1");
-    expect(status.routeTest?.finalUrl).toBe("http://127.0.0.1:39174/v1/responses");
+    expect(status.routeTest?.finalUrl).toBeUndefined();
+    expect(status.routeTest?.finalUrls).toEqual([
+      { protocol: "responses", url: "http://127.0.0.1:39174/v1/responses" },
+      { protocol: "chat_completions", url: "http://127.0.0.1:39174/v1/chat/completions" },
+      { protocol: "messages", url: "http://127.0.0.1:39174/v1/messages" },
+    ]);
   });
 
   it("imports an existing ~/.codex-model-aggregator snapshot", async () => {

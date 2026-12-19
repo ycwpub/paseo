@@ -4,7 +4,6 @@ import { Text, View } from "react-native";
 import { router } from "expo-router";
 import { SettingsCard, SettingsSection } from "@/components/settings";
 import { Button } from "@/components/ui/button";
-import { Switch } from "@/components/ui/switch";
 import { useHostFeature } from "@/runtime/host-features";
 import type {
   AggregatorAgent,
@@ -489,6 +488,7 @@ export function ModelAggregatorTargetPage({
             </ChoiceButton>
           </View>
           <Text style={styles.hint}>
+            默认透明透传：按入站协议和来源类型拼接后缀，不做协议转换；选择固定协议时，其他入站协议会先转换再发往上游。
             Ferry 与方舟使用统一的 Wire API 映射：Responses → /responses 或 /v3/responses；Chat
             Completions → /chat/completions 或 /v3/chat/completions；Messages → /messages 或
             /compatible/v1/messages。
@@ -503,14 +503,8 @@ export function ModelAggregatorTargetPage({
           Ferry 源可配置 ferry 前缀，方舟源可配置统一 ark
           前缀。匹配条件已归属于转发目标，不再单独维护路由规则。
         </Text>
+        <Text style={styles.hint}>启用/停用此源的开关位于转发目标列表。</Text>
         <View style={styles.spacer} />
-        <View style={styles.row}>
-          <Text style={styles.label}>启用匹配</Text>
-          <Switch
-            value={target.matchEnabled}
-            onValueChange={(value) => patchTarget({ matchEnabled: value })}
-          />
-        </View>
         <View style={styles.field}>
           <Text style={styles.label}>匹配方式</Text>
           <View style={styles.row}>

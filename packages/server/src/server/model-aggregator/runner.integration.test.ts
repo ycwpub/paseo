@@ -135,6 +135,14 @@ describe("aggregator runner (end-to-end)", () => {
           auth: { type: "bearer", secret: "ark-secret" },
           models: ["team/renamed"],
         },
+        {
+          id: "disabled",
+          name: "Disabled",
+          baseUrl: `http://127.0.0.1:${ark.port}/api/v3`,
+          auth: { type: "bearer", secret: "ark-secret" },
+          models: ["disabled-model"],
+          match: { enabled: false, match: "prefix", pattern: "disabled-", priority: 50 },
+        },
       ],
       routes: [
         {
@@ -350,6 +358,19 @@ describe("aggregator runner (end-to-end)", () => {
     expect(mapped).toMatchObject({ target_id: "mapped", upstream_id: "ep-abc" });
     expect(json.data.filter((m: { id?: string }) => m.id === "team/renamed")).toHaveLength(1);
     expect(json.conflicts).toEqual([{ model: "team/renamed", targetIds: ["mapped", "duplicate"] }]);
+  });
+
+  it("excludes disabled targets from model catalog and routing", async () => {
+    const modelsRes = await fetch(`${baseUrl}/v1/models`);
+    const modelsJson = await modelsRes.json();
+    expect(modelsJson.data.map((m: { id?: string }) => m.id)).not.toContain("disabled-model");
+    const res = await fetch(`${baseUrl}/v1/responses`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "disabled-model" }),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: { type: "aggregator_unknown_model" } });
   });
 });
 

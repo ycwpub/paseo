@@ -112,11 +112,15 @@ function orderedRoutes(routes) {
     .map(({ route }) => route);
 }
 
+function isTargetEnabled(target) {
+  return !(target && target.match && target.match.enabled === false);
+}
+
 function fallbackTargetRoutes(snapshot) {
   const routes = [];
   (snapshot.targets || []).forEach((target, index) => {
     const match = target && target.match;
-    if (!match) return;
+    if (!match || !isTargetEnabled(target)) return;
     routes.push({
       id: `target_match_${target.id}`,
       name: `${target.name || target.id} 匹配条件`,
@@ -142,7 +146,7 @@ function resolveRoute(snapshot, model) {
     for (const route of orderedRoutes(effectiveRoutes(snapshot))) {
       if (!routeMatches(route, model)) continue;
       const target = (snapshot.targets || []).find((item) => item.id === route.targetId);
-      if (!target) continue;
+      if (!target || !isTargetEnabled(target)) continue;
       const upstreamModel = route.modelOverride || resolveUpstreamModelId(target, model);
       return { route, target, upstreamModel, modelChanged: upstreamModel !== model };
     }
@@ -150,7 +154,7 @@ function resolveRoute(snapshot, model) {
   }
   if (snapshot.defaultTargetId) {
     const target = (snapshot.targets || []).find((item) => item.id === snapshot.defaultTargetId);
-    if (target)
+    if (target && isTargetEnabled(target))
       return {
         route: { id: "__default__", name: "默认目标" },
         target,
@@ -3563,7 +3567,7 @@ function collectTargetModelEntries(target) {
 }
 
 async function handleModels(res, snapshot) {
-  const targets = snapshot.targets || [];
+  const targets = (snapshot.targets || []).filter(isTargetEnabled);
   const perTarget = await Promise.all(targets.map((target) => collectTargetModelEntries(target)));
   const collected = new Map();
   const conflicts = new Map();

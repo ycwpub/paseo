@@ -1,5 +1,19 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 model-aggregator-target-enable
+
+转发目标「启用匹配」开关移至转发目标列表卡片，文案改为“启用此源”；停用目标（`match.enabled=false`）在路由匹配、默认目标兜底与 `/v1/models` 聚合模型列表中均不再生效，目标配置本身保留，目标详情页不再重复提供开关。
+
+Owned：`packages/server/src/server/model-aggregator/{routing.ts,aggregator-runner.mjs}` 及定向测试、`packages/app/src/provider-settings/internal/model-aggregator-{panel.tsx,target-page.tsx}` 及定向测试；文档 `docs/product-extensions/model-aggregator.md`。
+验证：routing/runner 集成定向 54 项通过（含停用目标不进入 `/v1/models` 与路由、默认目标兜底），聚合面板 Chromium 浏览器 11 项通过（含列表开关停用后保存 `match.enabled=false`）；server/protocol typecheck、改动文件 oxlint 与 oxfmt 通过。
+
+## 2026-12-19 model-aggregator-wire-default
+
+聚合代理新建 Ferry/方舟目标与默认配置改为透明透传（不写 `wireApi`），加载缺失 `wireApi` 的旧配置也显示透明，已有显式保存的协议保持不变；透明目标的路由测试返回三种协议对应的 `finalUrls` 并在界面展示“跟随入站协议”，方舟透明目标连通性探测改为请求归一化后的公共 Base URL 而非硬编码 `/responses`。
+
+Owned：`packages/protocol/src/model-aggregator.ts`、`model-aggregator-endpoint.ts`、`packages/server/src/server/model-aggregator/{routing.ts,service.ts}` 及定向测试、`packages/app/src/provider-settings/internal/model-aggregator-{form.ts,panel.tsx,target-page.tsx}` 及定向测试；文档 `docs/product-extensions/model-aggregator.md`。
+验证：protocol 端点映射 3 项、server 聚合定向 98 项、app 表单 17 项与 Chromium 浏览器 10 项通过；protocol/server typecheck、改动文件 oxlint 与 oxfmt 通过；app typecheck 仅剩既有 e2e 缺 server dist 报错。未重启共享 6767 daemon。
+
 ## 2026-12-19 lark-workbench-optimization
 
 飞书工作台优化：切换分类和导航时保留上一份消息与事项数据，避免列表闪烁；事项列表卡片压缩为两行高度（会话与时间、最新消息预览）。消息过滤前移到接收与补拉阶段，支持配置不关注的群聊和忽略的机器人，只有私聊人类、@我、满足条件的 @全体、会议、关注群/关注人及本人出站消息进入本地缓存、事项与 AI 上下文，其他群消息直接丢弃且不落缓存。发送消息支持 @用户、文字与图片（含纯图片），原始和关联消息支持图片展示与链接外部打开。事项总结宽松解析模型输出变体并区分可读错误与泛化异常；同步按会话拆分超时、保留进度并合并同范围并发请求。Project 设置新增任务完成静默（`project.quietCompletion`），开启后完成、失败与权限提醒不抖动、不显示感叹号并清除已有提醒。

@@ -193,15 +193,4 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
     backgroundColor: theme.colors.surface2,
   },
-  mentionChip: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-  },
-  mentionChipActive: {
-    borderColor: theme.colors.accent,
-    backgroundColor: theme.colors.surface2,
-  },
 }));

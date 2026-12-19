@@ -1347,12 +1347,30 @@ export const decodeMessageContent = (messageType: number, content: Buffer): stri
     if (messageType === 10) return "[表情包]";
     if (messageType === 11) return "[合并转发]";
     if (messageType === 15) return "[视频]";
-    if (messageType === 6) return "[系统消息]";
+    if (messageType === 6) return decodeSystemContent(content);
   } catch {
     return "[消息解析失败]";
   }
   return `[消息类型 ${messageType}]`;
 };
+
+function decodeSystemContent(content: Buffer): string {
+  try {
+    const system = decodeObject<{ template?: string; variables?: Record<string, string> }>(
+      "messages.SystemContent",
+      content,
+    );
+    const template = (system.template ?? "").trim();
+    if (!template) return "[系统消息]";
+    const text = template
+      .replace(/\{([a-zA-Z0-9_]+)\}/gu, (_match, key: string) => system.variables?.[key] ?? "")
+      .replace(/\s{2,}/gu, " ")
+      .trim();
+    return text || "[系统消息]";
+  } catch {
+    return "[系统消息]";
+  }
+}
 
 /** Convert the wire body once, before it becomes message_content or Agent data. */
 export function decodePersonalMessagePayload(
@@ -1371,6 +1389,7 @@ export function decodePersonalMessagePayload(
       const contentTypes: Record<number, string> = {
         4: "TextContent",
         2: "PostContent",
+        6: "SystemContent",
         14: "CardContent",
         // Image/file/video bodies are stored exactly as sent and share the
         // PutMessageRequest.Content wire schema (imageKey=2, fileKey=6,

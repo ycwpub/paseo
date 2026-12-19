@@ -7,6 +7,13 @@
 Owned：`packages/server/src/server/model-gateway-home.ts`、`model-gateway-home.test.ts`、`model-aggregator-home.test.ts`、`config.ts`、`bootstrap.ts`、`session.ts`、`websocket-server.ts`、`session/daemon/daemon-session.ts`、`process-management/service.ts`、`model-gateway/{paths,autostart,session}.ts`、`test-utils/paseo-daemon.ts`；文档 `docs/product-extensions/model-aggregator.md`。
 验证：home 迁移/解析定向测试 5 项、daemon 集成测试 1 项通过；server typecheck、改动文件 oxlint 与 oxfmt 通过。未提交、未合并，未重启共享 6767 daemon。
 
+## 2026-12-19 lark-workbench-six-fixes
+
+飞书工作台六项修复：个人协议 type=6 系统消息按 template/variables 解码，旧缓存「[系统消息]」占位升级不标记原文编辑；右侧 AI 面板移除与事项总结重复的「总结当前话题」按钮并改名为「AI 对话」，事项模式 AI 结果与草稿按事项 ID 稳定持久化；事项含多个子事项时可勾选多个，`handle_matter` 新增可选 `subMatterIds` 仅把所选子事项及其来源消息交给 AI；移除飞书发送框上方 @ 候选人列表并保留手填用户 ID；群聊详情头部提供「复制群名」。兼容未传 `subMatterIds` 的旧调用，仍处理整个事项。
+
+Owned：`packages/server/src/server/channels/lark/user-session/protocol/{lark.proto,proto.ts,proto.test.ts}`、`packages/server/src/server/channels/lark/lark-workbench-{store,service}.ts` 及测试、`packages/protocol/src/channel/lark/workbench*.ts`、`packages/app/src/lark-workbench/{inbox.tsx,styles.ts}`、`packages/app/e2e/browser/lark-workbench.browser.test.tsx`；文档 `docs/lark-workbench.md`。
+验证：协议/服务端事项、存储与系统消息定向测试 105 项、工作台 Chromium 浏览器 28 项通过；全仓 typecheck、oxlint 与 oxfmt 检查通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-19 model-aggregator-ark-model-name
 
 转发目标详情页方舟源模型的「模型名」改为根据接入点自动获取：新增聚合操作

@@ -46,6 +46,7 @@ import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
 import type { Theme } from "@/styles/theme";
 import { formatSystemDateTime } from "@/utils/system-clock";
 import { openExternalUrl } from "@/utils/open-external-url";
+import { copyToClipboard } from "@/utils/copy-to-clipboard";
 import {
   draftKey,
   filterWorkbenchMatters,
@@ -248,6 +249,8 @@ function AccountInbox(props: InboxProps) {
   const [busy, setBusy] = useState(false);
   const [checked, setChecked] = useState<string[]>([]);
   const [checkedMatters, setCheckedMatters] = useState<string[]>([]);
+  const [checkedSubMatters, setCheckedSubMatters] = useState<string[]>([]);
+  const [copiedChatName, setCopiedChatName] = useState(false);
   const meetingView = filter === "meeting" && props.meetings !== undefined;
   const boardMode = filter === "board";
   const matterMode =
@@ -261,7 +264,14 @@ function AccountInbox(props: InboxProps) {
   useEffect(() => {
     setDetailExpanded(false);
     setSubstitutePicker(false);
+    setCheckedSubMatters([]);
+    setCopiedChatName(false);
   }, [selectedId, selectedMatterId]);
+  useEffect(() => {
+    if (!copiedChatName) return;
+    const timer = setTimeout(() => setCopiedChatName(false), 1500);
+    return () => clearTimeout(timer);
+  }, [copiedChatName]);
   const [sources, setSources] = useState<LarkWorkbenchMessage[]>([]);
   const handoffs = useWorkbenchLocalState((state) => state.handoffs);
   const setHandoffState = useWorkbenchLocalState((state) => state.setHandoff);
@@ -342,6 +352,9 @@ function AccountInbox(props: InboxProps) {
   const selectedMatter = matterMode
     ? matterList.find((matter) => matter.id === selectedMatterId)
     : undefined;
+  const selectedSubMatterIds = selectedMatter
+    ? checkedSubMatters.filter((id) => selectedMatter.subMatters.some((sub) => sub.id === id))
+    : [];
   const linkedMatterMessages = selectedMatter
     ? knownMessages
         .filter((message) => selectedMatter.messageIds.includes(message.messageId))
@@ -735,7 +748,20 @@ function AccountInbox(props: InboxProps) {
     }
     setError("请先在飞书渠道配置替身模式，再设置会话替身。");
   }
-  async function delegateMatter(matter: LarkWorkbenchMatter) {
+  async function copyChatName() {
+    if (!selected) return;
+    const chat = props.conversations.find(
+      (entry) => entry.accountId === props.accountId && entry.chatId === selected.chatId,
+    );
+    const name = chat?.name || selected.chatName || selected.chatId;
+    try {
+      await copyToClipboard(name);
+      if (alive.current) setCopiedChatName(true);
+    } catch (reason) {
+      if (alive.current) setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  }
+  async function delegateMatter(matter: LarkWorkbenchMatter, subMatterIds?: string[]) {
     setHandoffBusy(matter.id);
     setError(null);
     try {
@@ -743,6 +769,7 @@ function AccountInbox(props: InboxProps) {
         op: "handle_matter",
         accountId: props.accountId,
         matterId: matter.id,
+        ...(subMatterIds?.length ? { subMatterIds } : {}),
         sendMode: handoffMode,
       });
       if (response.error) throw new Error(response.error);
@@ -817,6 +844,17 @@ function AccountInbox(props: InboxProps) {
               {selected.completed ? "恢复为未完成" : "标记已完成"}
             </Button>
           )}
+          {selected.chatType === "group" ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy}
+              accessibilityLabel={copiedChatName ? "已复制群名" : "复制群名"}
+              onPress={() => void copyChatName()}
+            >
+              {copiedChatName ? "已复制群名" : "复制群名"}
+            </Button>
+          ) : null}
           {followUserId && followUserId !== props.accountId ? (
             <Button
               size="sm"
@@ -981,7 +1019,7 @@ function AccountInbox(props: InboxProps) {
         ) : null}
         {!compact || panel === "ai" ? (
           <AiPanel
-            key={`ai:${selected.chatId}:${selected.threadId ?? ""}`}
+            key={`ai:${selectedMatter?.id ?? `${selected.chatId}:${selected.threadId ?? ""}`}`}
             {...props}
             messages={matterMode ? knownMessages : props.messages}
             selected={selected}
@@ -989,7 +1027,13 @@ function AccountInbox(props: InboxProps) {
             handoffMode={handoffMode}
             onHandoffModeChange={setHandoffMode}
             handoffBusyId={handoffBusy}
-            onDelegate={(matter) => void delegateMatter(matter)}
+            checkedSubMatters={selectedSubMatterIds}
+            onToggleSubMatter={(id) =>
+              setCheckedSubMatters((value) =>
+                value.includes(id) ? value.filter((entry) => entry !== id) : [...value, id],
+              )
+            }
+            onDelegate={(matter, subMatterIds) => void delegateMatter(matter, subMatterIds)}
             panelFlex={compact ? 1 : 2 - sourceFlex}
             onSelectSource={(id) => void locateSource(id)}
           />
@@ -2111,16 +2155,6 @@ function SourcePanel(
     .split(/[\s,，;；]+/u)
     .map((id) => id.trim())
     .filter(Boolean);
-  const mentionCandidates = (props.profiles ?? [])
-    .filter((profile) => profile.accountId === accountId)
-    .slice(0, 12);
-  function toggleMention(userId: string) {
-    setMentionsText(
-      mentionIds.includes(userId)
-        ? mentionIds.filter((id) => id !== userId).join(", ")
-        : [...mentionIds, userId].join(", "),
-    );
-  }
   async function pickImagesForSend() {
     try {
       const images = await pickImages();
@@ -2412,26 +2446,6 @@ function SourcePanel(
           editable={localReady && !pending && !busy}
           onChangeText={setMentionsText}
         />
-        {mentionCandidates.length ? (
-          <View style={styles.row}>
-            {mentionCandidates.map((profile) => (
-              <Pressable
-                key={profile.userId}
-                accessibilityRole="button"
-                accessibilityLabel={`@${profile.name || profile.userId}`}
-                accessibilityState={{ selected: mentionIds.includes(profile.userId) }}
-                disabled={busy || Boolean(pending)}
-                onPress={() => toggleMention(profile.userId)}
-                style={[
-                  styles.mentionChip,
-                  mentionIds.includes(profile.userId) && styles.mentionChipActive,
-                ]}
-              >
-                <Text style={styles.muted}>@{profile.name || profile.userId}</Text>
-              </Pressable>
-            ))}
-          </View>
-        ) : null}
         <View style={styles.row}>
           <Button
             size="sm"
@@ -2487,13 +2501,21 @@ function AiPanel(
     handoffMode: "review" | "auto";
     onHandoffModeChange: (mode: "review" | "auto") => void;
     handoffBusyId?: string | null;
-    onDelegate: (matter: LarkWorkbenchMatter) => void;
+    checkedSubMatters: string[];
+    onToggleSubMatter: (id: string) => void;
+    onDelegate: (matter: LarkWorkbenchMatter, subMatterIds?: string[]) => void;
     onSelectSource: (id: string) => void;
   },
 ) {
   const styles = useWorkbenchStyles();
   const { selected, matter } = props;
-  const key = draftKey(props.serverId, props.accountId, selected.chatId, selected.threadId, "ai");
+  const key = draftKey(
+    props.serverId,
+    props.accountId,
+    matter?.chatId ?? selected.chatId,
+    matter ? `matter:${matter.id}` : selected.threadId,
+    "ai",
+  );
   const prompt = useWorkbenchLocalState((state) => state.drafts[key] ?? "");
   const setDraft = useWorkbenchLocalState((state) => state.setDraft);
   const result = useWorkbenchLocalState((state) => state.ai[key]);
@@ -2501,8 +2523,10 @@ function AiPanel(
   const setResult = useWorkbenchLocalState((state) => state.setAi);
   const version = JSON.stringify(
     props.messages
-      .filter(
-        (message) => message.chatId === selected.chatId && message.threadId === selected.threadId,
+      .filter((message) =>
+        matter
+          ? matter.messageIds.includes(message.messageId)
+          : message.chatId === selected.chatId && message.threadId === selected.threadId,
       )
       .map((message) => [message.id, message.content, message.deleted]),
   );
@@ -2571,7 +2595,7 @@ function AiPanel(
       if (alive.current) setHandoffSending(false);
     }
   }
-  async function ai(kind: "summary" | "reply") {
+  async function ai() {
     setPending(key, true);
     setError(null);
     try {
@@ -2580,7 +2604,7 @@ function AiPanel(
         accountId: props.accountId,
         chatId: selected.chatId,
         threadId: selected.threadId,
-        kind,
+        kind: "reply",
         prompt: prompt.trim() || undefined,
       });
       if (response.error) throw new Error(response.error);
@@ -2632,9 +2656,30 @@ function AiPanel(
                   style={styles.card}
                   testID={`workbench-submatter-${subMatter.id}`}
                 >
-                  <Text style={styles.title}>
-                    {subMatter.title} · {subMatter.status === "done" ? "已完成" : "未完成"}
-                  </Text>
+                  <View style={styles.row}>
+                    {matter.subMatters.length > 1 ? (
+                      <Pressable
+                        accessibilityRole="checkbox"
+                        accessibilityLabel={`选择子事项 ${subMatter.title}`}
+                        accessibilityState={{
+                          checked: props.checkedSubMatters.includes(subMatter.id),
+                        }}
+                        onPress={() => props.onToggleSubMatter(subMatter.id)}
+                        style={[
+                          styles.compactMatterCheck,
+                          props.checkedSubMatters.includes(subMatter.id) &&
+                            styles.compactMatterCheckActive,
+                        ]}
+                      >
+                        {props.checkedSubMatters.includes(subMatter.id) ? (
+                          <Text style={styles.compactMatterCheckText}>✓</Text>
+                        ) : null}
+                      </Pressable>
+                    ) : null}
+                    <Text style={styles.title}>
+                      {subMatter.title} · {subMatter.status === "done" ? "已完成" : "未完成"}
+                    </Text>
+                  </View>
                   {subMatter.summary ? (
                     <Text selectable style={styles.text}>
                       {subMatter.summary}
@@ -2660,9 +2705,9 @@ function AiPanel(
             )}
           </>
         ) : null}
-        <Text style={styles.title}>消息总结 / AI 对话</Text>
+        <Text style={styles.title}>AI 对话</Text>
         {sourceVersion && sourceVersion !== version ? (
-          <Text style={styles.muted}>来源已有新消息或内容更新，请刷新总结。</Text>
+          <Text style={styles.muted}>来源已有新消息或内容更新，可重新发送 AI 指令。</Text>
         ) : null}
         <Text style={styles.muted}>
           Project：{projectId ?? "尚未配置"}（{settings?.projectId ? "会话专属" : "账号默认"}）
@@ -2670,14 +2715,11 @@ function AiPanel(
         <Text style={styles.muted}>
           模型：{settings?.model ?? props.config.defaultModel ?? "Project 默认"}
         </Text>
-        <Button variant="outline" disabled={busy || !projectId} onPress={() => void ai("summary")}>
-          总结当前话题
-        </Button>
         <Text selectable style={styles.text}>
           {result?.summary ??
             (result?.agentId
               ? "指令已交给 AI，可打开会话查看实时输出。"
-              : "按需总结当前会话或话题，提取关键事实和待办。")}
+              : "通过下方 AI 指令继续对话、分析或起草，结果会保存在本机。")}
         </Text>
         {result?.sourceScope ? (
           <Text style={styles.muted}>
@@ -2703,7 +2745,16 @@ function AiPanel(
         {matter ? (
           <View style={styles.card} testID="workbench-handoff">
             <Text style={styles.title}>指派 AI 处理</Text>
-            <Text style={styles.muted}>把当前事项交给 AI 处理，并选择处理结果的发送方式。</Text>
+            <Text style={styles.muted}>
+              {props.checkedSubMatters.length
+                ? `将已选 ${props.checkedSubMatters.length} 个子事项交给 AI 处理，并选择处理结果的发送方式。`
+                : "把当前事项交给 AI 处理，并选择处理结果的发送方式。"}
+            </Text>
+            {matter.subMatters.length > 1 ? (
+              <Text style={styles.muted}>
+                可勾选上方子事项只处理所选内容；未勾选时处理整个事项。
+              </Text>
+            ) : null}
             <View style={styles.row}>
               <Button
                 size="sm"
@@ -2723,7 +2774,7 @@ function AiPanel(
             <Button
               variant="outline"
               disabled={busy || handoffSending || props.handoffBusyId === matter.id || !projectId}
-              onPress={() => props.onDelegate(matter)}
+              onPress={() => props.onDelegate(matter, props.checkedSubMatters)}
             >
               {props.handoffBusyId === matter.id ? "AI 处理中…" : "指派 AI 处理"}
             </Button>
@@ -2781,7 +2832,7 @@ function AiPanel(
           </Text>
         ) : null}
         {!projectId ? <Text style={styles.muted}>请先配置账号默认或会话专属 Project。</Text> : null}
-        <Button disabled={!prompt.trim() || busy || !projectId} onPress={() => void ai("reply")}>
+        <Button disabled={!prompt.trim() || busy || !projectId} onPress={() => void ai()}>
           发送 AI 指令
         </Button>
       </View>

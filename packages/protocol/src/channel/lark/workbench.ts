@@ -309,6 +309,7 @@ export const LarkWorkbenchActionSchema: z.ZodType<LarkWorkbenchAction> = z.discr
       op: z.literal("handle_matter"),
       accountId: id,
       matterId: id,
+      subMatterIds: z.array(id).max(200).optional(),
       sendMode: z.enum(["review", "auto"]),
       prompt: z.string().max(64000).optional(),
     }),

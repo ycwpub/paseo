@@ -652,7 +652,10 @@ export class LarkWorkbenchStore {
       completed: old?.completed ?? false,
       completedAt: old?.completedAt,
       deleted: m.raw.status === 2 || m.raw.isDeleted === true || old?.deleted,
-      edited: old?.edited || Boolean(old && old.content !== m.content),
+      edited:
+        old?.edited ||
+        (Boolean(old && old.content !== m.content) &&
+          !(m.type === 6 && old?.content === "[系统消息]")),
     };
     const hasConversation = state.conversations.some(
       (c) => c.accountId === input.accountId && c.chatId === m.chatId,

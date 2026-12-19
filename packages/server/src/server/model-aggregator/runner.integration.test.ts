@@ -76,6 +76,16 @@ describe("aggregator runner (end-to-end)", () => {
       res.end(JSON.stringify({ ok: true, via: "ferry" }));
     });
     ark = await startMockUpstream((req, res) => {
+      if (req.url === "/custom/models") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            object: "list",
+            data: [{ id: "ep-abc", name: "Mapped Ark Model", context_window: 128000 }],
+          }),
+        );
+        return;
+      }
       if (req.url === "/api/v3/responses" && req.headers.accept?.includes("text/event-stream")) {
         res.writeHead(200, { "content-type": "text/event-stream" });
         writeDelayedSse(res);
@@ -102,6 +112,21 @@ describe("aggregator runner (end-to-end)", () => {
           name: "Ark",
           baseUrl: `http://127.0.0.1:${ark.port}/api/v3`,
           auth: { type: "bearer", secret: "ark-secret" },
+        },
+        {
+          id: "envark",
+          name: "Env Ark",
+          baseUrl: `http://127.0.0.1:${ark.port}/api/v3`,
+          auth: { type: "bearer", envKey: "TEST_AGG_KEY" },
+        },
+        {
+          id: "mapped",
+          name: "Mapped",
+          baseUrl: `http://127.0.0.1:${ark.port}/api/v3`,
+          auth: { type: "bearer", secret: "ark-secret" },
+          modelsUrl: `http://127.0.0.1:${ark.port}/custom/models`,
+          models: ["static-only"],
+          modelMapping: { prefix: "team/", renames: { "ep-abc": "renamed" } },
         },
       ],
       routes: [
@@ -133,6 +158,33 @@ describe("aggregator runner (end-to-end)", () => {
           targetId: "ark",
           modelOverride: "ep-real",
         },
+        {
+          id: "r4",
+          name: "env",
+          enabled: true,
+          match: "prefix",
+          pattern: "env-",
+          priority: 95,
+          targetId: "envark",
+        },
+        {
+          id: "r5",
+          name: "mapped-renamed",
+          enabled: true,
+          match: "exact",
+          pattern: "team/renamed",
+          priority: 120,
+          targetId: "mapped",
+        },
+        {
+          id: "r6",
+          name: "mapped-static",
+          enabled: true,
+          match: "exact",
+          pattern: "team/static-only",
+          priority: 119,
+          targetId: "mapped",
+        },
       ],
     };
     await writeFile(path.join(dir, "runtime.json"), JSON.stringify(runtime), { mode: 0o600 });
@@ -142,6 +194,7 @@ describe("aggregator runner (end-to-end)", () => {
         ...process.env,
         AGGREGATOR_RUNTIME: path.join(dir, "runtime.json"),
         AGGREGATOR_PORT: String(runnerPort),
+        TEST_AGG_KEY: "env-secret",
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -174,11 +227,11 @@ describe("aggregator runner (end-to-end)", () => {
     expect(await res.json()).toMatchObject({ ok: true, service: "paseo-model-aggregator" });
   });
 
-  it("routes ferry prefix to the ferry base path with auth and unchanged body", async () => {
+  it("routes ferry prefix to the ferry base path with target auth and unchanged body", async () => {
     const body = JSON.stringify({ model: "ferry-x", input: "hi" });
     const res = await fetch(`${baseUrl}/v1/responses`, {
       method: "POST",
-      headers: { "content-type": "application/json", authorization: "Bearer client-token" },
+      headers: { "content-type": "application/json" },
       body,
     });
     expect(res.status).toBe(200);
@@ -187,6 +240,52 @@ describe("aggregator runner (end-to-end)", () => {
     expect(captured.url).toBe("/v1/responses");
     expect(captured.headers.authorization).toBe("Bearer ferry-token");
     expect(captured.body).toBe(body); // no rewrite -> byte-identical
+  });
+
+  it("keeps the caller credential ahead of the target credential", async () => {
+    const res = await fetch(`${baseUrl}/v1/responses`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer client-token" },
+      body: JSON.stringify({ model: "ferry-x", input: "hi" }),
+    });
+    expect(res.status).toBe(200);
+    expect(ferry.captured.at(-1)!.headers.authorization).toBe("Bearer client-token");
+  });
+
+  it("ignores the synthetic placeholder credential sent by generated agent configs", async () => {
+    const res = await fetch(`${baseUrl}/v1/responses`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer aggregator" },
+      body: JSON.stringify({ model: "ferry-x" }),
+    });
+    expect(res.status).toBe(200);
+    expect(ferry.captured.at(-1)!.headers.authorization).toBe("Bearer ferry-token");
+  });
+
+  it("resolves target credentials from an envKey when the caller passes none", async () => {
+    await fetch(`${baseUrl}/v1/responses`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "env-model" }),
+    });
+    expect(ark.captured.at(-1)!.headers.authorization).toBe("Bearer env-secret");
+    await fetch(`${baseUrl}/v1/responses`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer caller-key" },
+      body: JSON.stringify({ model: "env-model" }),
+    });
+    expect(ark.captured.at(-1)!.headers.authorization).toBe("Bearer caller-key");
+  });
+
+  it("maps prefixed and renamed model ids back to the upstream model", async () => {
+    await fetch(`${baseUrl}/v1/responses`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "team/renamed" }),
+    });
+    const captured = ark.captured.at(-1)!;
+    expect(JSON.parse(captured.body).model).toBe("ep-abc");
+    expect(captured.headers.authorization).toBe("Bearer ark-secret");
   });
 
   it("maps ep- model to ark /api/v3/responses without /v1 doubling", async () => {
@@ -238,5 +337,9 @@ describe("aggregator runner (end-to-end)", () => {
     const res = await fetch(`${baseUrl}/v1/models`);
     const json = await res.json();
     expect(json.data.map((m: { id?: string }) => m.id)).toContain("ferry-only");
+    expect(json.data.map((m: { id?: string }) => m.id)).toContain("team/renamed");
+    expect(json.data.map((m: { id?: string }) => m.id)).toContain("team/static-only");
+    const mapped = json.data.find((m: { id?: string }) => m.id === "team/renamed");
+    expect(mapped).toMatchObject({ target_id: "mapped", upstream_id: "ep-abc" });
   });
 });

@@ -25,10 +25,21 @@ export interface UnitRenderOptions {
   outLog: string;
   errLog: string;
   label: string;
+  /** Extra environment variables resolved at install time (for target auth envKey). */
+  environment?: Record<string, string>;
+}
+
+function envEntries(environment?: Record<string, string>): Array<[string, string]> {
+  return Object.entries(environment ?? {})
+    .filter(([key, value]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && value.trim().length > 0)
+    .sort(([a], [b]) => a.localeCompare(b));
 }
 
 export function renderLaunchAgent(options: UnitRenderOptions): string {
   const args = [options.nodePath, options.runnerPath];
+  const extraEnv = envEntries(options.environment)
+    .map(([key, value]) => `<key>${xmlEscape(key)}</key><string>${xmlEscape(value)}</string>`)
+    .join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -38,7 +49,7 @@ export function renderLaunchAgent(options: UnitRenderOptions): string {
     .join("")}</array>
 <key>EnvironmentVariables</key><dict><key>AGGREGATOR_RUNTIME</key><string>${xmlEscape(
     options.runtimePath,
-  )}</string></dict>
+  )}</string>${extraEnv ? `\n${extraEnv}` : ""}</dict>
 <key>WorkingDirectory</key><string>${xmlEscape(path.dirname(options.runnerPath))}</string>
 <key>RunAtLoad</key><true/>
 <key>KeepAlive</key><true/>
@@ -51,6 +62,9 @@ export function renderLaunchAgent(options: UnitRenderOptions): string {
 
 export function renderSystemdUnit(options: UnitRenderOptions): string {
   const command = `${systemdQuote(options.nodePath)} ${systemdQuote(options.runnerPath)}`;
+  const extraEnv = envEntries(options.environment)
+    .map(([key, value]) => `\nEnvironment=${systemdQuote(`${key}=${value}`)}`)
+    .join("");
   return `[Unit]
 Description=Paseo transparent model aggregator
 After=network-online.target
@@ -60,7 +74,7 @@ Wants=network-online.target
 Type=simple
 ExecStart=${command}
 WorkingDirectory=${options.runnerPath.replaceAll("%", "%%").replace(/\/[^/]*$/, "")}
-Environment=AGGREGATOR_RUNTIME=${options.runtimePath}
+Environment=AGGREGATOR_RUNTIME=${options.runtimePath}${extraEnv}
 Restart=always
 RestartSec=3
 StandardOutput=append:${options.outLog}

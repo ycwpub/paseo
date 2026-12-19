@@ -788,4 +788,87 @@ describe("aggregator model TPM coordination", () => {
       await fallbackMock.close();
     }
   }, 20000);
+
+  it("derives model-level buckets and shares them across aliases of one upstream model", async () => {
+    const mock = await startMockUpstream(async (_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(responsesSse(10));
+    });
+    const port = await freePort();
+    const runtime = {
+      host: "127.0.0.1",
+      port,
+      maxBodyBytes: 1024 * 1024,
+      targets: [
+        {
+          id: "mock",
+          name: "Mock Ark",
+          baseUrl: `http://127.0.0.1:${mock.port}/v1`,
+          auth: { type: "bearer", secret: "upstream-key" },
+          modelQuotas: { "ep-one": 100 },
+        },
+      ],
+      routes: [
+        {
+          id: "team-main",
+          name: "team main",
+          enabled: true,
+          match: "exact",
+          pattern: "team/main",
+          priority: 100,
+          targetId: "mock",
+          modelOverride: "ep-one",
+        },
+        {
+          id: "other-main",
+          name: "other main",
+          enabled: true,
+          match: "exact",
+          pattern: "other/main",
+          priority: 100,
+          targetId: "mock",
+          modelOverride: "ep-one",
+        },
+        {
+          id: "fallback",
+          name: "fallback",
+          enabled: true,
+          match: "exact",
+          pattern: "ep-two",
+          priority: 100,
+          targetId: "mock",
+          modelOverride: "ep-two",
+          quotaTpm: 50,
+        },
+      ],
+      defaultTargetId: "mock",
+      quota: quotaConfig({ groups: [] }),
+    };
+    const runner = await startRunner({ runtime });
+    try {
+      for (const model of ["team/main", "other/main", "ep-two"]) {
+        const response = await fetch(
+          `${runner.baseUrl}/v1/responses`,
+          POST_JSON({ model, input: "hi" }),
+        );
+        expect(response.status).toBe(200);
+      }
+      let grants: Array<Record<string, unknown>> = [];
+      for (let attempt = 0; attempt < 100; attempt++) {
+        grants = runner.entries().filter((entry) => entry.msg === "quota granted");
+        if (grants.length === 3) break;
+        await sleep(20);
+      }
+      expect(grants).toHaveLength(3);
+      const byRoute = new Map(grants.map((entry) => [entry.routeId, entry]));
+      expect(byRoute.get("team-main")?.source).toBe("target-model");
+      expect(byRoute.get("team-main")?.limitTokens).toBe(100);
+      expect(byRoute.get("team-main")?.groupId).toBe(byRoute.get("other-main")?.groupId);
+      expect(byRoute.get("fallback")?.groupId).not.toBe(byRoute.get("team-main")?.groupId);
+      expect(byRoute.get("fallback")?.limitTokens).toBe(50);
+    } finally {
+      await runner.close();
+      await mock.close();
+    }
+  }, 20000);
 });

@@ -6,13 +6,15 @@ import { Field, FormTextInput } from "@/components/ui/form-field";
 import { Switch } from "@/components/ui/switch";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import type {
+  AggregatorAgent,
   ModelAggregatorAction,
   ModelAggregatorStatus,
 } from "@getpaseo/protocol/model-aggregator";
+import type { ModelSourceConfig } from "@getpaseo/protocol/model-sources";
 import {
   buildSavePayload,
-  createEmptyQuotaGroup,
   createEmptyRoute,
   createEmptyTarget,
   formFromStatus,
@@ -20,7 +22,6 @@ import {
   validateForm,
   type AggregatorFormState,
   type AggregatorQuotaCoordinatorMode,
-  type AggregatorQuotaGroupDraft,
   type AggregatorRouteDraft,
   type AggregatorTargetDraft,
 } from "./model-aggregator-form";
@@ -175,6 +176,7 @@ interface TextFieldProps {
   onChangeText: (value: string) => void;
   testID?: string;
   secure?: boolean;
+  multiline?: boolean;
   placeholder?: string;
   keyboardType?: "default" | "numeric";
 }
@@ -185,6 +187,7 @@ function TextField({
   onChangeText,
   testID,
   secure = false,
+  multiline = false,
   placeholder,
   keyboardType,
 }: TextFieldProps) {
@@ -195,6 +198,7 @@ function TextField({
         value={value}
         onChangeText={handleChange}
         secureTextEntry={secure}
+        multiline={multiline}
         placeholder={placeholder}
         keyboardType={keyboardType}
         testID={testID}
@@ -268,6 +272,30 @@ function TargetRow({ target, index, busy, styles, onPatch, onTest, onDelete }: T
     (v: string) => onPatch(target.id, { secretInput: v }),
     [onPatch, target.id],
   );
+  const handleEnvKey = useCallback(
+    (v: string) => onPatch(target.id, { envKey: v }),
+    [onPatch, target.id],
+  );
+  const handleModelsUrl = useCallback(
+    (v: string) => onPatch(target.id, { modelsUrl: v }),
+    [onPatch, target.id],
+  );
+  const handleModelsText = useCallback(
+    (v: string) => onPatch(target.id, { modelsText: v }),
+    [onPatch, target.id],
+  );
+  const handleModelPrefix = useCallback(
+    (v: string) => onPatch(target.id, { modelPrefix: v }),
+    [onPatch, target.id],
+  );
+  const handleRenamesText = useCallback(
+    (v: string) => onPatch(target.id, { renamesText: v }),
+    [onPatch, target.id],
+  );
+  const handleModelQuotasText = useCallback(
+    (v: string) => onPatch(target.id, { modelQuotasText: v }),
+    [onPatch, target.id],
+  );
   const handleAuthNone = useCallback(
     () => onPatch(target.id, { authKind: "none" }),
     [onPatch, target.id],
@@ -334,7 +362,18 @@ function TargetRow({ target, index, busy, styles, onPatch, onTest, onDelete }: T
       {target.authKind !== "none" ? (
         <>
           <TextField
-            label={target.secretConfigured ? "密钥（留空保持不变）" : "密钥"}
+            label="密钥环境变量（可空）"
+            value={target.envKey}
+            onChangeText={handleEnvKey}
+            placeholder="如 LIFE_SETTLE_ONCALL_ARK_API_KEY"
+            testID={`agg-target-env-${index}`}
+          />
+          <Text style={styles.hint}>
+            填写后由代理进程从环境变量读取密钥，无需在 Paseo 保存明文；调用方请求自带
+            Authorization/X-Api-Key 时以上游请求为准。
+          </Text>
+          <TextField
+            label={target.secretConfigured ? "密钥（留空保持不变）" : "密钥（可空）"}
             value={target.secretInput}
             onChangeText={handleSecret}
             secure
@@ -342,11 +381,49 @@ function TargetRow({ target, index, busy, styles, onPatch, onTest, onDelete }: T
           />
           <Text style={styles.hint}>
             {target.secretConfigured
-              ? "已保存密钥；输入新值可覆盖。"
-              : "密钥仅写入本机 0600 私有快照。"}
+              ? "已配置认证；填写环境变量名或输入新密钥可覆盖。"
+              : "不填环境变量时，密钥仅写入本机 0600 私有快照。"}
           </Text>
         </>
       ) : null}
+      <TextField
+        label="模型列表地址（可空，默认 Base URL + /models）"
+        value={target.modelsUrl}
+        onChangeText={handleModelsUrl}
+        placeholder="https://example.com/v1/models"
+        testID={`agg-target-models-url-${index}`}
+      />
+      <TextField
+        label="静态模型（可空，每行或逗号分隔）"
+        value={target.modelsText}
+        onChangeText={handleModelsText}
+        multiline
+        placeholder="ep-2026..."
+        testID={`agg-target-models-${index}`}
+      />
+      <TextField
+        label="模型统一前缀（可空）"
+        value={target.modelPrefix}
+        onChangeText={handleModelPrefix}
+        placeholder="如 ark/"
+        testID={`agg-target-prefix-${index}`}
+      />
+      <TextField
+        label="模型重命名（可空，每行 upstream=exposed）"
+        value={target.renamesText}
+        onChangeText={handleRenamesText}
+        multiline
+        placeholder="ep-2026-xxx=ark-main"
+        testID={`agg-target-renames-${index}`}
+      />
+      <TextField
+        label="模型额度（可空，每行上游模型=TPM）"
+        value={target.modelQuotasText}
+        onChangeText={handleModelQuotasText}
+        multiline
+        placeholder="ep-2026-xxx=120000"
+        testID={`agg-target-quotas-${index}`}
+      />
     </View>
   );
 }
@@ -367,27 +444,10 @@ function TargetChoice({ targetId, label, active, onPick }: TargetChoiceProps) {
   );
 }
 
-interface QuotaGroupChoiceProps {
-  groupId: string;
-  label: string;
-  active: boolean;
-  onPick: (groupId: string) => void;
-}
-
-function QuotaGroupChoice({ groupId, label, active, onPick }: QuotaGroupChoiceProps) {
-  const handlePick = useCallback(() => onPick(groupId), [onPick, groupId]);
-  return (
-    <ChoiceButton active={active} onPress={handlePick}>
-      {label}
-    </ChoiceButton>
-  );
-}
-
 interface RouteRowProps {
   route: AggregatorRouteDraft;
   index: number;
   targets: AggregatorTargetDraft[];
-  quotaGroups: AggregatorQuotaGroupDraft[];
   atFirst: boolean;
   atLast: boolean;
   styles: AggregatorStyles;
@@ -400,7 +460,6 @@ function RouteRow({
   route,
   index,
   targets,
-  quotaGroups,
   atFirst,
   atLast,
   styles,
@@ -447,8 +506,8 @@ function RouteRow({
     (targetId: string) => onPatch(route.id, { targetId }),
     [onPatch, route.id],
   );
-  const handleQuotaGroup = useCallback(
-    (groupValue: string) => onPatch(route.id, { quotaGroupId: groupValue }),
+  const handleQuotaTpm = useCallback(
+    (value: string) => onPatch(route.id, { quotaTpm: value.replace(/[^0-9]/g, "") }),
     [onPatch, route.id],
   );
 
@@ -505,26 +564,14 @@ function RouteRow({
           ))}
         </View>
       </View>
-      <View style={styles.field}>
-        <Text style={styles.label}>额度组（可选）</Text>
-        <View style={styles.row}>
-          <QuotaGroupChoice
-            groupId=""
-            label="不使用"
-            active={!route.quotaGroupId}
-            onPick={handleQuotaGroup}
-          />
-          {quotaGroups.map((group) => (
-            <QuotaGroupChoice
-              key={group.id}
-              groupId={group.id}
-              label={group.name || group.id}
-              active={route.quotaGroupId === group.id}
-              onPick={handleQuotaGroup}
-            />
-          ))}
-        </View>
-      </View>
+      <TextField
+        label="兜底 TPM（可空，未配置模型额度时使用）"
+        value={route.quotaTpm}
+        onChangeText={handleQuotaTpm}
+        placeholder="仅缺少目标模型额度时生效"
+        testID={`agg-route-quota-tpm-${index}`}
+        keyboardType="numeric"
+      />
       <TextField
         label="模型映射（可选，改写上游 model）"
         value={route.modelOverride}
@@ -553,6 +600,8 @@ interface OverviewCardProps {
   onStop: () => void;
   onRestart: () => void;
   onImport: () => void;
+  onListModels: () => void;
+  onImportApiProviders: () => void;
 }
 
 function OverviewCard({
@@ -566,6 +615,8 @@ function OverviewCard({
   onStop,
   onRestart,
   onImport,
+  onListModels,
+  onImportApiProviders,
 }: OverviewCardProps) {
   const styles = useAggregatorStyles();
   const running = status?.running ?? false;
@@ -636,6 +687,23 @@ function OverviewCard({
         </Button>
         <Button size="sm" variant="outline" loading={busyKey === "import"} onPress={onImport}>
           导入现有代理
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={!running}
+          loading={busyKey === "listModels"}
+          onPress={onListModels}
+        >
+          刷新模型列表
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          loading={busyKey === "importApi"}
+          onPress={onImportApiProviders}
+        >
+          导入 API 模型提供方
         </Button>
         <Button size="sm" variant="outline" onPress={onToggleLogs}>
           {showLogs ? "隐藏日志" : "查看日志"}
@@ -767,7 +835,6 @@ function TargetsCard({ targets, busyKey, onAdd, onPatch, onTest, onDelete }: Tar
 interface RoutesCardProps {
   routes: AggregatorRouteDraft[];
   targets: AggregatorTargetDraft[];
-  quotaGroups: AggregatorQuotaGroupDraft[];
   defaultTargetId: string;
   onAdd: () => void;
   onPatch: (id: string, patch: Partial<AggregatorRouteDraft>) => void;
@@ -779,7 +846,6 @@ interface RoutesCardProps {
 function RoutesCard({
   routes,
   targets,
-  quotaGroups,
   defaultTargetId,
   onAdd,
   onPatch,
@@ -803,7 +869,6 @@ function RoutesCard({
           route={route}
           index={index}
           targets={targets}
-          quotaGroups={quotaGroups}
           atFirst={index === 0}
           atLast={index === routes.length - 1}
           styles={styles}
@@ -833,67 +898,12 @@ function RoutesCard({
   );
 }
 
-interface QuotaGroupRowProps {
-  group: AggregatorQuotaGroupDraft;
-  index: number;
-  onPatchGroup: (index: number, patchValue: Partial<AggregatorQuotaGroupDraft>) => void;
-  onDeleteGroup: (index: number) => void;
-}
-
-function QuotaGroupRow({ group, index, onPatchGroup, onDeleteGroup }: QuotaGroupRowProps) {
-  const styles = useAggregatorStyles();
-  const handleId = useCallback(
-    (value: string) => onPatchGroup(index, { id: value }),
-    [onPatchGroup, index],
-  );
-  const handleName = useCallback(
-    (value: string) => onPatchGroup(index, { name: value }),
-    [onPatchGroup, index],
-  );
-  const handleTpm = useCallback(
-    (value: string) => onPatchGroup(index, { tpm: value.replace(/[^0-9]/g, "") }),
-    [onPatchGroup, index],
-  );
-  const handleDelete = useCallback(() => onDeleteGroup(index), [onDeleteGroup, index]);
-
-  return (
-    <View style={styles.block} testID={`agg-quota-group-${index}`}>
-      <TextField
-        label="额度组 ID（跨机器需一致）"
-        value={group.id}
-        onChangeText={handleId}
-        testID={`agg-quota-group-id-${index}`}
-      />
-      <View style={styles.row}>
-        <View style={styles.flex1}>
-          <TextField label="名称" value={group.name} onChangeText={handleName} />
-        </View>
-        <View style={styles.flex1}>
-          <TextField
-            label="每分钟 token 数（TPM）"
-            value={group.tpm}
-            onChangeText={handleTpm}
-            testID={`agg-quota-tpm-${index}`}
-            keyboardType="numeric"
-          />
-        </View>
-        <Button size="sm" variant="ghost" onPress={handleDelete}>
-          删除
-        </Button>
-      </View>
-    </View>
-  );
-}
-
 interface QuotaCardProps {
   form: AggregatorFormState;
   onChange: (patchValue: Partial<AggregatorFormState>) => void;
-  onAddGroup: () => void;
-  onPatchGroup: (index: number, patchValue: Partial<AggregatorQuotaGroupDraft>) => void;
-  onDeleteGroup: (index: number) => void;
 }
 
-function QuotaCard({ form, onChange, onAddGroup, onPatchGroup, onDeleteGroup }: QuotaCardProps) {
+function QuotaCard({ form, onChange }: QuotaCardProps) {
   const styles = useAggregatorStyles();
   const handleEnabled = useCallback(
     (value: boolean) => onChange({ quotaEnabled: value }),
@@ -984,27 +994,11 @@ function QuotaCard({ form, onChange, onAddGroup, onPatchGroup, onDeleteGroup }: 
           />
         </View>
       </View>
-      <View style={styles.row}>
-        <Text style={styles.cardTitle}>额度组（{form.quotaGroups.length}）</Text>
-        <View style={styles.grow} />
-        <Button size="sm" variant="outline" onPress={onAddGroup}>
-          添加额度组
-        </Button>
-      </View>
-      {form.quotaGroups.map((group, index) => (
-        <QuotaGroupRow
-          key={group.key ?? group.id}
-          group={group}
-          index={index}
-          onPatchGroup={onPatchGroup}
-          onDeleteGroup={onDeleteGroup}
-        />
-      ))}
-      {form.quotaGroups.length === 0 ? (
-        <Text style={styles.hint}>
-          还没有额度组。同一 API Key + 同一方舟接入点共用一个额度组，并在路由规则中绑定。
-        </Text>
-      ) : null}
+      <Text style={styles.hint}>
+        额度按模型配置：在「转发目标」中按上游模型填写
+        TPM；同一上游模型的多个别名自动共用一个令牌桶，路由只负责选择目标与模型。未配置模型 TPM
+        时使用路由上的兜底 TPM。
+      </Text>
       <View style={styles.field}>
         <Text style={styles.label}>共享额度协调</Text>
         <View style={styles.row}>
@@ -1147,6 +1141,175 @@ function CodexCard({ busy, port, host, onWrite, onWriteDefault }: CodexCardProps
   );
 }
 
+interface ModelsCardProps {
+  models: ModelAggregatorStatus["models"];
+  busy: boolean;
+  onRefresh: () => void;
+}
+
+function ModelsCard({ models, busy, onRefresh }: ModelsCardProps) {
+  const styles = useAggregatorStyles();
+  const list = models ?? [];
+  return (
+    <SettingsCard>
+      <View style={styles.row}>
+        <Text style={styles.cardTitle}>聚合模型列表{models ? `（${list.length}）` : ""}</Text>
+        <View style={styles.grow} />
+        <Button size="sm" variant="outline" loading={busy} onPress={onRefresh}>
+          拉取列表
+        </Button>
+      </View>
+      <Text style={styles.hint}>
+        调用聚合代理 /v1/models，汇总各下游模型并按前缀/重命名规则输出。
+      </Text>
+      {list.length > 0 ? (
+        <View style={styles.checksWrap}>
+          {list.slice(0, 60).map((model) => (
+            <Text key={`${model.id}-${model.targetId ?? ""}`} style={styles.mono}>
+              {model.id}
+              {model.targetId ? ` · ${model.targetId}` : ""}
+            </Text>
+          ))}
+          {list.length > 60 ? (
+            <Text style={styles.hint}>仅显示前 60 个，共 {list.length} 个模型。</Text>
+          ) : null}
+        </View>
+      ) : (
+        <Text style={styles.hint}>
+          {models ? "当前没有模型；请检查下游模型列表地址或静态模型配置。" : "尚未拉取模型列表。"}
+        </Text>
+      )}
+    </SettingsCard>
+  );
+}
+
+interface AgentCardProps {
+  busy: boolean;
+  models: ModelAggregatorStatus["models"];
+  result: ModelAggregatorStatus["agentProfile"];
+  onWrite: (
+    agent: AggregatorAgent,
+    mode: "profile" | "replace",
+    configPath: string,
+    model: string,
+  ) => void;
+}
+
+function AgentCard({ busy, models, result, onWrite }: AgentCardProps) {
+  const styles = useAggregatorStyles();
+  const [agent, setAgent] = useState<AggregatorAgent>("codex");
+  const [configPath, setConfigPath] = useState("");
+  const [model, setModel] = useState("");
+  const handleConfigPath = useCallback((v: string) => setConfigPath(v), []);
+  const handleModel = useCallback((v: string) => setModel(v), []);
+  const pickCodex = useCallback(() => setAgent("codex"), []);
+  const pickClaude = useCallback(() => setAgent("claude"), []);
+  const pickTrae = useCallback(() => setAgent("traecli"), []);
+  const pickOpenCode = useCallback(() => setAgent("opencode"), []);
+  const writeProfile = useCallback(
+    () => onWrite(agent, "profile", configPath, model),
+    [onWrite, agent, configPath, model],
+  );
+  const replaceConfig = useCallback(
+    () => onWrite(agent, "replace", configPath, model),
+    [onWrite, agent, configPath, model],
+  );
+  return (
+    <SettingsCard>
+      <Text style={styles.cardTitle}>Agent 接入（Codex / Claude / TRAE CLI / OpenCode）</Text>
+      <Text style={styles.hint}>
+        「独立配置」生成 profile 目录与 start.command
+        启动脚本，不改原配置；「替换原配置」先备份再写入，可指定配置文件路径。
+      </Text>
+      <View style={styles.spacer} />
+      <View style={styles.field}>
+        <Text style={styles.label}>Agent</Text>
+        <View style={styles.row}>
+          <ChoiceButton active={agent === "codex"} onPress={pickCodex}>
+            Codex
+          </ChoiceButton>
+          <ChoiceButton active={agent === "claude"} onPress={pickClaude}>
+            Claude
+          </ChoiceButton>
+          <ChoiceButton active={agent === "traecli"} onPress={pickTrae}>
+            TRAE CLI
+          </ChoiceButton>
+          <ChoiceButton active={agent === "opencode"} onPress={pickOpenCode}>
+            OpenCode
+          </ChoiceButton>
+        </View>
+      </View>
+      <TextField
+        label="指定配置文件路径（可空，替换模式可指定特定文件）"
+        value={configPath}
+        onChangeText={handleConfigPath}
+        placeholder="留空使用默认配置或 profile 目录"
+        testID="aggregator-agent-config-path"
+      />
+      <TextField
+        label="默认模型（可空，自动取聚合模型列表第一个）"
+        value={model}
+        onChangeText={handleModel}
+        placeholder={models?.[0]?.id ?? "ep-2026..."}
+        testID="aggregator-agent-model"
+      />
+      <View style={styles.row}>
+        <Button size="sm" variant="outline" loading={busy} onPress={writeProfile}>
+          生成独立配置
+        </Button>
+        <Button size="sm" variant="default" loading={busy} onPress={replaceConfig}>
+          替换原配置（自动备份）
+        </Button>
+      </View>
+      {result ? (
+        <Text style={styles.hint} testID="aggregator-agent-result">
+          {result.agent} · {result.mode} · {result.configPath}
+          {result.startCommandPath ? `\n启动脚本：${result.startCommandPath}` : ""}
+          {result.backupPath ? `\n已备份：${result.backupPath}` : ""}
+          {result.catalogPath ? `\n模型目录：${result.catalogPath}` : ""}
+          {result.model ? `\n模型：${result.model}` : ""}
+        </Text>
+      ) : null}
+    </SettingsCard>
+  );
+}
+
+interface PaseoSourceCardProps {
+  host: string;
+  port: string;
+  busy: boolean;
+  onAttach: (labelPrefix: string) => void;
+}
+
+function PaseoSourceCard({ host, port, busy, onAttach }: PaseoSourceCardProps) {
+  const styles = useAggregatorStyles();
+  const [labelPrefix, setLabelPrefix] = useState("");
+  const handleLabelPrefix = useCallback((v: string) => setLabelPrefix(v), []);
+  const attach = useCallback(() => onAttach(labelPrefix), [onAttach, labelPrefix]);
+  return (
+    <SettingsCard>
+      <Text style={styles.cardTitle}>Paseo 模型源接入</Text>
+      <Text style={styles.hint}>
+        将 Paseo 各 Agent 的模型源指向 http://{host}:{port}
+        /v1/models，定期拉取缓存到本地；可用模型标签做二次重命名。
+      </Text>
+      <View style={styles.spacer} />
+      <TextField
+        label="模型源标签前缀（可空）"
+        value={labelPrefix}
+        onChangeText={handleLabelPrefix}
+        placeholder="如 agg/"
+        testID="aggregator-source-prefix"
+      />
+      <View style={styles.row}>
+        <Button size="sm" variant="outline" loading={busy} onPress={attach}>
+          接入 Paseo 模型源（Codex / Claude / TRAE / OpenCode）
+        </Button>
+      </View>
+    </SettingsCard>
+  );
+}
+
 interface SaveCardProps {
   issues: ValidationIssue[];
   busySave: boolean;
@@ -1185,6 +1348,7 @@ function SaveCard({ issues, busySave, busyInstall, onSave, onSaveInstall }: Save
 export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
   const enabled = useHostFeature(serverId, "modelAggregator");
   const host = useAggregatorHost(serverId, enabled);
+  const daemonConfig = useDaemonConfig(serverId);
   const styles = useAggregatorStyles();
   const [form, setForm] = useState<AggregatorFormState | null>(null);
   const [feedback, setFeedback] = useState<ActionFeedback | null>(null);
@@ -1220,44 +1384,6 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
           }
         : current,
     );
-  }, []);
-
-  const patchQuotaGroup = useCallback(
-    (index: number, patchValue: Partial<AggregatorQuotaGroupDraft>) => {
-      setForm((current) =>
-        current
-          ? {
-              ...current,
-              quotaGroups: current.quotaGroups.map((group, i) =>
-                i === index ? { ...group, ...patchValue } : group,
-              ),
-            }
-          : current,
-      );
-    },
-    [],
-  );
-
-  const addQuotaGroup = useCallback(() => {
-    setForm((current) =>
-      current
-        ? { ...current, quotaGroups: [...current.quotaGroups, createEmptyQuotaGroup()] }
-        : current,
-    );
-  }, []);
-
-  const removeQuotaGroup = useCallback((index: number) => {
-    setForm((current) => {
-      if (!current) return current;
-      const removedId = current.quotaGroups[index]?.id;
-      return {
-        ...current,
-        quotaGroups: current.quotaGroups.filter((_, i) => i !== index),
-        routes: current.routes.map((route) =>
-          removedId && route.quotaGroupId === removedId ? { ...route, quotaGroupId: "" } : route,
-        ),
-      };
-    });
   }, []);
 
   const addTarget = useCallback(() => {
@@ -1298,6 +1424,26 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
   const pickDefaultTarget = useCallback((id: string) => patch({ defaultTargetId: id }), [patch]);
   const handleAutostart = useCallback((value: boolean) => patch({ autostart: value }), [patch]);
 
+  const syncSourceAddress = useCallback(
+    async (savedHost: string, savedPort: string): Promise<boolean> => {
+      const url = `http://${savedHost.trim() || "127.0.0.1"}:${savedPort.trim() || "8791"}/v1/models`;
+      const patchProviders: Record<string, { modelSources: ModelSourceConfig[] }> = {};
+      for (const provider of ["codex", "claude", "traecli", "opencode"]) {
+        const existing = daemonConfig.config?.providers?.[provider]?.modelSources ?? [];
+        const current = existing.find((item) => item.id === "aggregator");
+        if (!current || current.url === url) continue;
+        const nextSources = [...existing];
+        const index = nextSources.findIndex((item) => item.id === "aggregator");
+        if (index >= 0) nextSources[index] = { ...nextSources[index]!, url };
+        patchProviders[provider] = { modelSources: nextSources };
+      }
+      if (Object.keys(patchProviders).length === 0) return false;
+      await daemonConfig.patchConfig({ providers: patchProviders });
+      return true;
+    },
+    [daemonConfig],
+  );
+
   const handleSave = useCallback(
     async (installAfterSave: boolean) => {
       if (!form) return;
@@ -1312,16 +1458,25 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
         installAfterSave ? "install" : "save",
       );
       if (response.ok) {
+        let sourceSynced = false;
+        try {
+          const saved = response.status?.config ?? config;
+          sourceSynced = await syncSourceAddress(saved.host, String(saved.port));
+        } catch {
+          sourceSynced = false;
+        }
         setFeedback({
           tone: "success",
-          text: installAfterSave ? "已保存并安装/重启聚合服务。" : "配置已保存。",
+          text: `${installAfterSave ? "已保存并安装/重启聚合服务。" : "配置已保存。"}${
+            sourceSynced ? "已同步 Paseo 模型源地址。" : ""
+          }`,
         });
         if (response.status) setForm(formFromStatus(response.status));
       } else {
         setFeedback({ tone: "error", text: response.error ?? "保存失败。" });
       }
     },
-    [form, host],
+    [form, host, syncSourceAddress],
   );
 
   const handleLifecycle = useCallback(
@@ -1357,6 +1512,104 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
       }
     },
     [host],
+  );
+
+  const handleListModels = useCallback(async () => {
+    const response = await host.act({ type: "listModels" }, "listModels");
+    if (response.ok) {
+      setFeedback({
+        tone: "success",
+        text: `已拉取聚合模型列表（${response.status?.models?.length ?? 0} 个）。`,
+      });
+    } else {
+      setFeedback({ tone: "error", text: response.error ?? "拉取模型列表失败。" });
+    }
+  }, [host]);
+
+  const handleImportApiProviders = useCallback(async () => {
+    const response = await host.act({ type: "importApiProviders" }, "importApi");
+    if (response.ok) {
+      const summary = response.status?.apiImport;
+      setFeedback({
+        tone: "success",
+        text: summary
+          ? `已导入 API 模型提供方：${summary.targetCount} 个目标、${summary.routeCount} 条路由、${summary.modelCount} 个模型。`
+          : "已导入 API 模型提供方。",
+      });
+      if (response.status) setForm(formFromStatus(response.status));
+    } else {
+      setFeedback({ tone: "error", text: response.error ?? "导入 API 模型提供方失败。" });
+    }
+  }, [host]);
+
+  const handleWriteAgentProfile = useCallback(
+    async (
+      agent: AggregatorAgent,
+      mode: "profile" | "replace",
+      configPath: string,
+      model: string,
+    ) => {
+      const response = await host.act(
+        {
+          type: "writeAgentProfile",
+          agent,
+          mode,
+          ...(configPath.trim() ? { configPath: configPath.trim() } : {}),
+          ...(model.trim() ? { model: model.trim() } : {}),
+          makeDefault: mode === "replace",
+        },
+        "agentProfile",
+      );
+      if (response.ok) {
+        const result = response.status?.agentProfile;
+        setFeedback({
+          tone: "success",
+          text:
+            mode === "profile"
+              ? `已生成 ${agent} 独立配置${result?.startCommandPath ? `：${result.startCommandPath}` : "。"}`
+              : `已替换 ${agent} 配置${result?.backupPath ? `，原配置备份在 ${result.backupPath}` : "。"}`,
+        });
+      } else {
+        setFeedback({ tone: "error", text: response.error ?? "写入 Agent 配置失败。" });
+      }
+    },
+    [host],
+  );
+
+  const handleAttachSource = useCallback(
+    async (labelPrefix: string) => {
+      if (!form) return;
+      const url = `http://${form.host.trim() || "127.0.0.1"}:${form.port.trim() || "8791"}/v1/models`;
+      const providers = ["codex", "claude", "traecli", "opencode"];
+      const patchProviders: Record<string, { modelSources: ModelSourceConfig[] }> = {};
+      for (const provider of providers) {
+        const existing = daemonConfig.config?.providers?.[provider]?.modelSources ?? [];
+        const source: ModelSourceConfig = {
+          id: "aggregator",
+          enabled: true,
+          url,
+          format: "openai",
+          refreshIntervalMinutes: 60,
+          ...(labelPrefix.trim() ? { labelPrefix: labelPrefix.trim() } : {}),
+        };
+        patchProviders[provider] = {
+          modelSources: [...existing.filter((item) => item.id !== "aggregator"), source],
+        };
+      }
+      try {
+        await daemonConfig.patchConfig({ providers: patchProviders });
+        setFeedback({
+          tone: "success",
+          text: `已将 Paseo 各 Agent 模型源指向 ${url}，每 60 分钟同步一次。`,
+        });
+      } catch (error) {
+        setFeedback({
+          tone: "error",
+          text: error instanceof Error ? error.message : "更新 Paseo 模型源失败。",
+        });
+      }
+    },
+    [form, daemonConfig],
   );
 
   const handleTestRoute = useCallback(async () => {
@@ -1414,6 +1667,20 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
   const handleRestart = useCallback(() => void handleLifecycle("restart"), [handleLifecycle]);
   const handleCodexPlain = useCallback(() => void handleCodex(false), [handleCodex]);
   const handleCodexDefault = useCallback(() => void handleCodex(true), [handleCodex]);
+  const handleListModelsPress = useCallback(() => void handleListModels(), [handleListModels]);
+  const handleImportApiPress = useCallback(
+    () => void handleImportApiProviders(),
+    [handleImportApiProviders],
+  );
+  const handleWriteAgent = useCallback(
+    (agent: AggregatorAgent, mode: "profile" | "replace", configPath: string, model: string) =>
+      void handleWriteAgentProfile(agent, mode, configPath, model),
+    [handleWriteAgentProfile],
+  );
+  const handleAttach = useCallback(
+    (labelPrefix: string) => void handleAttachSource(labelPrefix),
+    [handleAttachSource],
+  );
 
   if (!enabled) return null;
 
@@ -1433,6 +1700,8 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
         onStop={handleStop}
         onRestart={handleRestart}
         onImport={handleImport}
+        onListModels={handleListModelsPress}
+        onImportApiProviders={handleImportApiPress}
       />
       {showLogs && logs ? <LogsCard logs={logs} /> : null}
       {form ? (
@@ -1449,7 +1718,6 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
           <RoutesCard
             routes={form.routes}
             targets={form.targets}
-            quotaGroups={form.quotaGroups}
             defaultTargetId={form.defaultTargetId}
             onAdd={addRoute}
             onPatch={patchRoute}
@@ -1457,13 +1725,7 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
             onDelete={removeRoute}
             onPickDefault={pickDefaultTarget}
           />
-          <QuotaCard
-            form={form}
-            onChange={patch}
-            onAddGroup={addQuotaGroup}
-            onPatchGroup={patchQuotaGroup}
-            onDeleteGroup={removeQuotaGroup}
-          />
+          <QuotaCard form={form} onChange={patch} />
           <RouteTestCard
             model={testModel}
             result={testResult}
@@ -1477,6 +1739,23 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
             host={form.host}
             onWrite={handleCodexPlain}
             onWriteDefault={handleCodexDefault}
+          />
+          <ModelsCard
+            models={host.status?.models}
+            busy={host.busyKey === "listModels"}
+            onRefresh={handleListModelsPress}
+          />
+          <AgentCard
+            busy={host.busyKey === "agentProfile"}
+            models={host.status?.models}
+            result={host.status?.agentProfile}
+            onWrite={handleWriteAgent}
+          />
+          <PaseoSourceCard
+            host={form.host}
+            port={form.port}
+            busy={host.busyKey === "paseoSource"}
+            onAttach={handleAttach}
           />
           <SaveCard
             issues={issues}

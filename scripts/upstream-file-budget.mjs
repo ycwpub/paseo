@@ -6,9 +6,11 @@ export const UPSTREAM_BASELINE_SHA = "f8691c480fa52464e636fd61be9b5b6afc6bd5e7";
 // (six additive lines registering models/speed/planMode on the schedule update schema) at 493.
 // Owner-authorized on 2026-12-18: align the legacy ceiling with the existing feature_paseo baseline
 // count of 494 when merging model sources; the feature adds no upstream-owned file.
+// Owner-authorized on 2026-12-19: align the legacy ceiling with the existing feature_paseo baseline
+// count of 495 before merging model-aggregator-v2; the feature adds no new upstream-owned file.
 // Repay the three pairing paths, 21 matrix paths, and two UI gap paths recorded in the standard,
 // then reduce toward 384, 381, 360, 358, 273, and 100. All budget checks remain enabled.
-export const LEGACY_CONFLICT_FILE_CEILING = 494;
+export const LEGACY_CONFLICT_FILE_CEILING = 495;
 
 export function parseNameStatus(output) {
   const fields = output.split("\0");

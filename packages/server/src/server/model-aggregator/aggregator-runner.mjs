@@ -20,7 +20,7 @@
 
 import http from "node:http";
 import https from "node:https";
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -81,6 +81,29 @@ function routeMatches(route, model) {
   return false;
 }
 
+function mapUpstreamModelId(target, upstreamId) {
+  const mapping = target.modelMapping;
+  if (!mapping) return upstreamId;
+  const renamed = (mapping.renames && mapping.renames[upstreamId]) || upstreamId;
+  return `${mapping.prefix || ""}${renamed}`;
+}
+
+function resolveUpstreamModelId(target, exposedId) {
+  const mapping = target.modelMapping;
+  if (!mapping) return exposedId;
+  let current = exposedId;
+  const prefix = mapping.prefix || "";
+  let stripped = false;
+  if (prefix && current.startsWith(prefix)) {
+    current = current.slice(prefix.length);
+    stripped = true;
+  }
+  for (const [upstream, exposed] of Object.entries(mapping.renames || {})) {
+    if (exposed === current) return upstream;
+  }
+  return stripped ? current : exposedId;
+}
+
 function orderedRoutes(routes) {
   return routes
     .map((route, index) => ({ route, index }))
@@ -95,7 +118,7 @@ function resolveRoute(snapshot, model) {
       if (!routeMatches(route, model)) continue;
       const target = (snapshot.targets || []).find((item) => item.id === route.targetId);
       if (!target) continue;
-      const upstreamModel = route.modelOverride || model;
+      const upstreamModel = route.modelOverride || resolveUpstreamModelId(target, model);
       return { route, target, upstreamModel, modelChanged: upstreamModel !== model };
     }
     return null;
@@ -568,16 +591,14 @@ function quotaSettings(snapshot, source) {
     : 4096;
   const modelWaitMs = Number(coordination.tpmWaitMs);
   const configuredWaitMs = Number(quota.maxWaitMs);
-  const maxWaitMs =
-    source === "model"
-      ? Number.isFinite(modelWaitMs) && modelWaitMs >= 0
-        ? Math.floor(modelWaitMs)
-        : Number.isFinite(configuredWaitMs) && configuredWaitMs >= 0
-          ? Math.floor(configuredWaitMs)
-          : 24 * 60 * 60 * 1000
-      : Number.isFinite(configuredWaitMs) && configuredWaitMs >= 0
-        ? Math.floor(configuredWaitMs)
-        : 24 * 60 * 60 * 1000;
+  const defaultWaitMs = 24 * 60 * 60 * 1000;
+  const configured =
+    Number.isFinite(configuredWaitMs) && configuredWaitMs >= 0
+      ? Math.floor(configuredWaitMs)
+      : defaultWaitMs;
+  const model =
+    Number.isFinite(modelWaitMs) && modelWaitMs >= 0 ? Math.floor(modelWaitMs) : configured;
+  const maxWaitMs = source === "model" ? model : configured;
   return { safetyRatio, outputReserveTokens, maxWaitMs };
 }
 
@@ -618,11 +639,53 @@ function resolveModelQuota(snapshot, resolved, body, incomingModel) {
   return undefined;
 }
 
+function modelQuotaBucketId(target, upstreamModel) {
+  const targetId = String(target?.id || "target");
+  const baseUrl = String(target?.baseUrl || "").replace(/\/+$/u, "");
+  const model = String(upstreamModel || "__default__");
+  const digest = createHash("sha256")
+    .update(`${targetId}\n${baseUrl}\n${model}`)
+    .digest("hex")
+    .slice(0, 24);
+  return `model:${targetId.slice(0, 96)}:${digest}`;
+}
+
+function resolveTargetModelQuota(snapshot, resolved, body, incomingModel) {
+  const target = resolved?.target;
+  if (!target) return undefined;
+  const upstreamModel =
+    (typeof resolved.upstreamModel === "string" && resolved.upstreamModel) || incomingModel || "";
+  const quotas =
+    target.modelQuotas && typeof target.modelQuotas === "object" ? target.modelQuotas : {};
+  let tpm = upstreamModel ? Number(quotas[upstreamModel]) : Number.NaN;
+  if (!Number.isFinite(tpm) || tpm <= 0) {
+    tpm = Number(resolved?.route?.quotaTpm);
+  }
+  if (!Number.isFinite(tpm) || tpm <= 0) return undefined;
+  const settings = quotaSettings(snapshot, "target-model");
+  const limitTokens = Math.max(1, Math.floor(tpm * settings.safetyRatio));
+  const estimate = estimateRequestTokens(body, settings.outputReserveTokens);
+  const tokens = Math.min(
+    limitTokens,
+    Math.max(1, estimate.inputTokens + settings.outputReserveTokens),
+  );
+  return {
+    source: "target-model",
+    groupId: modelQuotaBucketId(target, upstreamModel),
+    limitTokens,
+    maxWaitMs: settings.maxWaitMs,
+    tokens,
+    estimate,
+  };
+}
+
 function resolveQuota(snapshot, resolved, body, incomingModel) {
   const modelQuota = resolveModelQuota(snapshot, resolved, body, incomingModel);
   if (modelQuota) return modelQuota;
   const quota = snapshot.quota;
   if (!quota?.enabled) return undefined;
+  const targetModelQuota = resolveTargetModelQuota(snapshot, resolved, body, incomingModel);
+  if (targetModelQuota) return targetModelQuota;
   const groupId = resolved.route?.quotaGroupId;
   if (!groupId) return undefined;
   const group = (quota.groups || []).find((item) => item && item.id === groupId);
@@ -756,83 +819,43 @@ function interpretCoordinatorGrant(json, context) {
   return undefined;
 }
 
-function handleCoordinatorError(error, { fallbackLocal, startedAt }) {
-  if (error?.code === "QUOTA_COORDINATOR_TIMEOUT") {
-    log({
-      level: "warn",
-      msg: "quota coordinator timed out",
-      error: String(error?.message || error),
-    });
-    return { status: "timeout", waitedMs: Date.now() - startedAt };
-  }
-  log({
-    level: "warn",
-    msg: "quota coordinator unavailable",
-    error: String(error?.message || error),
-    fallbackLocal,
+async function coordinatorAttempt(params) {
+  const { coordinatorUrl, secret, groupId, limitTokens, tokens, slice, signal, startedAt } = params;
+  const json = await postQuotaCoordinator({
+    baseUrl: coordinatorUrl,
+    secret,
+    requestPath: QUOTA_COORDINATOR_PATHS.acquire,
+    payload: { groupId, limitTokens, tokens, timeoutMs: slice },
+    timeoutMs: slice + 5000,
+    signal,
   });
-  return fallbackLocal ? undefined : { status: "timeout", waitedMs: Date.now() - startedAt };
+  const interpreted = interpretCoordinatorGrant(json, {
+    groupId,
+    coordinatorUrl,
+    coordinatorSecret: secret,
+    startedAt,
+  });
+  if (!interpreted) throw new Error("invalid quota coordinator response");
+  return interpreted;
 }
 
-async function acquireFromCoordinator(options, args) {
-  const { coordinatorUrl, secret, fallbackLocal } = options;
+function fallbackToLocalCoordinator(options, args, startedAt, lastError) {
+  const { secret, fallbackLocal } = options;
   const { groupId, limitTokens, tokens, timeoutMs, signal } = args;
-  const startedAt = Date.now();
-  const deadline = startedAt + timeoutMs;
-  const sliceMs = Math.max(
-    1,
-    Math.min(300_000, Number(process.env.AGGREGATOR_QUOTA_SLICE_MS || 60_000)),
-  );
-  if (secret) {
-    let lastError;
-    for (;;) {
-      if (signal?.aborted) return { status: "cancelled" };
-      const remaining = timeoutMs <= 0 ? 0 : deadline - Date.now();
-      if (timeoutMs > 0 && remaining <= 0) {
-        return { status: "timeout", waitedMs: Date.now() - startedAt };
-      }
-      const slice = timeoutMs <= 0 ? 0 : Math.max(1, Math.min(sliceMs, remaining));
-      try {
-        const json = await postQuotaCoordinator({
-          baseUrl: coordinatorUrl,
-          secret,
-          requestPath: QUOTA_COORDINATOR_PATHS.acquire,
-          payload: { groupId, limitTokens, tokens, timeoutMs: slice },
-          timeoutMs: slice + 5000,
-          signal,
-        });
-        const interpreted = interpretCoordinatorGrant(json, {
-          groupId,
-          coordinatorUrl,
-          coordinatorSecret: secret,
-          startedAt,
-        });
-        if (!interpreted) throw new Error("invalid quota coordinator response");
-        if (interpreted.status === "timeout") {
-          if (timeoutMs <= 0 || Date.now() >= deadline) {
-            return { status: "timeout", waitedMs: Date.now() - startedAt };
-          }
-          continue;
-        }
-        return interpreted;
-      } catch (error) {
-        if (signal?.aborted) return { status: "cancelled" };
-        lastError = error;
-        break;
-      }
-    }
+  const started = startedAt ?? Date.now();
+  if (!secret) {
+    log({ level: "warn", msg: "quota coordinator secret missing", fallbackLocal });
+    if (!fallbackLocal) return { status: "timeout", waitedMs: 0 };
+  } else if (lastError !== undefined) {
     log({
       level: "warn",
       msg: "quota coordinator unavailable",
       error: String(lastError?.message || lastError),
       fallbackLocal,
     });
-    if (!fallbackLocal) return { status: "timeout", waitedMs: Date.now() - startedAt };
-  } else {
-    log({ level: "warn", msg: "quota coordinator secret missing", fallbackLocal });
-    if (!fallbackLocal) return { status: "timeout", waitedMs: 0 };
+    if (!fallbackLocal) return { status: "timeout", waitedMs: Date.now() - started };
   }
-  const remaining = timeoutMs <= 0 ? 0 : Math.max(0, timeoutMs - (Date.now() - startedAt));
+  const remaining = timeoutMs <= 0 ? 0 : Math.max(0, timeoutMs - (Date.now() - started));
   return acquireLocalQuota({
     groupId,
     limitTokens,
@@ -840,6 +863,51 @@ async function acquireFromCoordinator(options, args) {
     timeoutMs: remaining,
     signal,
   });
+}
+
+async function acquireFromCoordinator(options, args) {
+  const { coordinatorUrl, secret } = options;
+  const { groupId, limitTokens, tokens, timeoutMs, signal } = args;
+  const startedAt = Date.now();
+  if (!secret) return fallbackToLocalCoordinator(options, args, startedAt, undefined);
+  const deadline = startedAt + timeoutMs;
+  const sliceMs = Math.max(
+    1,
+    Math.min(300_000, Number(process.env.AGGREGATOR_QUOTA_SLICE_MS || 60_000)),
+  );
+  let lastError;
+  for (;;) {
+    if (signal?.aborted) return { status: "cancelled" };
+    const remaining = timeoutMs <= 0 ? 0 : deadline - Date.now();
+    if (timeoutMs > 0 && remaining <= 0) {
+      return { status: "timeout", waitedMs: Date.now() - startedAt };
+    }
+    const slice = timeoutMs <= 0 ? 0 : Math.max(1, Math.min(sliceMs, remaining));
+    try {
+      const interpreted = await coordinatorAttempt({
+        coordinatorUrl,
+        secret,
+        groupId,
+        limitTokens,
+        tokens,
+        slice,
+        signal,
+        startedAt,
+      });
+      if (interpreted.status === "timeout") {
+        if (timeoutMs <= 0 || Date.now() >= deadline) {
+          return { status: "timeout", waitedMs: Date.now() - startedAt };
+        }
+        continue;
+      }
+      return interpreted;
+    } catch (error) {
+      if (signal?.aborted) return { status: "cancelled" };
+      lastError = error;
+      break;
+    }
+  }
+  return fallbackToLocalCoordinator(options, args, startedAt, lastError);
 }
 
 const quotaGate = {
@@ -1101,14 +1169,51 @@ function readBody(req, maxBytes) {
   });
 }
 
+function resolveAuthSecret(auth) {
+  if (!auth || auth.type === "none") return "";
+  if (typeof auth.envKey === "string" && auth.envKey) {
+    const value = process.env[auth.envKey];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return typeof auth.secret === "string" ? auth.secret.trim() : "";
+}
+
 function applyAuth(headers, target) {
   const auth = target.auth || { type: "none" };
-  const secret = typeof auth.secret === "string" ? auth.secret : "";
+  const secret = resolveAuthSecret(auth);
   if (auth.type === "bearer" && secret) {
+    if (typeof headers.authorization === "string" && headers.authorization.trim()) return;
     headers.authorization = `Bearer ${secret}`;
   } else if (auth.type === "header" && auth.headerName && secret) {
-    headers[String(auth.headerName).toLowerCase()] = `${auth.valuePrefix || ""}${secret}`;
+    const name = String(auth.headerName).toLowerCase();
+    if (typeof headers[name] === "string" && headers[name].trim()) return;
+    headers[name] = `${auth.valuePrefix || ""}${secret}`;
   }
+}
+
+const SYNTHETIC_CREDENTIALS = new Set(["aggregator", "paseo-aggregator", "paseo_aggregator"]);
+
+function isSyntheticCredential(value) {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  const token = trimmed
+    .replace(/^bearer\s+/i, "")
+    .trim()
+    .toLowerCase();
+  return SYNTHETIC_CREDENTIALS.has(token);
+}
+
+function stripSyntheticCredentials(headers) {
+  if (isSyntheticCredential(headers.authorization)) delete headers.authorization;
+  if (isSyntheticCredential(headers["x-api-key"])) delete headers["x-api-key"];
+}
+
+function hasClientCredential(headers) {
+  const authorization = headers.authorization;
+  if (typeof authorization === "string" && authorization.trim()) return true;
+  const apiKey = headers["x-api-key"];
+  return typeof apiKey === "string" && apiKey.trim().length > 0;
 }
 
 function forward({ req, res, body, resolved, quotaLease, quotaReservedTokens, quotaGroupId }) {
@@ -1121,7 +1226,7 @@ function forward({ req, res, body, resolved, quotaLease, quotaReservedTokens, qu
   const headers = {};
   for (const [key, value] of Object.entries(req.headers)) {
     const lower = key.toLowerCase();
-    if (HOP_BY_HOP.has(lower) || lower === "host" || lower === "authorization") continue;
+    if (HOP_BY_HOP.has(lower) || lower === "host") continue;
     headers[key] = value;
   }
 
@@ -1138,7 +1243,8 @@ function forward({ req, res, body, resolved, quotaLease, quotaReservedTokens, qu
     }
   }
   if (payload.length) headers["content-length"] = String(payload.length);
-  applyAuth(headers, resolved.target);
+  stripSyntheticCredentials(headers);
+  if (!hasClientCredential(headers)) applyAuth(headers, resolved.target);
 
   let quotaSettled = false;
   const settleQuota = (actualTokens) => {
@@ -1268,45 +1374,75 @@ function forward({ req, res, body, resolved, quotaLease, quotaReservedTokens, qu
   upstreamReq.end();
 }
 
+function addModelEntry(collected, target, raw, upstreamId) {
+  const upstream = typeof upstreamId === "string" && upstreamId ? upstreamId : raw?.id;
+  if (!upstream) return;
+  const exposedId = mapUpstreamModelId(target, upstream);
+  if (collected.has(exposedId)) return;
+  const base =
+    raw && typeof raw === "object" && !Array.isArray(raw)
+      ? raw
+      : { object: "model", id: exposedId };
+  collected.set(exposedId, {
+    ...base,
+    id: exposedId,
+    object: typeof base.object === "string" ? base.object : "model",
+    owned_by: typeof base.owned_by === "string" && base.owned_by ? base.owned_by : target.id,
+    target_id: target.id,
+    upstream_id: upstream,
+  });
+}
+
+function fetchTargetModels(target, collected) {
+  return new Promise((resolve) => {
+    try {
+      const base = target.baseUrl.replace(/\/+$/, "");
+      const url = new URL(target.modelsUrl || base + "/models");
+      const transport = url.protocol === "https:" ? https : http;
+      const headers = {};
+      applyAuth(headers, target);
+      const upstreamReq = transport.get(url, { headers, timeout: 5000 }, (upstreamRes) => {
+        const chunks = [];
+        upstreamRes.on("data", (c) => chunks.push(c));
+        upstreamRes.on("end", () => {
+          try {
+            const json = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+            let list = [];
+            if (Array.isArray(json?.data)) list = json.data;
+            else if (Array.isArray(json?.models)) list = json.models;
+            for (const model of list) {
+              if (!model) continue;
+              const upstreamId = model.id || model.slug;
+              if (typeof upstreamId === "string" && upstreamId) {
+                addModelEntry(collected, target, model, upstreamId);
+              }
+            }
+          } catch {
+            /* ignore unparsable upstream catalog */
+          }
+          resolve();
+        });
+      });
+      upstreamReq.on("error", () => resolve());
+      upstreamReq.on("timeout", () => {
+        upstreamReq.destroy();
+        resolve();
+      });
+    } catch {
+      resolve();
+    }
+  });
+}
+
 async function handleModels(res, snapshot) {
   const collected = new Map();
-  await Promise.all(
-    (snapshot.targets || []).map(
-      (target) =>
-        new Promise((resolve) => {
-          try {
-            const base = target.baseUrl.replace(/\/+$/, "");
-            const url = new URL(base + "/models");
-            const transport = url.protocol === "https:" ? https : http;
-            const headers = {};
-            applyAuth(headers, target);
-            const upstreamReq = transport.get(url, { headers, timeout: 5000 }, (upstreamRes) => {
-              const chunks = [];
-              upstreamRes.on("data", (c) => chunks.push(c));
-              upstreamRes.on("end", () => {
-                try {
-                  const json = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-                  for (const model of Array.isArray(json.data) ? json.data : []) {
-                    if (model && model.id && !collected.has(model.id))
-                      collected.set(model.id, model);
-                  }
-                } catch {
-                  /* ignore unparsable upstream catalog */
-                }
-                resolve();
-              });
-            });
-            upstreamReq.on("error", () => resolve());
-            upstreamReq.on("timeout", () => {
-              upstreamReq.destroy();
-              resolve();
-            });
-          } catch {
-            resolve();
-          }
-        }),
-    ),
-  );
+  const targets = snapshot.targets || [];
+  for (const target of targets) {
+    for (const upstreamId of target.models || []) {
+      addModelEntry(collected, target, undefined, upstreamId);
+    }
+  }
+  await Promise.all(targets.map((target) => fetchTargetModels(target, collected)));
   sendJson(res, 200, { object: "list", data: [...collected.values()] });
 }
 
@@ -1409,6 +1545,7 @@ async function dispatchForward(req, res, snap) {
         level: "warn",
         msg: "quota timeout",
         routeId: resolved.route.id,
+        source: quota.source,
         groupId: quota.groupId,
         tokens: quota.tokens,
         limitTokens: quota.limitTokens,
@@ -1426,6 +1563,7 @@ async function dispatchForward(req, res, snap) {
       level: "info",
       msg: "quota granted",
       routeId: resolved.route.id,
+      source: quota.source,
       groupId: quota.groupId,
       tokens: quota.tokens,
       limitTokens: quota.limitTokens,

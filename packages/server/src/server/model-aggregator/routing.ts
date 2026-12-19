@@ -46,6 +46,8 @@ export function validateAggregatorConfig(input: unknown): AggregatorConfig {
       throw new AggregatorConfigError(`转发目标 ID 重复：${target.id}`, "targets");
     targetIds.add(target.id);
     assertSafeBaseUrl(target, config);
+    validateTargetAuth(target);
+    validateTargetModels(target);
   }
 
   if (config.defaultTargetId && !targetIds.has(config.defaultTargetId)) {
@@ -173,6 +175,91 @@ function assertSafeBaseUrl(target: AggregatorTarget, config: AggregatorConfig): 
   }
 }
 
+function validateTargetAuth(target: AggregatorTarget): void {
+  const auth = target.auth;
+  if (auth.type === "none") return;
+  if (!auth.secretRef && !auth.envKey) {
+    throw new AggregatorConfigError(
+      `目标「${target.name}」的认证缺少密钥引用或环境变量名。`,
+      "auth",
+    );
+  }
+}
+
+function validateTargetModels(target: AggregatorTarget): void {
+  if (target.modelsUrl) {
+    let url: URL;
+    try {
+      url = new URL(target.modelsUrl);
+    } catch {
+      throw new AggregatorConfigError(
+        `目标「${target.name}」的模型列表地址不是合法 URL。`,
+        "modelsUrl",
+      );
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      throw new AggregatorConfigError(
+        `目标「${target.name}」的模型列表地址仅支持 http/https。`,
+        "modelsUrl",
+      );
+    }
+    if (url.username || url.password) {
+      throw new AggregatorConfigError(
+        `目标「${target.name}」的模型列表地址不能内嵌凭据。`,
+        "modelsUrl",
+      );
+    }
+  }
+  const mapping = target.modelMapping;
+  if (!mapping) return;
+  const seen = new Map<string, string>();
+  for (const [upstream, exposed] of Object.entries(mapping.renames ?? {})) {
+    if (seen.has(exposed)) {
+      throw new AggregatorConfigError(
+        `目标「${target.name}」的模型映射把 ${seen.get(exposed)} 与 ${upstream} 映射到同一个名称 ${exposed}。`,
+        "modelMapping",
+      );
+    }
+    seen.set(exposed, upstream);
+  }
+  const exposedNames = new Set<string>();
+  for (const upstream of target.models ?? []) {
+    const exposed = mapUpstreamModelId(target, upstream);
+    if (exposedNames.has(exposed)) {
+      throw new AggregatorConfigError(
+        `目标「${target.name}」的静态模型列表包含重复的对外模型名 ${exposed}。`,
+        "models",
+      );
+    }
+    exposedNames.add(exposed);
+  }
+}
+
+/** Map a downstream model id to the id exposed through the aggregator. */
+export function mapUpstreamModelId(target: AggregatorTarget, upstreamId: string): string {
+  const mapping = target.modelMapping;
+  if (!mapping) return upstreamId;
+  const renamed = mapping.renames?.[upstreamId] ?? upstreamId;
+  return `${mapping.prefix ?? ""}${renamed}`;
+}
+
+/** Reverse the target mapping: an exposed model id to the downstream model id. */
+export function resolveUpstreamModelId(target: AggregatorTarget, exposedId: string): string {
+  const mapping = target.modelMapping;
+  if (!mapping) return exposedId;
+  let current = exposedId;
+  const prefix = mapping.prefix ?? "";
+  let stripped = false;
+  if (prefix && current.startsWith(prefix)) {
+    current = current.slice(prefix.length);
+    stripped = true;
+  }
+  for (const [upstream, exposed] of Object.entries(mapping.renames ?? {})) {
+    if (exposed === current) return upstream;
+  }
+  return stripped ? current : exposedId;
+}
+
 const WILDCARD_ALLOWED = /^[A-Za-z0-9_./:\-*?]+$/;
 
 function validatePattern(route: AggregatorRoute): void {
@@ -245,7 +332,7 @@ export function resolveRoute(
       if (!routeMatchesModel(route, model)) continue;
       const target = config.targets.find((item) => item.id === route.targetId);
       if (!target) continue;
-      const upstreamModel = route.modelOverride ?? model;
+      const upstreamModel = route.modelOverride ?? resolveUpstreamModelId(target, model);
       return { route, target, upstreamModel, modelChanged: upstreamModel !== model };
     }
     return undefined;

@@ -1106,6 +1106,7 @@ async function assemblePaseoDaemon({
   void modelAggregatorService.refreshRuntime().catch((error) => {
     logger.warn({ err: error }, "Failed to initialize model aggregator runtime extras");
   });
+  modelAggregatorService.startCodexCatalogSync();
 
   const serverId = getOrCreateServerId(config.paseoHome, { logger });
   const daemonKeyPair = await loadOrCreateDaemonKeyPair(config.paseoHome, logger);

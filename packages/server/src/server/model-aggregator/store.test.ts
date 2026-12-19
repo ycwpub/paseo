@@ -56,6 +56,20 @@ describe("secrets", () => {
     expect(noSecret.secretConfigured).toBe(false);
   });
 
+  it("embeds envKey credentials resolved by the service as a runtime fallback", () => {
+    const config = defaultAggregatorConfig();
+    const ark = config.targets.find((t) => t.id === "ark")!;
+    ark.auth = { type: "bearer", envKey: "TEST_AGG_ENV_KEY" };
+    const runtime = buildRuntimeSnapshot(config, {}, undefined, {
+      TEST_AGG_ENV_KEY: "  from-login-shell  ",
+    });
+    expect(runtime.targets.find((t) => t.id === "ark")?.auth).toEqual({
+      type: "bearer",
+      secret: "from-login-shell",
+      envKey: "TEST_AGG_ENV_KEY",
+    });
+  });
+
   it("forwards per-model priority into the runtime modelConfigs", () => {
     const config = defaultAggregatorConfig();
     config.targets[1]!.models = [{ endpoint: "ep-one", priority: 120 }];

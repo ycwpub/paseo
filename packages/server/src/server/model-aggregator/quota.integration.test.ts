@@ -568,7 +568,6 @@ describe("aggregator runner quota", () => {
     });
     const portA = await freePort();
     const portB = await freePort();
-    const coordinatorPort = await freePort();
     const secret = "shared-quota-secret";
     const runnerA = await startRunner({
       runtime: runtimeConfig({
@@ -577,8 +576,6 @@ describe("aggregator runner quota", () => {
         quota: quotaConfig({
           maxWaitMs: 1500,
           coordinatorSecret: secret,
-          coordinatorServeHost: "127.0.0.1",
-          coordinatorServePort: coordinatorPort,
         }),
       }),
     });
@@ -588,21 +585,17 @@ describe("aggregator runner quota", () => {
         targetPort: mockB.port,
         quota: quotaConfig({
           maxWaitMs: 1500,
-          coordinatorUrl: `http://127.0.0.1:${coordinatorPort}`,
+          coordinatorUrl: `http://127.0.0.1:${portA}`,
           coordinatorSecret: secret,
         }),
       }),
     });
     try {
-      await runnerA.waitForLog(
-        (entry) => entry.msg === "coordination listening",
-        "coordinator listener",
-      );
-      const unauthorized = await fetch(`http://127.0.0.1:${coordinatorPort}/__paseo/quota/health`, {
+      const unauthorized = await fetch(`${runnerA.baseUrl}/model/control/quota/health`, {
         headers: { authorization: "Bearer wrong" },
       });
       expect(unauthorized.status).toBe(401);
-      const authorized = await fetch(`http://127.0.0.1:${coordinatorPort}/__paseo/quota/health`, {
+      const authorized = await fetch(`${runnerA.baseUrl}/model/control/quota/health`, {
         headers: { authorization: `Bearer ${secret}` },
       });
       expect(authorized.status).toBe(200);
@@ -705,7 +698,7 @@ describe("aggregator model TPM coordination", () => {
     const coordinatorPort = await freePort();
     const secret = "model-coordination-secret";
     const coordinatorRuntime = runtimeConfig({
-      port: await freePort(),
+      port: coordinatorPort,
       targetPort: mock.port,
       quota: quotaConfig({ enabled: false, groups: [] }),
     });
@@ -714,8 +707,6 @@ describe("aggregator model TPM coordination", () => {
       coordination: {
         enabled: true,
         secret,
-        listenHost: "127.0.0.1",
-        listenPort: coordinatorPort,
         fallbackLocal: true,
         tpmWaitMs: 1000,
       },
@@ -739,10 +730,6 @@ describe("aggregator model TPM coordination", () => {
     });
     const remoteRunner = await startRunner({ runtime: remoteRuntime });
     try {
-      await coordinatorRunner.waitForLog(
-        (entry) => entry.msg === "coordination listening",
-        "model coordinator listener",
-      );
       const response = await fetch(
         `${remoteRunner.baseUrl}/v1/responses`,
         POST_JSON({ model: "ep-test", input: "hi" }),
@@ -1047,7 +1034,7 @@ describe("aggregator model task concurrency", () => {
     const coordinatorPort = await freePort();
     const secret = "model-coordination-secret";
     const coordinatorRuntime = runtimeConfig({
-      port: await freePort(),
+      port: coordinatorPort,
       targetPort: mock.port,
       quota: quotaConfig({ enabled: false, concurrencyEnabled: true, groups: [] }),
     });
@@ -1056,8 +1043,6 @@ describe("aggregator model task concurrency", () => {
       coordination: {
         enabled: true,
         secret,
-        listenHost: "127.0.0.1",
-        listenPort: coordinatorPort,
         fallbackLocal: true,
         tpmWaitMs: 1000,
         lockWaitMs: 2000,
@@ -1113,10 +1098,6 @@ describe("aggregator model task concurrency", () => {
     };
     const remoteRunner = await startRunner({ runtime: remoteRuntime });
     try {
-      await coordinatorRunner.waitForLog(
-        (entry) => entry.msg === "coordination listening",
-        "lock coordinator listener",
-      );
       const first = fetch(
         `${remoteRunner.baseUrl}/v1/responses`,
         POST_JSON({ model: "team/main", input: "hi" }),

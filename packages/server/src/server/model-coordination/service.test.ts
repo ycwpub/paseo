@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { ArkConnection } from "@getpaseo/protocol/ark-models";
+import { MODEL_AGGREGATOR_DEFAULT_PORT } from "@getpaseo/protocol/model-aggregator";
 import {
   MODEL_COORDINATION_DEFAULT_LOCK_WAIT_MS,
   MODEL_COORDINATION_DEFAULT_PORT,
@@ -55,7 +56,7 @@ describe("ModelCoordinationService", () => {
       expect(saved.remoteSecretHostIds).toEqual(["host-b"]);
       expect(await service.ensureLocalSecret()).toBe(localSecret);
       expect(await service.clientSettings()).toMatchObject({
-        url: `http://127.0.0.1:${MODEL_COORDINATION_DEFAULT_PORT}`,
+        url: `http://127.0.0.1:${MODEL_AGGREGATOR_DEFAULT_PORT}`,
         secret: localSecret,
         fallbackLocal: false,
         tpmWaitMs: 30_000,
@@ -151,8 +152,6 @@ describe("ModelCoordinationService", () => {
       expect(extras.coordination).toEqual({
         enabled: true,
         secret: localSecret,
-        listenHost: "127.0.0.1",
-        listenPort: MODEL_COORDINATION_DEFAULT_PORT,
         fallbackLocal: true,
         tpmWaitMs: 12_345,
         lockWaitMs: MODEL_COORDINATION_DEFAULT_LOCK_WAIT_MS,

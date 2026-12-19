@@ -1,5 +1,6 @@
 import os from "node:os";
 import {
+  MODEL_COORDINATION_CONTROL_PREFIX,
   MODEL_COORDINATION_SECRET_KEY,
   ModelCoordinationConfigSchema,
   type ModelCoordinationAction,
@@ -19,6 +20,7 @@ import {
   type CoordinationSecretMap,
 } from "./store.js";
 import { getModelAggregatorService } from "../model-aggregator/service.js";
+import { MODEL_AGGREGATOR_DEFAULT_PORT } from "@getpaseo/protocol/model-aggregator";
 import { CoordinationAutostart } from "./autostart.js";
 import { loadAggregatorConfig } from "../model-aggregator/store.js";
 import { aggregatorDirectory } from "../model-aggregator/paths.js";
@@ -72,8 +74,9 @@ function isSelfUrl(url: string, config: ModelCoordinationConfig, aggregatorPort?
     const parsed = new URL(url);
     if (!isLoopbackHostName(parsed.hostname)) return false;
     const port = Number(parsed.port || (parsed.protocol === "https:" ? 443 : 80));
-    if (port === config.port) return true;
-    return aggregatorPort !== undefined && port === aggregatorPort;
+    if (aggregatorPort !== undefined && port === aggregatorPort) return true;
+    // Legacy configs may still point at the old standalone coordination port.
+    return port === config.port;
   } catch {
     return false;
   }
@@ -129,11 +132,14 @@ export class ModelCoordinationService {
     return { secrets: ensured.secrets, localSecret: ensured.secret };
   }
 
-  private async aggregatorPort(): Promise<number | undefined> {
+  private async aggregatorEndpoint(): Promise<{ host: string; port: number }> {
     const config = await loadAggregatorConfig(aggregatorDirectory(this.userHome)).catch(
       () => undefined,
     );
-    return config?.port;
+    return {
+      host: config?.host ?? "127.0.0.1",
+      port: config?.port ?? MODEL_AGGREGATOR_DEFAULT_PORT,
+    };
   }
 
   async manage(action: ModelCoordinationAction): Promise<ModelCoordinationStatus> {
@@ -175,16 +181,16 @@ export class ModelCoordinationService {
         lockWaitMs: config.lockWaitMs,
       };
     }
-    const aggregatorPort = await this.aggregatorPort();
+    const aggregator = await this.aggregatorEndpoint();
     const configuredUrl = config.coordinatorUrl ? normalizeUrl(config.coordinatorUrl) : undefined;
     if (
       !configuredUrl ||
       !remoteCoordinatorUrl(config) ||
-      isSelfUrl(configuredUrl, config, aggregatorPort)
+      isSelfUrl(configuredUrl, config, aggregator.port)
     ) {
       return {
         config,
-        url: `http://${connectHost(config.host)}:${config.port}`,
+        url: `http://${connectHost(aggregator.host)}:${aggregator.port}`,
         secret: localSecret,
         fallbackLocal: config.fallbackLocal,
         tpmWaitMs: config.tpmWaitMs,
@@ -287,10 +293,10 @@ export class ModelCoordinationService {
     extra: { logsLines?: number; includeLocalSecret?: boolean } = {},
   ): Promise<ModelCoordinationStatus> {
     const { storedConfig, config, secrets, aggregatorStatus } = await this.loadStatusContext(extra);
+    const aggregator = await this.aggregatorEndpoint();
     const installed = aggregatorStatus?.installed === true || storedConfig !== undefined;
     const running = aggregatorStatus?.running === true;
     const health = aggregatorStatus?.health;
-    const localPort = config.port;
     return {
       supported: PLATFORM_SUPPORTED,
       platform: platformName(),
@@ -299,8 +305,8 @@ export class ModelCoordinationService {
       running,
       ...(health !== undefined ? { health } : {}),
       ...(aggregatorStatus?.pid ? { pid: aggregatorStatus.pid } : {}),
-      port: localPort,
-      host: config.host,
+      port: aggregator.port,
+      host: aggregator.host,
       autostart: config.autostart ?? aggregatorStatus?.autostart ?? false,
       ...(aggregatorStatus?.linger !== undefined ? { linger: aggregatorStatus.linger } : {}),
       nodePath: config.nodePath ?? aggregatorStatus?.nodePath,
@@ -314,6 +320,8 @@ export class ModelCoordinationService {
       logs: aggregatorStatus?.logs,
       checks: this.buildChecks({
         config,
+        host: aggregator.host,
+        port: aggregator.port,
         installed,
         running,
         nodePath: config.nodePath ?? aggregatorStatus?.nodePath,
@@ -324,6 +332,8 @@ export class ModelCoordinationService {
 
   private buildChecks(args: {
     config: ModelCoordinationConfig;
+    host: string;
+    port: number;
     installed: boolean;
     running: boolean;
     nodePath?: string;
@@ -338,9 +348,9 @@ export class ModelCoordinationService {
     });
     checks.push({
       id: "config",
-      label: "协调配置",
+      label: "协调路径",
       status: "pass",
-      message: `${args.config.host}:${args.config.port}`,
+      message: `${args.host}:${args.port}${MODEL_COORDINATION_CONTROL_PREFIX}`,
     });
     checks.push({
       id: "service",

@@ -387,7 +387,6 @@ describe("aggregator runner (end-to-end)", () => {
 describe("aggregator runner protocol conversion and embedded coordination", () => {
   let upstream: Awaited<ReturnType<typeof startMockUpstream>>;
   let runnerPort: number;
-  let coordinationPort: number;
   let dir: string;
   let child: ReturnType<typeof spawn>;
   let baseUrl: string;
@@ -506,7 +505,6 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
       res.end(JSON.stringify({ error: { message: `unexpected ${req.url}` } }));
     });
     runnerPort = await freePort();
-    coordinationPort = await freePort();
     dir = await mkdtemp(path.join(tmpdir(), "agg-convert-"));
     const runtime = {
       host: "127.0.0.1",
@@ -566,8 +564,6 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
       coordination: {
         enabled: true,
         secret: coordinationSecret,
-        listenHost: "127.0.0.1",
-        listenPort: coordinationPort,
         fallbackLocal: true,
         tpmWaitMs: 1000,
         lockWaitMs: 1000,
@@ -625,18 +621,25 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
     expect(captured.body).toBe(body);
   });
 
-  it("rejects Responses requests to a Chat Completions-only target", async () => {
-    const before = upstream.captured.length;
+  it("converts Responses requests to a Chat Completions-only target and back to Responses JSON", async () => {
     const res = await fetch(`${baseUrl}/v1/responses`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model: "chat-model", input: "hello" }),
+      body: JSON.stringify({ model: "chat-model", input: "hello", max_output_tokens: 50 }),
     });
-    expect(res.status).toBe(400);
-    const json = (await res.json()) as { error?: { type?: string; message?: string } };
-    expect(json.error?.type).toBe("aggregator_unsupported_protocol");
-    expect(json.error?.message).toContain("协议不支持");
-    expect(upstream.captured.slice(before)).toHaveLength(0);
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      object: string;
+      output: Array<{ type: string; content: Array<{ text: string }> }>;
+      usage: { input_tokens: number; output_tokens: number };
+    };
+    expect(json.object).toBe("response");
+    expect(json.output[0]?.content[0]?.text).toBe("chat-json-ok");
+    expect(json.usage).toMatchObject({ input_tokens: 4, output_tokens: 3 });
+    const upstreamBody = JSON.parse(upstream.captured.at(-1)!.body) as Record<string, unknown>;
+    expect(upstream.captured.at(-1)!.url).toBe("/v1/chat/completions");
+    expect(upstreamBody).toMatchObject({ model: "chat-model", max_tokens: 50 });
+    expect((upstreamBody.messages as Array<{ content: string }>)[0]?.content).toBe("hello");
   });
 
   it("passes a supported Messages SSE stream through unchanged", async () => {
@@ -661,8 +664,7 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
     expect(captured.body).toBe(body);
   });
 
-  it("rejects Chat Completions requests to a Messages-only target", async () => {
-    const before = upstream.captured.length;
+  it("converts Chat Completions SSE requests to Messages targets and streams Chat chunks back", async () => {
     const res = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -672,14 +674,17 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
         messages: [{ role: "user", content: "hello" }],
       }),
     });
-    expect(res.status).toBe(400);
-    const json = (await res.json()) as { error?: { type?: string; message?: string } };
-    expect(json.error?.type).toBe("aggregator_unsupported_protocol");
-    expect(json.error?.message).toContain("协议不支持");
-    expect(upstream.captured.slice(before)).toHaveLength(0);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("text/event-stream");
+    const text = await res.text();
+    expect(text).toContain("messages-stream-ok");
+    expect(text).toContain("[DONE]");
+    const upstreamBody = JSON.parse(upstream.captured.at(-1)!.body) as Record<string, unknown>;
+    expect(upstream.captured.at(-1)!.url).toBe("/v1/messages");
+    expect(upstreamBody.stream).toBe(true);
   });
 
-  it("defaults a legacy target without wireApis/wireApi to Responses passthrough only", async () => {
+  it("defaults a legacy target without wireApis/wireApi to Responses and converts other protocols", async () => {
     const body = JSON.stringify({ model: "default-model", input: "hello" });
     const res = await fetch(`${baseUrl}/v1/responses`, {
       method: "POST",
@@ -695,7 +700,7 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
     expect(captured.url).toBe("/v1/responses");
     expect(captured.body).toBe(body);
 
-    const rejected = await fetch(`${baseUrl}/v1/chat/completions`, {
+    const converted = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -703,23 +708,28 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
         messages: [{ role: "user", content: "hello" }],
       }),
     });
-    expect(rejected.status).toBe(400);
-    expect(await rejected.json()).toMatchObject({
-      error: { type: "aggregator_unsupported_protocol" },
+    expect(converted.status).toBe(200);
+    const convertedJson = (await converted.json()) as {
+      choices: Array<{ message: { content: string } }>;
+    };
+    expect(convertedJson.choices[0]?.message.content).toBe("responses-json-ok");
+    const convertedCaptured = upstream.captured.at(-1)!;
+    expect(convertedCaptured.url).toBe("/v1/responses");
+    expect(JSON.parse(convertedCaptured.body)).toMatchObject({
+      model: "default-model",
     });
   });
 
-  it("serves authenticated quota and lock coordination endpoints from the aggregator process", async () => {
-    const coordinatorBase = `http://127.0.0.1:${coordinationPort}`;
-    const health = await fetch(`${coordinatorBase}/healthz`);
+  it("serves authenticated quota and lock coordination endpoints on the aggregator /model/control path", async () => {
+    const health = await fetch(`${baseUrl}/model/control/health`);
     expect(health.status).toBe(200);
 
-    const unauthorized = await fetch(`${coordinatorBase}/__paseo/locks/health`, {
+    const unauthorized = await fetch(`${baseUrl}/model/control/locks/health`, {
       headers: { authorization: "Bearer wrong" },
     });
     expect(unauthorized.status).toBe(401);
 
-    const lock = await fetch(`${coordinatorBase}/__paseo/locks/acquire`, {
+    const lock = await fetch(`${baseUrl}/model/control/locks/acquire`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -730,7 +740,7 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
     expect(lock.status).toBe(200);
     const lockBody = (await lock.json()) as { status: string; token: string };
     expect(lockBody.status).toBe("granted");
-    const release = await fetch(`${coordinatorBase}/__paseo/locks/release`, {
+    const release = await fetch(`${baseUrl}/model/control/locks/release`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -740,7 +750,7 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
     });
     expect(await release.json()).toEqual({ ok: true });
 
-    const quota = await fetch(`${coordinatorBase}/__paseo/quota/acquire`, {
+    const quota = await fetch(`${baseUrl}/model/control/quota/acquire`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -755,7 +765,7 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
     });
     const quotaBody = (await quota.json()) as { status: string; leaseId: string };
     expect(quotaBody.status).toBe("granted");
-    const settle = await fetch(`${coordinatorBase}/__paseo/quota/settle`, {
+    const settle = await fetch(`${baseUrl}/model/control/quota/settle`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -764,5 +774,11 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
       body: JSON.stringify({ leaseId: quotaBody.leaseId, tokens: 10 }),
     });
     expect(await settle.json()).toEqual({ ok: true });
+
+    // Legacy /__paseo paths remain as aliases on the same aggregator port.
+    const legacyHealth = await fetch(`${baseUrl}/__paseo/locks/health`, {
+      headers: { authorization: `Bearer ${coordinationSecret}` },
+    });
+    expect(legacyHealth.status).toBe(200);
   });
 });

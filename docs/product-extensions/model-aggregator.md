@@ -4,11 +4,12 @@ Paseo 内置模型聚合代理，在“Agent 与模型”主页面展示多个�
 配置表单位于二级页面。每个转发目标是一个独立的三级页面（
 `/settings/hosts/:serverId/model-aggregator/:targetId`），用于集中配置该下游源的基本信息、
 匹配条件、模型列表、每模型额度/并发/推理级别；Agent 接入只在聚合代理整体配置页生成，不绑定单个下游。
-模型协议转换（旧版 LiteLLM 兼容）与统一模型协调服务已整合进模型聚合代理二级配置页，不再作为独立顶层入口展示。
+协议转换已作为模型聚合代理内部能力提供，统一模型协调服务也与聚合代理共用同一监听端口并通过
+`/model/control` 路径区分，二者均在聚合代理二级配置页展示，不再作为独立顶层入口或独立监听端口。
 代理运行时是与 daemon 分离的零依赖 Node 服务，对上游提供 Responses、Chat Completions、
 Messages 三种协议；每个目标通过 `wireApis` 声明下游原生支持的协议数组，入站协议在数组内时
-直接透传请求与响应/SSE，不在数组内时返回「协议不支持」错误，不再做隐式协议转换；不自动切换模型、
-重放任务或重试已开始返回的流。独立 LiteLLM 协议转换代理保留用于旧配置兼容。
+直接透传请求与响应/SSE，不在数组内时自动转换为数组首个协议（请求 JSON、响应 JSON 与 SSE 流均转换）；
+不自动切换模型、重放任务或重试已开始返回的流。
 关闭或卸载 Paseo 后，已安装的代理与 Codex 配置继续可用。
 
 ## 配置与路由
@@ -52,9 +53,9 @@ Paseo 生成的 Agent 配置使用的占位凭据 `aggregator` 会被识别并�
   Messages）。新建目标和默认配置默认支持三种协议；历史配置缺失 `wireApis` 时依次兼容旧单值
   `wireApi`，两者都缺失时归一化为 `["responses"]`。保存时同时写入 `wireApis` 并镜像首项到
   `wireApi` 以兼容旧客户端与旧运行器。
-- 代理对入站请求直接走透传模式，按入站协议选择对应后缀，不转换请求与响应/SSE 体；
-  入站协议不在目标 `wireApis` 数组内时返回 HTTP 400，错误类型为
-  `aggregator_unsupported_protocol`，消息以「协议不支持」开头，不向上游发起请求。
+- 代理优先按入站协议透传请求与响应/SSE；入站协议不在目标 `wireApis` 数组内时，自动将请求、
+  响应 JSON 与 SSE 流转换为目标 `wireApis` 首个协议后请求下游，再转换回入站协议。转换需要 JSON
+  请求体，非 JSON 请求返回 HTTP 400 `aggregator_conversion_error`。
 - 路由测试对多协议目标列出各协议对应的最终 URL；单协议目标只返回一个最终 URL。
   方舟目标的连通性测试优先探测 Responses，未支持时使用数组首个协议。
 - 转发目标列表为每个目标提供“启用此源”开关（对应 `target.match.enabled`）；停用后该目标不参与
@@ -67,8 +68,8 @@ Paseo 生成的 Agent 配置使用的占位凭据 `aggregator` 会被识别并�
 新保存的配置将 `routes` 置空。
 
 模型列表接口 `GET /v1/models` 支持可选查询参数：`wire_api`（合法值 `responses`、
-`chat_completions`、`messages`，兼容别名 `wireApi`）仅聚合 `wireApis` 包含该协议的下游目标；
-未传 `wire_api` 时返回全部启用下游的模型列表；非法协议值返回 HTTP 400「协议不支持」。
+`chat_completions`、`messages`，兼容别名 `wireApi`）仍校验合法值，非法值返回 HTTP 400「协议不支持」；
+由于聚合代理可自动转换协议，合法 `wire_api` 不再过滤下游目标，始终返回全部启用下游的模型列表。
 `agent`（`codex` / `claude` / `traecli` / `opencode`，缺省 `codex`）用于传递 Ferry 模型列表的
 `User-Agent`，非法值返回 `aggregator_invalid_agent`。Paseo 内部调用与各 Agent 模型源 URL 会携带
 对应协议的 `wire_api` 与 `agent` 参数（Codex/TRAE CLI 用 `responses`、Claude 用 `messages`、
@@ -80,11 +81,13 @@ OpenCode 用 `chat_completions`）；界面上的模型列表拉取保持不带�
 （结构化条目包含 `endpoint`、
 `modelName`、`displayName`、`contextWindow`、`tokensPerMinute`、`maxConcurrency`、
 `reasoningEfforts`、`priority`），按目标顺序去重后返回
-`{ object: "list", data: [...] }`，条目附带 `target_id` 与 `upstream_id`，来自上游实时目录的
+`{ object: "list", data: [...] }`，条目附带 `targetId` / `target_id`、`upstreamId` / `upstream_id`、
+`source_type`、`wire_apis`、`tokens_per_minute`、`max_concurrency`；来自上游实时目录的
 条目（包括同时仍在上游列表中的手动配置模型）附带 `upstream_listed: true`，仅手动配置或上游
 不可达时出现的条目不带该字段，供目标页同步时安全清理过期模型。条目同时向 Codex 目录
-输出 `display_name`、`context_window`、`supported_reasoning_levels` 等元数据。`display_name`
-优先取模型「展示名」，为空时回退「模型名」，再回退上游列表返回值；`model_name` 输出「模型名」。
+输出 `display_name`、`model_name`、`context_window`、`supported_reasoning_levels` 等元数据。
+`display_name` 优先取模型「展示名」，为空时回退「模型名」，再回退上游列表返回值；
+`model_name` 输出「模型名」。聚合页的聚合模型列表展示全部模型及全部字段（不再截断前 60 个）。
 每个模型的 `priority` 默认 100，数值越大在模型列表中越靠前；优先级相同时保持原有顺序
 （目标配置顺序、目标内手动模型在前且按配置顺序、随后为上游列表顺序），所有下游源的模型
 合并后统一排序。条目响应同时返回 `priority` 数值。
@@ -161,21 +164,23 @@ Ferry 源与方舟源都可在目标三级页面中为每个模型单独设置�
 开启并发度控制后，请求进入代理并取得 TPM 令牌后申请模型并发锁，等待超过统一协调服务
 配置的 `lockWaitMs`（默认 24 小时，0 表示一直等待）返回协议兼容 429；响应完成、
 上游失败或客户端断开时释放锁。并发锁通过统一协调服务跨主机共享，聚合进程内本地使用
-`LockManager`，指向远端协调服务时使用 `/__paseo/locks/acquire|renew|release`，并在
+`LockManager`，指向远端协调服务时使用 `/model/control/locks/acquire|renew|release`，并在
 任务进行期间按 TTL 三分之一自动续租。
 
-聚合代理运行器对入站请求直接透传：聚合代理对上游提供 Responses、Chat Completions 与 Messages
+聚合代理运行器优先透传：聚合代理对上游提供 Responses、Chat Completions 与 Messages
 三种协议，每个转发目标通过 `wireApis` 数组声明下游原生支持的协议（`responses`、
 `chat_completions`、`messages`；历史单值 `wireApi` 兼容读取，均缺失时按 `responses` 归一化）。
 入站协议在目标数组中时，运行器按上述 Ferry / 方舟协议后缀映射改写请求路径后原样透传请求 JSON、
-响应 JSON 与 SSE；入站协议不在数组中时直接返回 HTTP 400「协议不支持」错误，不再转换协议。
+响应 JSON 与 SSE；入站协议不在数组中时，自动转换为数组首个协议，转换请求 JSON 并按目标协议
+路径请求下游，再将响应 JSON 或 SSE 流转换回入站协议。
 
 统一模型协调服务已整合进聚合代理运行器，其配置也位于模型聚合代理二级页面，统一提供模型
-TPM 令牌桶与任务并发锁：
-主监听端口与可选协调监听端口（`coordination.listenHost` / `coordination.listenPort`，
-默认 `127.0.0.1:8792`）均提供 Bearer 鉴权的
-`/__paseo/quota/acquire|settle|release|health` 与
-`/__paseo/locks/acquire|renew|release|health`，健康检查 `/healthz` 无需鉴权。
+TPM 令牌桶与任务并发锁。协调服务与聚合代理共用同一监听端口，不再设置独立协调端口，
+通过 `/model/control` 路径区分并提供 Bearer 鉴权的
+`/model/control/quota/acquire|settle|release|health` 与
+`/model/control/locks/acquire|renew|release|health`，健康检查 `/model/control/health` 无需鉴权；
+旧 `/__paseo/*` 路径保留为同端口兼容别名。旧配置中的 host/port 与 `coordination.listenHost` /
+`coordination.listenPort` 仅兼容读取或忽略，不再监听独立端口。
 本机协调密钥由 Paseo 自动生成并保存于私有 `secrets.json`，请求本机协调服务时使用
 本机密钥。跨主机共享不再维护“其他主机”列表：在来源主机点击「复制本机密钥」（显式
 `localSecret` 操作才返回一次密钥，普通状态仍不回显），在目标主机的协调服务地址直接填写
@@ -183,7 +188,7 @@ TPM 令牌桶与任务并发锁：
 服务端保存时同样校验远程地址必须存在对应协调密钥。`remoteHosts` 仍以单个地址对应的主机条目
 保存兼容密钥映射。
 旧配置的 `quota.coordinatorServeHost` / `coordinatorServePort` / `coordinatorSecret`
-及 `quota.coordinatorUrl` 仍兼容读取。修改监听地址/端口需要重启聚合服务。
+及 `quota.coordinatorUrl` 仍兼容读取。修改聚合代理监听地址/端口需要重启聚合服务。
 
 ## 独立运行与生命周期
 
@@ -229,7 +234,7 @@ Linux 未开启 linger 时提示登录前不保证启动；其他平台明确提
   以及会话薄接线 `session.ts`。
 - App 主页面概览位于 `model-aggregator-overview.tsx`，二级配置页位于
   `model-aggregator-panel.tsx` 与 `model-aggregator-form.ts`（同时内嵌
-  `model-coordination-panel.tsx` 与旧版 LiteLLM `ModelGatewayManagement`），每个转发目标的
+  `model-coordination-panel.tsx` 与内置协议转换说明，不再展示旧版 LiteLLM 独立端口管理），每个转发目标的
   三级配置页位于
   `model-aggregator-target-page.tsx`（路由
   `packages/app/src/app/settings/hosts/[serverId]/model-aggregator/[targetId].tsx`），
@@ -242,12 +247,13 @@ Linux 未开启 linger 时提示登录前不保证启动；其他平台明确提
 
 隔离测试使用模拟上游，覆盖路由优先级、目标匹配条件、规则开关、未匹配、请求透传、模型映射、
 Ferry/方舟/自定义三方源协议后缀映射、方舟无 `/v3` Base URL 校验、自定义三方源模型列表与手动模型、手动模型元数据与每模型额度/并发/推理级别、
-SSE 增量与取消、密钥脱敏、文件权限、自启文件生成、旧配置导入、Codex 写入备份、
+SSE 增量与取消、三协议请求/响应/SSE 转换、密钥脱敏、文件权限、自启文件生成、旧配置导入、Codex 写入备份、
 配置存储与状态查询；额度令牌桶覆盖排队放行、取消等待、60 秒窗口超时 429 与自动
 续跑特征匹配、三种协议 usage 结算、上游 429 释放、未配置模型 TPM 时开启开关不限流
 以及跨实例共享协调端鉴权与共享账本；模型任务并发度覆盖目标+模型隔离、别名共享、
 路由兜底、远端协调锁及未配置并发度时开启开关不生效；进程管理投影覆盖
 `model-aggregator-local` 快照与启停/日志委托；App 侧覆盖表单校验、二级面板内嵌
-协调服务与旧版协议转换入口、复制本机密钥、其他主机密钥必填校验、三级目标页交互、
-Ferry 模型拉取与过期模型同步清理、方舟目标隐藏拉取按钮、Agent 接入和 390px 窄屏布局。
+协调服务与内置协议转换说明、聚合模型全量字段展示、复制本机密钥、其他主机密钥必填校验、
+三级目标页交互、Ferry 模型拉取与过期模型同步清理、方舟目标隐藏拉取按钮、Agent 接入和
+390px 窄屏布局。
 真实 Ferry／方舟联调需避开本机既有独立代理占用的 8791 端口，并使用隔离端口。

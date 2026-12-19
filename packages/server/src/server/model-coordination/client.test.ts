@@ -39,8 +39,8 @@ describe("ModelCoordinationClient", () => {
     expect(lease.token).toBe("tok-1");
     await lease.release();
     expect(calls.map((call) => new URL(call.url).pathname)).toEqual([
-      "/__paseo/locks/acquire",
-      "/__paseo/locks/release",
+      "/model/control/locks/acquire",
+      "/model/control/locks/release",
     ]);
     expect(calls[0]!.body).toMatchObject({ key: "model:ark:ep", limit: 2, ttlMs: 600_000 });
     client.close();
@@ -130,10 +130,10 @@ describe("ModelCoordinationClient", () => {
     await lease.settle(12);
     await lease.release();
     expect(paths).toEqual([
-      "/__paseo/quota/acquire",
-      "/__paseo/quota/acquire",
-      "/__paseo/quota/settle",
-      "/__paseo/quota/release",
+      "/model/control/quota/acquire",
+      "/model/control/quota/acquire",
+      "/model/control/quota/settle",
+      "/model/control/quota/release",
     ]);
     client.close();
   });

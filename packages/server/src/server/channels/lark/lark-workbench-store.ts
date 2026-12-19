@@ -9,6 +9,7 @@ import type {
   LarkWorkbenchConversation,
   LarkWorkbenchCounts,
   LarkWorkbenchMatter,
+  LarkWorkbenchMeetingItem,
   LarkWorkbenchMessage,
   LarkWorkbenchMeeting,
   LarkWorkbenchProfile,
@@ -30,6 +31,12 @@ import {
   rebuildMattersFromMessages,
   syncMatterCompletion,
 } from "./lark-workbench-matters.js";
+import {
+  buildWorkbenchMeetings,
+  meetingMatchesSearch,
+  meetingStateKey,
+  type StoredMeetingState,
+} from "./lark-workbench-meetings.js";
 
 interface Snapshot {
   configs: LarkWorkbenchConfig[];
@@ -41,6 +48,7 @@ interface Snapshot {
   receipts: Array<LarkWorkbenchSendReceipt & { text: string }>;
   bindings: Record<string, string>;
   profiles: StoredWorkbenchProfile[];
+  meetingStates: Record<string, StoredMeetingState>;
 }
 export interface StoredWorkbenchProfile {
   profile: LarkWorkbenchProfile;
@@ -70,6 +78,7 @@ const empty = (): Snapshot => ({
   receipts: [],
   bindings: {},
   profiles: [],
+  meetingStates: {},
 });
 const millis = (n: number) => (n > 0 && n < 1e12 ? n * 1000 : n);
 // Stored messages keep only the source metadata the workbench reads. Rich-text/card payloads
@@ -254,6 +263,15 @@ export class LarkWorkbenchStore {
               }),
             )
             .default([]),
+          meetingStates: z
+            .record(
+              z.string(),
+              z.object({
+                completed: z.boolean(),
+                completedAt: z.string().nullable().optional(),
+              }),
+            )
+            .default({}),
         })
         .parse(value);
       parsedMattersPresent = validated.matters !== undefined;
@@ -657,7 +675,19 @@ export class LarkWorkbenchStore {
       if (matter.categories.length) counts.all++;
       for (const category of matter.categories) counts[category]++;
     }
+    counts.meeting = this.meetingsFor(accountId).filter((item) => !item.completed).length;
     return counts;
+  }
+  private meetingsFor(accountId: string) {
+    return buildWorkbenchMeetings({
+      accountId,
+      messages: this.state.messages,
+      matters: this.state.matters,
+      meetingStates: this.state.meetingStates,
+      autoCompleteEmptyMeetings:
+        this.state.configs.find((config) => config.accountId === accountId)
+          ?.autoCompleteEmptyMeetings === true,
+    });
   }
   messages(action: Extract<LarkWorkbenchAction, { op: "messages" }>) {
     const all = this.state.messages.filter((m) => m.accountId === action.accountId);
@@ -853,6 +883,53 @@ export class LarkWorkbenchStore {
       counts: this.counts(action.accountId),
       hasMore,
       cursor: hasMore ? page.at(-1)!.id : null,
+    });
+  }
+  meetings(action: Extract<LarkWorkbenchAction, { op: "meetings" }>) {
+    const search = action.search?.trim() ?? "";
+    const sorted = this.meetingsFor(action.accountId).filter((item) => {
+      if (action.status === "completed" && item.status !== "completed") return false;
+      if (action.status === "upcoming" && item.status === "completed") return false;
+      if (action.completed !== undefined && item.completed !== action.completed) return false;
+      return meetingMatchesSearch(item, search);
+    });
+    const offset = action.cursor ? sorted.findIndex((item) => item.id === action.cursor) + 1 : 0;
+    const page: LarkWorkbenchMeetingItem[] = sorted.slice(offset, offset + (action.limit ?? 100));
+    const hasMore = offset + page.length < sorted.length;
+    return structuredClone({
+      meetings: page,
+      counts: this.counts(action.accountId),
+      hasMore,
+      cursor: hasMore ? page.at(-1)!.id : null,
+    });
+  }
+  completeMeeting(accountId: string, meetingIds: string[], completed: boolean) {
+    const ids = new Set(meetingIds);
+    return this.apply((state) => {
+      const config = state.configs.find((entry) => entry.accountId === accountId);
+      const valid = new Set(
+        buildWorkbenchMeetings({
+          accountId,
+          messages: state.messages,
+          matters: state.matters,
+          meetingStates: state.meetingStates,
+          autoCompleteEmptyMeetings: config?.autoCompleteEmptyMeetings === true,
+        }).map((item) => item.id),
+      );
+      const completedAt = completed ? new Date().toISOString() : null;
+      const next = { ...state.meetingStates };
+      let changed = false;
+      for (const meetingId of ids) {
+        if (!valid.has(meetingId)) continue;
+        const key = meetingStateKey(accountId, meetingId);
+        const previous = next[key];
+        if (previous?.completed === completed) continue;
+        next[key] = { completed, completedAt };
+        changed = true;
+      }
+      if (!changed) return { result: undefined, changed: false };
+      state.meetingStates = next;
+      return { result: undefined, changed: true };
     });
   }
   complete(accountId: string, messageIds: string[], completed: boolean) {

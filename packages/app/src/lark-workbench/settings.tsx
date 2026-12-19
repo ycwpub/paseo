@@ -146,6 +146,17 @@ export function ConfigEditor({
           onValueChange={(enabled) => setDraft((value) => ({ ...value, enabled }))}
         />
       </Field>
+      <Field
+        label="无事项会议自动完成"
+        hint="会议总结成功后没有任何事项时自动标记为已完成；关闭时显示“无事项”，需要手动完成。"
+      >
+        <Switch
+          value={draft.autoCompleteEmptyMeetings === true}
+          onValueChange={(autoCompleteEmptyMeetings) =>
+            setDraft((value) => ({ ...value, autoCompleteEmptyMeetings }))
+          }
+        />
+      </Field>
       <RoutingFields
         serverId={serverId}
         projectId={draft.defaultProjectId ?? null}

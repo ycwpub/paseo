@@ -12,6 +12,13 @@ import type {
 import { WorkbenchInbox } from "@/lark-workbench/inbox";
 import { useWorkbenchLocalState } from "@/lark-workbench/local-state";
 
+const opened = vi.hoisted(() => ({ urls: [] as string[] }));
+vi.mock("@/utils/open-external-url", () => ({
+  openExternalUrl: async (url: string) => {
+    opened.urls.push(url);
+  },
+}));
+
 const message: LarkWorkbenchMessage = {
   id: "one",
   accountId: "account",
@@ -1033,4 +1040,105 @@ test("关注项仅展示最多四个字，消息头部默认单行且搜索排�
     .toBeVisible();
   await page.getByRole("button", { name: "展开搜索与排序", exact: true }).click();
   await expect.element(page.getByRole("textbox", { name: "搜索事项和消息" })).toBeVisible();
+});
+
+test("会议事项按即将开始与已完成分组展示准备信息、无事项和纪要入口", async () => {
+  await page.viewport(1500, 950);
+  const upcoming = {
+    id: "meeting-upcoming",
+    accountId: "account",
+    accountVersion: 1,
+    meetingId: "future-1",
+    title: "需求评审",
+    startTime: Date.now() + 3600_000,
+    endTime: Date.now() + 7200_000,
+    status: "upcoming" as const,
+    hasMinutes: false,
+    chatId: "chat",
+    chatName: "项目群",
+    matterId: "matter-one",
+    messageIds: ["source-one"],
+    lastMessageAt: Date.now(),
+    summary: "需要提前准备评审材料",
+    summaryStatus: "ready" as const,
+    subMatters: [
+      {
+        id: "sub-prep",
+        title: "准备需求文档",
+        summary: "评审前发到群里",
+        status: "open" as const,
+        messageIds: ["source-one"],
+        updatedAt: "2026-12-19T02:00:00.000Z",
+      },
+    ],
+    noMatters: false,
+    completed: false,
+    completedAt: null,
+    autoCompleted: false,
+  };
+  const completed = {
+    ...upcoming,
+    id: "meeting-completed",
+    meetingId: "done-1",
+    title: "周会",
+    startTime: Date.now() - 7200_000,
+    endTime: Date.now() - 3600_000,
+    status: "completed" as const,
+    hasMinutes: true,
+    url: "https://foo.feishu.cn/minutes/abc",
+    minutesUrl: "https://foo.feishu.cn/minutes/abc",
+    matterId: "matter-two",
+    summary: "暂无待办",
+    subMatters: [],
+    noMatters: true,
+    completed: false,
+  };
+  mount();
+  flushSync(() =>
+    root?.render(
+      <WorkbenchInbox
+        serverId="host"
+        accountId="account"
+        config={{ accountId: "account", enabled: true }}
+        messages={[]}
+        meetings={[upcoming, completed]}
+        conversations={[
+          { accountId: "account", chatId: "chat", chatType: "group", name: "项目群" },
+        ]}
+        request={request}
+        onRefresh={vi.fn()}
+        onOpenAgent={vi.fn()}
+      />,
+    ),
+  );
+  await page.getByRole("button", { name: "会议事项", exact: true }).click();
+  await expect.element(page.getByText("即将开始的会议 · 1", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("已完成的会议 · 1", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByTestId("workbench-meeting-meeting-upcoming"))
+    .toHaveTextContent("需求评审");
+  await expect
+    .element(page.getByTestId("workbench-meeting-meeting-upcoming"))
+    .toHaveTextContent("准备需求文档");
+  await expect
+    .element(page.getByTestId("workbench-meeting-no-matters-meeting-completed"))
+    .toHaveTextContent("无事项");
+  await expect
+    .element(page.getByTestId("workbench-meeting-meeting-completed"))
+    .toHaveTextContent("申请会议纪要权限");
+  await page
+    .getByTestId("workbench-meeting-meeting-completed")
+    .getByRole("button", { name: "申请会议纪要权限", exact: true })
+    .click();
+  expect(opened.urls).toEqual(["https://foo.feishu.cn/minutes/abc"]);
+  await page
+    .getByTestId("workbench-meeting-meeting-completed")
+    .getByRole("button", { name: "标记已完成", exact: true })
+    .click();
+  expect(request).toHaveBeenCalledWith({
+    op: "complete_meeting",
+    accountId: "account",
+    meetingIds: ["meeting-completed"],
+    completed: true,
+  });
 });

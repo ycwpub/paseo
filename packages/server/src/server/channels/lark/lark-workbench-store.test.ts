@@ -748,6 +748,94 @@ describe("private Lark workbench inbox persistence", () => {
     expect(updated.summaryStatus).toBe("pending");
     expect(updated.summaryRevision).toBe(2);
   });
+  it("分组展示会议事项、无事项标记与自动完成设置", async () => {
+    const { home, store } = await setup();
+    const now = Date.now();
+    await ingest(
+      store,
+      message({
+        messageId: "invite",
+        raw: {
+          type: 2,
+          fromType: 1,
+          meeting: {
+            kind: "invite",
+            meetingId: "meeting-1",
+            title: "年度复盘",
+            startTime: now + 3600_000,
+          },
+        },
+      }),
+    );
+    await ingest(
+      store,
+      message({
+        messageId: "minutes",
+        raw: {
+          type: 2,
+          fromType: 1,
+          meeting: {
+            kind: "minutes",
+            title: "周会纪要",
+            url: "https://foo.feishu.cn/minutes/min-1",
+            startTime: now - 7200_000,
+            endTime: now - 3600_000,
+          },
+        },
+        chatId: "101",
+      }),
+    );
+    const matter = store.matterByChat("account-a", "100")!;
+    await store.updateMatterSummary({
+      accountId: "account-a",
+      chatId: "100",
+      patch: {
+        summary: "暂无需处理的事项",
+        summaryStatus: "ready",
+        summaryUpdatedAt: "2026-12-19T03:00:00.000Z",
+        subMatters: [],
+      },
+    });
+    let result = store.meetings({ op: "meetings", accountId: "account-a" });
+    expect(result.meetings.map((meeting) => [meeting.title, meeting.status])).toEqual([
+      ["年度复盘", "upcoming"],
+      ["周会纪要", "completed"],
+    ]);
+    expect(result.meetings[0]).toMatchObject({
+      matterId: matter.id,
+      noMatters: true,
+      completed: false,
+      autoCompleted: false,
+    });
+    expect(result.meetings[1]).toMatchObject({
+      hasMinutes: true,
+      minutesUrl: "https://foo.feishu.cn/minutes/min-1",
+      noMatters: false,
+      completed: false,
+    });
+    expect(result.counts.meeting).toBe(2);
+    await store.configure({ accountId: "account-a", autoCompleteEmptyMeetings: true });
+    result = store.meetings({ op: "meetings", accountId: "account-a" });
+    expect(result.meetings[0]).toMatchObject({
+      noMatters: true,
+      completed: true,
+      completedAt: "2026-12-19T03:00:00.000Z",
+      autoCompleted: true,
+    });
+    expect(result.meetings[1].completed).toBe(false);
+    expect(result.counts.meeting).toBe(1);
+    await store.completeMeeting("account-a", [result.meetings[0]!.id], false);
+    const reopened = new LarkWorkbenchStore(home);
+    await reopened.initialize();
+    result = reopened.meetings({ op: "meetings", accountId: "account-a" });
+    expect(result.meetings[0]).toMatchObject({ completed: false, autoCompleted: false });
+    expect(
+      reopened.meetings({ op: "meetings", accountId: "account-a", search: "周会纪要" }).meetings,
+    ).toHaveLength(1);
+    expect(
+      reopened.meetings({ op: "meetings", accountId: "account-a", status: "upcoming" }).meetings,
+    ).toHaveLength(1);
+  });
   it("migrates legacy split matters into one chat-level matter", async () => {
     const { home, store } = await setup();
     await ingest(store, message({ messageId: "300", createTime: 1760000000000 }));

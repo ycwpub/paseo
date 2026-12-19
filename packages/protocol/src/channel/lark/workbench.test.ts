@@ -40,6 +40,8 @@ describe("Lark workbench wire contract", () => {
     { op: "messages", accountId: "a", filter: "meeting", cursor: "opaque" },
     { op: "sync", accountId: "a", chatId: "123", threadId: "456", cursor: "older" },
     { op: "complete", accountId: "a", messageIds: ["789"], completed: true },
+    { op: "meetings", accountId: "a", search: "周会", status: "upcoming", completed: false },
+    { op: "complete_meeting", accountId: "a", meetingIds: ["m1"], completed: true },
     { op: "send", accountId: "a", chatId: "123", text: "hello", clientRequestId: "send-1" },
     { op: "conversation", accountId: "a", chatId: "123", settings: { projectId: "p" } },
     { op: "ai", accountId: "a", chatId: "123", kind: "summary" },
@@ -84,6 +86,52 @@ describe("Lark workbench wire contract", () => {
         action,
       }).action,
     ).toEqual(action);
+  });
+
+  it("preserves meeting list responses and empty-meeting auto completion config", () => {
+    const action = {
+      op: "configure",
+      accountId: "a",
+      config: { enabled: true, autoCompleteEmptyMeetings: true },
+    };
+    expect(
+      LarkWorkbenchRequestSchema.parse({
+        type: "channel.lark.workbench.manage.request",
+        requestId: "r",
+        action,
+      }).action,
+    ).toEqual(action);
+    const response = LarkWorkbenchResponseSchema.parse({
+      type: "channel.lark.workbench.manage.response",
+      payload: {
+        requestId: "r",
+        error: null,
+        meetings: [
+          {
+            id: "meeting-id",
+            accountId: "a",
+            accountVersion: 1,
+            title: "周会",
+            status: "completed",
+            hasMinutes: true,
+            minutesUrl: "https://foo.feishu.cn/minutes/abc",
+            messageIds: ["m1"],
+            lastMessageAt: 1,
+            summary: "总结",
+            summaryStatus: "ready",
+            subMatters: [],
+            noMatters: true,
+            completed: true,
+            autoCompleted: false,
+          },
+        ],
+      },
+    });
+    expect(response.payload.meetings?.[0]).toMatchObject({
+      title: "周会",
+      noMatters: true,
+      completed: true,
+    });
   });
 
   it("accepts unknown object fields for protocol evolution", () => {

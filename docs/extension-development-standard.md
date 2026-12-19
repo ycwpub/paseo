@@ -308,6 +308,8 @@ bootstrap 仅接入既有 userIdentity、Agent 目录及 start/close；工具目
 关注名单及群成员/@全体规则、直接回复、Project/模型路由和替身配置入口。
 历史事项独立展示已完成人工事项，搜索在当前账号全部缓存匹配后分页；私聊、群聊与
 关注名单展示名称头像，用户资料卡读取可见邮箱和部门，保留失败重试与账号隔离。
+消息快照只保存必要的原始元数据，同步按批合并落盘并复位中断状态；常见个人协议与
+超时错误使用明确文案，未映射错误仅记录安全错误码。
 归属：`protocol/src/channel/lark/workbench*`、`client/src/lark-workbench-rpc-client.ts`、
 `server/src/server/channels/lark/lark-workbench-*`、`lark-task-topic-claims.ts`、
 `app/src/lark-workbench/` 与全局工作台路由。共享侧栏、渠道二级页面、个人协议、

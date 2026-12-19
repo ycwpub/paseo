@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type {
   LarkWorkbenchAction,
+  LarkWorkbenchConversation,
   LarkWorkbenchConversationSettings,
   LarkWorkbenchMessage,
   LarkWorkbenchResponse,
@@ -8,8 +9,8 @@ import type {
 } from "@getpaseo/protocol/channel/lark/workbench-types";
 import { LarkWorkbenchActionSchema } from "@getpaseo/protocol/channel/lark/workbench";
 import type { LarkUserIdentityService } from "./user-session/service.js";
-import { safePersonalError, LarkUserError } from "./user-session/errors.js";
-import { LarkWorkbenchStore } from "./lark-workbench-store.js";
+import { personalErrorCode, safePersonalError, LarkUserError } from "./user-session/errors.js";
+import { LarkWorkbenchStore, type LarkWorkbenchIngestEntry } from "./lark-workbench-store.js";
 import { effectiveWorkbenchModel } from "./lark-workbench-model.js";
 import { LarkWorkbenchProfiles } from "./lark-workbench-profiles.js";
 
@@ -64,6 +65,7 @@ export class LarkWorkbenchService {
         settings: LarkWorkbenchConversationSettings,
       ) => Promise<LarkWorkbenchConversationSettings>;
       tasks?: (accountId?: string) => NonNullable<LarkWorkbenchResponse["tasks"]>;
+      logger?: Pick<import("pino").Logger, "warn">;
     },
   ) {
     this.store = new LarkWorkbenchStore(home);
@@ -82,12 +84,12 @@ export class LarkWorkbenchService {
     });
   }
   // oxlint-disable-next-line complexity -- Directory failures must preserve the message while keeping membership coverage explicit.
-  private async ingest(
+  private async prepareIngest(
     accountId: string,
     version: number,
     message: import("./user-session/protocol/proto.js").LarkIncomingMessage,
     source: "history" | "realtime",
-  ) {
+  ): Promise<LarkWorkbenchIngestEntry> {
     const { account, client } = this.options.identity.runtime.requireConnection(accountId, version);
     let lookup: import("./user-session/protocol/client.js").LarkProtocolLookup | undefined;
     let directoryError: string | null = "群成员未完整读取，成员规则未执行。";
@@ -148,36 +150,47 @@ export class LarkWorkbenchService {
         message.fromId && message.fromId !== account.userId
           ? message.fromId
           : previous?.counterpartId;
-    await this.store.conversation({
-      accountId,
-      chatId: message.chatId,
-      chatType: message.chatType === 1 ? "private" : "group",
-      name: chat?.name || previous?.name || message.chatId,
-      avatarUrl: chat?.avatarUrl || previous?.avatarUrl,
-      counterpartId,
-      memberCount: members?.memberCount ?? directoryMemberCount ?? previous?.memberCount,
-      memberIds: members?.memberIds,
-      membersComplete: members?.complete ?? message.chatType === 1,
-      directoryError: message.chatType === 1 ? null : directoryError,
-    });
-    return this.store.ingest({
-      accountId,
-      accountVersion: version,
-      userId: account.userId,
-      source,
-      message: {
-        ...message,
-        raw: {
-          ...message.raw,
-          ...(senderChatterType !== undefined ? { senderChatterType } : {}),
-          ...(sender?.name ? { senderName: sender.name } : {}),
-          ...(sender?.avatarUrl || cachedSender?.avatarUrl
-            ? { senderAvatarUrl: sender?.avatarUrl || cachedSender?.avatarUrl }
-            : {}),
-          ...(!sender?.name && cachedSender?.name ? { senderName: cachedSender.name } : {}),
+    return {
+      conversation: {
+        accountId,
+        chatId: message.chatId,
+        chatType: message.chatType === 1 ? "private" : "group",
+        name: chat?.name || previous?.name || message.chatId,
+        avatarUrl: chat?.avatarUrl || previous?.avatarUrl,
+        counterpartId,
+        memberCount: members?.memberCount ?? directoryMemberCount ?? previous?.memberCount,
+        memberIds: members?.memberIds,
+        membersComplete: members?.complete ?? message.chatType === 1,
+        directoryError: message.chatType === 1 ? null : directoryError,
+      },
+      input: {
+        accountId,
+        accountVersion: version,
+        userId: account.userId,
+        source,
+        message: {
+          ...message,
+          raw: {
+            ...message.raw,
+            ...(senderChatterType !== undefined ? { senderChatterType } : {}),
+            ...(sender?.name ? { senderName: sender.name } : {}),
+            ...(sender?.avatarUrl || cachedSender?.avatarUrl
+              ? { senderAvatarUrl: sender?.avatarUrl || cachedSender?.avatarUrl }
+              : {}),
+            ...(!sender?.name && cachedSender?.name ? { senderName: cachedSender.name } : {}),
+          },
         },
       },
-    });
+    };
+  }
+  private async ingest(
+    accountId: string,
+    version: number,
+    message: import("./user-session/protocol/proto.js").LarkIncomingMessage,
+    source: "history" | "realtime",
+  ) {
+    const entry = await this.prepareIngest(accountId, version, message, source);
+    return (await this.store.ingestBatch([entry]))[0];
   }
   start() {
     clearInterval(this.timer);
@@ -301,8 +314,23 @@ export class LarkWorkbenchService {
       }
       return await this.execute(requestId, action);
     } catch (error) {
+      this.logPersonalError("飞书工作台操作失败", error, {
+        op: input.op,
+        accountId: input.accountId,
+      });
       return { requestId, error: safePersonalError(error) };
     }
+  }
+  private logPersonalError(message: string, error: unknown, context: Record<string, unknown>) {
+    if (error instanceof LarkUserError) return;
+    this.options.logger?.warn(
+      {
+        ...context,
+        errorCode: personalErrorCode(error),
+        errorName: error instanceof Error ? error.name : typeof error,
+      },
+      message,
+    );
   }
   // oxlint-disable-next-line complexity -- Dispatch the single typed manage API without splitting account authority checks across handlers.
   private async execute(
@@ -491,6 +519,11 @@ export class LarkWorkbenchService {
         threadChat: Boolean(action.threadId),
       });
     } catch (error) {
+      this.logPersonalError("飞书工作台消息发送失败", error, {
+        op: "send",
+        accountId: action.accountId,
+        chatId: action.chatId,
+      });
       const final = { ...receipt, state: "unknown" as const, error: safePersonalError(error) };
       await this.store.putReceipt(final);
       return { requestId, receipt: final, error: final.error };
@@ -576,16 +609,19 @@ export class LarkWorkbenchService {
       const signal = AbortSignal.timeout(120000);
       const ingest = async (
         entries: import("./user-session/protocol/proto.js").LarkIncomingMessage[],
+        conversation?: LarkWorkbenchConversation,
       ) => {
         this.enabled(account.id);
         this.options.identity.runtime.requireConnection(account.id, account.version);
+        const batch: LarkWorkbenchIngestEntry[] = conversation ? [{ conversation }] : [];
         for (const message of entries) {
           if (action.chatId && message.chatId !== action.chatId)
             throw new LarkUserError("历史响应不属于当前会话，已拒绝导入。");
           if (action.before && message.createTime > action.before) continue;
-          const stored = await this.ingest(account.id, account.version, message, "history");
-          if (stored) messages.push(stored);
+          batch.push(await this.prepareIngest(account.id, account.version, message, "history"));
         }
+        if (!batch.length) return;
+        for (const stored of await this.store.ingestBatch(batch)) if (stored) messages.push(stored);
       };
       if (action.chatId) {
         const page = action.threadId
@@ -612,7 +648,7 @@ export class LarkWorkbenchService {
         const since = Date.now() - 7 * 86400000;
         const remaining = chats.filter((chat) => !processedChatIds.has(chat.id));
         for (const chat of remaining.slice(0, 5)) {
-          await this.store.conversation({
+          const conversation: LarkWorkbenchConversation = {
             accountId: account.id,
             chatId: chat.id,
             chatType: chat.type === 1 ? "private" : "group",
@@ -622,8 +658,8 @@ export class LarkWorkbenchService {
             memberCount: chat.memberCount > 0 ? chat.memberCount : undefined,
             membersComplete: chat.type === 1,
             directoryError: chat.type === 1 ? null : "群成员尚未完整读取，成员规则未执行。",
-          });
-          await ingest(await client.recentHistory(chat.id, since, signal));
+          };
+          await ingest(await client.recentHistory(chat.id, since, signal), conversation);
           processedChatIds.add(chat.id);
         }
         if (remaining.length > 5) token = "directory";
@@ -659,6 +695,12 @@ export class LarkWorkbenchService {
         error: null,
       };
     } catch (error) {
+      this.logPersonalError("飞书工作台同步失败", error, {
+        op: "sync",
+        accountId: account.id,
+        chatId: action.chatId,
+        threadId: action.threadId,
+      });
       const sync = {
         ...status,
         state: "error" as const,

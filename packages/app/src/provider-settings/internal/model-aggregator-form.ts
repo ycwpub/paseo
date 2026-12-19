@@ -364,7 +364,7 @@ export function parseReasoningEfforts(text: string): string[] | undefined {
   return values.length ? [...new Set(values)] : undefined;
 }
 
-function authFromDraft(draft: AggregatorTargetDraft): AggregatorAuth {
+export function authFromDraft(draft: AggregatorTargetDraft): AggregatorAuth {
   if (draft.authKind === "none") return { type: "none" };
   const envKey = draft.envKey.trim();
   const credential = envKey

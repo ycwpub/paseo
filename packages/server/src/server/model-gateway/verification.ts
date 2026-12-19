@@ -27,26 +27,63 @@ function sendModelRequest(
   });
 }
 
+export interface ArkModelIdentityProbe {
+  url: string;
+  endpoint: string;
+  wire: ArkConnection["wire_api"];
+  headers: Record<string, string>;
+  timeoutMs?: number;
+  secret?: string;
+}
+
+/** Read the upstream model identity returned by an Ark endpoint probe. */
+export async function probeArkModelIdentity(input: ArkModelIdentityProbe): Promise<string> {
+  const prompt = "Reply exactly PASEO_MODEL_CONNECTION_OK. This is a connection test.";
+  const body =
+    input.wire === "responses"
+      ? { model: input.endpoint, input: prompt, max_output_tokens: 64 }
+      : { model: input.endpoint, messages: [{ role: "user", content: prompt }], max_tokens: 64 };
+  const response = await fetch(input.url, {
+    method: "POST",
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(input.timeoutMs ?? 45000),
+    redirect: "error",
+    headers: {
+      "content-type": "application/json",
+      ...(input.wire === "messages" ? { "anthropic-version": "2023-06-01" } : {}),
+      ...input.headers,
+    },
+  });
+  const value = (await response.json()) as { model?: unknown };
+  // Never echo response/error payloads or credential-bearing URLs.
+  if (!response.ok) throw new Error(`模型连接测试失败 (HTTP ${response.status})`);
+  if (!JSON.stringify(value).includes("PASEO_MODEL_CONNECTION_OK"))
+    throw new Error("模型没有返回预期测试结果");
+  if (
+    typeof value.model !== "string" ||
+    (input.secret !== undefined && value.model.includes(input.secret)) ||
+    value.model.length > 256
+  )
+    throw new Error("模型返回的身份无效");
+  return value.model;
+}
+
 async function verifyIdentity(
   baseUrl: string,
   token: string,
   endpoint: string,
   wire: ArkConnection["wire_api"],
 ) {
-  const prompt = "Reply exactly PASEO_MODEL_CONNECTION_OK. This is a connection test.";
-  const body =
-    wire === "responses"
-      ? { model: endpoint, input: prompt, max_output_tokens: 64 }
-      : { model: endpoint, messages: [{ role: "user", content: prompt }], max_tokens: 64 };
-  const response = await sendModelRequest(baseUrl, token, wire, body);
-  const value = (await response.json()) as { model?: unknown };
-  // Never echo response/error payloads or credential-bearing URLs.
-  if (!response.ok) throw new Error(`模型连接测试失败 (HTTP ${response.status})`);
-  if (!JSON.stringify(value).includes("PASEO_MODEL_CONNECTION_OK"))
-    throw new Error("模型没有返回预期测试结果");
-  if (typeof value.model !== "string" || value.model.includes(token) || value.model.length > 256)
-    throw new Error("模型返回的身份无效");
-  return value.model;
+  return probeArkModelIdentity({
+    url: baseUrl.replace(/\/+$/, "") + "/" + wireApiRoute(wire),
+    endpoint,
+    wire,
+    headers: {
+      authorization: "Bearer " + token,
+      ...(wire === "messages" ? { "x-api-key": token } : {}),
+    },
+    secret: token,
+  });
 }
 
 export async function verifyModelConnection(

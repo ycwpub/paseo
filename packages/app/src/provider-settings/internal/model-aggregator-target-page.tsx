@@ -12,6 +12,7 @@ import type {
 } from "@getpaseo/protocol/model-aggregator";
 import type { AggregatorWireApi } from "@getpaseo/protocol/model-aggregator-endpoint";
 import {
+  authFromDraft,
   buildSavePayload,
   createEmptyModel,
   createEmptyTarget,
@@ -150,7 +151,7 @@ function sourceTypeHint(sourceType: AggregatorSourceType): string {
     return "Ferry 源提供模型列表接口，聚合代理会按 Ferry 源的协议后缀转发并自动汇总模型列表。";
   }
   if (sourceType === "ark") {
-    return "方舟源没有模型列表接口，需要手动接入模型；方舟模型会使用统一前缀对外暴露。";
+    return "方舟源没有模型列表接口，需要手动接入模型；填写接入点后会自动获取模型名，方舟模型会使用统一前缀对外暴露。";
   }
   return "自定义三方源可对接任意兼容 OpenAI / Anthropic 协议的网关，支持拉取模型列表或手动添加模型，并自行配置前缀与匹配条件。";
 }
@@ -182,7 +183,7 @@ function modelConfigHint(sourceType: AggregatorSourceType): string {
     return "Ferry 源提供模型列表接口，保存配置并启动聚合服务后可点击「拉取模型列表」同步（统一使用 codex 身份模型 ID）：自动移除过期模型、追加新模型，仍存在的模型保留手动配置；手动添加但不在上游列表中的模型会在下次同步时移除。拉取后名称写入模型名，展示名留空可手动填写，返回时优先使用展示名、为空则使用模型名。模型 ID 如 ferry-gpt-6-2-astra-ap。";
   }
   if (sourceType === "ark") {
-    return "方舟源不提供模型列表接口，请点击「添加模型」手动接入：填写接入点、模型名（API 返回）、展示名、上下文窗口 token 数（可选），并按需设置每分钟 token 数、任务并发度与推理级别。";
+    return "方舟源不提供模型列表接口，请点击「添加模型」手动接入：填写接入点后会按当前 Base URL 与认证自动从方舟 API 获取模型名（也可点击「获取模型名」或手动修改），再按需填写展示名、上下文窗口 token 数、每分钟 token 数、任务并发度与推理级别。";
   }
   return "自定义三方源可点击「拉取模型列表」从模型列表地址（默认 Base URL + /models）导入相容模型（同步时移除过期模型、保留仍存在模型的手动配置并追加新模型），也可点击「添加模型」手动配置模型 ID、模型名与展示名，并按需设置每分钟 token 数、任务并发度与推理级别。";
 }
@@ -198,10 +199,20 @@ function modelEndpointLabel(sourceType: AggregatorSourceType): string {
   return "模型 ID";
 }
 
+function modelRowKey(targetId: string, index: number): string {
+  return `${targetId}:${index}`;
+}
+
 function modelEndpointPlaceholder(sourceType: AggregatorSourceType): string {
   if (sourceType === "ferry") return "如 ferry-gpt-6-2-astra-ap";
   if (sourceType === "ark") return "ep-2026...";
   return "如 gpt-5 或 deepseek-v3";
+}
+
+function modelNamePlaceholder(sourceType: AggregatorSourceType): string {
+  if (sourceType === "ferry") return "如 Ferry GPT-6.2-Astra";
+  if (sourceType === "ark") return "根据接入点自动获取";
+  return "如 deepseek-v4-1-flash";
 }
 
 function patchActiveTargetForm(
@@ -215,6 +226,25 @@ function patchActiveTargetForm(
     targets: current.targets.map((item) =>
       item.id === activeTargetId ? { ...item, models: updateModels(item.models) } : item,
     ),
+  };
+}
+
+function patchResolvedModelName(
+  current: AggregatorFormState | null,
+  targetId: string,
+  index: number,
+  endpoint: string,
+  modelName: string,
+): AggregatorFormState | null {
+  if (!current) return current;
+  return {
+    ...current,
+    targets: current.targets.map((item) => {
+      if (item.id !== targetId) return item;
+      const currentModel = item.models[index];
+      if (!currentModel || currentModel.endpoint.trim() !== endpoint) return item;
+      return { ...item, models: updateModelAtIndex(item.models, index, { modelName }) };
+    }),
   };
 }
 
@@ -249,6 +279,7 @@ export function ModelAggregatorTargetPage({
   );
   const [feedback, setFeedback] = useState<ActionFeedback | null>(null);
   const initializedRef = useRef(false);
+  const dirtyEndpointRowsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (initializedRef.current || !host.status) return;
@@ -323,6 +354,7 @@ export function ModelAggregatorTargetPage({
   const removeModel = useCallback(
     (index: number) => {
       if (!activeTargetId) return;
+      dirtyEndpointRowsRef.current.clear();
       setForm((current) =>
         patchActiveTargetForm(current, activeTargetId, (models) =>
           removeModelAtIndex(models, index),
@@ -330,6 +362,49 @@ export function ModelAggregatorTargetPage({
       );
     },
     [activeTargetId],
+  );
+
+  const resolveModelName = useCallback(
+    async (index: number) => {
+      if (!target || target.sourceType !== "ark") return;
+      const model = target.models[index];
+      const endpoint = model?.endpoint.trim() ?? "";
+      if (!endpoint) {
+        setFeedback({ tone: "error", text: "请先填写接入点。" });
+        return;
+      }
+      if (!target.baseUrl.trim()) {
+        setFeedback({ tone: "error", text: "请先填写方舟 Base URL。" });
+        return;
+      }
+      const response = await host.act(
+        {
+          type: "resolveArkModelName",
+          targetId: target.id,
+          endpoint,
+          baseUrl: target.baseUrl.trim(),
+          wireApis: target.wireApis,
+          auth: authFromDraft(target),
+          ...(target.secretInput.trim() ? { secret: target.secretInput.trim() } : {}),
+        },
+        `resolveArkModelName:${index}`,
+      );
+      if (!response.ok) {
+        setFeedback({ tone: "error", text: response.error ?? "获取模型名失败。" });
+        return;
+      }
+      const lookup = response.status?.arkModelLookup;
+      if (!lookup) {
+        setFeedback({ tone: "error", text: "服务端未返回模型名。" });
+        return;
+      }
+      dirtyEndpointRowsRef.current.delete(modelRowKey(target.id, index));
+      setForm((current) =>
+        patchResolvedModelName(current, target.id, index, endpoint, lookup.modelName),
+      );
+      setFeedback({ tone: "success", text: `已根据接入点获取模型名：${lookup.modelName}。` });
+    },
+    [host, target],
   );
 
   const handleSave = useCallback(async () => {
@@ -773,6 +848,17 @@ export function ModelAggregatorTargetPage({
             <View style={styles.row}>
               <Text style={styles.cardTitle}>模型 {index + 1}</Text>
               <View style={styles.grow} />
+              {target.sourceType === "ark" ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  loading={host.busyKey === `resolveArkModelName:${index}`}
+                  onPress={() => void resolveModelName(index)}
+                  testID={`agg-model-resolve-name-${index}`}
+                >
+                  获取模型名
+                </Button>
+              ) : null}
               <Button size="sm" variant="ghost" onPress={() => removeModel(index)}>
                 删除
               </Button>
@@ -782,7 +868,25 @@ export function ModelAggregatorTargetPage({
                 <TextField
                   label={modelEndpointLabel(target.sourceType)}
                   value={model.endpoint}
-                  onChangeText={(value) => patchModel(index, { endpoint: value })}
+                  onChangeText={(value) => {
+                    dirtyEndpointRowsRef.current.add(modelRowKey(target.id, index));
+                    patchModel(index, { endpoint: value });
+                  }}
+                  onBlur={
+                    target.sourceType === "ark"
+                      ? () => {
+                          const current = target.models[index];
+                          if (!current) return;
+                          const endpoint = current.endpoint.trim();
+                          if (!endpoint) return;
+                          const dirty = dirtyEndpointRowsRef.current.has(
+                            modelRowKey(target.id, index),
+                          );
+                          if (current.modelName.trim() && !dirty) return;
+                          void resolveModelName(index);
+                        }
+                      : undefined
+                  }
                   placeholder={modelEndpointPlaceholder(target.sourceType)}
                   testID={`agg-model-endpoint-${index}`}
                 />
@@ -792,11 +896,7 @@ export function ModelAggregatorTargetPage({
                   label="模型名"
                   value={model.modelName}
                   onChangeText={(value) => patchModel(index, { modelName: value })}
-                  placeholder={
-                    target.sourceType === "ferry"
-                      ? "如 Ferry GPT-6.2-Astra"
-                      : "如 deepseek-v4-1-flash"
-                  }
+                  placeholder={modelNamePlaceholder(target.sourceType)}
                   testID={`agg-model-model-name-${index}`}
                 />
               </View>

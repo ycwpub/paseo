@@ -7,6 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type {
   ModelAggregatorAction,
   ModelAggregatorStatus,
+  AggregatorAuth,
   AggregatorConfig,
   AggregatorAgentProfileResult,
   AggregatorApiImport,
@@ -32,6 +33,7 @@ import {
   normalizeAggregatorBaseUrl,
   normalizeAggregatorWireApis,
   resolveAggregatorTargetUrl,
+  type AggregatorWireApi,
 } from "@getpaseo/protocol/model-aggregator-endpoint";
 import { resolveNodePath } from "./node-runtime.js";
 import { AggregatorAutostart } from "./autostart.js";
@@ -52,6 +54,7 @@ import { importApiProvidersIntoAggregator } from "./import-api-providers.js";
 import { AGGREGATOR_RUNNER_SOURCE } from "./runner-source.js";
 import { writePrivateFileAtomic } from "../private-files.js";
 import { resolveArkCredential } from "../ark/ark-credentials.js";
+import { probeArkModelIdentity } from "../model-gateway/verification.js";
 
 const execFileAsync = promisify(execFile);
 const PLATFORM_SUPPORTED = process.platform === "darwin" || process.platform === "linux";
@@ -194,15 +197,10 @@ export class ModelAggregatorService {
         const routeTest = explainRoute(config, action.model);
         return this.status({ routeTest });
       }
-      case "testTarget": {
-        const config = await this.requireConfig();
-        const secrets = await loadSecrets(this.directory);
-        const target = config.targets.find((item) => item.id === action.targetId);
-        if (!target) throw new Error("转发目标不存在，请刷新后重试。");
-        const envValues = await resolveTargetEnvValues([target], this.resolveCredential);
-        const targetTest = await probeTarget(target, secrets, envValues);
-        return this.status({ targetTest });
-      }
+      case "testTarget":
+        return this.testTarget(action.targetId);
+      case "resolveArkModelName":
+        return this.resolveArkModelName(action);
       case "importExisting": {
         const imported = await buildLegacyImport(this.userHome);
         const secrets = mergeSecrets(await loadSecrets(this.directory), imported.secrets);
@@ -273,6 +271,75 @@ export class ModelAggregatorService {
         return this.status();
       default:
         throw new Error("不支持的聚合代理操作。");
+    }
+  }
+
+  private async testTarget(targetId: string): Promise<ModelAggregatorStatus> {
+    const config = await this.requireConfig();
+    const secrets = await loadSecrets(this.directory);
+    const target = config.targets.find((item) => item.id === targetId);
+    if (!target) throw new Error("转发目标不存在，请刷新后重试。");
+    const envValues = await resolveTargetEnvValues([target], this.resolveCredential);
+    const targetTest = await probeTarget(target, secrets, envValues);
+    return this.status({ targetTest });
+  }
+
+  private async resolveArkProbeSecret(
+    auth: AggregatorAuth,
+    draftSecret: string | undefined,
+  ): Promise<string> {
+    if (auth.type === "none") return "";
+    const typed = draftSecret?.trim();
+    if (typed) return typed;
+    if (auth.envKey) {
+      const direct = process.env[auth.envKey]?.trim();
+      if (direct) return direct;
+      try {
+        const value = (await this.resolveCredential(auth.envKey)).value?.trim();
+        if (value) return value;
+      } catch {
+        /* fall back to the stored snapshot */
+      }
+    }
+    if (auth.secretRef) {
+      const secrets: SecretMap = await loadSecrets(this.directory).catch(() => ({}));
+      return secrets[auth.secretRef]?.trim() ?? "";
+    }
+    return "";
+  }
+
+  private async resolveArkModelName(
+    action: Extract<ModelAggregatorAction, { type: "resolveArkModelName" }>,
+  ): Promise<ModelAggregatorStatus> {
+    const savedConfig = action.targetId
+      ? await loadAggregatorConfig(this.directory).catch(() => undefined)
+      : undefined;
+    const savedTarget = action.targetId
+      ? savedConfig?.targets.find((target) => target.id === action.targetId)
+      : undefined;
+    const { endpoint, baseUrl, wire, auth } = arkProbeEndpointConfig(action, savedTarget);
+    const secret = await this.resolveArkProbeSecret(auth, action.secret);
+    if (auth.type !== "none" && !secret)
+      throw new Error("未找到认证密钥：请填写密钥或环境变量名，或先保存目标配置。");
+    const url = resolveAggregatorTargetUrl({ sourceType: "ark", baseUrl }, wire);
+    try {
+      const modelName = await probeArkModelIdentity({
+        url,
+        endpoint,
+        wire,
+        headers: arkProbeAuthHeaders(auth, secret, wire),
+        secret: secret || undefined,
+        timeoutMs: 20_000,
+      });
+      if (!modelName) throw new Error("模型返回的身份无效");
+      return this.status({ arkModelLookup: { endpoint, modelName } });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "获取模型名失败";
+      // A driver error could contain the credential; sanitize before surfacing.
+      const safe = secret ? message.replaceAll(secret, "[redacted]") : message;
+      // The original cause can contain the upstream credential; retain only the sanitized cause.
+      // oxlint-disable-next-line preserve-caught-error
+      throw new Error(`获取模型名失败：${safe}`, { cause: new Error(safe) });
     }
   }
 
@@ -386,6 +453,7 @@ export class ModelAggregatorService {
       logsLines?: number;
       routeTest?: ModelAggregatorStatus["routeTest"];
       targetTest?: ModelAggregatorStatus["targetTest"];
+      arkModelLookup?: ModelAggregatorStatus["arkModelLookup"];
       codex?: ModelAggregatorStatus["codex"];
       importPreview?: ModelAggregatorStatus["importPreview"];
       models?: AggregatorModelEntry[];
@@ -439,6 +507,7 @@ export class ModelAggregatorService {
       codex,
       routeTest: extra.routeTest,
       targetTest: extra.targetTest,
+      arkModelLookup: extra.arkModelLookup,
       importPreview: extra.importPreview,
       models: extra.models,
       modelConflicts: extra.modelConflicts,
@@ -564,6 +633,48 @@ async function detectPid(runnerPath: string): Promise<number | undefined> {
   } catch {
     return undefined;
   }
+}
+function arkProbeEndpointConfig(
+  action: Extract<ModelAggregatorAction, { type: "resolveArkModelName" }>,
+  savedTarget: AggregatorConfig["targets"][number] | undefined,
+): { endpoint: string; baseUrl: string; wire: AggregatorWireApi; auth: AggregatorAuth } {
+  const endpoint = action.endpoint.trim();
+  if (!endpoint) throw new Error("请先填写接入点。");
+  const rawBaseUrl = action.baseUrl?.trim() || savedTarget?.baseUrl || "";
+  if (!rawBaseUrl) throw new Error("请先填写方舟 Base URL。");
+  let baseUrl: string;
+  try {
+    baseUrl = normalizeAggregatorBaseUrl("ark", rawBaseUrl);
+  } catch {
+    throw new Error("方舟 Base URL 不合法。");
+  }
+  const wireApis = normalizeAggregatorWireApis({
+    wireApis: action.wireApis,
+    wireApi: action.wireApi ?? savedTarget?.wireApi,
+  });
+  const wire = wireApis.includes(AGGREGATOR_DEFAULT_WIRE_API)
+    ? AGGREGATOR_DEFAULT_WIRE_API
+    : wireApis[0]!;
+  const auth = action.auth ?? savedTarget?.auth;
+  if (!auth) throw new Error("缺少认证配置。");
+  return { endpoint, baseUrl, wire, auth };
+}
+
+function arkProbeAuthHeaders(
+  auth: AggregatorAuth,
+  secret: string,
+  wire: AggregatorWireApi,
+): Record<string, string> {
+  if (auth.type === "bearer") {
+    return {
+      authorization: `Bearer ${secret}`,
+      ...(wire === "messages" ? { "x-api-key": secret } : {}),
+    };
+  }
+  if (auth.type === "header") {
+    return { [auth.headerName]: `${auth.valuePrefix ?? ""}${secret}` };
+  }
+  return {};
 }
 
 function probeTargetSecret(

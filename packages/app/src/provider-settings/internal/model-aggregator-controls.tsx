@@ -9,6 +9,7 @@ export interface TextFieldProps {
   label: string;
   value: string;
   onChangeText: (value: string) => void;
+  onBlur?: () => void;
   testID?: string;
   secure?: boolean;
   multiline?: boolean;
@@ -20,6 +21,7 @@ export function TextField({
   label,
   value,
   onChangeText,
+  onBlur,
   testID,
   secure = false,
   multiline = false,
@@ -32,6 +34,7 @@ export function TextField({
       <FormTextInput
         value={value}
         onChangeText={handleChange}
+        onBlur={onBlur}
         secureTextEntry={secure}
         multiline={multiline}
         placeholder={placeholder}

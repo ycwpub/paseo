@@ -1,5 +1,5 @@
 import React from "react";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -211,7 +211,19 @@ beforeEach(async () => {
   fixture.daemonConfig = { providers: {} };
   fixture.supported = true;
   fixture.copy.mockResolvedValue(undefined);
-  fixture.request.mockImplementation(async (action: { type: string }) => {
+  fixture.request.mockImplementation(async (action: { type: string; endpoint?: string }) => {
+    if (action.type === "resolveArkModelName") {
+      return {
+        result: {
+          ...statusFixture,
+          arkModelLookup: {
+            endpoint: action.endpoint,
+            modelName: `deepseek-v4-1-flash-${action.endpoint}`,
+          },
+        },
+        error: null,
+      };
+    }
     if (action.type === "testRoute") {
       return {
         result: {
@@ -309,7 +321,19 @@ it("toggles a target source from the list and saves it as disabled", async () =>
 });
 
 it("labels a transparent route test with every inbound protocol URL", async () => {
-  fixture.request.mockImplementation(async (action: { type: string }) => {
+  fixture.request.mockImplementation(async (action: { type: string; endpoint?: string }) => {
+    if (action.type === "resolveArkModelName") {
+      return {
+        result: {
+          ...statusFixture,
+          arkModelLookup: {
+            endpoint: action.endpoint,
+            modelName: `deepseek-v4-1-flash-${action.endpoint}`,
+          },
+        },
+        error: null,
+      };
+    }
     if (action.type === "testRoute") {
       return {
         result: {
@@ -672,6 +696,12 @@ it("target detail page edits ark manual models and match conditions", async () =
   await page.getByTestId("agg-add-model").click();
   await page.getByTestId("agg-model-endpoint-1").fill("ep-second");
   await screen.findByDisplayValue("ep-second");
+  fireEvent.blur(screen.getByTestId("agg-model-endpoint-1"));
+  await waitFor(() =>
+    expect((screen.getByTestId("agg-model-model-name-1") as HTMLInputElement).value).toBe(
+      "deepseek-v4-1-flash-ep-second",
+    ),
+  );
 
   await page.getByTestId("agg-target-save").click();
   await waitFor(() =>
@@ -695,7 +725,53 @@ it("target detail page edits ark manual models and match conditions", async () =
     reasoningEfforts: ["low", "medium", "high"],
     priority: 120,
   });
-  expect(savedArk.models[1]).toEqual({ endpoint: "ep-second" });
+  expect(savedArk.models[1]).toEqual({
+    endpoint: "ep-second",
+    modelName: "deepseek-v4-1-flash-ep-second",
+  });
+});
+
+it("auto-resolves an Ark model name from the endpoint and supports manual retry", async () => {
+  mount(<ModelAggregatorTargetPage serverId="test" targetId="ark" />);
+  await waitFor(() =>
+    expect((screen.getByTestId("agg-target-name") as HTMLInputElement).value).toBe("方舟"),
+  );
+  expect(
+    screen.getByText(/填写接入点后会按当前 Base URL 与认证自动从方舟 API 获取模型名/u),
+  ).toBeTruthy();
+
+  await page.getByTestId("agg-model-endpoint-0").fill("ep-auto");
+  fireEvent.blur(screen.getByTestId("agg-model-endpoint-0"));
+  await waitFor(() =>
+    expect((screen.getByTestId("agg-model-model-name-0") as HTMLInputElement).value).toBe(
+      "deepseek-v4-1-flash-ep-auto",
+    ),
+  );
+  const lookupCall = fixture.request.mock.calls.find(
+    (call) => call[0]?.type === "resolveArkModelName",
+  );
+  expect(lookupCall?.[0]).toMatchObject({
+    type: "resolveArkModelName",
+    targetId: "ark",
+    endpoint: "ep-auto",
+    baseUrl: "https://ark.example/api",
+    wireApis: ["responses"],
+    auth: { type: "bearer", secretRef: "target-ark-key" },
+  });
+
+  fixture.request.mockClear();
+  fireEvent.blur(screen.getByTestId("agg-model-endpoint-0"));
+  await waitFor(() =>
+    expect(fixture.request.mock.calls.some((call) => call[0]?.type === "resolveArkModelName")).toBe(
+      false,
+    ),
+  );
+  await page.getByTestId("agg-model-resolve-name-0").click();
+  await waitFor(() =>
+    expect(fixture.request.mock.calls.some((call) => call[0]?.type === "resolveArkModelName")).toBe(
+      true,
+    ),
+  );
 });
 
 it("target detail page pulls Ferry models from the aggregator model list", async () => {

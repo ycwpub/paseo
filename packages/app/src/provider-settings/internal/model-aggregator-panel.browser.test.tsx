@@ -185,6 +185,33 @@ it("loads the saved config, tests a route, and saves through the host", async ()
   expect(saveCall?.[0].config.targets).toHaveLength(2);
 });
 
+it("keeps the pulled model list when status polling refreshes without models", async () => {
+  fixture.request.mockImplementation(async (action: { type: string }) => {
+    if (action.type === "listModels") {
+      return {
+        result: {
+          ...statusFixture,
+          models: [{ id: "agg-ep-one", targetId: "ark", upstreamId: "ep-real-model" }],
+        },
+        error: null,
+      };
+    }
+    return { result: statusFixture, error: null };
+  });
+  mountPanel();
+  await waitFor(() =>
+    expect((screen.getByTestId("aggregator-port") as HTMLInputElement).value).toBe("8791"),
+  );
+
+  await page.getByRole("button", { name: "拉取列表", exact: true }).click();
+  await waitFor(() => expect(screen.getByText(/agg-ep-one/)).toBeTruthy());
+  expect(screen.getByText("聚合模型列表（1）")).toBeTruthy();
+
+  await new Promise((resolve) => setTimeout(resolve, 2200));
+  expect(screen.getByText(/agg-ep-one/)).toBeTruthy();
+  expect(screen.queryByText("尚未拉取模型列表。")).toBeNull();
+});
+
 it("configures model quotas and a shared coordinator", async () => {
   mountPanel();
   await waitFor(() =>

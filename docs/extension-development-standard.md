@@ -1,5 +1,14 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 model-aggregator-pulled-models-persist
+
+聚合代理「拉取列表」后保留已拉取的模型列表：状态轮询或动作后 `status` 刷新返回的模型字段为空时，
+沿用最近一次 `listModels` 的结果（空数组也视为有效结果并保留），不再退回「尚未拉取模型列表」。
+
+Owned：`packages/app/src/provider-settings/internal/model-aggregator-panel.tsx` 及对应浏览器测试。
+验证：聚合面板 Chromium 浏览器 6 项通过；app typecheck 仅剩既有 e2e 缺 server dist 报错、oxlint、
+oxfmt 通过。未重启共享 6767 daemon。
+
 ## 2026-12-19 lark-workbench-layout
 
 飞书工作台布局收窄：主导航「新建工作区」行在 `/lark-workbench` 提供折叠按钮，折叠后工作台工具栏提供

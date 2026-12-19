@@ -99,6 +99,8 @@ export const ModelGatewayStatusSchema = z.object({
   failureSnapshot: z.string().optional(),
   checks: z.array(ModelGatewayDiagnosticCheckSchema).optional(),
   directory: z.string(),
+  // COMPAT(modelGatewayStatusPaths): older hosts omit effective installation paths.
+  paths: ModelGatewayInstallPathsSchema.optional(),
   profilePath: z.string().optional(),
   profilePaths: z.array(z.string()).optional(),
   logs: z.string().optional(),

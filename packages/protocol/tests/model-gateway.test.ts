@@ -119,6 +119,28 @@ it("accepts staged diagnostics, pip plans and diagnose actions while keeping leg
     }).success,
   ).toBe(true);
 });
+it("accepts effective install paths on statuses while keeping legacy statuses valid", () => {
+  const paths = { python: "/python", venv: "/venv", litellm: "/packages" };
+  expect(
+    ModelGatewayStatusSchema.parse({
+      stage: "ready",
+      providerIds: [],
+      supported: true,
+      running: true,
+      directory: "/independent",
+      paths,
+    }).paths,
+  ).toEqual(paths);
+  expect(
+    ModelGatewayStatusSchema.safeParse({
+      stage: "ready",
+      providerIds: [],
+      supported: true,
+      running: true,
+      directory: "/independent",
+    }).success,
+  ).toBe(true);
+});
 it("preserves installation plans through both response validators", () => {
   const response = {
     type: "model_gateway.manage.response",

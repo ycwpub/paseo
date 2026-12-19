@@ -42,7 +42,11 @@ import {
   formatGatewayDiagnostics,
   type GatewayFailureStage,
 } from "./errors.js";
-import { inspectGatewayInstallation, resolveInstallPath } from "./installation-plan.js";
+import {
+  effectiveGatewayInstallPaths,
+  inspectGatewayInstallation,
+  resolveInstallPath,
+} from "./installation-plan.js";
 import {
   readGatewayModels,
   readGatewayRoutes,
@@ -173,6 +177,7 @@ export class ModelGatewayService {
       providerIds: active?.providerIds ?? previous?.providerIds ?? [],
       ...(await gatewayModelStatus(this.directory, installed)),
       directory: this.directory,
+      paths: await effectiveGatewayInstallPaths(this.directory, this.userHome),
       supported,
       running: supported && (await this.autostart.running()),
       ...previousStatusFields(previous),

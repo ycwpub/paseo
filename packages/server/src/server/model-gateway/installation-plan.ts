@@ -290,6 +290,47 @@ async function savedPaths(directory: string): Promise<Partial<ModelGatewayInstal
     return {}; /* Existing installations use directory/venv. */
   }
 }
+function safeResolveInstallPath(value: unknown, home: string): string | undefined {
+  if (typeof value !== "string" || !value.trim()) return undefined;
+  try {
+    return resolveInstallPath(value, home);
+  } catch {
+    return undefined;
+  }
+}
+async function readVenvConfig(venv: string) {
+  const text = await readFile(path.join(venv, "pyvenv.cfg"), "utf8").catch(() => undefined);
+  if (!text) return {};
+  const values = new Map<string, string>();
+  for (const line of text.split(/\r?\n/)) {
+    const separator = line.indexOf("=");
+    if (separator === -1) continue;
+    values.set(line.slice(0, separator).trim().toLowerCase(), line.slice(separator + 1).trim());
+  }
+  const version = values.get("version");
+  return {
+    executable: values.get("executable") || undefined,
+    version,
+    minor: version ? /^(\d+\.\d+)/.exec(version)?.[1] : undefined,
+  };
+}
+export async function effectiveGatewayInstallPaths(
+  directory: string,
+  userHome: string,
+): Promise<ModelGatewayInstallPaths> {
+  const saved: Partial<ModelGatewayInstallPaths> = await savedPaths(directory).catch(() => ({}));
+  const venv = safeResolveInstallPath(saved.venv, userHome) ?? path.join(directory, "venv");
+  const config = await readVenvConfig(venv);
+  const python =
+    safeResolveInstallPath(saved.python, userHome) ??
+    safeResolveInstallPath(config.executable, userHome) ??
+    path.join(userHome, ".pyenv/versions", config.version ?? MANAGED_PYTHON);
+  let litellm =
+    safeResolveInstallPath(saved.litellm, userHome) ??
+    path.join(venv, `lib/python${config.minor ?? "3.12"}/site-packages`);
+  if (path.basename(litellm) === "litellm") litellm = path.dirname(litellm);
+  return { python, venv, litellm };
+}
 export async function inspectGatewayInstallation(options: {
   directory: string;
   userHome: string;

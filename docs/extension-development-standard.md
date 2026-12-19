@@ -1,5 +1,19 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 model-gateway-status-paths-actions
+
+模型协议转换代理二级页面打开即显示当前生效的 Python、venv、LiteLLM 路径：协议状态新增可选
+`paths`，daemon 优先读取 `runtime.json`，旧安装从 `venv/pyvenv.cfg` 推导，未安装显示默认目标路径；
+前端首次轮询填充且不覆盖用户已编辑字段，检查前不把仅展示的默认路径当作用户显式输入提交。
+操作按钮按状态启用：运行中禁用“启动”，停止时禁用“停止”“重启”“测试”，已安装时“日志”可用，
+忙碌或安装阶段禁用全部操作按钮。
+
+Owned：`packages/protocol/src/model-gateway.ts`、`packages/server/src/server/model-gateway/installation-plan.ts`、
+`service.ts`、`packages/app/src/provider-settings/internal/model-gateway-form.ts`、`model-gateway-panel.tsx`
+及对应定向测试、`docs/product-extensions/model-gateway.md`。验证：protocol 14 项、server 34 项、
+app 表单 29 项、Chromium 浏览器 23 项通过；protocol/client/server/app 类型检查、oxlint、oxfmt 通过。
+不新增上游文件占用，未重启共享 6767 daemon。
+
 ## 2026-12-19 provider-cli-updates
 
 豆包与 TRAE CLI 在 Provider 设置中补齐与 Codex、Claude 一致的能力：检查 CLI 版本、检查是否有

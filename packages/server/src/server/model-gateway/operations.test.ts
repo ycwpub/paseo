@@ -372,6 +372,7 @@ describe("independent gateway operations", () => {
     await service.manage(action);
     await settled("ready");
     await expect(service.manage(action)).rejects.toThrow(/已使用/);
+    expect((await service.status()).paths).toEqual(status.installation!.paths);
     expect(fixture.python).toHaveBeenCalledOnce();
     expect(JSON.parse(await readFile(path.join(directory, "runtime.json"), "utf8"))).toEqual({
       ...status.installation!.paths,

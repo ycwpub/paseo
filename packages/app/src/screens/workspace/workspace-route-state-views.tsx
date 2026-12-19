@@ -1,5 +1,5 @@
 import { Text, View } from "react-native";
-import { ArrowLeftToLine, RotateCw, Settings } from "lucide-react-native";
+import { ArrowLeftToLine, History, RotateCw, Settings } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
@@ -23,6 +23,7 @@ const foregroundMutedColorMapping = (theme: Theme) => ({
 interface WorkspaceRouteStateActions {
   onRetryHost: () => void;
   onManageHost: () => void;
+  onOpenSessions: () => void;
   onDismissMissingWorkspace: () => void;
   onRecoverWorkspace: () => void;
   onRetryRecoveryInspection: () => void;
@@ -61,6 +62,7 @@ export function renderWorkspaceRouteGate(input: {
           onDismiss={input.actions.onDismissMissingWorkspace}
         />
       );
+    case "reconnecting":
     case "unreachable":
       return (
         <WorkspaceUnreachable
@@ -68,6 +70,7 @@ export function renderWorkspaceRouteGate(input: {
           state={input.state}
           onRetry={input.actions.onRetryHost}
           onManageHost={input.actions.onManageHost}
+          onOpenSessions={input.actions.onOpenSessions}
         />
       );
     case "recoveryUnavailable":
@@ -87,15 +90,20 @@ export function renderWorkspaceRouteGate(input: {
         />
       );
     case "ready":
-    case "reconnecting":
       return null;
   }
 }
 
 function getWorkspaceHostStateTitle(
-  state: Extract<WorkspaceRouteState, { kind: "unreachable" }>,
+  state: Extract<WorkspaceRouteState, { kind: "reconnecting" | "unreachable" }>,
   t: ReturnType<typeof useTranslation>["t"],
 ): string {
+  if (
+    state.kind === "reconnecting" &&
+    (state.connectionStatus === "connecting" || state.connectionStatus === "idle")
+  ) {
+    return t("agentPanel.unavailable.reconnectingTo", { serverLabel: state.hostName });
+  }
   if (state.connectionStatus === "offline") {
     return t("workspace.route.hostOffline", { hostName: state.hostName });
   }
@@ -230,13 +238,18 @@ function WorkspaceUnreachable({
   state,
   onRetry,
   onManageHost,
+  onOpenSessions,
 }: {
   serverId: string;
-  state: Extract<WorkspaceRouteState, { kind: "unreachable" }>;
+  state: Extract<WorkspaceRouteState, { kind: "reconnecting" | "unreachable" }>;
   onRetry: () => void;
   onManageHost: () => void;
+  onOpenSessions: () => void;
 }) {
   const { t } = useTranslation();
+  const isReconnecting =
+    state.kind === "reconnecting" &&
+    (state.connectionStatus === "connecting" || state.connectionStatus === "idle");
 
   if (state.helloRejection) {
     return (
@@ -245,6 +258,7 @@ function WorkspaceUnreachable({
         hostName={state.hostName}
         rejection={state.helloRejection}
         onManageHost={onManageHost}
+        onOpenSessions={onOpenSessions}
         testID="workspace-unreachable-refusal"
         testIDPrefix="workspace-refusal"
       />
@@ -252,7 +266,10 @@ function WorkspaceUnreachable({
   }
 
   return (
-    <View style={styles.emptyState}>
+    <View style={styles.emptyState} testID="workspace-host-gate">
+      {isReconnecting ? (
+        <ThemedLoadingSpinner size="small" uniProps={foregroundMutedColorMapping} />
+      ) : null}
       <View style={styles.textStack}>
         <Text style={styles.title}>{getWorkspaceHostStateTitle(state, t)}</Text>
         <Text style={styles.description}>
@@ -279,6 +296,14 @@ function WorkspaceUnreachable({
         </Button>
         <Button variant="outline" leftIcon={Settings} onPress={onManageHost}>
           {t("workspace.route.manageHost")}
+        </Button>
+        <Button
+          variant="outline"
+          leftIcon={History}
+          onPress={onOpenSessions}
+          testID="workspace-cached-sessions-action"
+        >
+          {t("mobileRouteShell.openCachedSessions")}
         </Button>
       </View>
     </View>

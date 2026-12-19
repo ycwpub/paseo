@@ -2,6 +2,11 @@
 // Keep these additions separate so upstream resource updates can be merged without dropping Paseo features.
 export const featureTranslationAdditions = {
   en: {
+    mobileRouteShell: {
+      cachedSessionsNotice: "Host is offline. Showing cached sessions on this device.",
+      openCachedSessions: "Cached sessions",
+      noCachedSessions: "No cached sessions on this device yet.",
+    },
     conversation: {
       wait: {
         permission: "Waiting for permission",
@@ -3694,6 +3699,11 @@ export const featureTranslationAdditions = {
     },
   },
   "zh-CN": {
+    mobileRouteShell: {
+      cachedSessionsNotice: "主机离线，当前显示本机缓存会话。",
+      openCachedSessions: "查看缓存会话",
+      noCachedSessions: "本机还没有缓存会话。",
+    },
     conversation: {
       wait: {
         permission: "等待权限确认",

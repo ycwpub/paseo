@@ -11,7 +11,11 @@ import { useDirectoryDemand } from "@/hooks/use-directory-demand";
 import { useWorkspaceLayoutStoreHydrated } from "@/stores/workspace-layout-store";
 import { useSessionStore } from "@/stores/session-store";
 import { getHostRuntimeStore, useHostRuntimeSnapshot, useHosts } from "@/runtime/host-runtime";
-import { buildHostRootRoute, buildSettingsHostRoute } from "@/utils/host-routes";
+import {
+  buildHostRootRoute,
+  buildSessionsRoute,
+  buildSettingsHostRoute,
+} from "@/utils/host-routes";
 import { toErrorMessage } from "@/utils/error-messages";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 
@@ -135,6 +139,9 @@ function HostAgentReadyRouteContent() {
       router.push(buildSettingsHostRoute(serverId));
     }
   }, [router, serverId]);
+  const handleOpenSessions = useCallback(() => {
+    router.push(buildSessionsRoute());
+  }, [router]);
   const handleBack = useCallback(() => {
     if (router.canGoBack()) {
       router.back();
@@ -155,6 +162,7 @@ function HostAgentReadyRouteContent() {
         helloRejection={runtimeSnapshot?.helloRejection ?? null}
         onRetry={handleRetry}
         onManageHost={handleManageHost}
+        onOpenSessions={handleOpenSessions}
         onBack={handleBack}
       />
     );

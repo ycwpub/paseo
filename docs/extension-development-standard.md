@@ -2035,6 +2035,23 @@ tables. JSON object syntax is parsed as a string by current TRAE CLI versions, w
 initialization and leaves model discovery loading until its deadline. Static Project tool-audit
 Hooks and configurable lifecycle Hooks must use the same serializer.
 
+### Mobile route failure shell
+
+When the network, a Host, or an Agent resolution fails on a phone, the App must keep its shell
+reachable instead of rendering a blank page. A cached Workspace whose Host is not online resolves
+to `reconnecting`, and its lightweight route gate now renders host status, Retry, Manage host, and
+“查看缓存会话” inside the existing `MenuHeader` gate frame so the sidebar can still switch Hosts,
+Workspaces, or open History. Agent URLs waiting for a Host, fetching an Agent, or failing lookup
+render inside the same `MenuHeader` shell and expose the cached-session action; Host refusal views
+accept the same optional action. The History screen falls back to locally cached Agents from
+`useAggregatedAgents` for unreachable Hosts, labels the list as cached, and never fetches from an
+offline Host. Implementation points: `workspace-route-state-views.tsx`,
+`workspace-screen.tsx`, `agent-route-resolution-view.tsx`,
+`app/h/[serverId]/agent/[agentId].tsx`, `host-refusal-alert.tsx`, and `sessions-screen.tsx`.
+Regression coverage: `workspace-route-state-views.test.tsx`,
+`workspace-route-state.capability-regressions.test.ts`, `agent-route-resolution-view.test.tsx`,
+and `sessions-screen.project-lifecycle.test.tsx`.
+
 ### Lark group message processors
 
 The Channels page provides independent group-message processors. They use the selected bot's

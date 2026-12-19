@@ -220,7 +220,11 @@ import { useModifiedPanelTabIds } from "@/panels/panel-instance-attributes";
 import { findAdjacentPane } from "@/utils/split-navigation";
 import { supportsDesktopPaneSplits, useIsCompactFormFactor } from "@/constants/layout";
 import { getIsElectron, isNative, isWeb } from "@/constants/platform";
-import { buildHostRootRoute, buildSettingsHostRoute } from "@/utils/host-routes";
+import {
+  buildHostRootRoute,
+  buildSessionsRoute,
+  buildSettingsHostRoute,
+} from "@/utils/host-routes";
 import { useWorkspaceTerminals } from "@/screens/workspace/terminals/use-workspace-terminals";
 import type { TerminalProfile } from "@getpaseo/protocol/messages";
 import {
@@ -467,7 +471,7 @@ function WorkspaceScreenRouteBoundary({
     hasHydratedWorkspaces,
     recovery: workspaceRecovery.state,
   });
-  const { handleRetryHost, handleManageHost, handleDismissMissingWorkspace } =
+  const { handleRetryHost, handleManageHost, handleOpenSessions, handleDismissMissingWorkspace } =
     useWorkspaceRouteActions(normalizedServerId);
 
   if (shouldMountWorkspaceContent({ workspace, state: workspaceRouteState })) {
@@ -498,6 +502,7 @@ function WorkspaceScreenRouteBoundary({
     actions: {
       onRetryHost: handleRetryHost,
       onManageHost: handleManageHost,
+      onOpenSessions: handleOpenSessions,
       onDismissMissingWorkspace: handleDismissMissingWorkspace,
       onRecoverWorkspace: workspaceRecovery.restore,
       onRetryRecoveryInspection: workspaceRecovery.retryInspection,
@@ -755,6 +760,7 @@ function getHostDisplayName(host: { label?: string | null } | null, fallback: st
 function useWorkspaceRouteActions(normalizedServerId: string): {
   handleRetryHost: () => void;
   handleManageHost: () => void;
+  handleOpenSessions: () => void;
   handleDismissMissingWorkspace: () => void;
 } {
   const router = useRouter();
@@ -770,6 +776,9 @@ function useWorkspaceRouteActions(normalizedServerId: string): {
     }
     router.push(buildSettingsHostRoute(normalizedServerId) as Href);
   }, [normalizedServerId, router]);
+  const handleOpenSessions = useCallback(() => {
+    router.push(buildSessionsRoute() as Href);
+  }, [router]);
   const handleDismissMissingWorkspace = useCallback(() => {
     if (router.canGoBack()) {
       router.back();
@@ -785,6 +794,7 @@ function useWorkspaceRouteActions(normalizedServerId: string): {
   return {
     handleRetryHost,
     handleManageHost,
+    handleOpenSessions,
     handleDismissMissingWorkspace,
   };
 }
@@ -1156,7 +1166,7 @@ function WorkspaceScreenContent({
     );
   }, [isRouteFocused, normalizedServerId, normalizedWorkspaceId]);
   const workspaceScripts = getWorkspaceScripts(workspaceDescriptor);
-  const { handleRetryHost, handleManageHost, handleDismissMissingWorkspace } =
+  const { handleRetryHost, handleManageHost, handleOpenSessions, handleDismissMissingWorkspace } =
     useWorkspaceRouteActions(normalizedServerId);
 
   const client = useHostRuntimeClient(normalizedServerId);
@@ -3015,6 +3025,7 @@ function WorkspaceScreenContent({
     actions: {
       onRetryHost: handleRetryHost,
       onManageHost: handleManageHost,
+      onOpenSessions: handleOpenSessions,
       onDismissMissingWorkspace: handleDismissMissingWorkspace,
       onRecoverWorkspace: workspaceRecovery.restore,
       onRetryRecoveryInspection: workspaceRecovery.retryInspection,

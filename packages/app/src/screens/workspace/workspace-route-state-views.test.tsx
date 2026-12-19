@@ -1,5 +1,5 @@
 import { createElement, isValidElement, type ReactNode } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { renderWorkspaceRouteGate } from "./workspace-route-state-views";
 import type { WorkspaceRouteState } from "./workspace-route-state";
 
@@ -29,6 +29,7 @@ describe("workspace route gate history handoff", () => {
       actions: {
         onRetryHost: () => {},
         onManageHost: () => {},
+        onOpenSessions: () => {},
         onDismissMissingWorkspace: () => {},
         onRecoverWorkspace: () => recoveries++,
         onRetryRecoveryInspection: () => {},
@@ -54,6 +55,13 @@ describe("workspace route gate history handoff", () => {
         lastError: null,
         helloRejection: null,
       },
+      {
+        kind: "reconnecting",
+        hostName: "Laptop",
+        connectionStatus: "offline",
+        lastError: null,
+        helloRejection: null,
+      },
     ];
     for (const state of states) {
       const gate = renderWorkspaceRouteGate({
@@ -63,6 +71,7 @@ describe("workspace route gate history handoff", () => {
         actions: {
           onRetryHost: () => {},
           onManageHost: () => {},
+          onOpenSessions: () => {},
           onDismissMissingWorkspace: () => {},
           onRecoverWorkspace: () => {},
           onRetryRecoveryInspection: () => {},
@@ -74,5 +83,36 @@ describe("workspace route gate history handoff", () => {
         expect(gate).toBeNull();
       }
     }
+  });
+
+  it("keeps a cached workspace route visible instead of blank while reconnecting", () => {
+    const onOpenSessions = vi.fn();
+    const gate = renderWorkspaceRouteGate({
+      serverId: "host-a",
+      state: {
+        kind: "reconnecting",
+        hostName: "Laptop",
+        connectionStatus: "offline",
+        lastError: "relay unreachable",
+        helloRejection: null,
+      },
+      actions: {
+        onRetryHost: () => {},
+        onManageHost: () => {},
+        onOpenSessions,
+        onDismissMissingWorkspace: () => {},
+        onRecoverWorkspace: () => {},
+        onRetryRecoveryInspection: () => {},
+      },
+    });
+    expect(isValidElement<{ state?: WorkspaceRouteState; onOpenSessions?: () => void }>(gate)).toBe(
+      true,
+    );
+    if (!isValidElement<{ state?: WorkspaceRouteState; onOpenSessions?: () => void }>(gate)) {
+      throw new Error("Expected reconnecting workspace host gate");
+    }
+    expect(gate.props.state?.kind).toBe("reconnecting");
+    gate.props.onOpenSessions?.();
+    expect(onOpenSessions).toHaveBeenCalledTimes(1);
   });
 });

@@ -128,7 +128,11 @@ Agent 接入位于聚合代理整体配置页（不绑定单个转发目标，�
 `aggregator.models.json` 模型目录并写入 `model_catalog_json`，daemon 定时刷新该目录以
 同步聚合代理模型列表（携带 `agent=codex&wire_api=responses`）；Paseo 各 Agent 的
 `modelSources` 可一键指向聚合代理 `/v1/models`（按 Agent 携带 `wire_api` 与 `agent` 查询参数）
-并定期缓存。模型前缀只在聚合代理的每个下游目标上配置，用于避免多个下游的
+并定期缓存。OpenAI 格式模型源默认以条目返回的模型名（`display_name`，依次回退 `name`、
+`model_name` 与模型 ID）作为显示名；同一模型 ID 同时存在旧配置 `models` 标签时也以模型源名称为默认值，
+Paseo 模型管理的重命名通过 `modelLabels` 在默认名称之上二次覆盖，不改写模型 ID 与上游元数据。
+Provider 已配置 `models`（替换运行时发现）时，模型源中未配置的新模型仍会追加到模型列表。
+模型前缀只在聚合代理的每个下游目标上配置，用于避免多个下游的
 模型名冲突，不在 Paseo 模型源接入处再设置统一前缀。
 
 ## 每模型额度与任务并发度

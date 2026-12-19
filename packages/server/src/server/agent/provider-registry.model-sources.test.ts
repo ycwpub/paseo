@@ -69,6 +69,42 @@ describe("registry model source overlay", () => {
     expect(catalog.models.find((model) => model.id === "shared")?.label).toBe("Source shared");
   });
 
+  test("defaults configured models to source names and lets explicit renames override them", async () => {
+    const id = "ledger-ep-20261214193227-fjkqw";
+    const configured = [{ id, label: "DeepSeek V4.1 Flash（团队方舟 · 聚合代理）" }];
+    const sourceModels = [{ id, label: "DeepSeek-V4.1-Flash" }];
+    const defaulted = registry({ override: { models: configured }, sourceModels });
+    expect(
+      (await defaulted.fetchCatalog({ scope: "global" })).models.find((model) => model.id === id)
+        ?.label,
+    ).toBe("DeepSeek-V4.1-Flash");
+
+    const renamed = registry({
+      override: { models: configured, modelLabels: { [id]: "DeepSeek 日常" } },
+      sourceModels,
+    });
+    expect(
+      (await renamed.fetchCatalog({ scope: "global" })).models.find((model) => model.id === id)
+        ?.label,
+    ).toBe("DeepSeek 日常");
+  });
+
+  test("keeps source-only models visible when configured models replace discovery", async () => {
+    const entry = registry({
+      override: {
+        models: [{ id: "shared", label: "Configured shared" }],
+      },
+      sourceModels: [
+        { id: "shared", label: "Source shared" },
+        { id: "from-source", label: "From source" },
+      ],
+    });
+    const catalog = await entry.fetchCatalog({ scope: "global" });
+    expect(catalog.models.map((model) => model.id)).toEqual(["shared", "from-source"]);
+    expect(catalog.models.find((model) => model.id === "shared")?.label).toBe("Source shared");
+    expect(catalog.models.find((model) => model.id === "from-source")?.label).toBe("From source");
+  });
+
   test("hides hidden source models unless explicitly shown", async () => {
     const hidden = registry({
       override: {},

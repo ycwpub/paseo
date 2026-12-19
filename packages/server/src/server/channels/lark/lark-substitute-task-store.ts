@@ -731,6 +731,32 @@ export class LarkSubstituteTaskStore {
     });
   }
 
+  /** 刷新任务快照中的模型与工作目录目标，保留创建时固定的身份和其他配置。 */
+  async refreshConfigurationTarget(
+    taskId: string,
+    configuration: Pick<
+      NonNullable<LarkSubstituteTask["configurationSnapshot"]>,
+      "target" | "updatedAt"
+    >,
+    now: string,
+  ): Promise<LarkSubstituteTask | null> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const stored = this.payload.tasks.find((task) => task.id === taskId && !task.hidden);
+      if (!stored?.configurationSnapshot) return null;
+      if (isDeepStrictEqual(stored.configurationSnapshot.target, configuration.target))
+        return cloneTask(stored);
+      return await this.update(taskId, {
+        configurationSnapshot: {
+          ...stored.configurationSnapshot,
+          target: structuredClone(configuration.target),
+          updatedAt: configuration.updatedAt,
+        },
+        updatedAt: now,
+      });
+    });
+  }
+
   async deleteMany(taskIds: readonly string[]): Promise<string[]> {
     return await this.operations.run(async () => {
       this.ensureLoaded();

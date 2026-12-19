@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { LarkTaskTopicClaims, type LarkTopicOwner } from "./lark-task-topic-claims.js";
 import { normalizeTaskLockConfig, type TaskLockConfig } from "@getpaseo/protocol/task-lock";
 import type { TaskLockCoordinator, TaskLockLease } from "../../task-lock/coordinator.js";
@@ -4577,62 +4578,69 @@ export class LarkChannelService {
     this.scheduledIdentitySubstituteTasks.set(task.id, timer);
   }
 
+  // oxlint-disable-next-line complexity -- Refresh pinned task targets before admission and execution.
   private async executeIdentitySubstitute(
     task: LarkSubstituteTask,
     event: NormalizedLarkMessageEvent,
     admitted?: MatchedLarkSubstituteMode,
   ): Promise<void> {
-    const mode = task.configurationSnapshot;
+    const snapshot = task.configurationSnapshot;
+    const liveMode = snapshot ? this.substituteModeStore.get(snapshot.id) : undefined;
     if (
-      !mode ||
+      !snapshot ||
       !task.identity ||
-      !this.substituteModeStore.get(mode.id)?.enabled ||
-      !this.workbenchAllowsMode(mode) ||
+      !liveMode?.enabled ||
+      !this.workbenchAllowsMode(liveMode) ||
       !this.substituteTaskStore.isCurrentSource(task) ||
       this.substituteTaskStore.get(task.id)?.status !== "pending"
     )
       return;
-    this.requireTaskIdentity(task.identity);
-    if (!(await this.claimPersonalTaskTopic("substitute", task))) return;
-    const bot = this.identityReadBot(task.identity.read);
-    const { matched, unmatchedReason } = await this.resolveIdentitySubstituteMatch(
-      task,
+    const current = await this.refreshSubstituteTaskSnapshot(task, liveMode);
+    if (!current?.identity) return;
+    const identity = current.identity;
+    const mode = current.configurationSnapshot!;
+    this.requireTaskIdentity(identity);
+    if (!(await this.claimPersonalTaskTopic("substitute", current))) return;
+    const bot = this.identityReadBot(identity.read);
+    const { matched: candidate, unmatchedReason } = await this.resolveIdentitySubstituteMatch(
+      current,
       event,
       mode,
       bot,
       admitted,
     );
+    const matched = admitted && candidate ? { ...candidate, mode } : candidate;
     if (!matched) {
       await this.substituteTaskStore.markCompleted(
-        task.id,
+        current.id,
         "skipped",
         new Date().toISOString(),
         unmatchedReason
           ? `消息不再匹配替身触发规则：${unmatchedReason}`
           : "消息不再匹配替身触发规则",
         null,
-        task,
+        current,
       );
       return;
     }
     if (
-      task.scheduledAt &&
+      current.scheduledAt &&
       (await this.skipSubstituteReplyFromHistory(
-        task,
+        current,
         event,
         matched.substituteUser.openId,
-        (window) => this.taskHistory(mode, { ...event, threadId: null }, window, task.identity),
+        (window) => this.taskHistory(mode, { ...event, threadId: null }, window, identity),
       ))
     )
       return;
     if (
-      !this.substituteTaskStore.isCurrentSource(task) ||
-      this.substituteTaskStore.get(task.id)?.status !== "pending"
+      !this.substituteTaskStore.isCurrentSource(current) ||
+      this.substituteTaskStore.get(current.id)?.status !== "pending"
     )
       return;
-    if (this.usesBotSubstituteTransport(mode) && task.identity.read.type === "bot") {
-      await this.handleIncomingEvent(task.identity.read.botId, event, {
-        substituteTaskId: task.id,
+    if (this.usesBotSubstituteTransport(mode) && identity.read.type === "bot") {
+      await this.handleIncomingEvent(identity.read.botId, event, {
+        substituteTaskId: current.id,
         matchedSubstituteMode: matched,
         modeId: mode.id,
         bypassSubstituteDelay: true,
@@ -4640,7 +4648,21 @@ export class LarkChannelService {
       });
       return;
     }
-    await this.dispatchNativeIdentitySubstitute(task, event, mode, matched, bot);
+    await this.dispatchNativeIdentitySubstitute(current, event, mode, matched, bot);
+  }
+
+  private async refreshSubstituteTaskSnapshot(
+    task: LarkSubstituteTask,
+    mode: LarkSubstituteMode,
+  ): Promise<LarkSubstituteTask | null> {
+    const snapshot = task.configurationSnapshot;
+    if (!snapshot) return task;
+    if (isDeepStrictEqual(snapshot.target, mode.target)) return task;
+    return await this.substituteTaskStore.refreshConfigurationTarget(
+      task.id,
+      mode,
+      new Date().toISOString(),
+    );
   }
 
   private async resolveIdentitySubstituteMatch(
@@ -6416,6 +6438,7 @@ export class LarkChannelService {
     });
   }
 
+  // oxlint-disable-next-line complexity -- Identity retries refresh the pinned snapshot before replaying.
   private async executeSubstituteTaskRetry(task: LarkSubstituteTask): Promise<void> {
     const current = this.substituteTaskStore.get(task.id);
     if (!current || current.status !== "pending") return;
@@ -6423,7 +6446,9 @@ export class LarkChannelService {
     if (!mode) throw new Error("替身模式不存在");
     if (!mode.enabled) throw new Error("替身模式已停用，无法重试任务");
     if (task.identity) {
-      await this.retryPinnedIdentitySubstitute(task, current);
+      const refreshed = await this.refreshSubstituteTaskSnapshot(current, mode);
+      if (!refreshed) return;
+      await this.retryPinnedIdentitySubstitute(refreshed, refreshed);
       return;
     }
     const storedBot = requireLarkTaskBotIdentity({

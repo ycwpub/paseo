@@ -3,6 +3,7 @@ import { useCallback, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { SettingsCard } from "@/components/settings";
 import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select-field";
 import type { AggregatorAgent, ModelAggregatorStatus } from "@getpaseo/protocol/model-aggregator";
 import { ChoiceButton, TextField } from "./model-aggregator-controls";
 import { useAggregatorStyles } from "./model-aggregator-host";
@@ -62,9 +63,14 @@ export function AggregatorAgentCard({ models, result, busy, onWrite }: Aggregato
 
   const selected = AGENT_OPTIONS.find((option) => option.id === agent) ?? AGENT_OPTIONS[0]!;
   const uniqueModels = useMemo(
-    () => [...new Set((models ?? []).map((entry) => entry.id))].slice(0, 12),
+    () => [...new Set((models ?? []).map((entry) => entry.id))],
     [models],
   );
+  const modelOptions = useMemo(
+    () => uniqueModels.map((id) => ({ id, value: id, label: id })),
+    [uniqueModels],
+  );
+  const selectedModelDisplay = useMemo(() => (model ? { label: model } : null), [model]);
   const pickCodex = useCallback(() => setAgent("codex"), []);
   const pickClaude = useCallback(() => setAgent("claude"), []);
   const pickTrae = useCallback(() => setAgent("traecli"), []);
@@ -74,7 +80,7 @@ export function AggregatorAgentCard({ models, result, busy, onWrite }: Aggregato
   const toggleAdvanced = useCallback(() => setShowAdvanced((value) => !value), []);
   const handleConfigPath = useCallback((value: string) => setConfigPath(value), []);
   const handleModel = useCallback((value: string) => setModel(value), []);
-  const pickModel = useCallback((id: string) => setModel(id), []);
+  const handleSelectModel = useCallback((value: string) => setModel(value), []);
   const submit = useCallback(
     () => onWrite(agent, mode, configPath, model),
     [onWrite, agent, mode, configPath, model],
@@ -133,27 +139,23 @@ export function AggregatorAgentCard({ models, result, busy, onWrite }: Aggregato
         </Text>
       </View>
       <View style={styles.field}>
-        <Text style={styles.label}>默认模型（可选）</Text>
-        {uniqueModels.length > 0 ? (
-          <View style={styles.row} testID="aggregator-agent-model-suggestions">
-            {uniqueModels.map((id) => (
-              <Button
-                key={id}
-                size="sm"
-                variant={model === id ? "default" : "outline"}
-                onPress={() => pickModel(id)}
-              >
-                {id}
-              </Button>
-            ))}
-          </View>
-        ) : (
-          <Text style={styles.hint}>保存并拉取聚合模型列表后，可直接点选默认模型。</Text>
-        )}
+        <SelectField
+          label="默认模型（可选）"
+          value={model || null}
+          selectedDisplay={selectedModelDisplay}
+          options={modelOptions}
+          onChange={handleSelectModel}
+          placeholder="选择默认模型"
+          emptyText="暂无可用模型"
+          searchable
+          size="sm"
+          testID="aggregator-agent-model-suggestions"
+          triggerTestID="aggregator-agent-model-select"
+        />
         <Text style={styles.hint}>
           {uniqueModels.length > 0
-            ? "点击上方模型快速填入，或在下方手动输入模型 ID。"
-            : "可先保存配置并拉取模型列表，再回来选择。"}
+            ? "从下拉框选择，或在下方手动输入模型 ID。"
+            : "保存并拉取聚合模型列表后，可从下拉框选择默认模型，或在下方手动输入模型 ID。"}
         </Text>
         <TextField
           label="模型 ID"

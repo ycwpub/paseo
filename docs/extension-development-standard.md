@@ -1,5 +1,12 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 lark-substitute-skip-reason
+
+飞书替身按规则不回答时，提示词要求模型在 `<paseo-no-substitute-answer>原因</paseo-no-substitute-answer>` 中写明命中的拒绝规则或未匹配的允许规则及具体原因；新增共享解析器同时兼容旧 `<paseo-no-substitute-answer />` 标记与 `reason` 属性，且仅整条回复为标记时判定为跳过。Paseo 会话中的替身消息通知展示模型给出的具体原因，替身任务列表对跳过任务显示「跳过原因」，服务端将模型原因记录到跳过的替身/群处理任务。替身重新匹配触发规则失败时，不再使用笼统的「未 @ 替身账号或规则未通过」，而是输出具体原因（未找到授权替身用户、群消息未 @ 授权用户、不在有效时间段、未命中群/用户允许规则（白名单）、命中群/用户拒绝规则（黑名单）、未命中消息允许规则（白名单）、命中消息拒绝规则（黑名单）、规则评估出错等），并记录到跳过/拒绝任务与重试任务中。
+
+Owned：`packages/protocol/src/channel/lark/substitute-skip-answer.ts`、`substitute-skip-answer.test.ts`、`packages/server/src/server/channels/lark/{lark-message-format.ts,lark-substitute-group-category-context.ts,lark-private-substitute-answer.ts,lark-channel-service.ts,lark-message-rule-matcher.ts,lark-substitute-rule-matcher.ts,lark-substitute-rule-matcher.test.ts}` 及定向测试、`packages/app/src/components/message.tsx`、`message.substitute-skip.browser.test.tsx`、`packages/app/src/screens/settings/channels/{lark-substitute-task-list-page.tsx,lark-substitute-task-list-page.test.tsx}`、`packages/app/src/i18n/resources/{chinese,english}-translation-overrides.ts`。
+验证：protocol 解析器与 server 提示词/跳过判定定向测试 109 项、替身规则匹配器 22 项、替身跳过原因任务记录 1 项、App 跳过消息 Chromium 浏览器测试 18 项与任务列表 13 项通过；protocol/server/app typecheck、改动文件 oxlint 与 oxfmt 通过。`lark-task-list-scope.test.ts` 的 `both paths retain only the requested stage group_whitelist/other/hello` 在 `feature_paseo` 基线上同样失败。未提交、未合并，未重启共享 6767 daemon。
+
 ## 2026-12-19 model-aggregator-ark-model-name
 
 转发目标详情页方舟源模型的「模型名」改为根据接入点自动获取：新增聚合操作

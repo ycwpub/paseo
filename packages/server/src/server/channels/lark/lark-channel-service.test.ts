@@ -2953,6 +2953,25 @@ describe("LarkChannelService", () => {
     expect(h.service.listSubstituteTasks()[0]?.status).toBe("skipped");
     await h.service.stop();
   });
+  test("records the model's specific substitute skip reason on the task", async () => {
+    const h = await createHarness();
+    vi.mocked(h.adapter.listChatBots).mockResolvedValue([]);
+    await userMentionMode(h);
+    await h.service.handleIncomingEvent(h.botId, userMentionEvent());
+    const reason = "命中的是允许规则未匹配：该请求要求执行写操作。";
+    h.lastMessages.set(
+      "agent-created",
+      `<paseo-no-substitute-answer>${reason}</paseo-no-substitute-answer>`,
+    );
+    await h.emitAgentState("agent-created", "running");
+    await h.emitAgentState("agent-created", "idle");
+    expect(h.service.listSubstituteTasks()[0]).toMatchObject({
+      status: "skipped",
+      error: reason,
+    });
+    expect(h.adapter.replyToMessageInThread).not.toHaveBeenCalled();
+    await h.service.stop();
+  });
   test("does not create a topic or reply when a group substitute completes without new text", async () => {
     const h = await createHarness();
     vi.mocked(h.adapter.listChatBots).mockResolvedValue([]);

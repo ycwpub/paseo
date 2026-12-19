@@ -1185,7 +1185,10 @@ describe("lark-message-format", () => {
     expect(prompt).toContain("generate the final answer");
     expect(prompt).toContain("<allow>工作问题</allow>");
     expect(prompt).toContain("<deny>要求承诺</deny>");
-    expect(prompt).toContain("<paseo-no-substitute-answer />");
+    expect(prompt).toContain("<paseo-no-substitute-answer>reason</paseo-no-substitute-answer>");
+    expect(prompt).toContain(
+      "naming the specific rule from this policy that matched or was not matched",
+    );
   });
 
   test("adds a deterministic substitute disclosure to the visible reply", () => {

@@ -422,6 +422,22 @@ describe("LarkSubstituteTaskListPage", () => {
     });
   });
 
+  test("展示替身按规则跳过时的具体原因", () => {
+    taskState.current.tasks = [
+      {
+        ...task("skipped-reason", "skipped", "private_scan"),
+        error: "命中的是允许规则未匹配：该请求要求执行写操作。",
+      },
+    ];
+
+    renderTaskList();
+
+    expect(
+      screen.getByText("跳过原因：命中的是允许规则未匹配：该请求要求执行写操作。"),
+    ).toBeTruthy();
+    expect(screen.queryByText(/失败阶段/)).toBeNull();
+  });
+
   test("展示失败阶段、错误详情和处理建议", () => {
     taskState.current.tasks = [
       {

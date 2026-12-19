@@ -307,6 +307,8 @@ export const chineseTranslationOverrides = {
   message: {
     substituteSkipped:
       "本次未生成替身回答。\n模型按替身规则选择不回答。请补充具体问题，或新建普通会话。",
+    substituteSkippedWithReason:
+      "本次未生成替身回答。\n模型按替身规则选择不回答。\n原因：{{reason}}\n请补充具体问题，或新建普通会话。",
     actions: {
       forkMissingWorkspace: "此智能体不在工作区中。",
     },

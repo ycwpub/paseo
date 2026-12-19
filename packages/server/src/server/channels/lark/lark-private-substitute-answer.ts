@@ -1,9 +1,10 @@
 import type { AgentManager, AgentManagerEvent } from "../../agent/agent-manager.js";
+import { parseLarkSubstituteSkipAnswer } from "@getpaseo/protocol/channel/lark/substitute-skip-answer";
 
-export const LARK_SUBSTITUTE_SKIP_ANSWER = "<paseo-no-substitute-answer />";
+export { LARK_SUBSTITUTE_SKIP_ANSWER } from "@getpaseo/protocol/channel/lark/substitute-skip-answer";
 
 export type PreparedLarkPrivateSubstituteAnswer =
-  | { kind: "skip" }
+  | { kind: "skip"; reason: string | null }
   | { kind: "answer"; text: string };
 
 interface PendingPrivateSubstituteAnswer {
@@ -99,8 +100,9 @@ export class LarkPrivateSubstituteAnswerWaiter {
       pending.reject(new Error("Agent 未生成替身回答"));
       return true;
     }
-    if (message.trim() === LARK_SUBSTITUTE_SKIP_ANSWER) {
-      pending.resolve({ kind: "skip" });
+    const skipped = parseLarkSubstituteSkipAnswer(message);
+    if (skipped) {
+      pending.resolve({ kind: "skip", reason: skipped.reason });
       return true;
     }
     pending.resolve({ kind: "answer", text: message });

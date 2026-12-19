@@ -840,6 +840,9 @@ export function formatLarkSubstitutePrompt(
   ].join("\n");
 }
 
+export const LARK_SUBSTITUTE_SKIP_INSTRUCTION =
+  "If it matches any deny rule, or allow rules exist and it matches none of them, do not answer the question. Instead reply with only <paseo-no-substitute-answer>reason</paseo-no-substitute-answer> and nothing else. In reason, write 1-2 concise sentences in the incoming message's language naming the specific rule from this policy that matched or was not matched (quote its text) and explaining why the current message falls outside the substitute rules.";
+
 export function formatLarkMessageTypePolicy(
   trigger: Pick<LarkSubstituteTrigger, "messageAllowRules" | "messageDenyRules">,
 ): string[] {
@@ -853,7 +856,7 @@ export function formatLarkMessageTypePolicy(
     "  <message_type_policy>",
     ...(trigger.messageAllowRules ?? []).map((rule) => `    <allow>${xmlEscape(rule)}</allow>`),
     ...(trigger.messageDenyRules ?? []).map((rule) => `    <deny>${xmlEscape(rule)}</deny>`),
-    "    Classify the current message semantically. If it matches any deny rule, or allow rules exist and it matches none of them, reply with exactly <paseo-no-substitute-answer /> and nothing else.",
+    `    Classify the current message semantically. ${LARK_SUBSTITUTE_SKIP_INSTRUCTION}`,
     "  </message_type_policy>",
   ];
 }
@@ -875,7 +878,7 @@ export function formatLarkGroupCategoryPolicy(
     ...groupContext,
     ...(trigger.groupAllowRules ?? []).map((rule) => `    <allow>${xmlEscape(rule)}</allow>`),
     ...(trigger.groupDenyRules ?? []).map((rule) => `    <deny>${xmlEscape(rule)}</deny>`),
-    "    Classify the current group using its name and conversation context. If it matches any deny rule, or allow rules exist and it matches none of them, reply with exactly <paseo-no-substitute-answer /> and nothing else.",
+    `    Classify the current group using its name and conversation context. ${LARK_SUBSTITUTE_SKIP_INSTRUCTION}`,
     "  </group_category_policy>",
   ];
 }

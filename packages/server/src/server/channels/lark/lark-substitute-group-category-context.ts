@@ -216,7 +216,7 @@ export function appendLarkSubstituteGroupCategoryContext(
   } else {
     lines.push(
       `  <group_category_context_unavailable reason="${context.reason}" />`,
-      "Group category evidence is unavailable. Do not assume a category match. If the AI GROUP CATEGORY policy cannot be established from the permitted evidence, reply with exactly <paseo-no-substitute-answer /> and nothing else.",
+      "Group category evidence is unavailable. Do not assume a category match. If the AI GROUP CATEGORY policy cannot be established from the permitted evidence, do not answer the question. Instead reply with only <paseo-no-substitute-answer>reason</paseo-no-substitute-answer> and nothing else, where reason states in the incoming message's language that group category evidence is unavailable and why the group category cannot be established.",
     );
   }
   lines.push("</lark_substitute_group_category_context>");

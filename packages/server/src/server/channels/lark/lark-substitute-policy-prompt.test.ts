@@ -26,6 +26,8 @@ describe("formatLarkSubstitutePrompt policy lists", () => {
     expect(prompt).toContain("<deny>闲聊群</deny>");
     expect(prompt).toContain("<allow>研发和代码问题</allow>");
     expect(prompt).toContain("<deny>人事和薪酬问题</deny>");
-    expect(prompt.match(/<paseo-no-substitute-answer \/>/gu)).toHaveLength(2);
+    expect(
+      prompt.match(/<paseo-no-substitute-answer>reason<\/paseo-no-substitute-answer>/gu),
+    ).toHaveLength(2);
   });
 });

@@ -304,7 +304,7 @@ describe("Lark substitute group category context", () => {
     expect(prompt).toContain("<lark_substitute_group_category_context");
     expect(prompt).toContain('status="unavailable"');
     expect(prompt).toContain("group_category_context_unavailable");
-    expect(prompt).toContain("<paseo-no-substitute-answer />");
+    expect(prompt).toContain("<paseo-no-substitute-answer>reason</paseo-no-substitute-answer>");
     expect(prompt).not.toContain("secret-token");
     expect(prompt).not.toContain("private content");
   });

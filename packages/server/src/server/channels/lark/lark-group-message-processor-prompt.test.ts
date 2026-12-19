@@ -172,6 +172,6 @@ describe("group processor prompt variables", async () => {
     expect(prompt).toContain("<group_category_policy>");
     expect(prompt).toContain("<deny>非工作</deny>");
     expect(prompt).toContain("If it matches any deny rule");
-    expect(prompt).toContain("<paseo-no-substitute-answer />");
+    expect(prompt).toContain("<paseo-no-substitute-answer>reason</paseo-no-substitute-answer>");
   });
 });

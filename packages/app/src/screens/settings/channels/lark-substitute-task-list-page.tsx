@@ -152,7 +152,10 @@ function TaskRow({
         </Text>
         <LarkTaskWorkspaceAction key={task.agentId} serverId={serverId} agentId={task.agentId} />
         <TokenStatisticsAction serverId={serverId} taskId={task.id} taskType="personal-agent" />
-        {task.error ? (
+        {task.status === "skipped" && task.error ? (
+          <Text style={settingsStyles.rowError}>跳过原因：{task.error}</Text>
+        ) : null}
+        {task.status !== "skipped" && task.error ? (
           <View style={styles.failureDetails}>
             <Text style={styles.failureStage}>
               失败阶段：{larkSubstituteFailureStageLabel(task.failureStage, task.error)}

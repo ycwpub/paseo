@@ -22,6 +22,7 @@ import {
   resolveHistoryProjectKeysByServerId,
 } from "@/components/projects/history-project-filter-model";
 import { type AgentHistoryHostError, useAgentHistory } from "@/hooks/use-agent-history";
+import { useAggregatedAgents } from "@/hooks/use-aggregated-agents";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useLifecycleProjects as useProjects } from "@/projects/use-project-summaries";
 import { useHosts } from "@/runtime/host-runtime";
@@ -145,8 +146,146 @@ export function SessionsScreen() {
   return <SessionsScreenContent />;
 }
 
-function SessionsScreenContent() {
+function CachedHistoryFallback({
+  serverIds,
+  onRetry,
+}: {
+  serverIds: ReadonlySet<string>;
+  onRetry: () => void;
+}) {
   const { theme } = useUnistyles();
+  const { t } = useTranslation();
+  const { agents, isLoading } = useAggregatedAgents({ includeArchived: true });
+  const cachedAgents = useMemo(
+    () => agents.filter((agent) => serverIds.has(agent.serverId)),
+    [agents, serverIds],
+  );
+
+  if (isLoading && cachedAgents.length === 0) {
+    return (
+      <View style={styles.loadingContainer}>
+        <LoadingSpinner size="large" color={theme.colors.foregroundMuted} />
+      </View>
+    );
+  }
+
+  if (cachedAgents.length === 0) {
+    return (
+      <View style={styles.emptyContainer} testID="sessions-cached-empty">
+        <Text style={styles.emptyText}>{t("mobileRouteShell.noCachedSessions")}</Text>
+        <Button variant="ghost" onPress={onRetry}>
+          {t("common.actions.retry")}
+        </Button>
+      </View>
+    );
+  }
+
+  return (
+    <View style={styles.cachedContainer} testID="sessions-cached-list">
+      <View style={styles.cachedNoticeWrap}>
+        <Text style={styles.cachedNoticeText} testID="sessions-cached-notice">
+          {t("mobileRouteShell.cachedSessionsNotice")}
+        </Text>
+      </View>
+      <AgentList
+        agents={cachedAgents}
+        showCheckoutInfo={false}
+        showAttentionIndicator={false}
+        showHostColumn
+      />
+    </View>
+  );
+}
+
+function SessionsHistoryBody({
+  isInitialLoad,
+  showLoadError,
+  showCachedFallback,
+  agents,
+  emptyText,
+  isSearching,
+  unreachableServerIds,
+  isManualRefresh,
+  listFooterComponent,
+  listSearchProps,
+  onRetry,
+  onClearSearch,
+  onBack,
+  t,
+}: {
+  isInitialLoad: boolean;
+  showLoadError: boolean;
+  showCachedFallback: boolean;
+  agents: ReturnType<typeof useAgentHistory>["agents"];
+  emptyText: string;
+  isSearching: boolean;
+  unreachableServerIds: ReadonlySet<string>;
+  isManualRefresh: boolean;
+  listFooterComponent: ReactElement | null;
+  listSearchProps: Pick<Parameters<typeof AgentList>[0], "search" | "searchMatchesByAgentKey">;
+  onRetry: () => void;
+  onClearSearch: () => void;
+  onBack: () => void;
+  t: TFunction;
+}) {
+  const { theme } = useUnistyles();
+
+  if (isInitialLoad) {
+    return (
+      <View style={styles.loadingContainer}>
+        <LoadingSpinner size="large" color={theme.colors.foregroundMuted} />
+      </View>
+    );
+  }
+
+  if (showCachedFallback) {
+    return <CachedHistoryFallback serverIds={unreachableServerIds} onRetry={onRetry} />;
+  }
+
+  if (showLoadError) {
+    return (
+      <View style={styles.emptyContainer}>
+        <Text style={styles.emptyText}>无法加载会话</Text>
+        <Button variant="ghost" onPress={onRetry}>
+          {t("common.retry")}
+        </Button>
+      </View>
+    );
+  }
+
+  if (agents.length === 0) {
+    return (
+      <View style={styles.emptyContainer} testID="sessions-empty">
+        <Text style={styles.emptyText}>{emptyText}</Text>
+        {isSearching ? (
+          <Button variant="ghost" onPress={onClearSearch}>
+            {t("sessions.actions.clearSearch")}
+          </Button>
+        ) : (
+          <Button variant="ghost" leftIcon={ChevronLeft} onPress={onBack}>
+            {t("common.back")}
+          </Button>
+        )}
+      </View>
+    );
+  }
+
+  return (
+    <AgentList
+      agents={agents}
+      showCheckoutInfo={false}
+      isRefreshing={isManualRefresh}
+      onRefresh={onRetry}
+      listFooterComponent={listFooterComponent}
+      showAttentionIndicator={false}
+      showHostColumn
+      {...listSearchProps}
+      flat={isSearching}
+    />
+  );
+}
+
+function SessionsScreenContent() {
   const { t } = useTranslation();
   const hosts = useHosts();
   const {
@@ -230,6 +369,12 @@ function SessionsScreenContent() {
   const showProjectFilter = availableProjects.length > 0 || projectsLoading;
   const showFilterRow = showHostFilter || showProjectFilter || isSearchSupported;
   const showLoadError = isError && agents.length === 0;
+  const unreachableServerIds = useMemo(
+    () => new Set(hostErrors.map((error) => error.serverId)),
+    [hostErrors],
+  );
+  const showCachedFallback =
+    !isInitialLoad && agents.length === 0 && !isSearching && unreachableServerIds.size > 0;
 
   const handleBack = useCallback(() => {
     router.navigate(buildOpenProjectRoute());
@@ -296,46 +441,22 @@ function SessionsScreenContent() {
         selectedProject={selectedProject === ALL_PROJECTS_OPTION_ID ? null : selectedProject}
         onViewHistory={handleViewProjectHistory}
       />
-      {isInitialLoad ? (
-        <View style={styles.loadingContainer}>
-          <LoadingSpinner size="large" color={theme.colors.foregroundMuted} />
-        </View>
-      ) : null}
-      {!isInitialLoad && showLoadError ? (
-        <View style={styles.emptyContainer}>
-          <Text style={styles.emptyText}>无法加载会话</Text>
-          <Button variant="ghost" onPress={handleRefresh}>
-            {t("common.retry")}
-          </Button>
-        </View>
-      ) : null}
-      {!isInitialLoad && !showLoadError && agents.length === 0 ? (
-        <View style={styles.emptyContainer} testID="sessions-empty">
-          <Text style={styles.emptyText}>{emptyText}</Text>
-          {isSearching ? (
-            <Button variant="ghost" onPress={handleClearSearch}>
-              {t("sessions.actions.clearSearch")}
-            </Button>
-          ) : (
-            <Button variant="ghost" leftIcon={ChevronLeft} onPress={handleBack}>
-              {t("common.back")}
-            </Button>
-          )}
-        </View>
-      ) : null}
-      {!isInitialLoad && !showLoadError && agents.length > 0 ? (
-        <AgentList
-          agents={agents}
-          showCheckoutInfo={false}
-          isRefreshing={isManualRefresh}
-          onRefresh={handleRefresh}
-          listFooterComponent={listFooterComponent}
-          showAttentionIndicator={false}
-          showHostColumn
-          {...listSearchProps}
-          flat={isSearching}
-        />
-      ) : null}
+      <SessionsHistoryBody
+        isInitialLoad={isInitialLoad}
+        showLoadError={showLoadError}
+        showCachedFallback={showCachedFallback}
+        agents={agents}
+        emptyText={emptyText}
+        isSearching={isSearching}
+        unreachableServerIds={unreachableServerIds}
+        isManualRefresh={isManualRefresh}
+        listFooterComponent={listFooterComponent}
+        listSearchProps={listSearchProps}
+        onRetry={handleRefresh}
+        onClearSearch={handleClearSearch}
+        onBack={handleBack}
+        t={t}
+      />
     </View>
   );
 }
@@ -366,6 +487,21 @@ const styles = StyleSheet.create((theme) => ({
   emptyText: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
+  },
+  cachedContainer: {
+    flex: 1,
+    minHeight: 0,
+  },
+  cachedNoticeWrap: {
+    paddingHorizontal: {
+      xs: theme.spacing[3],
+      md: theme.spacing[6],
+    },
+    paddingTop: theme.spacing[3],
+  },
+  cachedNoticeText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
   },
   loadingContainer: {
     flex: 1,

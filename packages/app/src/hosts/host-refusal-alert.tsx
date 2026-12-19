@@ -2,7 +2,7 @@ import { useCallback, useMemo } from "react";
 import { useRouter, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
-import { Settings } from "lucide-react-native";
+import { History, Settings } from "lucide-react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
 import { Alert as InlineAlert } from "@/components/ui/alert";
@@ -145,6 +145,7 @@ export function HostRefusalEmptyState({
   hostName,
   rejection,
   onManageHost,
+  onOpenSessions,
   testID,
   testIDPrefix,
 }: {
@@ -152,6 +153,7 @@ export function HostRefusalEmptyState({
   hostName: string;
   rejection: DaemonHelloRejection;
   onManageHost: () => void;
+  onOpenSessions?: () => void;
   testID?: string;
   testIDPrefix?: string;
 }) {
@@ -187,6 +189,16 @@ export function HostRefusalEmptyState({
         <Button variant="outline" leftIcon={Settings} onPress={onManageHost}>
           {t("workspace.route.manageHost")}
         </Button>
+        {onOpenSessions ? (
+          <Button
+            variant="outline"
+            leftIcon={History}
+            onPress={onOpenSessions}
+            testID={testIDPrefix ? `${testIDPrefix}-cached-sessions-action` : undefined}
+          >
+            {t("mobileRouteShell.openCachedSessions")}
+          </Button>
+        ) : null}
       </View>
     </View>
   );

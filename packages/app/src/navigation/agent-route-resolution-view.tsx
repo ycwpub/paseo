@@ -1,8 +1,10 @@
 import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
+import type { ReactNode } from "react";
 import { Text, View } from "react-native";
-import { ArrowLeftToLine, RotateCw, Settings } from "lucide-react-native";
+import { ArrowLeftToLine, History, RotateCw, Settings } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { MenuHeader } from "@/components/headers/menu-header";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { HostRefusalEmptyState } from "@/hosts/host-refusal-alert";
@@ -28,6 +30,7 @@ export function AgentRouteResolutionView({
   helloRejection,
   onRetry,
   onManageHost,
+  onOpenSessions,
   onBack,
 }: {
   serverId: string;
@@ -37,12 +40,14 @@ export function AgentRouteResolutionView({
   helloRejection?: DaemonHelloRejection | null;
   onRetry: () => void;
   onManageHost: () => void;
+  onOpenSessions: () => void;
   onBack: () => void;
 }) {
   const { t } = useTranslation();
+  let content: ReactNode;
 
   if (resolution.kind === "fetchingAgent") {
-    return (
+    content = (
       <View style={styles.emptyState} testID="agent-route-fetching">
         <ThemedLoadingSpinner size="small" uniProps={foregroundMutedColorMapping} />
         <View style={styles.textStack}>
@@ -53,10 +58,8 @@ export function AgentRouteResolutionView({
         </View>
       </View>
     );
-  }
-
-  if (resolution.kind === "lookupError") {
-    return (
+  } else if (resolution.kind === "lookupError") {
+    content = (
       <View style={styles.emptyState} testID="agent-route-lookup-error">
         <View style={styles.textStack}>
           <Text style={styles.title}>{t("agentPanel.states.failedToLoad")}</Text>
@@ -69,65 +72,99 @@ export function AgentRouteResolutionView({
           <Button variant="outline" leftIcon={ArrowLeftToLine} onPress={onBack}>
             {t("common.actions.back")}
           </Button>
+          <Button
+            variant="outline"
+            leftIcon={History}
+            onPress={onOpenSessions}
+            testID="agent-cached-sessions-action"
+          >
+            {t("mobileRouteShell.openCachedSessions")}
+          </Button>
         </View>
       </View>
     );
-  }
+  } else {
+    const isConnecting =
+      resolution.connectionStatus === "connecting" || resolution.connectionStatus === "idle";
 
-  const isConnecting =
-    resolution.connectionStatus === "connecting" || resolution.connectionStatus === "idle";
+    if (!isConnecting && helloRejection) {
+      content = (
+        <HostRefusalEmptyState
+          serverId={serverId}
+          hostName={hostName}
+          rejection={helloRejection}
+          onManageHost={onManageHost}
+          onOpenSessions={onOpenSessions}
+          testID="agent-route-refusal"
+          testIDPrefix="agent-route-refusal"
+        />
+      );
+    } else {
+      let title = t("workspace.route.cannotReachHost", { hostName });
+      if (isConnecting) {
+        title = t("agentPanel.unavailable.connecting", { serverLabel: hostName });
+      } else if (resolution.connectionStatus === "offline") {
+        title = t("workspace.route.hostOffline", { hostName });
+      }
 
-  if (!isConnecting && helloRejection) {
-    return (
-      <HostRefusalEmptyState
-        serverId={serverId}
-        hostName={hostName}
-        rejection={helloRejection}
-        onManageHost={onManageHost}
-        testID="agent-route-refusal"
-        testIDPrefix="agent-route-refusal"
-      />
-    );
-  }
-
-  let title = t("workspace.route.cannotReachHost", { hostName });
-  if (isConnecting) {
-    title = t("agentPanel.unavailable.connecting", { serverLabel: hostName });
-  } else if (resolution.connectionStatus === "offline") {
-    title = t("workspace.route.hostOffline", { hostName });
+      content = (
+        <View style={styles.emptyState} testID="agent-route-waiting-for-host">
+          {isConnecting ? (
+            <ThemedLoadingSpinner size="small" uniProps={foregroundMutedColorMapping} />
+          ) : null}
+          <View style={styles.textStack}>
+            <Text style={styles.title}>{title}</Text>
+            <Text style={styles.description}>
+              {isConnecting
+                ? t("agentPanel.unavailable.showWhenOnline")
+                : t("workspace.route.hostStatus", {
+                    status: formatConnectionStatus(resolution.connectionStatus),
+                  })}
+            </Text>
+            {lastHostError ? <Text style={styles.error}>{lastHostError}</Text> : null}
+          </View>
+          <View style={styles.actions}>
+            {!isConnecting ? (
+              <>
+                <Button variant="default" leftIcon={RotateCw} onPress={onRetry}>
+                  {t("common.actions.retry")}
+                </Button>
+                <Button variant="outline" leftIcon={Settings} onPress={onManageHost}>
+                  {t("workspace.route.manageHost")}
+                </Button>
+              </>
+            ) : null}
+            <Button
+              variant="outline"
+              leftIcon={History}
+              onPress={onOpenSessions}
+              testID="agent-cached-sessions-action"
+            >
+              {t("mobileRouteShell.openCachedSessions")}
+            </Button>
+          </View>
+        </View>
+      );
+    }
   }
 
   return (
-    <View style={styles.emptyState} testID="agent-route-waiting-for-host">
-      {isConnecting ? (
-        <ThemedLoadingSpinner size="small" uniProps={foregroundMutedColorMapping} />
-      ) : null}
-      <View style={styles.textStack}>
-        <Text style={styles.title}>{title}</Text>
-        <Text style={styles.description}>
-          {isConnecting
-            ? t("agentPanel.unavailable.showWhenOnline")
-            : t("workspace.route.hostStatus", {
-                status: formatConnectionStatus(resolution.connectionStatus),
-              })}
-        </Text>
-        {lastHostError ? <Text style={styles.error}>{lastHostError}</Text> : null}
-      </View>
-      {!isConnecting ? (
-        <View style={styles.actions}>
-          <Button variant="default" leftIcon={RotateCw} onPress={onRetry}>
-            {t("common.actions.retry")}
-          </Button>
-          <Button variant="outline" leftIcon={Settings} onPress={onManageHost}>
-            {t("workspace.route.manageHost")}
-          </Button>
-        </View>
-      ) : null}
+    <View style={styles.screen}>
+      <MenuHeader />
+      <View style={styles.body}>{content}</View>
     </View>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
+  screen: {
+    flex: 1,
+    backgroundColor: theme.colors.surface0,
+  },
+  body: {
+    flex: 1,
+    minHeight: 0,
+  },
   emptyState: {
     flex: 1,
     alignItems: "center",

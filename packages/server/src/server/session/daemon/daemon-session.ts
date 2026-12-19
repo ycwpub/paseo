@@ -30,6 +30,7 @@ import {
 
 export interface DaemonRuntimeConfig {
   listen: string | null;
+  userHome?: string;
   worktreesRoot?: string;
   appBaseUrl?: string;
   desktopManaged?: boolean;

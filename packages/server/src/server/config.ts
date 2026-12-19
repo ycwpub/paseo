@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolvePaseoNodeEnv } from "./paseo-env.js";
@@ -523,6 +524,24 @@ interface ResolveConfigFromPersistedOptions {
   env?: NodeJS.ProcessEnv;
   cli?: CliConfigOverrides;
   relayEnabledFallback?: boolean;
+  userHome?: string;
+}
+
+/**
+ * Resolve the OS user home independently from PASEO_HOME. A non-default Paseo
+ * home (tests, sandboxes, custom `PASEO_HOME`) stays isolated; production's
+ * `~/.paseo` uses the real OS home so agent profiles and model gateway data land
+ * where standalone agents read them.
+ */
+export function resolveUserHome(
+  paseoHome: string,
+  env: NodeJS.ProcessEnv = process.env,
+  override?: string,
+): string {
+  const explicit = override?.trim() || env.PASEO_USER_HOME?.trim();
+  if (explicit) return path.resolve(expandTilde(explicit));
+  const defaultPaseoHome = path.join(os.homedir(), ".paseo");
+  return path.resolve(paseoHome) === path.resolve(defaultPaseoHome) ? os.homedir() : paseoHome;
 }
 
 export function resolveConfigFromPersisted(
@@ -585,6 +604,7 @@ export function resolveConfigFromPersisted(
   return {
     listen,
     paseoHome,
+    userHome: resolveUserHome(paseoHome, env, resolvedOptions.userHome),
     desktopManaged: env.PASEO_DESKTOP_MANAGED === "1",
     worktreesRoot: resolveWorktreesRoot(paseoHome, persisted),
     corsAllowedOrigins: resolveCorsAllowedOrigins(env, persisted),

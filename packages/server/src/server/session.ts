@@ -697,6 +697,7 @@ export interface SessionOptions {
   };
   pushNotifications: PushNotifications;
   paseoHome: string;
+  userHome?: string;
   worktreesRoot?: string;
   agentManager: AgentManager;
   agentStorage: AgentStorage;
@@ -1071,6 +1072,7 @@ export class Session {
     | null;
   private readonly sessionLogger: pino.Logger;
   private readonly paseoHome: string;
+  private readonly userHome: string;
   private readonly processManagementSession: ProcessManagementSession;
   private readonly projectIcons: ProjectIconReader;
   private readonly worktreesRoot: string | undefined;
@@ -1219,6 +1221,7 @@ export class Session {
       createNetworkTunnelTicket,
       pushNotifications,
       paseoHome,
+      userHome,
       worktreesRoot,
       agentManager,
       agentStorage,
@@ -1391,8 +1394,9 @@ export class Session {
     this.onWorkspaceRecovered = onWorkspaceRecovered ?? null;
     this.pushNotifications = pushNotifications;
     this.paseoHome = paseoHome;
+    this.userHome = userHome ?? paseoHome;
     this.processManagementSession = new ProcessManagementSession(
-      new ProcessManagementService(paseoHome),
+      new ProcessManagementService(paseoHome, this.userHome),
       (message) => this.emit(message),
     );
     this.messageReceipts = options.messageReceipts;
@@ -3536,26 +3540,26 @@ export class Session {
       this.processManagementSession.dispatch(msg, this.delivery, source) ??
       dispatchModelGateway(
         msg,
-        this.paseoHome,
+        this.userHome,
         () => this.daemonConfigStore.get().arkConnections,
         (message) => this.emit(message),
       ) ??
       dispatchModelAggregator(
         msg,
-        this.paseoHome,
+        this.userHome,
         (message) => this.emit(message),
         () =>
-          buildAggregatorRuntimeExtras(this.paseoHome, this.daemonConfigStore.get().arkConnections),
+          buildAggregatorRuntimeExtras(this.userHome, this.daemonConfigStore.get().arkConnections),
         () => this.daemonConfigStore.get().arkConnections,
       ) ??
       dispatchModelCoordination(
         msg,
-        this.paseoHome,
+        this.userHome,
         (message) => this.emit(message),
         async () => {
-          await getModelAggregatorService(this.paseoHome).refreshRuntime(
+          await getModelAggregatorService(this.userHome).refreshRuntime(
             await buildAggregatorRuntimeExtras(
-              this.paseoHome,
+              this.userHome,
               this.daemonConfigStore.get().arkConnections,
             ),
           );

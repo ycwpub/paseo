@@ -1,5 +1,12 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 model-aggregator-user-home
+
+模型聚合代理、模型协调服务、模型网关及进程管理不再把 Paseo home（默认 `~/.paseo`）当作 OS 用户 home：默认 Paseo home 解析为真实 OS 用户目录（支持 `PASEO_USER_HOME` 或显式 `userHome` 覆盖），非默认/PASEO_HOME 自定义目录仍隔离到自身，避免测试写入真实用户目录。聚合/协调/网关数据目录、Agent 接入配置（如 `~/.codex/config.toml`）与服务单元写入真实用户 home；启动时将旧 `~/.paseo` 下的数据目录复制迁移到真实用户 home，用户 home 已有数据优先且不覆盖，旧目录保留为备份；服务单元路径同步改写为新数据目录。模型网关写入 Agent 配置时使用传入的用户 home 而非硬编码 `os.homedir()`。
+
+Owned：`packages/server/src/server/model-gateway-home.ts`、`model-gateway-home.test.ts`、`model-aggregator-home.test.ts`、`config.ts`、`bootstrap.ts`、`session.ts`、`websocket-server.ts`、`session/daemon/daemon-session.ts`、`process-management/service.ts`、`model-gateway/{paths,autostart,session}.ts`、`test-utils/paseo-daemon.ts`；文档 `docs/product-extensions/model-aggregator.md`。
+验证：home 迁移/解析定向测试 5 项、daemon 集成测试 1 项通过；server typecheck、改动文件 oxlint 与 oxfmt 通过。未提交、未合并，未重启共享 6767 daemon。
+
 ## 2026-12-19 model-aggregator-ark-model-name
 
 转发目标详情页方舟源模型的「模型名」改为根据接入点自动获取：新增聚合操作

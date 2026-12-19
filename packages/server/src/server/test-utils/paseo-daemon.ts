@@ -40,6 +40,7 @@ interface TestPaseoDaemonOptions {
   providerOverrides?: PaseoDaemonConfig["providerOverrides"];
   providerCatalogRefreshTimeoutMs?: PaseoDaemonConfig["providerCatalogRefreshTimeoutMs"];
   paseoHomeRoot?: string;
+  userHome?: string;
   staticDir?: string;
   cleanup?: boolean;
   openai?: PaseoOpenAIConfig;
@@ -70,6 +71,7 @@ export interface TestPaseoDaemon {
   daemon: Awaited<ReturnType<typeof createPaseoDaemon>>;
   port: number;
   paseoHome: string;
+  userHome: string;
   staticDir: string;
   close: () => Promise<void>;
 }
@@ -110,7 +112,7 @@ export async function createTestPaseoDaemon(
   let lastError: unknown;
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    const { config, paseoHomeRoot, paseoHome, staticDir, createdDirs } =
+    const { config, paseoHomeRoot, paseoHome, userHome, staticDir, createdDirs } =
       await prepareTestDaemonConfig(options);
     const logger = options.logger ?? pino({ level: "silent" });
     const daemon = await createPaseoDaemon(config, logger, {
@@ -143,6 +145,7 @@ export async function createTestPaseoDaemon(
         daemon,
         port: listenTarget.port,
         paseoHome,
+        userHome,
         staticDir,
         close,
       };
@@ -168,6 +171,7 @@ interface PreparedTestDaemonConfig {
   config: PaseoDaemonConfig;
   paseoHomeRoot: string;
   paseoHome: string;
+  userHome: string;
   staticDir: string;
   createdDirs: string[];
 }
@@ -190,13 +194,16 @@ async function prepareTestDaemonConfig(
   const createdDirs: string[] = [];
   const paseoHomeRoot = options.paseoHomeRoot ?? (await createTempDir("paseo-home-", createdDirs));
   const paseoHome = path.join(paseoHomeRoot, ".paseo");
+  const userHome = options.userHome ?? path.join(paseoHomeRoot, "user-home");
   await mkdir(paseoHome, { recursive: true });
+  await mkdir(userHome, { recursive: true });
   const staticDir = options.staticDir ?? (await createTempDir("paseo-static-", createdDirs));
   const listenHost = options.listen ?? "127.0.0.1";
   const listenPort = options.listenPort ?? 0;
   const config: PaseoDaemonConfig = {
     listen: `${listenHost}:${listenPort}`,
     paseoHome,
+    userHome,
     daemonVersion: options.daemonVersion,
     desktopManaged: options.desktopManaged,
     corsAllowedOrigins: options.corsAllowedOrigins ?? [],
@@ -243,7 +250,7 @@ async function prepareTestDaemonConfig(
     plugins: options.plugins,
     pluginRegistryUrl: options.pluginRegistryUrl,
   };
-  return { config, paseoHomeRoot, paseoHome, staticDir, createdDirs };
+  return { config, paseoHomeRoot, paseoHome, userHome, staticDir, createdDirs };
 }
 
 function isAddressInUseError(error: unknown): boolean {

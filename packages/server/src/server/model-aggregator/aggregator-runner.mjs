@@ -1374,27 +1374,28 @@ function forward({ req, res, body, resolved, quotaLease, quotaReservedTokens, qu
   upstreamReq.end();
 }
 
-function addModelEntry(collected, target, raw, upstreamId) {
-  const upstream = typeof upstreamId === "string" && upstreamId ? upstreamId : raw?.id;
-  if (!upstream) return;
-  const exposedId = mapUpstreamModelId(target, upstream);
-  if (collected.has(exposedId)) return;
-  const base =
-    raw && typeof raw === "object" && !Array.isArray(raw)
-      ? raw
-      : { object: "model", id: exposedId };
-  collected.set(exposedId, {
-    ...base,
-    id: exposedId,
-    object: typeof base.object === "string" ? base.object : "model",
-    owned_by: typeof base.owned_by === "string" && base.owned_by ? base.owned_by : target.id,
-    target_id: target.id,
-    upstream_id: upstream,
-  });
-}
-
-function fetchTargetModels(target, collected) {
+function collectTargetModelEntries(target) {
   return new Promise((resolve) => {
+    const entries = new Map();
+    const add = (raw, upstreamId) => {
+      const upstream = typeof upstreamId === "string" && upstreamId ? upstreamId : raw?.id;
+      if (!upstream) return;
+      const exposedId = mapUpstreamModelId(target, upstream);
+      if (entries.has(exposedId)) return;
+      const base =
+        raw && typeof raw === "object" && !Array.isArray(raw)
+          ? raw
+          : { object: "model", id: exposedId };
+      entries.set(exposedId, {
+        ...base,
+        id: exposedId,
+        object: typeof base.object === "string" ? base.object : "model",
+        owned_by: typeof base.owned_by === "string" && base.owned_by ? base.owned_by : target.id,
+        target_id: target.id,
+        upstream_id: upstream,
+      });
+    };
+    for (const upstreamId of target.models || []) add(undefined, upstreamId);
     try {
       const base = target.baseUrl.replace(/\/+$/, "");
       const url = new URL(target.modelsUrl || base + "/models");
@@ -1413,37 +1414,55 @@ function fetchTargetModels(target, collected) {
             for (const model of list) {
               if (!model) continue;
               const upstreamId = model.id || model.slug;
-              if (typeof upstreamId === "string" && upstreamId) {
-                addModelEntry(collected, target, model, upstreamId);
-              }
+              if (typeof upstreamId === "string" && upstreamId) add(model, upstreamId);
             }
           } catch {
             /* ignore unparsable upstream catalog */
           }
-          resolve();
+          resolve([...entries.values()]);
         });
       });
-      upstreamReq.on("error", () => resolve());
+      upstreamReq.on("error", () => resolve([...entries.values()]));
       upstreamReq.on("timeout", () => {
         upstreamReq.destroy();
-        resolve();
+        resolve([...entries.values()]);
       });
     } catch {
-      resolve();
+      resolve([...entries.values()]);
     }
   });
 }
 
 async function handleModels(res, snapshot) {
-  const collected = new Map();
   const targets = snapshot.targets || [];
-  for (const target of targets) {
-    for (const upstreamId of target.models || []) {
-      addModelEntry(collected, target, undefined, upstreamId);
+  const perTarget = await Promise.all(targets.map((target) => collectTargetModelEntries(target)));
+  const collected = new Map();
+  const conflicts = new Map();
+  for (let index = 0; index < targets.length; index++) {
+    for (const entry of perTarget[index]) {
+      const existing = collected.get(entry.id);
+      if (!existing) {
+        collected.set(entry.id, entry);
+        continue;
+      }
+      const targetIds = conflicts.get(entry.id) || [existing.target_id];
+      if (!targetIds.includes(entry.target_id)) targetIds.push(entry.target_id);
+      conflicts.set(entry.id, targetIds);
     }
   }
-  await Promise.all(targets.map((target) => fetchTargetModels(target, collected)));
-  sendJson(res, 200, { object: "list", data: [...collected.values()] });
+  const conflictList = [...conflicts].map(([model, targetIds]) => ({ model, targetIds }));
+  if (conflictList.length > 0) {
+    log({
+      level: "warn",
+      msg: "model name conflict; configure distinct model prefixes per target",
+      conflicts: conflictList,
+    });
+  }
+  sendJson(res, 200, {
+    object: "list",
+    data: [...collected.values()],
+    ...(conflictList.length > 0 ? { conflicts: conflictList } : {}),
+  });
 }
 
 /* -------------------------------- server -------------------------------- */

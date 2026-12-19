@@ -548,6 +548,18 @@ function validateListen(form: AggregatorFormState): FormIssue[] {
   return issues;
 }
 
+function exposedModelIdsForDraft(target: AggregatorTargetDraft): string[] {
+  const prefix = target.modelPrefix.trim();
+  const renames = parseModelRenames(target.renamesText).renames;
+  const upstreams = new Set([...parseStaticModels(target.modelsText), ...Object.keys(renames)]);
+  const exposed = new Set<string>();
+  for (const upstream of upstreams) {
+    const renamed = renames[upstream] ?? upstream;
+    exposed.add(`${prefix}${renamed}`);
+  }
+  return [...exposed];
+}
+
 function validateTargetExtras(target: AggregatorTargetDraft): FormIssue[] {
   const issues: FormIssue[] = [];
   const field = `target:${target.id}`;
@@ -571,6 +583,55 @@ function validateTargetExtras(target: AggregatorTargetDraft): FormIssue[] {
       issues.push({ field, message: `目标 ${label} 映射后的模型名重复：${publicId}` });
     }
     exposed.set(publicId, upstream);
+  }
+  return issues;
+}
+
+function validateTargetModelConflicts(targets: AggregatorTargetDraft[]): FormIssue[] {
+  const issues: FormIssue[] = [];
+  const prefixOwners = new Map<string, AggregatorTargetDraft[]>();
+  for (const target of targets) {
+    const prefix = target.modelPrefix.trim();
+    if (!prefix) continue;
+    const owners = prefixOwners.get(prefix) ?? [];
+    owners.push(target);
+    prefixOwners.set(prefix, owners);
+  }
+  for (const [prefix, owners] of prefixOwners) {
+    for (const target of owners.slice(1)) {
+      const other = owners[0]!;
+      issues.push({
+        field: `target:${target.id}`,
+        message: `目标 ${target.name || target.id} 与 ${other.name || other.id} 使用了相同的模型前缀「${prefix}」，请为每个下游源配置不同前缀。`,
+      });
+    }
+  }
+  const ownersByModel = new Map<string, AggregatorTargetDraft[]>();
+  for (const target of targets) {
+    for (const model of exposedModelIdsForDraft(target)) {
+      const owners = ownersByModel.get(model) ?? [];
+      owners.push(target);
+      ownersByModel.set(model, owners);
+    }
+  }
+  const pairConflicts = new Map<
+    string,
+    { target: AggregatorTargetDraft; other: AggregatorTargetDraft; model: string }
+  >();
+  for (const [model, owners] of ownersByModel) {
+    if (owners.length < 2) continue;
+    for (let index = 1; index < owners.length; index++) {
+      const target = owners[index]!;
+      const other = owners[0]!;
+      const key = `${other.id}\n${target.id}`;
+      if (!pairConflicts.has(key)) pairConflicts.set(key, { target, other, model });
+    }
+  }
+  for (const { target, other, model } of pairConflicts.values()) {
+    issues.push({
+      field: `target:${target.id}`,
+      message: `目标 ${target.name || target.id} 与 ${other.name || other.id} 的对外模型名重复（如「${model}」），请为下游源配置不同的模型前缀。`,
+    });
   }
   return issues;
 }
@@ -599,6 +660,7 @@ function validateTargets(form: AggregatorFormState): { issues: FormIssue[]; ids:
     }
     issues.push(...validateTargetExtras(target));
   }
+  issues.push(...validateTargetModelConflicts(form.targets));
   return { issues, ids };
 }
 

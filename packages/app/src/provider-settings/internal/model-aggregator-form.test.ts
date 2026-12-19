@@ -68,6 +68,28 @@ describe("aggregator form model", () => {
     expect(validateForm(form)).toEqual([]);
   });
 
+  it("rejects duplicate prefixes and cross-target exposed model conflicts", () => {
+    const form = validForm();
+    const second = createEmptyTarget();
+    second.id = "t2";
+    second.name = "Ark";
+    second.baseUrl = "https://ark.example/api/v3";
+    second.authKind = "none";
+    second.secretRef = "target-t2-key";
+    form.targets.push(second);
+
+    form.targets[0]!.modelsText = "shared-model";
+    form.targets[1]!.modelsText = "shared-model";
+    form.targets[0]!.modelPrefix = "ferry/";
+    form.targets[1]!.modelPrefix = "ferry/";
+    let issues = validateForm(form);
+    expect(issues.some((issue) => issue.message.includes("相同的模型前缀"))).toBe(true);
+    expect(issues.some((issue) => issue.message.includes("对外模型名重复"))).toBe(true);
+
+    form.targets[1]!.modelPrefix = "ark/";
+    expect(validateForm(form)).toEqual([]);
+  });
+
   it("rejects invalid env keys, model list URLs and duplicate mapped names", () => {
     const form = validForm();
     form.targets[0]!.authKind = "bearer";

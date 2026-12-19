@@ -66,6 +66,49 @@ describe("validateAggregatorConfig", () => {
     const config = { ...base, targets: [{ ...base.targets[0], baseUrl: "ftp://127.0.0.1/x" }] };
     expect(() => validateAggregatorConfig(config)).toThrow(/http\/https/);
   });
+
+  it("rejects duplicate target prefixes and cross-target exposed model conflicts", () => {
+    const shared = { ...base.targets[0]!, models: ["shared-model"] };
+    const duplicatePrefix = {
+      ...base,
+      routes: [],
+      targets: [
+        { ...shared, id: "a", modelMapping: { prefix: "team/" } },
+        {
+          ...shared,
+          id: "b",
+          baseUrl: "http://127.0.0.1:8792/v1",
+          modelMapping: { prefix: "team/" },
+        },
+      ],
+    };
+    expect(() => validateAggregatorConfig(duplicatePrefix)).toThrow(/相同的模型前缀/);
+
+    const duplicateModel = {
+      ...base,
+      routes: [],
+      targets: [
+        { ...shared, id: "a", modelMapping: { prefix: "team/" } },
+        {
+          ...shared,
+          id: "b",
+          baseUrl: "http://127.0.0.1:8792/v1",
+          models: ["team/shared-model"],
+        },
+      ],
+    };
+    expect(() => validateAggregatorConfig(duplicateModel)).toThrow(/对外模型名/);
+
+    const distinctPrefixes = {
+      ...base,
+      routes: [],
+      targets: [
+        { ...shared, id: "a", modelMapping: { prefix: "a/" } },
+        { ...shared, id: "b", baseUrl: "http://127.0.0.1:8792/v1", modelMapping: { prefix: "b/" } },
+      ],
+    };
+    expect(() => validateAggregatorConfig(distinctPrefixes)).not.toThrow();
+  });
 });
 
 describe("validateAggregatorConfig quota", () => {

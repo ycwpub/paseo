@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, stat, writeFile, mkdir } from "node:fs/promises"
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { writeAgentProfile } from "./agent-profile.js";
+import { writeAgentProfile, fetchAggregatorModelCatalog } from "./agent-profile.js";
 import type { AggregatorModelEntry } from "@getpaseo/protocol/model-aggregator";
 
 const tempDirs: string[] = [];
@@ -142,5 +142,22 @@ describe("writeAgentProfile", () => {
     expect(updated.provider.aggregator.options.baseURL).toBe("http://127.0.0.1:8791/v1");
     expect(Object.keys(updated.provider.aggregator.models)).toEqual(["team/main", "team/mini"]);
     expect(updated.model).toBe("aggregator/team/main");
+  });
+});
+
+describe("fetchAggregatorModelCatalog", () => {
+  it("keeps model entries and parses model conflicts", async () => {
+    const fetchImpl = (async () =>
+      new Response(
+        JSON.stringify({
+          object: "list",
+          data: [{ id: "a/shared", target_id: "a" }],
+          conflicts: [{ model: "a/shared", targetIds: ["a", "b"] }, { model: "broken" }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as typeof fetch;
+    const catalog = await fetchAggregatorModelCatalog({ host: "127.0.0.1", port: 8791 }, fetchImpl);
+    expect(catalog.models).toEqual([{ id: "a/shared", target_id: "a" }]);
+    expect(catalog.conflicts).toEqual([{ model: "a/shared", targetIds: ["a", "b"] }]);
   });
 });

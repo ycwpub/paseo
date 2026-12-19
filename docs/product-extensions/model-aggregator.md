@@ -19,10 +19,13 @@ Paseo 内置透明模型聚合代理，在“Agent 与模型”主页面展示�
 Paseo 生成的 Agent 配置使用的占位凭据 `aggregator` 会被识别并忽略，避免覆盖目标凭据。
 
 模型列表接口 `GET /v1/models` 会并发拉取各目标的 `modelsUrl`（默认 `baseUrl + /models`，
-支持 OpenAI `data` 与 `models` 两种列表字段），并合并各目标静态 `models`，去重后返回
+支持 OpenAI `data` 与 `models` 两种列表字段），并合并各目标静态 `models`，按目标顺序去重后返回
 `{ object: "list", data: [...] }`，条目附带 `target_id` 与 `upstream_id`。模型默认沿用
-下游原始 ID，可按目标配置 `modelMapping.prefix` 统一加前缀、`modelMapping.renames`
-将上游模型重命名为对外的模型 ID；生成请求时按同一映射反解回真实上游模型名。
+下游原始 ID；需要区分多个下游的同名模型时为每个下游目标分别配置 `modelMapping.prefix`，
+对外模型 ID 为 `前缀 + 重命名后的模型名`，转发请求时按同一映射去掉前缀并反解回真实上游模型名。
+保存配置和表单校验会拒绝重复的非空前缀，以及多个目标映射到同一个对外模型名；
+运行时 `/v1/models` 发现动态模型重名时仍只返回首个目标的条目，并在响应的 `conflicts`
+字段列出重名模型与来源目标，同时写入告警日志，提示为下游配置不同前缀。
 
 页面提供目标与路由的新增、编辑、启用/禁用、测试路由、测试目标、健康检查、日志、
 启停、重启、刷新模型列表、导入既有代理、导入 API 模型提供方、写入/替换多 Agent 配置；
@@ -38,12 +41,15 @@ session/thread/conversation ID、`prompt_cache_key`、`previous_response_id` 等
 保留资源路径和查询参数；禁止目标指回代理本身导致转发循环。SSE 使用流式转发与
 背压，客户端断开时取消上游请求。上游状态码、错误体与 usage 字段保留。
 
-Agent 接入支持 Codex、Claude、TRAE CLI 与 OpenCode，可生成独立配置目录与
+Agent 接入统一支持 Codex、Claude、TRAE CLI 与 OpenCode，可生成独立配置目录与
 `start.command` 启动脚本，或替换默认/指定路径的原配置文件；替换前生成带时间戳备份，
-保留其他 provider/字段。Codex 配置同时生成 `aggregator.models.json` 模型目录并写入
-`model_catalog_json`，daemon 定时刷新该目录以同步聚合代理模型列表；Paseo 各 Agent 的
-`modelSources` 可一键指向聚合代理 `/v1/models` 并定期缓存，配合 `labelPrefix` 与模型
-标签实现二次重命名。现有 API 模型提供方可一键导入为聚合代理目标与精确路由，凭据保留为
+保留其他 provider/字段。Codex 的 `~/.codex/config.toml` 写入与设为默认由 Agent 接入的
+Codex 选项完成，不再单独提供重复的 Codex 接入卡片；该配置同时生成
+`aggregator.models.json` 模型目录并写入 `model_catalog_json`，daemon 定时刷新该目录以
+同步聚合代理模型列表；Paseo 各 Agent 的
+`modelSources` 可一键指向聚合代理 `/v1/models` 并定期缓存。模型前缀只在聚合代理的每个
+下游目标上配置，用于避免多个下游的模型名冲突，不在 Paseo 模型源接入处再设置统一前缀。
+现有 API 模型提供方可一键导入为聚合代理目标与精确路由，凭据保留为
 `envKey` 环境变量引用，不复制明文密钥，且不改变原有 API 提供方。
 
 ## 额度令牌桶（TPM）
@@ -100,10 +106,11 @@ Linux 未开启 linger 时提示登录前不保证启动；其他平台明确提
 - 协议与校验位于 `packages/protocol/src/model-aggregator.ts`，新增受
   `modelAggregator` 能力门控的 `model_aggregator.manage.request/response`，
   操作包括 `status/save/install/start/stop/restart/logs/testRoute/testTarget/importExisting/writeCodexProfile/writeAgentProfile/listModels/importApiProviders/uninstallService`，
-  权限为 `daemon.manage`。
+  权限为 `daemon.manage`。`writeCodexProfile` 仅保留兼容旧客户端，新界面统一使用
+  `writeAgentProfile`。
 - 服务端位于 `packages/server/src/server/model-aggregator/`：纯路由核心 `routing.ts`、
   配置与密钥存储 `store.ts`、独立运行器 `aggregator-runner.mjs`、OS 服务
-  `autostart.ts`、Codex 接入 `codex-profile.ts`、多 Agent 配置生成 `agent-profile.ts`、
+  `autostart.ts`、Codex 配置写入 `codex-profile.ts`、多 Agent 配置生成 `agent-profile.ts`、
   API 模型提供方导入 `import-api-providers.ts`、旧代理导入 `import-existing.ts`、
   路径与 Node 运行时探测 `paths.ts` / `node-runtime.ts`，以及会话薄接线 `session.ts`。
 - App 主页面概览位于 `model-aggregator-overview.tsx`，二级配置页位于

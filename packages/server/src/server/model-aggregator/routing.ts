@@ -49,6 +49,7 @@ export function validateAggregatorConfig(input: unknown): AggregatorConfig {
     validateTargetAuth(target);
     validateTargetModels(target);
   }
+  validateCrossTargetModels(config);
 
   if (config.defaultTargetId && !targetIds.has(config.defaultTargetId)) {
     throw new AggregatorConfigError("默认转发目标不存在，请重新选择。", "defaultTargetId");
@@ -222,16 +223,58 @@ function validateTargetModels(target: AggregatorTarget): void {
     }
     seen.set(exposed, upstream);
   }
-  const exposedNames = new Set<string>();
-  for (const upstream of target.models ?? []) {
+  const exposedNames = new Map<string, string>();
+  const knownUpstreams = new Set([...(target.models ?? []), ...Object.keys(mapping.renames ?? {})]);
+  for (const upstream of knownUpstreams) {
     const exposed = mapUpstreamModelId(target, upstream);
-    if (exposedNames.has(exposed)) {
+    const previous = exposedNames.get(exposed);
+    if (previous && previous !== upstream) {
       throw new AggregatorConfigError(
-        `目标「${target.name}」的静态模型列表包含重复的对外模型名 ${exposed}。`,
+        `目标「${target.name}」的模型映射把 ${previous} 与 ${upstream} 映射到同一个对外模型名 ${exposed}。`,
         "models",
       );
     }
-    exposedNames.add(exposed);
+    exposedNames.set(exposed, upstream);
+  }
+}
+
+function validateCrossTargetModels(config: AggregatorConfig): void {
+  const prefixOwners = new Map<string, AggregatorTarget[]>();
+  for (const target of config.targets) {
+    const prefix = target.modelMapping?.prefix?.trim();
+    if (!prefix) continue;
+    const owners = prefixOwners.get(prefix) ?? [];
+    owners.push(target);
+    prefixOwners.set(prefix, owners);
+  }
+  for (const [prefix, owners] of prefixOwners) {
+    if (owners.length < 2) continue;
+    throw new AggregatorConfigError(
+      `多个转发目标使用了相同的模型前缀「${prefix}」（${owners
+        .map((target) => target.name || target.id)
+        .join("、")}），请为每个下游源配置不同前缀。`,
+      "modelMapping",
+    );
+  }
+  const ownersByExposed = new Map<string, AggregatorTarget[]>();
+  for (const target of config.targets) {
+    const renames = target.modelMapping?.renames ?? {};
+    const knownUpstreams = new Set([...(target.models ?? []), ...Object.keys(renames)]);
+    for (const upstream of knownUpstreams) {
+      const exposed = mapUpstreamModelId(target, upstream);
+      const owners = ownersByExposed.get(exposed) ?? [];
+      if (!owners.some((owner) => owner.id === target.id)) owners.push(target);
+      ownersByExposed.set(exposed, owners);
+    }
+  }
+  for (const [exposed, owners] of ownersByExposed) {
+    if (owners.length < 2) continue;
+    throw new AggregatorConfigError(
+      `多个转发目标映射到同一个对外模型名「${exposed}」（${owners
+        .map((target) => target.name || target.id)
+        .join("、")}），请为下游目标配置不同的模型前缀。`,
+      "modelMapping",
+    );
   }
 }
 

@@ -644,7 +644,7 @@ export class LarkWorkbenchStore {
       ...(resolvedImages?.length ? { images: resolvedImages } : {}),
       raw: compactStoredRaw(m.raw),
       createTime: old?.createTime ?? millis(m.createTime),
-      position: m.position,
+      position: m.position || old?.position,
       outbound,
       source: old?.source ?? input.source,
       categories: outbound ? [] : categories,
@@ -868,6 +868,32 @@ export class LarkWorkbenchStore {
         return !isBlockedWorkbenchMatter(config, chats, matter);
       }),
     );
+  }
+  message(accountId: string, messageId: string) {
+    return structuredClone(
+      this.state.messages.find(
+        (message) => message.accountId === accountId && message.messageId === messageId,
+      ),
+    );
+  }
+  async updateMessagePosition(accountId: string, messageId: string, position: number) {
+    return this.apply((state) => {
+      const index = state.messages.findIndex(
+        (message) => message.accountId === accountId && message.messageId === messageId,
+      );
+      if (index < 0) return { result: false, changed: false };
+      const current = state.messages[index]!;
+      if (current.position === position) return { result: false, changed: false };
+      const next = state.messages.map((message, at) =>
+        at === index ? { ...current, position } : message,
+      );
+      state.messages = next;
+      return {
+        result: true,
+        changed: false,
+        messages: [next[index]!],
+      };
+    });
   }
   matterMessages(accountId: string, chatId: string) {
     return structuredClone(

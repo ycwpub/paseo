@@ -34,6 +34,7 @@ import {
   decodePutMessageResponse,
   decodePutReactionResponse,
   decodePutTransmitMessageResponse,
+  decodeThreadMessagesResponse,
   decodeThreadsResponse,
   decodeUploadFilePartResponse,
   encodeAckPacket,
@@ -49,6 +50,7 @@ import {
   encodePullMessagesByIdsRequest,
   encodePullMessagesByPositionsRequest,
   encodePullSidsRequest,
+  encodePullThreadMessagesRequest,
   encodePullThreadsByIdsRequest,
   encodePutFileMessageRequest,
   encodePutImageMessageRequest,
@@ -204,6 +206,12 @@ export interface LarkProtocolClientLike {
     limit: number,
     signal?: AbortSignal,
   ): Promise<LarkIncomingMessage[]>;
+  historyAfter?(
+    chatId: string,
+    afterPosition: number,
+    limit: number,
+    signal?: AbortSignal,
+  ): Promise<LarkIncomingMessage[]>;
   /** Read main messages and topic replies without invoking the live observer. */
   recentHistory?(
     chatId: string,
@@ -231,6 +239,13 @@ export interface LarkProtocolClientLike {
     limit: number,
     signal?: AbortSignal,
     verifyOwnership?: boolean,
+  ): Promise<LarkIncomingMessage[]>;
+  threadHistoryAfter?(
+    chatId: string,
+    threadId: string,
+    afterPosition: number,
+    limit: number,
+    signal?: AbortSignal,
   ): Promise<LarkIncomingMessage[]>;
 }
 
@@ -1006,6 +1021,29 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     return messages;
   }
 
+  async historyAfter(
+    chatId: string,
+    afterPosition: number,
+    limit: number,
+    signal?: AbortSignal,
+  ): Promise<LarkIncomingMessage[]> {
+    if (!chatId) return [];
+    const start = Math.max(0, Math.floor(afterPosition)) + 1;
+    const count = Math.min(100, Math.max(1, Math.floor(limit)));
+    const positions = Array.from({ length: count }, (_, index) => start + index);
+    const payload = await this.gatewayRequest(
+      CMD_PULL_MESSAGES_BY_POSITIONS,
+      encodePullMessagesByPositionsRequest(chatId, positions),
+      undefined,
+      signal,
+    );
+    const messages = decodePullMessagesByPositionsResponse(payload).sort(
+      (left, right) => left.position - right.position,
+    );
+    await this.cardBackfill.enrich(messages, signal);
+    return messages;
+  }
+
   async threadHistory(
     chatId: string,
     threadId: string,
@@ -1037,6 +1075,30 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
       if (cursor === Number.MAX_SAFE_INTEGER) cursor = Number(thread.lastMessagePosition);
     }
     const messages = await this.threadBackfill.history(chatId, threadId, cursor, limit, signal);
+    await this.cardBackfill.enrich(messages, signal);
+    return messages;
+  }
+
+  async threadHistoryAfter(
+    chatId: string,
+    threadId: string,
+    afterPosition: number,
+    limit: number,
+    signal?: AbortSignal,
+  ): Promise<LarkIncomingMessage[]> {
+    if (!chatId || !threadId) return [];
+    const start = Math.max(0, Math.floor(afterPosition)) + 1;
+    const count = Math.min(100, Math.max(1, Math.floor(limit)));
+    const positions = Array.from({ length: count }, (_, index) => start + index);
+    const payload = await this.gatewayRequest(
+      8109,
+      encodePullThreadMessagesRequest(chatId, threadId, positions),
+      undefined,
+      signal,
+    );
+    const messages = decodeThreadMessagesResponse(payload).sort(
+      (left, right) => left.position - right.position,
+    );
     await this.cardBackfill.enrich(messages, signal);
     return messages;
   }

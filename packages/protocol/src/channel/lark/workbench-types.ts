@@ -287,6 +287,14 @@ export type LarkWorkbenchAction =
     }
   | { op: "refresh_matter"; accountId: string; matterId: string }
   | {
+      op: "context";
+      accountId: string;
+      chatId: string;
+      messageId: string;
+      direction: "older" | "newer";
+      limit?: number;
+    }
+  | {
       op: "sync";
       accountId: string;
       chatId?: string;

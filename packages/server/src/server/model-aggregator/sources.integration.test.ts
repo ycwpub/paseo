@@ -167,6 +167,10 @@ describe("aggregator runner source types (end-to-end)", () => {
     expect(ids).toEqual(["ark-r-ep-resp", "ferry-codex-only", "ark-c-ep-chat", "ark-m-ep-msg"]);
     expect(json.data.map((entry) => entry.priority)).toEqual([120, 100, 100, 50]);
     const arkModel = json.data.find((entry) => entry.id === "ark-r-ep-resp")!;
+    expect(arkModel.upstream_listed).toBeUndefined();
+    expect(json.data.find((entry) => entry.id === "ferry-codex-only")).toMatchObject({
+      upstream_listed: true,
+    });
     expect(arkModel).toMatchObject({
       display_name: "DeepSeek V4.1 Flash",
       model_name: "deepseek-v4-1-flash-261214",

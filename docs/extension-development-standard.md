@@ -1,5 +1,12 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 model-aggregator-model-list-sync
+
+聚合代理转发目标页拉取 Ferry 模型列表改为按上游实时目录同步草稿：自动移除上游已不存在的过期模型，仍存在的模型保留手动修改配置，只追加新模型。运行器 `GET /v1/models` 为来自上游实时目录的条目（含同时仍在上游列表中的手动配置模型）输出 `upstream_listed: true`，仅手动配置或上游不可达的条目不带该字段；目标页在缺少实时标记或上游不可达时只追加不清除，避免误删。方舟源目标页隐藏「拉取模型列表」按钮，只保留「添加模型」手动接入。
+
+Owned：`packages/server/src/server/model-aggregator/{aggregator-runner.mjs,runner-source.ts,sources.integration.test.ts,runner.integration.test.ts}`、`packages/app/src/provider-settings/internal/model-aggregator-{target-page.tsx,panel.browser.test.tsx}`；文档 `docs/product-extensions/model-aggregator.md`。
+验证：server 聚合器 sources/runner 定向 22 项、聚合面板 Chromium 浏览器 17 项通过。未提交、未合并，未重启共享 6767 daemon。
+
 ## 2026-12-19 model-aggregator-wire-apis-agent
 
 聚合代理下游目标改为用 `wireApis` 数组声明支持的 Wire API 协议（Responses / Chat Completions / Messages，新目标默认三种；历史单值 `wireApi` 兼容读取并镜像首项，均缺失时按 `responses` 归一化）。`GET /v1/models` 支持 `wire_api` 与 `agent` 查询参数：`wire_api` 在目标数组内才返回该下游模型，未传时返回全部启用下游模型，非法协议返回 400「协议不支持」，`agent` 校验为 `codex|claude|traecli|opencode` 并透传给 Ferry 模型列表作为 `User-Agent`。推理转发改为直接透传请求与响应/SSE，入站协议不在目标数组内返回 HTTP 400 `aggregator_unsupported_protocol`，移除内置协议转换。Paseo 内部模型列表调用、Agent profile 与模型源同步 URL 携带 `agent` 及对应 `wire_api`，界面模型列表预览保持不过滤。

@@ -551,6 +551,23 @@ it("overview lists aggregated sources and exposes configuration entry", async ()
   expect(screen.queryByTestId("aggregator-port")).toBeNull();
 });
 
+it("hides the pull models button for ark targets and only offers manual add", async () => {
+  mount(<ModelAggregatorTargetPage serverId="test" targetId="ark" />);
+  await waitFor(() =>
+    expect((screen.getByTestId("agg-target-name") as HTMLInputElement).value).toBe("方舟"),
+  );
+  expect(screen.queryByTestId("agg-pull-ferry-models")).toBeNull();
+  expect(screen.getByTestId("agg-add-model")).toBeTruthy();
+  expect(screen.getByText(/方舟源不提供模型列表接口/u)).toBeTruthy();
+  cleanup();
+
+  mount(<ModelAggregatorTargetPage serverId="test" targetId="ferry" />);
+  await waitFor(() =>
+    expect((screen.getByTestId("agg-target-name") as HTMLInputElement).value).toBe("Ferry"),
+  );
+  expect(screen.getByTestId("agg-pull-ferry-models")).toBeTruthy();
+});
+
 it("target detail page edits ark manual models and match conditions", async () => {
   mount(<ModelAggregatorTargetPage serverId="test" targetId="ark" />);
   await waitFor(() =>
@@ -639,6 +656,116 @@ it("target detail page pulls Ferry models from the aggregator model list", async
   );
   expect(savedFerry.models).toEqual([
     { endpoint: "ferry-alpha", displayName: "Ferry Alpha", contextWindow: 64_000 },
+  ]);
+});
+
+it("syncs Ferry models by keeping surviving manual config, removing expired models and adding new ones", async () => {
+  const ferryWithModels = {
+    ...ferryTarget,
+    models: [
+      {
+        endpoint: "ferry-keep",
+        modelName: "manual-model",
+        displayName: "手动展示名",
+        contextWindow: 200_000,
+        tokensPerMinute: 120_000,
+        maxConcurrency: 4,
+        reasoningEfforts: ["low", "high"],
+        priority: 150,
+      },
+      { endpoint: "ferry-expired", displayName: "过期模型" },
+    ],
+  };
+  const syncStatus: ModelAggregatorStatus = {
+    ...statusFixture,
+    config: {
+      ...statusFixture.config!,
+      targets: [arkTarget, ferryWithModels],
+    },
+    targets: [
+      { ...arkTarget, secretConfigured: true },
+      { ...ferryWithModels, secretConfigured: false },
+    ],
+  };
+  fixture.request.mockImplementation(async (action: { type: string }) => {
+    if (action.type === "listModels") {
+      return {
+        result: {
+          ...syncStatus,
+          models: [
+            {
+              id: "ferry-keep",
+              targetId: "ferry",
+              upstreamId: "ferry-keep",
+              display_name: "上游展示名",
+              upstream_listed: true,
+            },
+            {
+              id: "ferry-expired",
+              targetId: "ferry",
+              upstreamId: "ferry-expired",
+              display_name: "过期模型",
+            },
+            {
+              id: "ferry-new",
+              targetId: "ferry",
+              upstreamId: "ferry-new",
+              display_name: "Ferry New",
+              context_window: 128_000,
+              upstream_listed: true,
+            },
+          ],
+        },
+        error: null,
+      };
+    }
+    return { result: syncStatus, error: null };
+  });
+  mount(<ModelAggregatorTargetPage serverId="test" targetId="ferry" />);
+  await waitFor(() =>
+    expect((screen.getByTestId("agg-target-name") as HTMLInputElement).value).toBe("Ferry"),
+  );
+  expect((screen.getByTestId("agg-model-endpoint-0") as HTMLInputElement).value).toBe("ferry-keep");
+  expect((screen.getByTestId("agg-model-endpoint-1") as HTMLInputElement).value).toBe(
+    "ferry-expired",
+  );
+
+  await page.getByTestId("agg-pull-ferry-models").click();
+  await waitFor(() => expect(screen.getByText(/移除 1 个过期模型/u)).toBeTruthy());
+  expect(screen.queryByDisplayValue("ferry-expired")).toBeNull();
+  expect((screen.getByTestId("agg-model-endpoint-0") as HTMLInputElement).value).toBe("ferry-keep");
+  expect(screen.getByDisplayValue("手动展示名")).toBeTruthy();
+  expect(screen.getByDisplayValue("120000")).toBeTruthy();
+  expect((screen.getByTestId("agg-model-priority-0") as HTMLInputElement).value).toBe("150");
+  expect((screen.getByTestId("agg-model-endpoint-1") as HTMLInputElement).value).toBe("ferry-new");
+  expect(screen.getByDisplayValue("Ferry New")).toBeTruthy();
+  expect(screen.getByDisplayValue("128000")).toBeTruthy();
+  expect(screen.queryByTestId("agg-model-2")).toBeNull();
+
+  await page.getByTestId("agg-target-save").click();
+  await waitFor(() =>
+    expect(fixture.request.mock.calls.some((call) => call[0]?.type === "save")).toBe(true),
+  );
+  const saveCall = fixture.request.mock.calls.find((call) => call[0]?.type === "save");
+  const savedFerry = saveCall?.[0].config.targets.find(
+    (target: { id: string }) => target.id === "ferry",
+  );
+  expect(savedFerry.models).toEqual([
+    {
+      endpoint: "ferry-keep",
+      modelName: "manual-model",
+      displayName: "手动展示名",
+      contextWindow: 200_000,
+      tokensPerMinute: 120_000,
+      maxConcurrency: 4,
+      reasoningEfforts: ["low", "high"],
+      priority: 150,
+    },
+    {
+      endpoint: "ferry-new",
+      displayName: "Ferry New",
+      contextWindow: 128_000,
+    },
   ]);
 });
 

@@ -9,10 +9,12 @@ import {
   type AggregatorTargetModel,
 } from "@getpaseo/protocol/model-aggregator";
 import {
-  AGGREGATOR_DEFAULT_WIRE_API,
+  AGGREGATOR_WIRE_APIS,
   hasLegacyArkWireVersionPath,
   normalizeAggregatorBaseUrl,
+  normalizeAggregatorWireApis,
   resolveAggregatorTargetUrl,
+  type AggregatorWireApi,
 } from "@getpaseo/protocol/model-aggregator-endpoint";
 
 /** First release binds loopback only; these are the accepted listen hosts. */
@@ -519,14 +521,13 @@ export function buildUpstreamUrl(baseUrl: string, incomingPathname: string, sear
   return out.toString();
 }
 
-function wireApiPath(protocol: AggregatorTarget["wireApi"]): string {
+function wireApiPath(protocol: AggregatorWireApi): string {
   if (protocol === "messages") return "/messages";
   if (protocol === "chat_completions") return "/chat/completions";
   return "/responses";
 }
 
-function resolveTargetFinalUrl(target: AggregatorTarget): string {
-  const protocol = target.wireApi ?? AGGREGATOR_DEFAULT_WIRE_API;
+function resolveTargetFinalUrl(target: AggregatorTarget, protocol: AggregatorWireApi): string {
   if (target.sourceType) {
     const baseUrl = normalizeAggregatorBaseUrl(target.sourceType, target.baseUrl);
     return resolveAggregatorTargetUrl({ sourceType: target.sourceType, baseUrl }, protocol);
@@ -539,6 +540,11 @@ export function explainRoute(config: AggregatorConfig, model: string): Aggregato
   if (!resolved) {
     return { model, matched: false, error: `没有匹配模型「${model}」的启用路由。` };
   }
+  const protocols = normalizeAggregatorWireApis(resolved.target);
+  const finalUrls = protocols.map((protocol) => ({
+    protocol,
+    url: resolveTargetFinalUrl(resolved.target, protocol),
+  }));
   return {
     model,
     matched: true,
@@ -548,7 +554,7 @@ export function explainRoute(config: AggregatorConfig, model: string): Aggregato
     pattern: resolved.route.pattern,
     targetId: resolved.target.id,
     targetName: resolved.target.name,
-    finalUrl: resolveTargetFinalUrl(resolved.target),
+    ...(finalUrls.length === 1 ? { finalUrl: finalUrls[0]!.url } : { finalUrls }),
     upstreamModel: resolved.upstreamModel || undefined,
     modelChanged: resolved.modelChanged,
   };
@@ -574,6 +580,7 @@ export function defaultAggregatorConfig(port = 8791): AggregatorConfig {
         sourceType: "ferry",
         baseUrl: "http://127.0.0.1:8790/v1",
         wireApi: "responses",
+        wireApis: [...AGGREGATOR_WIRE_APIS],
         auth: { type: "bearer", secretRef: "ferry" },
         match: {
           enabled: true,
@@ -588,6 +595,7 @@ export function defaultAggregatorConfig(port = 8791): AggregatorConfig {
         sourceType: "ark",
         baseUrl: "https://ark-cn-beijing.bytedance.net/api",
         wireApi: "responses",
+        wireApis: [...AGGREGATOR_WIRE_APIS],
         auth: { type: "bearer", secretRef: "ark" },
         modelMapping: { prefix: "ark-" },
         match: {

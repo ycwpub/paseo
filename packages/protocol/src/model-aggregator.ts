@@ -121,10 +121,18 @@ export const AggregatorTargetSchema = z.object({
   // without `/v3`; wire API suffixes are resolved per protocol.
   baseUrl: z.string().min(1).max(2048),
   auth: AggregatorAuthSchema,
-  // Downstream native wire protocol. The aggregator always accepts responses,
-  // chat_completions and messages upstream and converts to this protocol when
-  // they differ. Missing values in legacy configs fall back to responses.
+  // Legacy single downstream wire protocol. Kept for old configs and clients;
+  // new configs write wireApis and mirror the first entry here.
   wireApi: z.enum(["responses", "chat_completions", "messages"]).optional(),
+  // Downstream native wire API protocols supported by this target. The
+  // aggregator passes matching inbound protocols through unchanged and rejects
+  // protocols outside this array. Missing values in legacy configs fall back to
+  // the legacy wireApi (or responses when both are absent).
+  wireApis: z
+    .array(z.enum(["responses", "chat_completions", "messages"]))
+    .min(1)
+    .max(3)
+    .optional(),
   // Optional override for the downstream model list endpoint; defaults to `${baseUrl}/models`.
   modelsUrl: z
     .string()

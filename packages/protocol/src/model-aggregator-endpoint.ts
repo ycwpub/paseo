@@ -1,8 +1,67 @@
-import type { AggregatorSourceType } from "./model-aggregator.js";
+import type { AggregatorAgent, AggregatorSourceType } from "./model-aggregator.js";
 
 export type AggregatorWireApi = "responses" | "chat_completions" | "messages";
 
+export const AGGREGATOR_WIRE_APIS: readonly AggregatorWireApi[] = [
+  "responses",
+  "chat_completions",
+  "messages",
+];
+
 export const AGGREGATOR_DEFAULT_WIRE_API: AggregatorWireApi = "responses";
+
+/** New targets support all native protocols unless the user narrows the array. */
+export const AGGREGATOR_DEFAULT_WIRE_APIS: AggregatorWireApi[] = [...AGGREGATOR_WIRE_APIS];
+
+/** The protocol each bundled agent uses when talking to the aggregator. */
+export const AGGREGATOR_AGENT_WIRE_API: Record<AggregatorAgent, AggregatorWireApi> = {
+  codex: "responses",
+  claude: "messages",
+  traecli: "responses",
+  opencode: "chat_completions",
+};
+
+export interface AggregatorWireApiTarget {
+  wireApi?: string;
+  wireApis?: readonly string[];
+}
+
+/**
+ * Resolve a target's supported wire API array. `wireApis` is canonical;
+ * legacy `wireApi` is accepted as a one-element array and missing values fall
+ * back to responses so old configs keep their previous behavior.
+ */
+export function normalizeAggregatorWireApis(target: AggregatorWireApiTarget): AggregatorWireApi[] {
+  const valid = new Set<string>(AGGREGATOR_WIRE_APIS);
+  const list = Array.isArray(target.wireApis)
+    ? target.wireApis.filter((item): item is AggregatorWireApi => valid.has(item))
+    : [];
+  const unique = [...new Set(list)];
+  if (unique.length > 0) return unique;
+  if (target.wireApi && valid.has(target.wireApi)) return [target.wireApi as AggregatorWireApi];
+  return [AGGREGATOR_DEFAULT_WIRE_API];
+}
+
+export function targetSupportsWireApi(
+  target: AggregatorWireApiTarget,
+  wireApi: AggregatorWireApi,
+): boolean {
+  return normalizeAggregatorWireApis(target).includes(wireApi);
+}
+
+export interface AggregatorModelListQuery {
+  wireApi?: AggregatorWireApi;
+  agent?: AggregatorAgent;
+}
+
+/** Build the aggregator model list path, optionally filtered by protocol and agent. */
+export function aggregatorModelsPath(query: AggregatorModelListQuery = {}): string {
+  const params = new URLSearchParams();
+  if (query.wireApi) params.set("wire_api", query.wireApi);
+  if (query.agent) params.set("agent", query.agent);
+  const search = params.toString();
+  return `/v1/models${search ? `?${search}` : ""}`;
+}
 
 /**
  * Unified upstream wire API suffix mapping by source type.

@@ -75,7 +75,7 @@ describe("aggregator runner source types (end-to-end)", () => {
           name: "Ferry",
           sourceType: "ferry",
           baseUrl: `http://127.0.0.1:${upstreamPort}/v1`,
-          wireApi: "responses",
+          wireApis: ["responses", "chat_completions", "messages"],
           auth: { type: "none" },
           match: { enabled: true, match: "prefix", pattern: "ferry-", priority: 100 },
         },
@@ -84,7 +84,7 @@ describe("aggregator runner source types (end-to-end)", () => {
           name: "Ark Responses",
           sourceType: "ark",
           baseUrl: `http://127.0.0.1:${upstreamPort}/api`,
-          wireApi: "responses",
+          wireApis: ["responses"],
           auth: { type: "none" },
           models: ["ep-resp"],
           modelConfigs: {
@@ -104,7 +104,7 @@ describe("aggregator runner source types (end-to-end)", () => {
           name: "Ark Chat",
           sourceType: "ark",
           baseUrl: `http://127.0.0.1:${upstreamPort}/api`,
-          wireApi: "chat_completions",
+          wireApis: ["chat_completions"],
           auth: { type: "none" },
           models: ["ep-chat"],
           modelMapping: { prefix: "ark-c-" },
@@ -115,7 +115,7 @@ describe("aggregator runner source types (end-to-end)", () => {
           name: "Ark Messages",
           sourceType: "ark",
           baseUrl: `http://127.0.0.1:${upstreamPort}/api`,
-          wireApi: "messages",
+          wireApis: ["messages"],
           auth: { type: "none" },
           models: ["ep-msg"],
           modelConfigs: { "ep-msg": { priority: 50 } },
@@ -180,6 +180,59 @@ describe("aggregator runner source types (end-to-end)", () => {
     expect(captured.some((request) => request.url === "/api/models")).toBe(false);
     const modelsRequest = captured.find((request) => request.url === "/v1/models");
     expect(modelsRequest?.headers["user-agent"]).toBe("codex");
+  });
+
+  it("filters model lists by wire API and forwards the agent identity", async () => {
+    const responsesRes = await fetch(`${baseUrl}/v1/models?wire_api=responses`);
+    expect(responsesRes.status).toBe(200);
+    const responsesJson = (await responsesRes.json()) as {
+      data: Array<{ id: string }>;
+    };
+    expect(responsesJson.data.map((entry) => entry.id)).toEqual([
+      "ark-r-ep-resp",
+      "ferry-codex-only",
+    ]);
+
+    const messagesBefore = captured.length;
+    const messagesRes = await fetch(`${baseUrl}/v1/models?wire_api=messages&agent=claude`);
+    expect(messagesRes.status).toBe(200);
+    const messagesJson = (await messagesRes.json()) as {
+      data: Array<{ id: string }>;
+    };
+    expect(messagesJson.data.map((entry) => entry.id)).toEqual(["claude-only", "ark-m-ep-msg"]);
+    const catalogRequest = captured
+      .slice(messagesBefore)
+      .find((request) => request.url === "/v1/models");
+    expect(catalogRequest?.headers["user-agent"]).toBe("claude");
+
+    const invalidRes = await fetch(`${baseUrl}/v1/models?wire_api=bogus`);
+    expect(invalidRes.status).toBe(400);
+    expect(await invalidRes.json()).toMatchObject({
+      error: {
+        type: "aggregator_unsupported_protocol",
+        message: expect.stringContaining("协议不支持"),
+      },
+    });
+
+    const invalidAgentRes = await fetch(`${baseUrl}/v1/models?agent=unknown`);
+    expect(invalidAgentRes.status).toBe(400);
+    expect(await invalidAgentRes.json()).toMatchObject({
+      error: { type: "aggregator_invalid_agent" },
+    });
+  });
+
+  it("rejects protocols outside a target's supported array", async () => {
+    const before = captured.length;
+    const response = await fetch(`${baseUrl}/v1/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "ark-c-ep-chat", input: "hi", messages: [] }),
+    });
+    expect(response.status).toBe(400);
+    const json = (await response.json()) as { error?: { type?: string; message?: string } };
+    expect(json.error?.type).toBe("aggregator_unsupported_protocol");
+    expect(json.error?.message).toContain("协议不支持");
+    expect(captured.slice(before)).toHaveLength(0);
   });
 
   it("applies unified ferry / ark wire API suffix mappings and strips model prefix", async () => {

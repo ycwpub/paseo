@@ -10,6 +10,7 @@ import type {
   AggregatorModelEntry,
   AggregatorSourceType,
 } from "@getpaseo/protocol/model-aggregator";
+import type { AggregatorWireApi } from "@getpaseo/protocol/model-aggregator-endpoint";
 import {
   buildSavePayload,
   createEmptyModel,
@@ -306,15 +307,20 @@ export function ModelAggregatorTargetPage({
     }
   }, [activeTargetId, form, host, serverId]);
 
-  const handleWireResponses = useCallback(
-    () => patchTarget({ wireApi: "responses" }),
-    [patchTarget],
+  const toggleWireApi = useCallback(
+    (protocol: AggregatorWireApi) => {
+      if (!target) return;
+      const current = target.wireApis;
+      const next = current.includes(protocol)
+        ? current.filter((item) => item !== protocol)
+        : [...current, protocol];
+      patchTarget({ wireApis: next });
+    },
+    [patchTarget, target],
   );
-  const handleWireChat = useCallback(
-    () => patchTarget({ wireApi: "chat_completions" }),
-    [patchTarget],
-  );
-  const handleWireMessages = useCallback(() => patchTarget({ wireApi: "messages" }), [patchTarget]);
+  const handleWireResponses = useCallback(() => toggleWireApi("responses"), [toggleWireApi]);
+  const handleWireChat = useCallback(() => toggleWireApi("chat_completions"), [toggleWireApi]);
+  const handleWireMessages = useCallback(() => toggleWireApi("messages"), [toggleWireApi]);
   const pickFerry = useCallback(() => {
     patchTarget({
       sourceType: "ferry",
@@ -431,26 +437,33 @@ export function ModelAggregatorTargetPage({
             : "Ferry Base URL 填写公共前缀（如 http://127.0.0.1:8790/v1）；聚合代理会按协议拼接 /responses、/chat/completions 或 /messages。"}
         </Text>
         <View style={styles.field}>
-          <Text style={styles.label}>下游原生协议（Wire API）</Text>
+          <Text style={styles.label}>下游支持协议数组（Wire API）</Text>
           <View style={styles.row}>
             <ChoiceButton
-              active={target.wireApi === "responses"}
+              active={target.wireApis.includes("responses")}
               onPress={handleWireResponses}
               testID="agg-wire-responses"
             >
               Responses
             </ChoiceButton>
-            <ChoiceButton active={target.wireApi === "chat_completions"} onPress={handleWireChat}>
+            <ChoiceButton
+              active={target.wireApis.includes("chat_completions")}
+              onPress={handleWireChat}
+              testID="agg-wire-chat"
+            >
               Chat Completions
             </ChoiceButton>
-            <ChoiceButton active={target.wireApi === "messages"} onPress={handleWireMessages}>
+            <ChoiceButton
+              active={target.wireApis.includes("messages")}
+              onPress={handleWireMessages}
+              testID="agg-wire-messages"
+            >
               Messages
             </ChoiceButton>
           </View>
           <Text style={styles.hint}>
-            聚合代理对上游始终提供 Responses、Chat Completions 与 Messages
-            三种协议；这里选择下游原生支持的协议，其他入站协议会自动转换后再发往该下游。未配置的历史目标按
-            Responses 处理。
+            可多选下游原生支持的协议；聚合代理按上游入站协议直接透传，不在数组内的协议会返回「协议不支持」。
+            新目标默认支持三种协议，未配置的历史目标缺省按 Responses 归一化。
           </Text>
           <Text style={styles.hint}>
             Ferry 与方舟使用统一的 Wire API 映射：Responses → /responses 或 /v3/responses；Chat

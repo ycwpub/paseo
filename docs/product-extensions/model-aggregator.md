@@ -5,10 +5,10 @@ Paseo 内置模型聚合代理，在“Agent 与模型”主页面展示多个�
 `/settings/hosts/:serverId/model-aggregator/:targetId`），用于集中配置该下游源的基本信息、
 匹配条件、模型列表、每模型额度/并发/推理级别；Agent 接入只在聚合代理整体配置页生成，不绑定单个下游。
 模型协议转换（旧版 LiteLLM 兼容）与统一模型协调服务已整合进模型聚合代理二级配置页，不再作为独立顶层入口展示。
-代理运行时是与 daemon 分离的零依赖 Node 服务，对上游始终提供 Responses、Chat Completions、
-Messages 三种协议；每个目标声明的 `wireApi` 表示下游原生支持的协议（缺省按 `responses`），
-入站协议不同时在代理内置完成请求与响应/SSE 互转；不自动切换模型、重放任务或
-重试已开始返回的流。独立 LiteLLM 协议转换代理保留用于旧配置兼容。
+代理运行时是与 daemon 分离的零依赖 Node 服务，对上游提供 Responses、Chat Completions、
+Messages 三种协议；每个目标通过 `wireApis` 声明下游原生支持的协议数组，入站协议在数组内时
+直接透传请求与响应/SSE，不在数组内时返回「协议不支持」错误，不再做隐式协议转换；不自动切换模型、
+重放任务或重试已开始返回的流。独立 LiteLLM 协议转换代理保留用于旧配置兼容。
 关闭或卸载 Paseo 后，已安装的代理与 Codex 配置继续可用。
 
 ## 配置与路由
@@ -26,8 +26,9 @@ Paseo 生成的 Agent 配置使用的占位凭据 `aggregator` 会被识别并�
 
 - **Ferry 源（`ferry`）**：Ferry 自带 `ferry-` 模型前缀并提供模型列表接口；默认 Base URL
   `http://127.0.0.1:8790/v1`，代理按协议拼接 `/responses`、`/chat/completions`、`/messages`。
-  拉取模型列表时统一以 codex 身份请求（`User-Agent: codex`），使用 Ferry 的 codex 模型 ID
-  （如 `ferry-gpt-6-2-astra-ap`），不使用 Claude 身份 ID；不称为接入点，接入点只指方舟 Endpoint。
+  拉取模型列表时按查询参数 `agent`（`codex` / `claude` / `traecli` / `opencode`，缺省 `codex`）
+  传递 `User-Agent`；缺省使用 Ferry 的 codex 模型 ID（如 `ferry-gpt-6-2-astra-ap`），
+  不使用 Claude 身份 ID；不称为接入点，接入点只指方舟 Endpoint。
 - **方舟源（`ark`）**：方舟不提供模型列表接口，需要手动接入模型（Endpoint 接入点、模型名称
   API 返回、展示名、上下文窗口 token 数可选）；Base URL 只填公共前缀（如
   `https://ark-cn-beijing.bytedance.net/api`），不包含 `/v3`。对外模型默认使用可自定义的
@@ -38,12 +39,15 @@ Paseo 生成的 Agent 配置使用的占位凭据 `aggregator` 会被识别并�
     Messages → `/compatible/v1/messages`。
     旧配置中带 `/api/v3` 的方舟 Base URL 会在表单加载时归一化为 `/api`，保存校验会拒绝仍包含
     `/v3` 的方舟 Base URL。
-- Wire API 协议默认透明透传（新建目标和默认配置都不写 `wireApi`）：代理按入站协议选择对应
-  后缀，不转换请求和响应体。只有需要把所有入站协议统一为单一上游协议时才显式选择
-  Responses、Chat Completions 或 Messages；此时其他入站协议会被转换，未建模的扩展字段不会
-  保留。已有配置中显式保存的协议保持不变。
-- 路由测试对透明目标列出三种协议各自对应的最终 URL；显式固定协议的目标只返回一个最终 URL。
-  方舟透明目标的连通性测试请求归一化后的公共 Base URL，不再假定 `/responses`。
+- 每个目标用 `wireApis` 数组配置下游支持的 Wire API 协议（可多选 Responses、Chat Completions、
+  Messages）。新建目标和默认配置默认支持三种协议；历史配置缺失 `wireApis` 时依次兼容旧单值
+  `wireApi`，两者都缺失时归一化为 `["responses"]`。保存时同时写入 `wireApis` 并镜像首项到
+  `wireApi` 以兼容旧客户端与旧运行器。
+- 代理对入站请求直接走透传模式，按入站协议选择对应后缀，不转换请求与响应/SSE 体；
+  入站协议不在目标 `wireApis` 数组内时返回 HTTP 400，错误类型为
+  `aggregator_unsupported_protocol`，消息以「协议不支持」开头，不向上游发起请求。
+- 路由测试对多协议目标列出各协议对应的最终 URL；单协议目标只返回一个最终 URL。
+  方舟目标的连通性测试优先探测 Responses，未支持时使用数组首个协议。
 - 转发目标列表为每个目标提供“启用此源”开关（对应 `target.match.enabled`）；停用后该目标不参与
   模型匹配、默认目标兜底，也不出现在 `/v1/models` 聚合列表，配置本身保留。
 
@@ -53,9 +57,17 @@ Paseo 生成的 Agent 配置使用的占位凭据 `aggregator` 会被识别并�
 `ark-` 开头。旧配置的独立 `routes` 仍兼容读取，加载表单时会投影为对应目标的匹配条件；
 新保存的配置将 `routes` 置空。
 
-模型列表接口 `GET /v1/models` 会并发拉取 Ferry 等光环目标的 `modelsUrl`（默认
-`baseUrl + /models`，支持 OpenAI `data` 与 `models` 两种列表字段；Ferry 源带的请求头为
-`User-Agent: codex`），并合并各目标静态/手动 `models` 条目（结构化条目包含 `endpoint`、
+模型列表接口 `GET /v1/models` 支持可选查询参数：`wire_api`（合法值 `responses`、
+`chat_completions`、`messages`，兼容别名 `wireApi`）仅聚合 `wireApis` 包含该协议的下游目标；
+未传 `wire_api` 时返回全部启用下游的模型列表；非法协议值返回 HTTP 400「协议不支持」。
+`agent`（`codex` / `claude` / `traecli` / `opencode`，缺省 `codex`）用于传递 Ferry 模型列表的
+`User-Agent`，非法值返回 `aggregator_invalid_agent`。Paseo 内部调用与各 Agent 模型源 URL 会携带
+对应协议的 `wire_api` 与 `agent` 参数（Codex/TRAE CLI 用 `responses`、Claude 用 `messages`、
+OpenCode 用 `chat_completions`）；界面上的模型列表拉取保持不带过滤以展示全部模型。
+
+接口会并发拉取 Ferry 等光环目标的 `modelsUrl`（默认 `baseUrl + /models`，支持 OpenAI `data`
+与 `models` 两种列表字段；Ferry 源带的请求头按 `agent` 传递，缺省 `User-Agent: codex`），
+并合并各目标静态/手动 `models` 条目（结构化条目包含 `endpoint`、
 `modelName`、`displayName`、`contextWindow`、`tokensPerMinute`、`maxConcurrency`、
 `reasoningEfforts`、`priority`），按目标顺序去重后返回
 `{ object: "list", data: [...] }`，条目附带 `target_id` 与 `upstream_id`，并向 Codex 目录
@@ -92,8 +104,9 @@ Agent 接入位于聚合代理整体配置页（不绑定单个转发目标，�
 高级选项可指定配置文件路径。独立配置生成 profile 目录与 `start.command` 启动脚本；
 替换前生成带时间戳备份并保留其他 provider/字段。Codex 配置同时生成
 `aggregator.models.json` 模型目录并写入 `model_catalog_json`，daemon 定时刷新该目录以
-同步聚合代理模型列表；Paseo 各 Agent 的 `modelSources` 可一键指向聚合代理
-`/v1/models` 并定期缓存。模型前缀只在聚合代理的每个下游目标上配置，用于避免多个下游的
+同步聚合代理模型列表（携带 `agent=codex&wire_api=responses`）；Paseo 各 Agent 的
+`modelSources` 可一键指向聚合代理 `/v1/models`（按 Agent 携带 `wire_api` 与 `agent` 查询参数）
+并定期缓存。模型前缀只在聚合代理的每个下游目标上配置，用于避免多个下游的
 模型名冲突，不在 Paseo 模型源接入处再设置统一前缀。
 
 ## 每模型额度与任务并发度
@@ -132,12 +145,11 @@ Ferry 源与方舟源都可在目标三级页面中为每个模型单独设置�
 `LockManager`，指向远端协调服务时使用 `/__paseo/locks/acquire|renew|release`，并在
 任务进行期间按 TTL 三分之一自动续租。
 
-模型协议转换在聚合代理运行器内完成：聚合代理始终对上游提供 Responses、Chat Completions
-与 Messages 三种协议，每个转发目标声明下游原生协议 `wireApi`（`responses`、
-`chat_completions` 或 `messages`，历史配置缺省按 `responses` 归一化），界面不提供透明透传选项。
-入站协议与目标协议不同时，运行器转换 JSON 请求体中的消息、系统提示、工具调用、
-图像、token/温度等字段，并把上游 JSON 或 SSE 响应转换回入站协议格式；请求路径
-按上述 Ferry / 方舟协议后缀映射统一改写。
+聚合代理运行器对入站请求直接透传：聚合代理对上游提供 Responses、Chat Completions 与 Messages
+三种协议，每个转发目标通过 `wireApis` 数组声明下游原生支持的协议（`responses`、
+`chat_completions`、`messages`；历史单值 `wireApi` 兼容读取，均缺失时按 `responses` 归一化）。
+入站协议在目标数组中时，运行器按上述 Ferry / 方舟协议后缀映射改写请求路径后原样透传请求 JSON、
+响应 JSON 与 SSE；入站协议不在数组中时直接返回 HTTP 400「协议不支持」错误，不再转换协议。
 
 统一模型协调服务已整合进聚合代理运行器，其配置也位于模型聚合代理二级页面，统一提供模型
 TPM 令牌桶与任务并发锁：

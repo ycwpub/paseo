@@ -29,10 +29,16 @@ describe("validateAggregatorConfig", () => {
     expect(base.targets.find((target) => target.id === "ferry")?.sourceType).toBe("ferry");
     expect(base.targets.find((target) => target.id === "ferry")?.match?.pattern).toBe("ferry-");
     expect(base.targets.find((target) => target.id === "ferry")?.wireApi).toBe("responses");
+    expect(base.targets.find((target) => target.id === "ferry")?.wireApis).toEqual([
+      "responses",
+      "chat_completions",
+      "messages",
+    ]);
     const ark = base.targets.find((target) => target.id === "ark");
     expect(ark?.sourceType).toBe("ark");
     expect(ark?.baseUrl).toBe("https://ark-cn-beijing.bytedance.net/api");
     expect(ark?.wireApi).toBe("responses");
+    expect(ark?.wireApis).toEqual(["responses", "chat_completions", "messages"]);
     expect(ark?.modelMapping?.prefix).toBe("ark-");
     expect(ark?.match?.pattern).toBe("ark-");
   });
@@ -453,8 +459,15 @@ describe("disabled targets", () => {
 });
 
 describe("explainRoute", () => {
-  it("defaults a target without wireApi to the Responses URL", () => {
-    const result = explainRoute(base, "ark-ep-20261214193227-fjkqw");
+  it("defaults a target without wireApi/wireApis to the Responses URL", () => {
+    const legacy = {
+      ...base,
+      targets: base.targets.map((target) => {
+        const { wireApi: _wireApi, wireApis: _wireApis, ...rest } = target;
+        return rest;
+      }),
+    };
+    const result = explainRoute(legacy, "ark-ep-20261214193227-fjkqw");
     expect(result.matched).toBe(true);
     expect(result.targetId).toBe("ark");
     expect(result.upstreamModel).toBe("ep-20261214193227-fjkqw");
@@ -462,19 +475,33 @@ describe("explainRoute", () => {
     expect(result.finalUrls).toBeUndefined();
   });
 
-  it("defaults a supported source without wireApi to the Responses URL", () => {
-    const result = explainRoute(base, "ferry-gpt-5");
+  it("returns one final URL for each supported wire API", () => {
+    const result = explainRoute(base, "ark-ep-20261214193227-fjkqw");
     expect(result.matched).toBe(true);
-    expect(result.targetId).toBe("ferry");
-    expect(result.finalUrl).toBe("http://127.0.0.1:8790/v1/responses");
-    expect(result.finalUrls).toBeUndefined();
+    expect(result.finalUrl).toBeUndefined();
+    expect(result.finalUrls).toEqual([
+      {
+        protocol: "responses",
+        url: "https://ark-cn-beijing.bytedance.net/api/v3/responses",
+      },
+      {
+        protocol: "chat_completions",
+        url: "https://ark-cn-beijing.bytedance.net/api/v3/chat/completions",
+      },
+      {
+        protocol: "messages",
+        url: "https://ark-cn-beijing.bytedance.net/api/compatible/v1/messages",
+      },
+    ]);
   });
 
-  it("reports one final URL when the target pins a wire API", () => {
+  it("reports one final URL when the target supports a single wire API", () => {
     const pinned = {
       ...base,
       targets: base.targets.map((target) =>
-        target.id === "ferry" ? { ...target, wireApi: "messages" as const } : target,
+        target.id === "ferry"
+          ? { ...target, wireApi: "messages" as const, wireApis: ["messages" as const] }
+          : target,
       ),
     };
     const result = explainRoute(pinned, "ferry-gpt-5");

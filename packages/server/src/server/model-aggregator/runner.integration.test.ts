@@ -507,14 +507,14 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
           id: "chat-target",
           name: "Chat Target",
           baseUrl: `http://127.0.0.1:${upstream.port}/v1`,
-          wireApi: "chat_completions",
+          wireApis: ["chat_completions"],
           auth: { type: "none" },
         },
         {
           id: "messages-target",
           name: "Messages Target",
           baseUrl: `http://127.0.0.1:${upstream.port}/v1`,
-          wireApi: "messages",
+          wireApis: ["messages"],
           auth: { type: "none" },
         },
         {
@@ -594,28 +594,65 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
     await rm(dir, { recursive: true, force: true });
   });
 
-  it("converts Responses requests to Chat Completions targets and back to Responses JSON", async () => {
-    const res = await fetch(`${baseUrl}/v1/responses`, {
+  it("passes a supported Chat Completions request through unchanged", async () => {
+    const body = JSON.stringify({
+      model: "chat-model",
+      messages: [{ role: "user", content: "hello" }],
+      max_tokens: 50,
+    });
+    const res = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model: "chat-model", input: "hello", max_output_tokens: 50 }),
+      body,
     });
     expect(res.status).toBe(200);
     const json = (await res.json()) as {
-      object: string;
-      output: Array<{ type: string; content: Array<{ text: string }> }>;
-      usage: { input_tokens: number; output_tokens: number };
+      choices: Array<{ message: { content: string } }>;
     };
-    expect(json.object).toBe("response");
-    expect(json.output[0]?.content[0]?.text).toBe("chat-json-ok");
-    expect(json.usage).toMatchObject({ input_tokens: 4, output_tokens: 3 });
-    const upstreamBody = JSON.parse(upstream.captured.at(-1)!.body) as Record<string, unknown>;
-    expect(upstream.captured.at(-1)!.url).toBe("/v1/chat/completions");
-    expect(upstreamBody).toMatchObject({ model: "chat-model", max_tokens: 50 });
-    expect((upstreamBody.messages as Array<{ content: string }>)[0]?.content).toBe("hello");
+    expect(json.choices[0]?.message.content).toBe("chat-json-ok");
+    const captured = upstream.captured.at(-1)!;
+    expect(captured.url).toBe("/v1/chat/completions");
+    expect(captured.body).toBe(body);
   });
 
-  it("converts Chat Completions SSE requests to Messages targets and streams Chat chunks back", async () => {
+  it("rejects Responses requests to a Chat Completions-only target", async () => {
+    const before = upstream.captured.length;
+    const res = await fetch(`${baseUrl}/v1/responses`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "chat-model", input: "hello" }),
+    });
+    expect(res.status).toBe(400);
+    const json = (await res.json()) as { error?: { type?: string; message?: string } };
+    expect(json.error?.type).toBe("aggregator_unsupported_protocol");
+    expect(json.error?.message).toContain("协议不支持");
+    expect(upstream.captured.slice(before)).toHaveLength(0);
+  });
+
+  it("passes a supported Messages SSE stream through unchanged", async () => {
+    const body = JSON.stringify({
+      model: "msg-model",
+      stream: true,
+      messages: [{ role: "user", content: "hello" }],
+    });
+    const res = await fetch(`${baseUrl}/v1/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("text/event-stream");
+    const text = await res.text();
+    expect(text).toContain("messages-stream-ok");
+    expect(text).toContain("message_stop");
+    expect(text).not.toContain("[DONE]");
+    const captured = upstream.captured.at(-1)!;
+    expect(captured.url).toBe("/v1/messages");
+    expect(captured.body).toBe(body);
+  });
+
+  it("rejects Chat Completions requests to a Messages-only target", async () => {
+    const before = upstream.captured.length;
     const res = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -625,42 +662,30 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
         messages: [{ role: "user", content: "hello" }],
       }),
     });
-    expect(res.status).toBe(200);
-    expect(res.headers.get("content-type")).toContain("text/event-stream");
-    const text = await res.text();
-    expect(text).toContain("messages-stream-ok");
-    expect(text).toContain("[DONE]");
-    const upstreamBody = JSON.parse(upstream.captured.at(-1)!.body) as Record<string, unknown>;
-    expect(upstream.captured.at(-1)!.url).toBe("/v1/messages");
-    expect(upstreamBody.stream).toBe(true);
+    expect(res.status).toBe(400);
+    const json = (await res.json()) as { error?: { type?: string; message?: string } };
+    expect(json.error?.type).toBe("aggregator_unsupported_protocol");
+    expect(json.error?.message).toContain("协议不支持");
+    expect(upstream.captured.slice(before)).toHaveLength(0);
   });
 
-  it("converts Messages JSON requests to Chat Completions targets and back to Messages JSON", async () => {
-    const res = await fetch(`${baseUrl}/v1/messages`, {
+  it("defaults a legacy target without wireApis/wireApi to Responses passthrough only", async () => {
+    const body = JSON.stringify({ model: "default-model", input: "hello" });
+    const res = await fetch(`${baseUrl}/v1/responses`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        model: "chat-model",
-        max_tokens: 64,
-        messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
-      }),
+      body,
     });
     expect(res.status).toBe(200);
     const json = (await res.json()) as {
-      type: string;
-      content: Array<{ type: string; text: string }>;
-      usage: { input_tokens: number; output_tokens: number };
+      output: Array<{ content: Array<{ text: string }> }>;
     };
-    expect(json.type).toBe("message");
-    expect(json.content[0]?.text).toBe("chat-json-ok");
-    expect(json.usage).toMatchObject({ input_tokens: 4, output_tokens: 3 });
-    const upstreamBody = JSON.parse(upstream.captured.at(-1)!.body) as Record<string, unknown>;
-    expect(upstream.captured.at(-1)!.url).toBe("/v1/chat/completions");
-    expect(upstreamBody.model).toBe("chat-model");
-  });
+    expect(json.output[0]?.content[0]?.text).toBe("responses-json-ok");
+    const captured = upstream.captured.at(-1)!;
+    expect(captured.url).toBe("/v1/responses");
+    expect(captured.body).toBe(body);
 
-  it("converts Chat Completions to Responses for a legacy target without wireApi", async () => {
-    const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    const rejected = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -668,16 +693,10 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
         messages: [{ role: "user", content: "hello" }],
       }),
     });
-    expect(res.status).toBe(200);
-    const json = (await res.json()) as {
-      choices: Array<{ message: { content: string } }>;
-    };
-    expect(json.choices[0]?.message.content).toBe("responses-json-ok");
-    const captured = upstream.captured.at(-1)!;
-    expect(captured.url).toBe("/v1/responses");
-    const upstreamBody = JSON.parse(captured.body) as { model?: string; input?: unknown };
-    expect(upstreamBody.model).toBe("default-model");
-    expect(upstreamBody.input).toBeTruthy();
+    expect(rejected.status).toBe(400);
+    expect(await rejected.json()).toMatchObject({
+      error: { type: "aggregator_unsupported_protocol" },
+    });
   });
 
   it("serves authenticated quota and lock coordination endpoints from the aggregator process", async () => {

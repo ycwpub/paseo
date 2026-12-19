@@ -7,7 +7,15 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useHostFeature } from "@/runtime/host-features";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
-import type { AggregatorAgent, AggregatorSourceType } from "@getpaseo/protocol/model-aggregator";
+import {
+  AGGREGATOR_AGENTS,
+  type AggregatorAgent,
+  type AggregatorSourceType,
+} from "@getpaseo/protocol/model-aggregator";
+import {
+  AGGREGATOR_AGENT_WIRE_API,
+  aggregatorModelsPath,
+} from "@getpaseo/protocol/model-aggregator-endpoint";
 import type { ModelSourceConfig } from "@getpaseo/protocol/model-sources";
 import {
   exposedModelIdsForDraft,
@@ -135,7 +143,8 @@ function TargetSummaryCardRow({
       <Text style={styles.hint}>Base URL：{target.baseUrl}</Text>
       <Text style={styles.hint}>匹配条件：{matchLabel}</Text>
       <Text style={styles.hint}>
-        Wire API：{target.wireApi} · 模型前缀：{target.modelPrefix || "无"} · 模型{" "}
+        Wire API：{target.wireApis.join(" / ") || "未配置"} · 模型前缀：
+        {target.modelPrefix || "无"} · 模型{" "}
         {target.models.filter((model) => model.endpoint.trim()).length} 个
       </Text>
       <Text style={styles.hint}>
@@ -222,9 +231,13 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
         const saved = response.status?.config ?? config;
         let sourceSynced = false;
         try {
-          const url = `http://${saved.host.trim() || "127.0.0.1"}:${saved.port || 8791}/v1/models`;
+          const baseUrl = `http://${saved.host.trim() || "127.0.0.1"}:${saved.port || 8791}`;
           const patchProviders: Record<string, { modelSources: ModelSourceConfig[] }> = {};
-          for (const provider of ["codex", "claude", "traecli", "opencode"]) {
+          for (const provider of AGGREGATOR_AGENTS) {
+            const url = `${baseUrl}${aggregatorModelsPath({
+              wireApi: AGGREGATOR_AGENT_WIRE_API[provider],
+              agent: provider,
+            })}`;
             const existing = daemonConfig.config?.providers?.[provider]?.modelSources ?? [];
             const current = existing.find((item) => item.id === "aggregator");
             if (!current || current.url === url) continue;

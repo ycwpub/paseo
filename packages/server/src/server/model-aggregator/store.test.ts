@@ -65,11 +65,33 @@ describe("secrets", () => {
     });
   });
 
-  it("normalizes missing wireApi to responses in the runtime snapshot", () => {
+  it("normalizes supported wire API arrays and legacy values in the runtime snapshot", () => {
     const config = defaultAggregatorConfig();
-    delete config.targets[0]!.wireApi;
+    const first = config.targets[0]!;
+    delete first.wireApi;
+    delete first.wireApis;
+    const second = config.targets[1]!;
+    second.wireApi = "messages";
+    delete second.wireApis;
     const runtime = buildRuntimeSnapshot(config, {});
-    expect(runtime.targets.find((t) => t.id === config.targets[0]!.id)?.wireApi).toBe("responses");
+    expect(runtime.targets.find((t) => t.id === first.id)).toMatchObject({
+      wireApi: "responses",
+      wireApis: ["responses"],
+    });
+    expect(runtime.targets.find((t) => t.id === second.id)).toMatchObject({
+      wireApi: "messages",
+      wireApis: ["messages"],
+    });
+  });
+
+  it("keeps multiple supported wire APIs in the runtime snapshot", () => {
+    const config = defaultAggregatorConfig();
+    config.targets[0]!.wireApis = ["responses", "messages"];
+    const runtime = buildRuntimeSnapshot(config, {});
+    expect(runtime.targets.find((t) => t.id === config.targets[0]!.id)).toMatchObject({
+      wireApi: "responses",
+      wireApis: ["responses", "messages"],
+    });
   });
 
   it("resolves the quota coordinator secret only into the runtime snapshot", () => {

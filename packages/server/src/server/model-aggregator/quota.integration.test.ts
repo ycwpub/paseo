@@ -283,6 +283,7 @@ function runtimeConfig(input: {
         id: "mock",
         name: "Mock Ark",
         baseUrl: `http://127.0.0.1:${input.targetPort}/v1`,
+        wireApis: ["responses", "chat_completions", "messages"],
         auth: { type: "bearer", secret: "upstream-key" },
       },
     ],

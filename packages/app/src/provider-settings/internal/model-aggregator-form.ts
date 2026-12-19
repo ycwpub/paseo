@@ -21,8 +21,11 @@ import {
 } from "@getpaseo/protocol/model-aggregator";
 import {
   AGGREGATOR_DEFAULT_WIRE_API,
+  AGGREGATOR_DEFAULT_WIRE_APIS,
+  AGGREGATOR_WIRE_APIS,
   hasLegacyArkWireVersionPath,
   normalizeAggregatorBaseUrl,
+  normalizeAggregatorWireApis,
   type AggregatorWireApi,
 } from "@getpaseo/protocol/model-aggregator-endpoint";
 
@@ -44,7 +47,7 @@ export interface AggregatorTargetDraft {
   name: string;
   sourceType: AggregatorSourceType;
   baseUrl: string;
-  wireApi: AggregatorWireApi;
+  wireApis: AggregatorWireApi[];
   authKind: "none" | "bearer" | "header";
   headerName: string;
   valuePrefix: string;
@@ -148,7 +151,7 @@ export function createEmptyTarget(
       sourceType === "ark"
         ? "https://ark-cn-beijing.bytedance.net/api"
         : "http://127.0.0.1:8790/v1",
-    wireApi: AGGREGATOR_DEFAULT_WIRE_API,
+    wireApis: [...AGGREGATOR_DEFAULT_WIRE_APIS],
     authKind: "bearer",
     headerName: "",
     valuePrefix: "Bearer ",
@@ -444,13 +447,15 @@ export function targetFromDraft(draft: AggregatorTargetDraft): AggregatorTarget 
     draft.sourceType === "ark" && trimmedBaseUrl
       ? normalizeAggregatorBaseUrl("ark", trimmedBaseUrl)
       : trimmedBaseUrl.replace(/\/+$/u, "");
+  const wireApis = normalizeAggregatorWireApis({ wireApis: draft.wireApis });
   const match = parseMatchFromDraft(draft);
   return {
     id: draft.id,
     name: draft.name.trim() || draft.id,
     sourceType: draft.sourceType,
     baseUrl,
-    wireApi: draft.wireApi || AGGREGATOR_DEFAULT_WIRE_API,
+    wireApi: wireApis[0] ?? AGGREGATOR_DEFAULT_WIRE_API,
+    wireApis,
     auth,
     ...(draft.modelsUrl.trim() ? { modelsUrl: draft.modelsUrl.trim() } : {}),
     ...(models.length > 0 ? { models } : {}),
@@ -722,7 +727,7 @@ function targetDraftFromConfig(
     name: pub.name,
     sourceType,
     baseUrl,
-    wireApi: pub.wireApi ?? AGGREGATOR_DEFAULT_WIRE_API,
+    wireApis: normalizeAggregatorWireApis(pub),
     authKind: auth.type,
     headerName: auth.type === "header" ? auth.headerName : "",
     valuePrefix: auth.type === "header" ? (auth.valuePrefix ?? "") : "Bearer ",
@@ -811,6 +816,10 @@ export function validateTargetExtras(target: AggregatorTargetDraft): FormIssue[]
   const issues: FormIssue[] = [];
   const field = `target:${target.id}`;
   const label = target.name || target.id;
+  const validWireApis = target.wireApis.filter((item) => AGGREGATOR_WIRE_APIS.includes(item));
+  if (new Set(validWireApis).size === 0) {
+    issues.push({ field, message: `目标 ${label} 至少选择一个下游支持的 Wire API 协议。` });
+  }
   if (target.envKey.trim() && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(target.envKey.trim())) {
     issues.push({ field, message: `目标 ${label} 的环境变量名不合法。` });
   }

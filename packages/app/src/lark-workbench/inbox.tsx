@@ -294,37 +294,126 @@ function AccountInbox(props: InboxProps) {
       avatarUrl: profile?.avatarUrl || message.senderAvatarUrl,
     };
   }
-  // oxlint-disable-next-line complexity -- Resolves chat, counterparty and private-chat guard in one identity.
+  // oxlint-disable-next-line complexity -- Resolves chat, counterparty and private-chat fallback in one identity.
+  function chatDisplay(input: {
+    chatId: string;
+    chatType: "private" | "group";
+    chatName?: string;
+    senderId?: string;
+    senderName?: string;
+    senderAvatarUrl?: string;
+    outbound?: boolean;
+    previewSenderId?: string;
+    previewSenderName?: string;
+  }) {
+    const chat = props.conversations.find(
+      (entry) => entry.accountId === props.accountId && entry.chatId === input.chatId,
+    );
+    const usableName = (value?: string) => {
+      const text = value?.trim();
+      if (!text || text === input.chatId) return undefined;
+      if (input.chatType === "private" && /^\d+$/u.test(text)) return undefined;
+      return text;
+    };
+    const counterpartId =
+      chat?.counterpartId ||
+      (input.chatType === "private" && !input.outbound ? input.senderId : undefined);
+    const counterpart = counterpartId ? profiles.get(counterpartId) : undefined;
+    if (input.chatType === "private") {
+      const inboundSender =
+        !input.outbound && input.senderId && (!counterpartId || input.senderId === counterpartId)
+          ? input
+          : undefined;
+      const previewSender =
+        input.previewSenderId && (!counterpartId || input.previewSenderId === counterpartId)
+          ? input
+          : undefined;
+      return {
+        name:
+          usableName(counterpart?.name) ||
+          usableName(chat?.name) ||
+          usableName(inboundSender?.senderName) ||
+          usableName(previewSender?.previewSenderName) ||
+          usableName(input.chatName) ||
+          chat?.name ||
+          input.chatName ||
+          input.chatId,
+        avatarUrl:
+          counterpart?.avatarUrl ||
+          chat?.avatarUrl ||
+          (inboundSender ? input.senderAvatarUrl : undefined),
+        counterpartId,
+      };
+    }
+    return {
+      name:
+        usableName(chat?.name) ||
+        usableName(input.chatName) ||
+        chat?.name ||
+        input.chatName ||
+        input.chatId,
+      avatarUrl: chat?.avatarUrl,
+      counterpartId,
+    };
+  }
+  function messageChatDisplay(
+    message: Pick<
+      LarkWorkbenchMessage,
+      | "chatId"
+      | "chatType"
+      | "chatName"
+      | "senderId"
+      | "senderName"
+      | "senderAvatarUrl"
+      | "outbound"
+    >,
+  ) {
+    return chatDisplay({
+      chatId: message.chatId,
+      chatType: message.chatType,
+      chatName: message.chatName,
+      senderId: message.senderId,
+      senderName: message.senderName,
+      senderAvatarUrl: message.senderAvatarUrl,
+      outbound: message.outbound,
+    });
+  }
+  function matterChatDisplay(
+    matter: Pick<
+      LarkWorkbenchMatter,
+      "chatId" | "chatType" | "chatName" | "previewSenderId" | "previewSenderName"
+    >,
+  ) {
+    return chatDisplay({
+      chatId: matter.chatId,
+      chatType: matter.chatType,
+      chatName: matter.chatName,
+      previewSenderId: matter.previewSenderId,
+      previewSenderName: matter.previewSenderName,
+    });
+  }
   function chatIdentity(
     message: Pick<
       LarkWorkbenchMessage,
-      "accountId" | "chatId" | "chatType" | "outbound" | "senderId" | "chatName" | "senderAvatarUrl"
+      | "accountId"
+      | "chatId"
+      | "chatType"
+      | "outbound"
+      | "senderId"
+      | "senderName"
+      | "chatName"
+      | "senderAvatarUrl"
     >,
     interactive = true,
   ) {
-    const chat = props.conversations.find(
-      (entry) => entry.accountId === props.accountId && entry.chatId === message.chatId,
-    );
-    const counterpartId =
-      chat?.counterpartId ||
-      (message.chatType === "private" && !message.outbound ? message.senderId : undefined);
-    const counterpart = counterpartId ? profiles.get(counterpartId) : undefined;
-    const name =
-      (message.chatType === "private" ? counterpart?.name : undefined) ||
-      chat?.name ||
-      message.chatName ||
-      message.chatId;
-    const avatarUrl =
-      chat?.avatarUrl ||
-      counterpart?.avatarUrl ||
-      (message.chatType === "private" && !message.outbound ? message.senderAvatarUrl : undefined);
+    const display = messageChatDisplay(message);
     return (
       <WorkbenchIdentity
-        name={name}
-        avatarUrl={avatarUrl}
+        name={display.name}
+        avatarUrl={display.avatarUrl}
         onPress={
-          interactive && message.chatType === "private" && counterpartId
-            ? () => openProfile(counterpartId, name, avatarUrl)
+          interactive && message.chatType === "private" && display.counterpartId
+            ? () => openProfile(display.counterpartId!, display.name, display.avatarUrl)
             : undefined
         }
       />
@@ -750,10 +839,7 @@ function AccountInbox(props: InboxProps) {
   }
   async function copyChatName() {
     if (!selected) return;
-    const chat = props.conversations.find(
-      (entry) => entry.accountId === props.accountId && entry.chatId === selected.chatId,
-    );
-    const name = chat?.name || selected.chatName || selected.chatId;
+    const name = messageChatDisplay(selected).name;
     try {
       await copyToClipboard(name);
       if (alive.current) setCopiedChatName(true);
@@ -1001,6 +1087,7 @@ function AccountInbox(props: InboxProps) {
             selected={selected}
             matter={selectedMatter}
             matterMessages={linkedMatterMessages}
+            chatLabel={messageChatDisplay(selected).name}
             onProfile={openProfile}
             onContext={recordSources}
             onSelectSource={(messageId) => void locateSource(messageId)}
@@ -1546,62 +1633,68 @@ function AccountInbox(props: InboxProps) {
                   {matterMode && topMatters.length ? (
                     <View testID="workbench-followed-matters">
                       <Text style={[styles.title, styles.card]}>关注事项</Text>
-                      {topMatters.map((matter) => (
-                        <Pressable
-                          key={matter.id}
-                          highlightStyle={styles.selected}
-                          accessibilityRole="button"
-                          accessibilityLabel={`关注事项 ${matter.chatName ?? matter.chatId}`}
-                          testID={`workbench-followed-matter-${matter.id}`}
-                          onPress={() => void selectMatter(matter)}
-                          style={styles.card}
-                        >
-                          <Text style={styles.muted}>
-                            {matter.chatName ?? matter.chatId} · 关注 ·{" "}
-                            {formatSystemDateTime(matter.lastMessageAt, {
-                              month: "numeric",
-                              day: "numeric",
-                              hour: "numeric",
-                              minute: "2-digit",
-                            })}
-                          </Text>
-                          <Text numberOfLines={2} style={styles.text}>
-                            {matter.preview}
-                          </Text>
-                        </Pressable>
-                      ))}
+                      {topMatters.map((matter) => {
+                        const display = matterChatDisplay(matter);
+                        return (
+                          <Pressable
+                            key={matter.id}
+                            highlightStyle={styles.selected}
+                            accessibilityRole="button"
+                            accessibilityLabel={`关注事项 ${display.name}`}
+                            testID={`workbench-followed-matter-${matter.id}`}
+                            onPress={() => void selectMatter(matter)}
+                            style={styles.card}
+                          >
+                            <Text style={styles.muted}>
+                              {display.name} · 关注 ·{" "}
+                              {formatSystemDateTime(matter.lastMessageAt, {
+                                month: "numeric",
+                                day: "numeric",
+                                hour: "numeric",
+                                minute: "2-digit",
+                              })}
+                            </Text>
+                            <Text numberOfLines={2} style={styles.text}>
+                              {matter.preview}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
                     </View>
                   ) : null}
                   {!matterMode && topMessages.length ? (
                     <View testID="workbench-followed-messages">
                       <Text style={[styles.title, styles.card]}>关注消息</Text>
-                      {topMessages.map((message) => (
-                        <Pressable
-                          key={message.id}
-                          highlightStyle={styles.selected}
-                          accessibilityRole="button"
-                          accessibilityLabel={`关注消息 ${message.chatName ?? message.chatId}`}
-                          testID={`workbench-followed-message-${message.id}`}
-                          onPress={() => {
-                            setSelectedMatterId(null);
-                            setSelectedId(message.id);
-                          }}
-                          style={styles.card}
-                        >
-                          <Text style={styles.muted}>
-                            {message.chatName ?? message.chatId} · {sender(message).name} · 关注 ·{" "}
-                            {formatSystemDateTime(message.createTime, {
-                              month: "numeric",
-                              day: "numeric",
-                              hour: "numeric",
-                              minute: "2-digit",
-                            })}
-                          </Text>
-                          <Text numberOfLines={2} style={styles.text}>
-                            {message.deleted ? "消息已撤回" : message.content}
-                          </Text>
-                        </Pressable>
-                      ))}
+                      {topMessages.map((message) => {
+                        const display = messageChatDisplay(message);
+                        return (
+                          <Pressable
+                            key={message.id}
+                            highlightStyle={styles.selected}
+                            accessibilityRole="button"
+                            accessibilityLabel={`关注消息 ${display.name}`}
+                            testID={`workbench-followed-message-${message.id}`}
+                            onPress={() => {
+                              setSelectedMatterId(null);
+                              setSelectedId(message.id);
+                            }}
+                            style={styles.card}
+                          >
+                            <Text style={styles.muted}>
+                              {display.name} · {sender(message).name} · 关注 ·{" "}
+                              {formatSystemDateTime(message.createTime, {
+                                month: "numeric",
+                                day: "numeric",
+                                hour: "numeric",
+                                minute: "2-digit",
+                              })}
+                            </Text>
+                            <Text numberOfLines={2} style={styles.text}>
+                              {message.deleted ? "消息已撤回" : message.content}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
                     </View>
                   ) : null}
                   {meetingView ? (
@@ -1767,13 +1860,8 @@ function AccountInbox(props: InboxProps) {
                             matter.previewSenderName ||
                             previewSenderId ||
                             "";
-                          const matterChat = props.conversations.find(
-                            (entry) =>
-                              entry.accountId === matter.accountId &&
-                              entry.chatId === matter.chatId,
-                          );
-                          const matterChatName =
-                            matterChat?.name ?? matter.chatName ?? matter.chatId;
+                          const matterIdentity = matterChatDisplay(matter);
+                          const matterChatName = matterIdentity.name;
                           const matterChecked = checkedMatters.includes(matter.id);
                           return (
                             <View key={matter.id}>
@@ -1818,7 +1906,7 @@ function AccountInbox(props: InboxProps) {
                                     <View style={styles.compactMatterRow}>
                                       <WorkbenchAvatar
                                         name={matterChatName}
-                                        url={matterChat?.avatarUrl}
+                                        url={matterIdentity.avatarUrl}
                                         size={18}
                                       />
                                       <Text numberOfLines={1} style={styles.compactMatterName}>
@@ -1915,7 +2003,7 @@ function AccountInbox(props: InboxProps) {
                         <View key={message.id}>
                           {grouped && rows[index - 1]?.chatId !== message.chatId ? (
                             <Text style={[styles.title, styles.card]}>
-                              {message.chatName ?? message.chatId}
+                              {messageChatDisplay(message).name}
                             </Text>
                           ) : null}
                           {message.categories.length > 0 ? (
@@ -1961,7 +2049,7 @@ function AccountInbox(props: InboxProps) {
                               style={styles.messageBody}
                             >
                               <Text style={styles.muted}>
-                                {message.chatName ?? message.chatId} ·{" "}
+                                {messageChatDisplay(message).name} ·{" "}
                                 {formatSystemDateTime(message.createTime, {
                                   month: "numeric",
                                   day: "numeric",
@@ -2132,6 +2220,7 @@ function SourcePanel(
     selected: LarkWorkbenchMessage;
     matter?: LarkWorkbenchMatter;
     matterMessages?: LarkWorkbenchMessage[];
+    chatLabel: string;
     panelFlex: number;
     onContext: (messages: LarkWorkbenchMessage[]) => void;
     onProfile: (userId: string, name: string, avatarUrl?: string) => void;
@@ -2428,7 +2517,7 @@ function SourcePanel(
       </ScrollView>
       <View style={styles.editor}>
         <Text style={styles.muted}>
-          以 {props.accountId} 发送到 {selected.chatName ?? selected.chatId}
+          以 {props.accountId} 发送到 {props.chatLabel}
           {selected.threadId ? " · 原话题" : ""}
         </Text>
         <FormTextInput

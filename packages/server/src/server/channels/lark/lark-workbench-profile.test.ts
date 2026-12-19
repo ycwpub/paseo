@@ -173,6 +173,36 @@ it("persists actual sender/chat avatars and identifies only the non-owner privat
   ).toHaveProperty("senderAvatarUrl", user("2").avatarUrl);
 });
 
+it("uses the counterpart name and avatar when private chat metadata has no name", async () => {
+  const s = await setup();
+  const directory = await s.lookup([], []);
+  s.lookup.mockResolvedValue({
+    chats: new Map([["10", { ...directory.chats.get("10")!, name: "", avatarUrl: "" }]]),
+    chatters: directory.chatters,
+  });
+  await s.identity.runtime.receive(
+    s.account.id,
+    s.account.version,
+    message("unnamed-private"),
+    "realtime",
+  );
+  expect(s.service.store.conversations(s.account.id)[0]).toMatchObject({
+    name: "Person 2",
+    avatarUrl: user("2").avatarUrl,
+    counterpartId: "2",
+  });
+  const stored = s.service.store.messages({
+    op: "messages",
+    accountId: s.account.id,
+    filter: "messages",
+  });
+  expect(stored.messages.find((m) => m.messageId === "unnamed-private")?.chatName).toBe("Person 2");
+  expect(
+    s.service.store.matters({ op: "matters", accountId: s.account.id, filter: "all" }).matters[0]
+      ?.chatName,
+  ).toBe("Person 2");
+});
+
 it("does not assign the owner as counterpart on a first outbound message or a group", async () => {
   const s = await setup();
   await s.identity.runtime.receive(
@@ -621,8 +651,11 @@ it.each([
       "realtime",
     );
     const conversation = s.service.store.conversations(s.account.id)[0]!;
-    expect(conversation).toMatchObject({ name: "10", counterpartId: "2" });
-    expect(conversation.avatarUrl).toBeUndefined();
+    expect(conversation).toMatchObject({
+      name: cached ? "Person 2" : "10",
+      counterpartId: "2",
+    });
+    expect(conversation.avatarUrl).toBe(cached ? user("2").avatarUrl : undefined);
     const result = await s.service.manage(
       "outbound-page",
       op === "list"

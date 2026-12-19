@@ -154,12 +154,30 @@ export class LarkWorkbenchService {
     const chatKey = JSON.stringify([accountId, version, message.chatId]);
     const cachedChat = this.chats.get(chatKey);
     const cachedSender = this.profiles.cached(accountId, version, message.fromId);
+    const previous = this.store.conversations(accountId).find((c) => c.chatId === message.chatId);
+    let counterpartId: string | undefined;
+    if (message.chatType === 1)
+      counterpartId =
+        message.fromId && message.fromId !== account.userId
+          ? message.fromId
+          : previous?.counterpartId;
+    const cachedCounterpart =
+      counterpartId && counterpartId !== account.userId && counterpartId !== message.fromId
+        ? this.profiles.cached(accountId, version, counterpartId)
+        : undefined;
+    const missingChat = !cachedChat || cachedChat.expires <= Date.now();
+    const lookupUserIds = [
+      ...(!cachedSender ? [message.fromId] : []),
+      ...(counterpartId &&
+      counterpartId !== account.userId &&
+      counterpartId !== message.fromId &&
+      !cachedCounterpart
+        ? [counterpartId]
+        : []),
+    ];
     try {
-      if (!cachedChat || cachedChat.expires <= Date.now() || !cachedSender)
-        lookup = await client.lookup?.(
-          cachedChat && cachedChat.expires > Date.now() ? [] : [message.chatId],
-          cachedSender ? [] : [message.fromId],
-        );
+      if (missingChat || lookupUserIds.length)
+        lookup = await client.lookup?.(missingChat ? [message.chatId] : [], lookupUserIds);
     } catch (error) {
       directoryError = safePersonalError(error);
     }
@@ -168,17 +186,25 @@ export class LarkWorkbenchService {
       lookup?.chats.get(message.chatId) ??
       (cachedChat && cachedChat.expires > Date.now() ? cachedChat.value : undefined);
     const sender = lookup?.chatters.get(message.fromId);
+    const lookedUpCounterpart = counterpartId ? lookup?.chatters.get(counterpartId) : undefined;
+    const counterpart =
+      lookedUpCounterpart ??
+      cachedCounterpart ??
+      (counterpartId === message.fromId ? cachedSender : undefined);
     const senderChatterType =
       sender?.type ?? this.profiles.cachedChatterType(accountId, version, message.fromId);
     if (chat) this.chats.set(chatKey, { expires: Date.now() + 60000, value: chat });
-    if (sender) {
+    const seedProfiles: import("./user-session/protocol/proto.js").LarkChatterInfo[] = [];
+    if (sender) seedProfiles.push(sender);
+    if (lookedUpCounterpart && lookedUpCounterpart.id !== sender?.id)
+      seedProfiles.push(lookedUpCounterpart);
+    if (seedProfiles.length) {
       try {
-        await this.profiles.seed(accountId, version, [sender]);
+        await this.profiles.seed(accountId, version, seedProfiles);
       } catch {
         /* Optional profile cache writes must not discard a source message. */
       }
     }
-    const previous = this.store.conversations(accountId).find((c) => c.chatId === message.chatId);
     let members: { memberIds: string[]; memberCount: number; complete: boolean } | undefined;
     if (message.chatType !== 1 && client.listChatMembers) {
       const key = JSON.stringify([accountId, version, message.chatId]);
@@ -202,19 +228,15 @@ export class LarkWorkbenchService {
     this.options.identity.runtime.requireConnection(accountId, version);
     const directoryMemberCount =
       chat?.memberCount && chat.memberCount > 0 ? chat.memberCount : undefined;
-    let counterpartId: string | undefined;
-    if (message.chatType === 1)
-      counterpartId =
-        message.fromId && message.fromId !== account.userId
-          ? message.fromId
-          : previous?.counterpartId;
+    const privateName = message.chatType === 1 ? counterpart?.name.trim() : undefined;
+    const privateAvatar = message.chatType === 1 ? counterpart?.avatarUrl : undefined;
     return {
       conversation: {
         accountId,
         chatId: message.chatId,
         chatType: message.chatType === 1 ? "private" : "group",
-        name: chat?.name || previous?.name || message.chatId,
-        avatarUrl: chat?.avatarUrl || previous?.avatarUrl,
+        name: chat?.name.trim() || privateName || previous?.name || message.chatId,
+        avatarUrl: chat?.avatarUrl || privateAvatar || previous?.avatarUrl,
         counterpartId,
         memberCount: members?.memberCount ?? directoryMemberCount ?? previous?.memberCount,
         memberIds: members?.memberIds,

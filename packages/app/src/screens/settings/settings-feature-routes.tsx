@@ -35,6 +35,9 @@ import { ProcessEditorScreen } from "@/process-management/process-editor-screen"
 import { UsageScreen } from "@/usage/usage-screen";
 import { UsageScopeScreen } from "@/usage/usage-scope-screen";
 import { ModelScenarioEditor } from "@/model-scenarios/model-scenario-editor";
+import { ModelGatewaySettingsPage } from "@/provider-settings/internal/model-gateway-settings-page";
+import { ModelAggregatorSettingsPage } from "@/provider-settings/internal/model-aggregator-settings-page";
+import { ModelApiSettingsPage } from "@/model-api/model-api-settings-page";
 
 export interface SettingsDetailHeader {
   title: string;
@@ -71,6 +74,12 @@ export function renderNestedSettingsContent(
           onDone={onDone}
         />
       );
+    case "model-gateway":
+      return <ModelGatewaySettingsPage serverId={view.serverId} />;
+    case "model-aggregator":
+      return <ModelAggregatorSettingsPage serverId={view.serverId} />;
+    case "model-api":
+      return <ModelApiSettingsPage serverId={view.serverId} />;
     case "usage-budget":
       return <UsageScreen key={view.serverId} serverId={view.serverId} />;
     case "token-statistics":

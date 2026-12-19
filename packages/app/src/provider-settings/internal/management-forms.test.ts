@@ -10,6 +10,7 @@ import { createArkModelForm, initialArkModelValues, parseArkModelValues } from "
 
 const connection: ArkConnection = {
   id: "ark-saved",
+  providerType: "ark",
   providerName: "Saved provider",
   endpoint: "ep-one",
   api_key: "ARK_KEY",

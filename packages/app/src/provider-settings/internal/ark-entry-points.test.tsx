@@ -10,6 +10,7 @@ vi.mock("react-native", () => ({
     <div data-testid={testID}>{children}</div>
   ),
   Text: ({ children }: { children?: React.ReactNode }) => <span>{children}</span>,
+  Platform: { OS: "web" },
 }));
 vi.mock("react-native-unistyles", () => ({
   StyleSheet: { create: () => ({}) },
@@ -111,6 +112,9 @@ vi.mock("@/model-scenarios/model-scenario-list", () => ({
 vi.mock("./ark-provider-hierarchy", () => ({ ArkProviderHierarchy: () => null }));
 vi.mock("./model-gateway-panel", () => ({ ModelGatewayPanel: () => null }));
 vi.mock("./model-aggregator-panel", () => ({ ModelAggregatorPanel: () => null }));
+vi.mock("./model-aggregator-overview", () => ({ ModelAggregatorPanel: () => null }));
+vi.mock("@/model-api/model-api-entry-panel", () => ({ ModelApiEntryPanel: () => null }));
+vi.mock("./model-coordination-panel", () => ({ ModelCoordinationPanel: () => null }));
 vi.mock("./ark-provider-sheet", () => ({
   ArkProviderSheet: ({
     visible,

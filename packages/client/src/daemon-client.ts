@@ -394,6 +394,16 @@ export class DaemonClient extends DaemonClientCore {
   listModelApiInvocations(options?: ModelApiRequestOptions) {
     return this.modelApiRpc.listModelApiInvocations(options);
   }
+  getModelApiConfig(options?: ModelApiRequestOptions) {
+    return this.modelApiRpc.getModelApiConfig(options);
+  }
+  saveModelApiConfig(
+    config: import("@getpaseo/protocol/model-api/model-api-messages").ModelApiEditableConfig,
+    clientToken?: string,
+    options?: ModelApiRequestOptions,
+  ) {
+    return this.modelApiRpc.saveModelApiConfig(config, clientToken, options);
+  }
 
   supportsExecutionProfile(): boolean {
     return this.isConnected && this.getLastServerInfoMessage()?.features?.executionProfile === true;

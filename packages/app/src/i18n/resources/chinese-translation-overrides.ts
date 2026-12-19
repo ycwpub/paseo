@@ -1583,7 +1583,7 @@ export const chineseTranslationOverrides = {
       mcp: "MCP",
       skills: "技能",
       workspaces: "工作区",
-      providers: "模型提供方",
+      providers: "Agent 与模型",
       channels: "渠道",
       terminals: "终端",
     },
@@ -1810,7 +1810,7 @@ export const chineseTranslationOverrides = {
       },
     },
     providers: {
-      title: "模型提供方",
+      title: "Agent",
       addProvider: "添加模型提供方",
       providerDetails: "{{name}} 模型提供方详情",
       unavailable: "连接到此主机以查看模型提供方",

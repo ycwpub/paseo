@@ -41,6 +41,7 @@ const result: ArkConnectionResult = {
 };
 const connection: ArkConnection = {
   id: "ark-existing",
+  providerType: "ark",
   providerName: "Saved provider",
   endpoint: "ep-one",
   api_key: "ARK_API_KEY",

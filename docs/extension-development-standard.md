@@ -1348,7 +1348,11 @@ node scripts/check-upstream-file-budget.mjs \
 
 ### 通用模型连接与独立 LiteLLM 代理
 
-模型提供方沿用 `arkConnections` 和稳定 ID，可连接任意兼容 API 服务。同协议默认直连，
+模型提供方沿用 `arkConnections` 和稳定 ID，可连接任意兼容 API 服务；导航中文名为
+「Agent 与模型」，页面标题为「Agent」。API 模型提供方新增内置类型 `providerType`，
+当前仅支持方舟模型（`ark`），旧连接缺省为 `ark`，编辑页提供类型选择。模型协议转换代理
+主页面仅展示状态和“管理代理”，点击进入二级页面；模型聚合透明代理主页面展示多个来源列表
+和“配置”，点击进入二级页面。同协议默认直连，
 也可选择本机独立 LiteLLM 或外部 IP/端口/域名代理；跨协议必须配置网关。删除内置
 `ark-proxy`、`ark-wire`、`ark-stream` 和模型网关租约。严格项目模式保留实际目标授权
 与 OS 网络隔离，拒绝本机共享网关；外部网关自行管理上游权限。
@@ -1466,6 +1470,13 @@ and the existing bytedcli/Lark authorization monitors, with focused reconnect re
 各页原有功能与旧链接保留，旧链接使用合并后的标题及侧栏选中项。
 侧栏恢复用量摘要与窗口入口，无报告时仍可通过图标打开用量窗口。
 套餐用量报告与用量分析使用各自的请求命名空间；模型 API 的状态查询能力不依赖推理服务启用。
+模型 API 不再作为独立导航页，入口合并到「Agent 与模型」中的「对外提供模型能力」，
+主页面展示状态，“配置”进入二级页面。配置完全移除 `PASEO_MODEL_API_*` 环境变量读取，
+改为保存在 `$PASEO_HOME/model-api/config.json`（0700 目录、0600 文件，原子写入）；
+页面支持一键开启/关闭、Provider、模型别名授权、客户端 Token 生成/替换、请求体上限、
+最大并发、默认超时和调用列表。HTTP 路由始终挂载并按请求读取动态配置，未开启返回 503；
+新增 `modelApi.config.get.request/response`（daemon.read）与
+`modelApi.config.save.request/response`（daemon.manage）RPC，保存后无需重启 daemon 即生效。
 本轮实现与隔离验收见
 [设置整理验收](superpowers/specs/2026-12-09-settings-consolidation-verification.md)。
 

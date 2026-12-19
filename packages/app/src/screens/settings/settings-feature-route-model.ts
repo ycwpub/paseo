@@ -32,6 +32,9 @@ export function getSettingsViewServerId(view: SettingsView): string | null {
     case "usage-budget":
     case "token-statistics":
     case "model-scenario":
+    case "model-gateway":
+    case "model-aggregator":
+    case "model-api":
       return view.serverId;
     default:
       return null;
@@ -43,6 +46,9 @@ const DETAIL_HOST_SECTIONS: Partial<Record<SettingsView["kind"], HostSectionSlug
   "usage-budget": "usage",
   "token-statistics": "usage",
   "model-scenario": "providers",
+  "model-gateway": "providers",
+  "model-aggregator": "providers",
+  "model-api": "providers",
 };
 
 export function getHostSectionAfterHostSwitch(view: SettingsView): HostSectionSlug | null {

@@ -45,6 +45,17 @@ export function modelApiInvocationsQueryKey(serverId: string) {
   return ["model-api", serverId, "invocations"] as const;
 }
 
+export function modelApiConfigQueryKey(serverId: string) {
+  return ["model-api", serverId, "config"] as const;
+}
+
+export const MODEL_API_PROVIDER_LABELS: Record<string, string> = {
+  claude: "Claude",
+  "aiden-claude": "Claude (Aiden)",
+  codex: "Codex",
+  "aiden-codex": "Codex (Aiden)",
+};
+
 export function formatModelApiTimestamp(millis: number): string {
   return new Date(millis).toISOString();
 }

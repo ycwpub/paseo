@@ -5,7 +5,8 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import type { ModelAggregatorStatus } from "@getpaseo/protocol/model-aggregator";
-import { ModelAggregatorPanel } from "./model-aggregator-panel";
+import { ModelAggregatorConfigPanel as ModelAggregatorPanel } from "./model-aggregator-panel";
+import { ModelAggregatorPanel as ModelAggregatorOverview } from "./model-aggregator-overview";
 
 const fixture = vi.hoisted(() => ({
   request: vi.fn(),
@@ -218,6 +219,21 @@ it("renders nothing and sends no status request on hosts without the capability"
   mountPanel();
   await waitFor(() => expect(screen.queryByTestId("model-aggregator-panel")).toBeNull());
   expect(fixture.request).not.toHaveBeenCalled();
+});
+
+it("overview lists aggregated sources and exposes configuration entry", async () => {
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <SafeAreaProvider>
+        <ModelAggregatorOverview serverId="test" />
+      </SafeAreaProvider>
+    </QueryClientProvider>,
+  );
+  await waitFor(() => expect(screen.getByTestId("model-aggregator-panel")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("方舟")).toBeTruthy());
+  expect(screen.getByText("Ferry")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "配置" })).toBeTruthy();
+  expect(screen.queryByTestId("aggregator-port")).toBeNull();
 });
 
 it("shows port validation and stays usable at a narrow viewport", async () => {

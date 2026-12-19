@@ -42,12 +42,25 @@ describe("Ark connections", () => {
   it("supplies conservative defaults without inventing a saved id", () => {
     expect(ArkConnectionInputSchema.parse(input)).toEqual({
       ...input,
+      providerType: "ark",
       base_url: "https://ark-cn-beijing.bytedance.net/api",
       wire_api: "responses",
       addTerminal: false,
     });
     expect(ArkConnectionSchema.safeParse(input).success).toBe(false);
     expect(ArkConnectionSchema.parse({ ...input, id: "ark-model-1" }).id).toBe("ark-model-1");
+  });
+
+  it("defaults legacy connections to the built-in Ark type and rejects unknown types", () => {
+    expect(ArkConnectionInputSchema.parse({ ...input, providerType: "ark" }).providerType).toBe(
+      "ark",
+    );
+    expect(
+      ArkConnectionInputSchema.safeParse({ ...input, providerType: "future-vendor" }).success,
+    ).toBe(false);
+    expect(ArkConnectionsPatchSchema.parse({ "ark-a": { providerType: "ark" } })).toEqual({
+      "ark-a": { providerType: "ark" },
+    });
   });
 
   it.each(["sk-secret", "Bearer token", "${ARK_API_KEY}", "1KEY", "", " KEY", "KEY\n"])(

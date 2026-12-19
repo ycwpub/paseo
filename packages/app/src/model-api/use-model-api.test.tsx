@@ -19,6 +19,8 @@ const hosts = vi.hoisted(
         client: {
           getModelApiStatus: ReturnType<typeof vi.fn>;
           listModelApiInvocations: ReturnType<typeof vi.fn>;
+          getModelApiConfig: ReturnType<typeof vi.fn>;
+          saveModelApiConfig: ReturnType<typeof vi.fn>;
         };
       }
     >(),
@@ -36,13 +38,24 @@ vi.mock("@/runtime/host-features", () => ({
 }));
 
 const statusView = {
-  provider: "mir",
+  provider: "claude",
   providerSupported: true,
   grantAliases: ["default"],
   maxBodyBytes: 1_000_000,
   maxConcurrency: 4,
   defaultDeadlineMs: 300_000,
   clientTokenSet: true,
+};
+
+const configView = {
+  enabled: true,
+  provider: "claude",
+  grants: [{ alias: "default", model: "claude-sonnet-4-5" }],
+  maxBodyBytes: 1_000_000,
+  maxConcurrency: 4,
+  defaultDeadlineMs: 300_000,
+  clientTokenSet: true,
+  providerSupported: true,
 };
 
 function setupHost(serverId: string, enabled = true) {
@@ -53,9 +66,18 @@ function setupHost(serverId: string, enabled = true) {
       getModelApiStatus: vi.fn().mockResolvedValue({
         requestId: serverId,
         enabled,
-        view: enabled ? statusView : null,
+        view: statusView,
       }),
       listModelApiInvocations: vi.fn().mockResolvedValue({ requestId: serverId, invocations: [] }),
+      getModelApiConfig: vi.fn().mockResolvedValue({
+        requestId: serverId,
+        config: { ...configView, enabled },
+      }),
+      saveModelApiConfig: vi.fn().mockImplementation(async (config) => ({
+        requestId: serverId,
+        config: { ...configView, ...config, clientTokenSet: true, providerSupported: true },
+        error: null,
+      })),
     },
   };
   hosts.set(serverId, host);
@@ -76,19 +98,22 @@ afterEach(() => {
 });
 
 describe("useModelApi", () => {
-  it("未启用（status.enabled=false）返回 disabled 视图", async () => {
+  it("未启用（status.enabled=false）返回 disabled 视图，但仍加载配置", async () => {
     setupHost("host-a", false);
     const { result } = renderHook(() => useModelApi("host-a"), { wrapper: QueryWrapper });
     await waitFor(() => expect(result.current.view.kind).toBe("disabled"));
+    await waitFor(() => expect(result.current.configReady).toBe(true));
+    expect(result.current.config?.enabled).toBe(false);
   });
 
-  it("启用返回脱敏状态与调用列表", async () => {
+  it("启用返回脱敏状态、配置与调用列表", async () => {
     setupHost("host-a");
     const { result } = renderHook(() => useModelApi("host-a"), { wrapper: QueryWrapper });
     await waitFor(() => expect(result.current.view.kind).toBe("ready"));
     if (result.current.view.kind !== "ready") throw new Error("unreachable");
-    expect(result.current.view.status.provider).toBe("mir");
+    expect(result.current.view.status.provider).toBe("claude");
     expect(result.current.view.invocations).toEqual([]);
+    await waitFor(() => expect(result.current.config?.provider).toBe("claude"));
   });
 
   it("不支持或离线时无 RPC 调用", async () => {
@@ -114,5 +139,25 @@ describe("useModelApi", () => {
     await waitFor(() => expect(result.current.view.kind).toBe("error"));
     if (result.current.view.kind !== "error") throw new Error("unreachable");
     expect(result.current.view.message).toBe("read-failed");
+  });
+
+  it("saveConfig 调用 RPC 并刷新状态、配置与调用列表", async () => {
+    const host = setupHost("host-a", false);
+    const { result } = renderHook(() => useModelApi("host-a"), { wrapper: QueryWrapper });
+    await waitFor(() => expect(result.current.configReady).toBe(true));
+    const next = {
+      enabled: true,
+      provider: "codex",
+      grants: [{ alias: "gpt", model: "gpt-5-codex" }],
+      maxBodyBytes: 2_000_000,
+      maxConcurrency: 8,
+      defaultDeadlineMs: 60_000,
+    };
+    const saved = await result.current.saveConfig(next, "new-token");
+    expect(host.client.saveModelApiConfig).toHaveBeenCalledWith(next, "new-token");
+    expect(saved.error).toBeNull();
+    expect(host.client.getModelApiStatus).toHaveBeenCalledTimes(2);
+    expect(host.client.getModelApiConfig).toHaveBeenCalledTimes(2);
+    expect(host.client.listModelApiInvocations).toHaveBeenCalledTimes(2);
   });
 });

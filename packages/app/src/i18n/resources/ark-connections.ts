@@ -13,6 +13,7 @@ const en = {
   host: "Current host: {{host}}",
   hostHint: "Credentials and agent CLIs are resolved on this host, not on the app device.",
   fields: {
+    providerType: "Provider type",
     endpoint: "Endpoint",
     api_key: "API key environment variable name",
     base_url: "Base URL",
@@ -28,6 +29,7 @@ const en = {
     reasoningEfforts: "Reasoning levels (optional)",
     overloadAutoContinueSeconds: "Overload auto-continue interval (seconds)",
   },
+  providerTypes: { ark: "Ark model" },
   overloadAutoContinueHint:
     "When the Ark model returns overload errors such as 3004 or 429 Too Many Requests, wait this long before automatically sending “Continue”. Defaults to 60 seconds when blank.",
   overloadAutoContinuePlaceholder: "60",
@@ -135,6 +137,7 @@ const zhCN: typeof en = {
   host: "当前主机：{{host}}",
   hostHint: "凭据和智能体 CLI 在此主机上读取和检查，而不是在应用设备上。",
   fields: {
+    providerType: "内置类型",
     endpoint: "Endpoint 接入点",
     api_key: "API Key 环境变量名称",
     base_url: "Base URL 基础地址",
@@ -150,6 +153,7 @@ const zhCN: typeof en = {
     reasoningEfforts: "推理级别（可选）",
     overloadAutoContinueSeconds: "过载自动继续间隔（秒）",
   },
+  providerTypes: { ark: "方舟模型" },
   overloadAutoContinueHint:
     "方舟模型返回 3004 或 429 Too Many Requests 等访问量过大错误时，等待该间隔后自动发送“继续”。留空默认 60 秒。",
   overloadAutoContinuePlaceholder: "60",

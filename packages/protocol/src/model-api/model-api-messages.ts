@@ -17,6 +17,15 @@ export const MODEL_API_IDENTITY_LIMIT = 512;
 export const MODEL_API_RESULT_ERROR_LIMIT = 4096;
 /** 时间戳（毫秒 epoch）上限，用于限定 createdAt/deadlineAt。 */
 export const MODEL_API_EPOCH_LIMIT = 8_640_000_000_000_000;
+/** 支持独立零工具推理的 Provider ID。 */
+export const MODEL_API_PROVIDER_IDS = ["claude", "aiden-claude", "codex", "aiden-codex"] as const;
+export const MODEL_API_DEFAULT_PROVIDER = "claude";
+export const MODEL_API_DEFAULT_MAX_BODY_BYTES = 1_000_000;
+export const MODEL_API_DEFAULT_MAX_CONCURRENCY = 4;
+export const MODEL_API_DEFAULT_DEADLINE_MS = 300_000;
+export const MODEL_API_MAX_BODY_BYTES_LIMIT = 100_000_000;
+export const MODEL_API_MAX_CONCURRENCY_LIMIT = 1024;
+export const MODEL_API_MAX_DEADLINE_MS_LIMIT = 86_400_000;
 
 const identity = z.string().min(1).max(MODEL_API_IDENTITY_LIMIT);
 const requestId = identity;
@@ -87,13 +96,83 @@ export const ModelApiInvocationsListResponseSchema = z
   })
   .strict();
 
+export const ModelApiGrantSchema = z
+  .object({
+    alias: identity,
+    model: identity,
+  })
+  .strict();
+export type ModelApiGrant = z.infer<typeof ModelApiGrantSchema>;
+
+export const ModelApiEditableConfigSchema = z
+  .object({
+    enabled: z.boolean(),
+    provider: identity,
+    grants: z.array(ModelApiGrantSchema).max(MODEL_API_GRANT_ALIAS_LIMIT),
+    maxBodyBytes: z.number().int().positive().max(MODEL_API_MAX_BODY_BYTES_LIMIT),
+    maxConcurrency: z.number().int().positive().max(MODEL_API_MAX_CONCURRENCY_LIMIT),
+    defaultDeadlineMs: z.number().int().positive().max(MODEL_API_MAX_DEADLINE_MS_LIMIT),
+  })
+  .strict();
+export type ModelApiEditableConfig = z.infer<typeof ModelApiEditableConfigSchema>;
+
+export const ModelApiConfigViewSchema = ModelApiEditableConfigSchema.extend({
+  clientTokenSet: z.boolean(),
+  providerSupported: z.boolean(),
+}).strict();
+export type ModelApiConfigView = z.infer<typeof ModelApiConfigViewSchema>;
+
+export const ModelApiConfigGetRequestSchema = z
+  .object({
+    type: z.literal("modelApi.config.get.request"),
+    requestId,
+  })
+  .strict();
+export const ModelApiConfigGetResponseSchema = z
+  .object({
+    type: z.literal("modelApi.config.get.response"),
+    payload: z
+      .object({
+        requestId,
+        config: ModelApiConfigViewSchema.nullable(),
+      })
+      .strict(),
+  })
+  .strict();
+
+export const ModelApiConfigSaveRequestSchema = z
+  .object({
+    type: z.literal("modelApi.config.save.request"),
+    requestId,
+    config: ModelApiEditableConfigSchema,
+    /** 省略或留空表示沿用已保存的 client token。 */
+    clientToken: z.string().trim().min(1).max(4096).optional(),
+  })
+  .strict();
+export const ModelApiConfigSaveResponseSchema = z
+  .object({
+    type: z.literal("modelApi.config.save.response"),
+    payload: z
+      .object({
+        requestId,
+        config: ModelApiConfigViewSchema.nullable(),
+        error: z.string().nullable(),
+      })
+      .strict(),
+  })
+  .strict();
+
 export const ModelApiInboundSchemas = [
   ModelApiStatusGetRequestSchema,
   ModelApiInvocationsListRequestSchema,
+  ModelApiConfigGetRequestSchema,
+  ModelApiConfigSaveRequestSchema,
 ] as const;
 export const ModelApiOutboundSchemas = [
   ModelApiStatusGetResponseSchema,
   ModelApiInvocationsListResponseSchema,
+  ModelApiConfigGetResponseSchema,
+  ModelApiConfigSaveResponseSchema,
 ] as const;
 export const ModelApiInboundSchema = z.discriminatedUnion("type", ModelApiInboundSchemas);
 export const ModelApiOutboundSchema = z.discriminatedUnion("type", ModelApiOutboundSchemas);

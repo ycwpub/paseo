@@ -1,14 +1,17 @@
 import {
   ARK_DEFAULT_BASE_URL,
+  ARK_DEFAULT_PROVIDER_TYPE,
   ARK_DEFAULT_WIRE_API,
   ArkConnectionInputSchema,
   type ArkConnection,
+  type ArkProviderType,
   type WireApi,
 } from "@getpaseo/protocol/ark-models";
 import { normalizeArkConnection } from "@getpaseo/protocol/ark-model-normalization";
 import { createArkFormStore, type ArkFormStore } from "./ark-form-store";
 
 export interface ArkProviderValues {
+  providerType: ArkProviderType;
   api_key: string;
   base_url: string;
   wire_api: WireApi;
@@ -23,6 +26,7 @@ export interface ArkProviderValues {
 
 export function initialArkProviderValues(connection?: ArkConnection): ArkProviderValues {
   return {
+    providerType: connection?.providerType ?? ARK_DEFAULT_PROVIDER_TYPE,
     api_key: connection?.api_key ?? "",
     base_url: connection?.base_url ?? ARK_DEFAULT_BASE_URL,
     wire_api: connection?.wire_api ?? ARK_DEFAULT_WIRE_API,
@@ -101,6 +105,7 @@ export function parseArkProviderValues(values: ArkProviderValues, connection?: A
   }
   const parsed = ArkConnectionInputSchema.safeParse({
     id: connection?.id,
+    providerType: values.providerType,
     api_key: values.api_key,
     base_url: values.base_url,
     wire_api: values.wire_api,

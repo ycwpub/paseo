@@ -45,6 +45,14 @@ describe("returnFromSettings", () => {
     expect(mocks.dismissTo).toHaveBeenCalledWith(parent);
   });
 
+  test.each(["model-gateway", "model-aggregator", "model-api"] as const)(
+    "returns %s to the Agent 与模型 host section",
+    (kind) => {
+      returnFromSettings({ kind, serverId: "host-1" });
+      expect(mocks.dismissTo).toHaveBeenCalledWith("/settings/hosts/host-1/providers");
+    },
+  );
+
   test("returns a host memory detail to the memory content list", () => {
     returnFromSettings({
       kind: "memory",

@@ -61,6 +61,45 @@ describe("ModelApiRpcClient", () => {
     );
   });
 
+  it("getModelApiConfig 与 saveModelApiConfig 通过 RPC 读写配置", async () => {
+    const config = {
+      enabled: true,
+      provider: "claude",
+      grants: [{ alias: "default", model: "claude-sonnet-4-5" }],
+      maxBodyBytes: 1_000_000,
+      maxConcurrency: 4,
+      defaultDeadlineMs: 30_000,
+      clientTokenSet: true,
+      providerSupported: true,
+    };
+    const sendRequest = vi.fn(async ({ message }: { message: { type: string } }) => {
+      if (message.type === "modelApi.config.get.request") return { requestId: "req-get", config };
+      return { requestId: "req-save", config, error: null };
+    });
+    const client = new ModelApiRpcClient(sendRequest, () => true);
+    await expect(client.getModelApiConfig({ requestId: "req-get" })).resolves.toEqual({
+      requestId: "req-get",
+      config,
+    });
+    const editable = {
+      enabled: false,
+      provider: "codex",
+      grants: [{ alias: "default", model: "gpt-5-codex" }],
+      maxBodyBytes: 1_000_000,
+      maxConcurrency: 4,
+      defaultDeadlineMs: 30_000,
+    };
+    await expect(
+      client.saveModelApiConfig(editable, "  new-token  ", { requestId: "req-save" }),
+    ).resolves.toEqual({ requestId: "req-save", config, error: null });
+    expect(sendRequest.mock.calls[1]?.[0].message).toEqual({
+      type: "modelApi.config.save.request",
+      requestId: "req-save",
+      config: editable,
+      clientToken: "new-token",
+    });
+  });
+
   it("requestId 不匹配时抛错", async () => {
     const client = new ModelApiRpcClient(
       vi.fn(async () => ({ ...statusPayload, requestId: "wrong" })),

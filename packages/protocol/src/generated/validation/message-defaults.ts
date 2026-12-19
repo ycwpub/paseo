@@ -196,6 +196,7 @@ const d33: DefaultsNode = {
 const d34: DefaultsNode = {
   k: "o",
   p: {
+    providerType: { k: "d", v: "ark" },
     endpoint: { k: "d", v: "" },
     base_url: { k: "d", v: "https://ark-cn-beijing.bytedance.net/api" },
     wire_api: { k: "d", v: "responses" },

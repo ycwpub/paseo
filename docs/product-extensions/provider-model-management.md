@@ -28,7 +28,7 @@ New Task rejects a model removed from the current ready catalog before consuming
 Management requires the host's `modelProviderManagement` capability. Older hosts retain existing
 selection and configuration behavior, show an upgrade message, and receive no management mutation.
 
-Compatible API providers (persisted as `arkConnections`) have a provider label independent of their models. Each model has a stable local ID,
+Compatible API providers (persisted as `arkConnections`) have a built-in provider type and a provider label independent of their models. The current built-in type is Ark (`providerType: "ark"`); legacy connections default to `ark`, and the provider editor exposes a type selector for future types. Each model has a stable local ID,
 case-sensitive endpoint and optional metadata/context window. Add-model locks the existing provider
 identity; duplicate endpoints preserve saved labels and metadata and merge Agent bindings. The host
 returns the actual saved connection ID. An empty provider remains visible and editable but has no

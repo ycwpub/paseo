@@ -215,6 +215,7 @@ vi.mock("@/components/ui/select-field", () => ({
 
 const connection: ArkConnection = {
   id: "ark-existing",
+  providerType: "ark",
   endpoint: "ep-example",
   api_key: "ARK_API_KEY",
   base_url: "https://ark-cn-beijing.bytedance.net/api",
@@ -224,6 +225,7 @@ const connection: ArkConnection = {
 };
 const emptyModelConnection: ArkConnection = {
   id: "ark-existing",
+  providerType: "ark",
   endpoint: "",
   api_key: "ARK_API_KEY",
   base_url: "https://ark-cn-beijing.bytedance.net/api",

@@ -89,6 +89,7 @@ vi.mock("@/contexts/toast-api-context", async (original) => ({
 
 const connection: ArkConnection = {
   id: "ark-stable",
+  providerType: "ark",
   providerName: "My provider",
   endpoint: "ep-one",
   name: "First model",

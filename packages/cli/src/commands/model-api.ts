@@ -1,5 +1,9 @@
 import { Command } from "commander";
-import { resolveModelApiStatusFromEnv, type ModelApiStatusView } from "@getpaseo/server/extensions";
+import { resolvePaseoHome } from "@getpaseo/server/daemon-files";
+import {
+  resolveModelApiStatusFromHome,
+  type ModelApiStatusView,
+} from "@getpaseo/server/extensions";
 import { withOutput, type OutputSchema, type SingleResult } from "../output/index.js";
 import { addJsonOption } from "../utils/command-options.js";
 
@@ -30,18 +34,20 @@ const schema: OutputSchema<ModelApiStatusData> = {
   renderHuman: (result) => {
     const data = result.type === "single" ? result.data : null;
     if (data === null || !data.enabled || data.view === null) {
-      return "模型 API 未启用（缺少 PASEO_MODEL_API_* 配置）";
+      return "模型 API 未开启（请在设置 → Agent 与模型 → 对外提供模型能力中配置）";
     }
     return JSON.stringify(data.view, null, 2);
   },
 };
 
-export async function runModelApiStatus(): Promise<SingleResult<ModelApiStatusData>> {
+export async function runModelApiStatus(
+  paseoHome = resolvePaseoHome(),
+): Promise<SingleResult<ModelApiStatusData>> {
   try {
-    const view = resolveModelApiStatusFromEnv();
+    const { enabled, view } = resolveModelApiStatusFromHome(paseoHome);
     return {
       type: "single" as const,
-      data: view === null ? { enabled: false, view: null } : { enabled: true, view },
+      data: enabled ? { enabled: true, view } : { enabled: false, view },
       schema,
     };
   } catch (error) {
@@ -53,7 +59,7 @@ export async function runModelApiStatus(): Promise<SingleResult<ModelApiStatusDa
   }
 }
 
-/** `model-api status` 子命令；配置为环境变量驱动，仅提供只读脱敏状态入口。 */
+/** `model-api status` 子命令；读取本机持久化配置，仅提供只读脱敏状态入口。 */
 export function createModelApiCommand(): Command {
   const command = new Command("model-api").description("模型 API 配置状态（只读，脱敏）（B17）");
   addJsonOption(command.command("status").description("查看模型 API 配置状态（脱敏）")).action(

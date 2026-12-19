@@ -1,8 +1,11 @@
 import { z } from "zod";
 import {
   ModelApiInboundSchema,
+  ModelApiConfigGetResponseSchema,
+  ModelApiConfigSaveResponseSchema,
   ModelApiStatusGetResponseSchema,
   ModelApiInvocationsListResponseSchema,
+  type ModelApiEditableConfig,
   type ModelApiInboundMessage,
   type ModelApiOutboundMessage,
 } from "@getpaseo/protocol/model-api/model-api-messages";
@@ -53,6 +56,30 @@ export class ModelApiRpcClient {
     return this.request(
       { type: "modelApi.invocations.list.request" },
       ModelApiInvocationsListResponseSchema,
+      options,
+    );
+  }
+
+  getModelApiConfig(options?: ModelApiRequestOptions) {
+    return this.request(
+      { type: "modelApi.config.get.request" },
+      ModelApiConfigGetResponseSchema,
+      options,
+    );
+  }
+
+  saveModelApiConfig(
+    config: ModelApiEditableConfig,
+    clientToken?: string,
+    options?: ModelApiRequestOptions,
+  ) {
+    return this.request(
+      {
+        type: "modelApi.config.save.request",
+        config,
+        ...(clientToken?.trim() ? { clientToken: clientToken.trim() } : {}),
+      },
+      ModelApiConfigSaveResponseSchema,
       options,
     );
   }

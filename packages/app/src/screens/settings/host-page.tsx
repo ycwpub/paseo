@@ -55,7 +55,7 @@ import { ProviderDetailSheet } from "@/provider-settings";
 import { ArkProviderList as ProviderList } from "@/provider-settings/internal/ark-provider-list";
 import { HostUsageSection } from "@/usage";
 import { UsageDashboard } from "@/usage/usage-dashboard";
-import { ModelApiScreen } from "@/model-api/model-api-screen";
+import { ModelApiSettingsPage } from "@/model-api/model-api-settings-page";
 import { ExecutionProfileScreen } from "@/execution-profile/execution-profile-screen";
 import { ExternalSessionScreen } from "@/external-session/external-session-screen";
 import { HostAppearanceSection } from "@/screens/settings/host-appearance-section";
@@ -764,7 +764,7 @@ export function HostModelApiPage({ serverId }: { serverId: string }) {
 
   return (
     <View>
-      <ModelApiScreen serverId={serverId} />
+      <ModelApiSettingsPage serverId={serverId} />
     </View>
   );
 }

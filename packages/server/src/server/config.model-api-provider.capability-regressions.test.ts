@@ -9,18 +9,15 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
-test.each([
-  [undefined, "mir"],
-  ["mojo", "mojo"],
-])("uses model API provider %s or the default %s", async (provider, expected) => {
+test("不再从 PASEO_MODEL_API_* 环境变量读取模型 API 配置", async () => {
   const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-model-api-provider-"));
   roots.push(paseoHome);
   const config = loadConfig(paseoHome, {
     env: {
       PASEO_MODEL_API_CLIENT_TOKEN: "secret-token",
       PASEO_MODEL_API_GRANTS: "gpt-4=gpt-4-real",
-      ...(provider ? { PASEO_MODEL_API_PROVIDER: provider } : {}),
+      PASEO_MODEL_API_PROVIDER: "claude",
     },
   });
-  expect(config.modelApi?.provider).toBe(expected);
+  expect("modelApi" in config).toBe(false);
 });

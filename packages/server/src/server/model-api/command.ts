@@ -1,7 +1,7 @@
 import type { ProviderRuntimeSettings } from "../agent/provider-launch-config.js";
 import { getNativeInferProviderSpec } from "./native-provider.js";
-import { resolveModelApiConfig } from "../config.js";
 import type { ModelApiConfig } from "./config.js";
+import { modelApiConfigPath, loadPersistedModelApiConfigSync } from "./store.js";
 
 /**
  * B17 loopback 模型 API —— 只读状态视图（CLI 状态入口）。
@@ -39,10 +39,16 @@ export function runLocalModelApiStatus(
   };
 }
 
-/** 从环境变量解析模型 API 配置并派生状态视图；未提供/校验失败返回 null（未启用）。 */
-export function resolveModelApiStatusFromEnv(
-  env: NodeJS.ProcessEnv = process.env,
-): ModelApiStatusView | null {
-  const config = resolveModelApiConfig(env);
-  return config ? runLocalModelApiStatus(config) : null;
+/** 从本机持久化配置派生只读状态；尚未配置返回 null。 */
+export function resolveModelApiStatusFromHome(paseoHome: string): {
+  enabled: boolean;
+  view: ModelApiStatusView | null;
+} {
+  const config = loadPersistedModelApiConfigSync(paseoHome);
+  return {
+    enabled: config?.enabled === true,
+    view: config ? runLocalModelApiStatus(config) : null,
+  };
 }
+
+export { modelApiConfigPath };

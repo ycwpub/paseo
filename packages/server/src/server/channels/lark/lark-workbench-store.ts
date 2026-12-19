@@ -61,6 +61,38 @@ const empty = (): Snapshot => ({
   profiles: [],
 });
 const millis = (n: number) => (n > 0 && n < 1e12 ? n * 1000 : n);
+// Stored messages keep only the source metadata the workbench reads. Rich-text/card payloads
+// duplicate the extracted content and made the snapshot hundreds of MB per account.
+const storedRawKeys = [
+  "type",
+  "fromType",
+  "status",
+  "isDeleted",
+  "senderChatterType",
+  "senderName",
+  "senderAvatarUrl",
+  "cardId",
+  "cardStreaming",
+  "meeting",
+  "meetingInfo",
+  "meeting_info",
+] as const;
+function compactStoredRaw(raw: Record<string, unknown>): Record<string, unknown> {
+  const compact: Record<string, unknown> = {};
+  for (const key of storedRawKeys) if (raw[key] !== undefined) compact[key] = raw[key];
+  return compact;
+}
+export interface LarkWorkbenchIngestInput {
+  accountId: string;
+  accountVersion: number;
+  userId: string;
+  source: LarkWorkbenchMessage["source"];
+  message: LarkIncomingMessage;
+}
+export interface LarkWorkbenchIngestEntry {
+  conversation?: LarkWorkbenchConversation;
+  input?: LarkWorkbenchIngestInput;
+}
 
 function meeting(raw: Record<string, unknown>): LarkWorkbenchMeeting | undefined {
   const structured = raw.meeting ?? raw.meetingInfo ?? raw.meeting_info;
@@ -120,9 +152,21 @@ export class LarkWorkbenchStore {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-    // Interrupted sends have unknown results and must never be automatically replayed.
+    // Compact legacy snapshots, interrupted sends and stale sync state on startup.
     await this.apply((state) => {
       let changed = false;
+      state.messages = state.messages.map((message) => {
+        if (!message.raw) return message;
+        const raw = compactStoredRaw(message.raw);
+        if (isDeepStrictEqual(raw, message.raw)) return message;
+        changed = true;
+        return { ...message, raw };
+      });
+      state.sync = state.sync.map((status) => {
+        if (status.state !== "syncing") return status;
+        changed = true;
+        return { ...status, state: "error", error: "上次同步中断，请重新同步。" };
+      });
       state.receipts = state.receipts.map((receipt) => {
         if (receipt.state !== "sending") return receipt;
         changed = true;
@@ -229,122 +273,144 @@ export class LarkWorkbenchStore {
     );
   }
   async conversation(value: LarkWorkbenchConversation) {
+    return this.apply((state) => this.applyConversation(state, value));
+  }
+  private applyConversation(
+    state: Snapshot,
+    value: LarkWorkbenchConversation,
+  ): { result: LarkWorkbenchConversation; changed: boolean } {
+    const old = state.conversations.find(
+      (c) => c.accountId === value.accountId && c.chatId === value.chatId,
+    );
+    const next = { ...old, ...value, settings: value.settings ?? old?.settings };
+    if (old && isDeepStrictEqual(old, next)) return { result: next, changed: false };
+    state.conversations = [
+      ...state.conversations.filter(
+        (c) => c.accountId !== value.accountId || c.chatId !== value.chatId,
+      ),
+      next,
+    ];
+    return { result: next, changed: true };
+  }
+  async ingest(input: LarkWorkbenchIngestInput) {
+    return this.apply((state) => this.applyIngest(state, input));
+  }
+  // History sync prepares a page of messages up front so the whole page persists in one atomic
+  // write instead of rewriting the snapshot once per message.
+  async ingestBatch(entries: LarkWorkbenchIngestEntry[]) {
     return this.apply((state) => {
-      const old = state.conversations.find(
-        (c) => c.accountId === value.accountId && c.chatId === value.chatId,
-      );
-      const next = { ...old, ...value, settings: value.settings ?? old?.settings };
-      if (old && isDeepStrictEqual(old, next)) return { result: next, changed: false };
-      state.conversations = [
-        ...state.conversations.filter(
-          (c) => c.accountId !== value.accountId || c.chatId !== value.chatId,
-        ),
-        next,
-      ];
-      return { result: next, changed: true };
+      let changed = false;
+      const results: Array<LarkWorkbenchMessage | undefined> = [];
+      for (const entry of entries) {
+        if (entry.conversation)
+          changed = this.applyConversation(state, entry.conversation).changed || changed;
+        if (!entry.input) {
+          results.push(undefined);
+          continue;
+        }
+        const outcome = this.applyIngest(state, entry.input);
+        changed = outcome.changed || changed;
+        results.push(outcome.result);
+      }
+      return { result: results, changed };
     });
   }
-  async ingest(input: {
-    accountId: string;
-    accountVersion: number;
-    userId: string;
-    message: LarkIncomingMessage;
-    source: LarkWorkbenchMessage["source"];
-  }) {
-    // oxlint-disable-next-line complexity -- Preserve source fields, categories and manual completion in one atomic snapshot mutation.
-    return this.apply((state) => {
-      const config = state.configs.find((c) => c.accountId === input.accountId);
-      if (!config?.enabled) return { result: undefined, changed: false };
-      const m = input.message;
-      const old = state.messages.find(
-        (v) => v.accountId === input.accountId && v.messageId === m.messageId,
-      );
-      if (old && old.accountVersion > input.accountVersion)
-        throw new Error("Stale account credential version");
-      const outbound = m.fromId === input.userId || input.source === "outbound";
-      const senderType = workbenchSenderType(m.raw);
-      const conversation = state.conversations.find(
-        (c) => c.accountId === input.accountId && c.chatId === m.chatId,
-      );
-      const groupRules = evaluateWorkbenchGroupRules(config, m, conversation);
-      const info = meeting(m.raw);
-      const categories: LarkWorkbenchMessage["categories"] = old?.categories.slice() ?? [];
-      if (!outbound && !old) {
-        if (m.chatType === 1 && senderType === "human" && !categories.includes("private"))
-          categories.push("private");
-        if (
-          m.chatType !== 1 &&
-          (m.atUserIds.includes(input.userId) || groupRules.mentionAll) &&
-          !categories.includes("mention")
-        )
-          categories.push("mention");
-        if (info && !categories.includes("meeting")) categories.push("meeting");
-        if (groupRules.watched && !categories.includes("watched_group") && m.chatType !== 1)
-          categories.push("watched_group");
-        if (config.watchedUserIds?.includes(m.fromId) && !categories.includes("watched_user"))
-          categories.push("watched_user");
-      }
-      const value: LarkWorkbenchMessage = {
-        id:
-          old?.id ??
-          createHash("sha256")
-            .update(JSON.stringify([input.accountId, m.messageId]))
-            .digest("hex"),
-        accountId: input.accountId,
-        accountVersion: input.accountVersion,
-        messageId: m.messageId,
-        chatId: old?.chatId ?? m.chatId,
-        chatType: m.chatType === 1 ? "private" : "group",
-        threadId: old?.threadId ?? (m.threadId || m.rootId || undefined),
-        rootId: old?.rootId ?? (m.rootId || undefined),
-        senderId: old?.senderId ?? m.fromId,
-        senderType,
-        senderName: typeof m.raw.senderName === "string" ? m.raw.senderName : old?.senderName,
-        senderAvatarUrl:
-          typeof m.raw.senderAvatarUrl === "string" && m.raw.senderAvatarUrl
-            ? m.raw.senderAvatarUrl
-            : old?.senderAvatarUrl,
-        chatName: conversation?.name,
-        content: m.content,
-        raw: m.raw,
-        createTime: old?.createTime ?? millis(m.createTime),
-        position: m.position,
-        outbound,
-        source: old?.source ?? input.source,
-        categories: outbound ? [] : categories,
-        meeting: info ?? old?.meeting,
-        completed: old?.completed ?? false,
-        completedAt: old?.completedAt,
-        deleted: m.raw.status === 2 || m.raw.isDeleted === true || old?.deleted,
-        edited: old?.edited || Boolean(old && old.content !== m.content),
-      };
-      const hasConversation = state.conversations.some(
-        (c) => c.accountId === input.accountId && c.chatId === m.chatId,
-      );
-      // Warm/history sync replays already-stored messages; rewriting the entire snapshot for
-      // an identical record burned a full core and hundreds of MB of disk writes per replay.
-      if (old && hasConversation && isDeepStrictEqual(old, value)) {
-        return { result: old, changed: false };
-      }
-      state.messages = [
-        ...state.messages.filter(
-          (v) => v.accountId !== input.accountId || v.messageId !== m.messageId,
-        ),
-        value,
+  // oxlint-disable-next-line complexity -- Preserve source fields, categories and manual completion in one atomic snapshot mutation.
+  private applyIngest(
+    state: Snapshot,
+    input: LarkWorkbenchIngestInput,
+  ): { result: LarkWorkbenchMessage | undefined; changed: boolean } {
+    const config = state.configs.find((c) => c.accountId === input.accountId);
+    if (!config?.enabled) return { result: undefined, changed: false };
+    const m = input.message;
+    const old = state.messages.find(
+      (v) => v.accountId === input.accountId && v.messageId === m.messageId,
+    );
+    if (old && old.accountVersion > input.accountVersion)
+      throw new Error("Stale account credential version");
+    const outbound = m.fromId === input.userId || input.source === "outbound";
+    const senderType = workbenchSenderType(m.raw);
+    const conversation = state.conversations.find(
+      (c) => c.accountId === input.accountId && c.chatId === m.chatId,
+    );
+    const groupRules = evaluateWorkbenchGroupRules(config, m, conversation);
+    const info = meeting(m.raw);
+    const categories: LarkWorkbenchMessage["categories"] = old?.categories.slice() ?? [];
+    if (!outbound && !old) {
+      if (m.chatType === 1 && senderType === "human" && !categories.includes("private"))
+        categories.push("private");
+      if (
+        m.chatType !== 1 &&
+        (m.atUserIds.includes(input.userId) || groupRules.mentionAll) &&
+        !categories.includes("mention")
+      )
+        categories.push("mention");
+      if (info && !categories.includes("meeting")) categories.push("meeting");
+      if (groupRules.watched && !categories.includes("watched_group") && m.chatType !== 1)
+        categories.push("watched_group");
+      if (config.watchedUserIds?.includes(m.fromId) && !categories.includes("watched_user"))
+        categories.push("watched_user");
+    }
+    const value: LarkWorkbenchMessage = {
+      id:
+        old?.id ??
+        createHash("sha256")
+          .update(JSON.stringify([input.accountId, m.messageId]))
+          .digest("hex"),
+      accountId: input.accountId,
+      accountVersion: input.accountVersion,
+      messageId: m.messageId,
+      chatId: old?.chatId ?? m.chatId,
+      chatType: m.chatType === 1 ? "private" : "group",
+      threadId: old?.threadId ?? (m.threadId || m.rootId || undefined),
+      rootId: old?.rootId ?? (m.rootId || undefined),
+      senderId: old?.senderId ?? m.fromId,
+      senderType,
+      senderName: typeof m.raw.senderName === "string" ? m.raw.senderName : old?.senderName,
+      senderAvatarUrl:
+        typeof m.raw.senderAvatarUrl === "string" && m.raw.senderAvatarUrl
+          ? m.raw.senderAvatarUrl
+          : old?.senderAvatarUrl,
+      chatName: conversation?.name,
+      content: m.content,
+      raw: compactStoredRaw(m.raw),
+      createTime: old?.createTime ?? millis(m.createTime),
+      position: m.position,
+      outbound,
+      source: old?.source ?? input.source,
+      categories: outbound ? [] : categories,
+      meeting: info ?? old?.meeting,
+      completed: old?.completed ?? false,
+      completedAt: old?.completedAt,
+      deleted: m.raw.status === 2 || m.raw.isDeleted === true || old?.deleted,
+      edited: old?.edited || Boolean(old && old.content !== m.content),
+    };
+    const hasConversation = state.conversations.some(
+      (c) => c.accountId === input.accountId && c.chatId === m.chatId,
+    );
+    // Warm/history sync replays already-stored messages; rewriting the entire snapshot for
+    // an identical record burned a full core and hundreds of MB of disk writes per replay.
+    if (old && hasConversation && isDeepStrictEqual(old, value)) {
+      return { result: old, changed: false };
+    }
+    state.messages = [
+      ...state.messages.filter(
+        (v) => v.accountId !== input.accountId || v.messageId !== m.messageId,
+      ),
+      value,
+    ];
+    if (!hasConversation) {
+      state.conversations = [
+        ...state.conversations,
+        {
+          accountId: input.accountId,
+          chatId: m.chatId,
+          chatType: value.chatType,
+          name: m.chatId,
+        },
       ];
-      if (!hasConversation) {
-        state.conversations = [
-          ...state.conversations,
-          {
-            accountId: input.accountId,
-            chatId: m.chatId,
-            chatType: value.chatType,
-            name: m.chatId,
-          },
-        ];
-      }
-      return { result: value, changed: true };
-    });
+    }
+    return { result: value, changed: true };
   }
   messages(action: Extract<LarkWorkbenchAction, { op: "messages" }>) {
     const all = this.state.messages.filter((m) => m.accountId === action.accountId);

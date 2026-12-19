@@ -1,12 +1,14 @@
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LarkIncomingMessage } from "./user-session/protocol/proto.js";
 import { LarkWorkbenchStore } from "./lark-workbench-store.js";
+import * as privateFiles from "../../private-files.js";
 
 const homes: string[] = [];
 afterEach(async () => {
+  vi.restoreAllMocks();
   await Promise.all(homes.splice(0).map((home) => rm(home, { recursive: true, force: true })));
 });
 
@@ -281,7 +283,7 @@ describe("private Lark workbench inbox persistence", () => {
       accountId: "account-a",
       messageId: "300",
       content: "Original message",
-      raw: { content: { text: "Original message" } },
+      raw: { type: 2, fromType: 1 },
       categories: ["mention", "watched_group", "watched_user"],
       completed: false,
     });
@@ -396,5 +398,104 @@ describe("private Lark workbench inbox persistence", () => {
     expect(snapshot).not.toHaveProperty("credentials");
     expect((await stat(store.filePath)).mode & 0o777).toBe(0o600);
     expect((await stat(path.dirname(store.filePath))).mode & 0o777).toBe(0o700);
+  });
+
+  it("drops oversized source payloads but keeps content, metadata and categories", async () => {
+    const { store } = await setup();
+    await ingest(
+      store,
+      message({
+        content: "告警正文",
+        raw: {
+          type: 14,
+          fromType: 1,
+          status: 1,
+          senderChatterType: 1,
+          senderName: "值班机器人",
+          cardId: "card-1",
+          content: { richText: "x".repeat(100_000) },
+        },
+      }),
+    );
+    const snapshot = JSON.parse(await readFile(store.filePath, "utf8"));
+    expect(snapshot.messages[0].raw).toEqual({
+      type: 14,
+      fromType: 1,
+      status: 1,
+      senderChatterType: 1,
+      senderName: "值班机器人",
+      cardId: "card-1",
+    });
+    expect(snapshot.messages[0].content).toBe("告警正文");
+    expect(snapshot.messages[0].categories).toEqual(["mention", "watched_group", "watched_user"]);
+  });
+
+  it("compacts legacy snapshots and resets interrupted syncs on startup", async () => {
+    const { home, store } = await setup();
+    await ingest(store, message());
+    const snapshot = JSON.parse(await readFile(store.filePath, "utf8"));
+    snapshot.messages[0].raw = {
+      ...snapshot.messages[0].raw,
+      content: { richText: "x".repeat(100_000) },
+    };
+    snapshot.sync = [
+      {
+        accountId: "account-a",
+        state: "syncing",
+        coverage: "seven_days",
+        updatedAt: "2026-12-19T07:00:00.000Z",
+        error: null,
+      },
+    ];
+    await writeFile(store.filePath, JSON.stringify(snapshot));
+    const reopened = new LarkWorkbenchStore(home);
+    await reopened.initialize();
+    const saved = JSON.parse(await readFile(store.filePath, "utf8"));
+    expect(saved.messages[0].raw).toEqual({ type: 2, fromType: 1 });
+    expect(saved.sync[0]).toMatchObject({
+      state: "error",
+      error: "上次同步中断，请重新同步。",
+    });
+  });
+
+  it("persists a whole ingest batch with one atomic snapshot write", async () => {
+    const { store } = await setup();
+    const write = privateFiles.writePrivateFileAtomic;
+    const spy = vi
+      .spyOn(privateFiles, "writePrivateFileAtomic")
+      .mockImplementation((target, data) => write(target, data));
+    const first = message({ messageId: "batch-1" });
+    const second = message({ messageId: "batch-2" });
+    const stored = await store.ingestBatch([
+      {
+        conversation: {
+          accountId: "account-a",
+          chatId: "100",
+          chatType: "group",
+          name: "Batch",
+        },
+        input: {
+          accountId: "account-a",
+          accountVersion: 1,
+          userId: "400",
+          message: first,
+          source: "history",
+        },
+      },
+      {
+        input: {
+          accountId: "account-a",
+          accountVersion: 1,
+          userId: "400",
+          message: second,
+          source: "history",
+        },
+      },
+    ]);
+    expect(stored.map((entry) => entry?.messageId)).toEqual(["batch-1", "batch-2"]);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(
+      store.messages({ op: "messages", accountId: "account-a", filter: "messages" }).messages,
+    ).toHaveLength(2);
   });
 });

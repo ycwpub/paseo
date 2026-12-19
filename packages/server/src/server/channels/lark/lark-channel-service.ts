@@ -1204,6 +1204,7 @@ export class LarkChannelService {
     this.host = options.host;
     this.workbench = new LarkWorkbenchService(this.paseoHome, {
       identity: this.userIdentity,
+      logger: this.logger,
       tasks: (accountId) => {
         const tasks = [
           ...this.substituteTaskStore.list(),

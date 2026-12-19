@@ -106,7 +106,7 @@ describe("private Lark workbench inbox persistence", () => {
     expect(second.messages.map((m) => m.content)).toEqual(["Old NEEDLE original"]);
     expect(second.hasMore).toBe(false);
   });
-  it("searches historical matters and uncategorized messages within one account", async () => {
+  it("searches historical matters and filters uncategorized noise within one account", async () => {
     const { store } = await setup();
     await ingest(store, message({ messageId: "done", content: "查找历史事项" }));
     await store.complete("account-a", ["done"], true);
@@ -140,8 +140,7 @@ describe("private Lark workbench inbox persistence", () => {
       filter: "messages",
       search: "普通",
     });
-    expect(messages.messages.map((m) => m.messageId)).toEqual(["plain"]);
-    expect(messages.messages[0].categories).toEqual([]);
+    expect(messages.messages).toEqual([]);
     expect(
       store.messages({
         op: "messages",
@@ -305,7 +304,7 @@ describe("private Lark workbench inbox persistence", () => {
       store.messages({ op: "messages", accountId: "account-a", filter: "all" }).messages,
     ).toHaveLength(0);
     const result = store.messages({ op: "messages", accountId: "account-a", filter: "messages" });
-    expect(result.messages).toHaveLength(2);
+    expect(result.messages).toHaveLength(1);
     expect(result.messages.find((entry) => entry.messageId === "300")).toMatchObject({
       outbound: true,
       categories: [],

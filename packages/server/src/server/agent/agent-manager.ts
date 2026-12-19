@@ -751,6 +751,8 @@ export interface AgentManagerOptions {
   idFactory?: () => string;
   registry?: AgentStorage;
   onAgentAttention?: AgentAttentionCallback;
+  /** Project-level quiet completion suppresses finished/error/permission attention. */
+  isAttentionSuppressed?: (input: { workspaceId?: string; cwd: string }) => boolean;
   onWorkspaceStateMayHaveChanged?: (params: { cwd: string }) => void;
   timeline?: AgentTimeline;
   terminalManager?: TerminalManager | null;
@@ -1642,6 +1644,7 @@ export class AgentManager {
   ) => ProviderPaseoToolsPolicy | undefined;
   private appendSystemPrompt: string;
   private onAgentAttention?: AgentAttentionCallback;
+  private readonly isAttentionSuppressed?: AgentManagerOptions["isAttentionSuppressed"];
   private onAgentArchived?: AgentArchivedCallback;
   private onWorkspaceStateMayHaveChanged?: (params: { cwd: string }) => void;
   private logger: Logger;
@@ -1684,6 +1687,7 @@ export class AgentManager {
     this.idFactory = options.idFactory ?? (() => randomUUID());
     this.registry = options?.registry;
     this.onAgentAttention = options?.onAgentAttention;
+    this.isAttentionSuppressed = options.isAttentionSuppressed;
     this.onWorkspaceStateMayHaveChanged = options?.onWorkspaceStateMayHaveChanged;
     this.mcpBaseUrl = options?.mcpBaseUrl ?? null;
     this.mcpAuthToken = options?.mcpAuthToken ?? null;
@@ -10612,8 +10616,12 @@ export class AgentManager {
     const hadPendingPermissions = agent.pendingPermissions.size > 0;
     agent.pendingPermissions.set(event.request.id, event.request);
     this.refreshSessionPersistence(agent);
-    if (!hadPendingPermissions && raisesAttention(agent)) {
-      this.broadcastAgentAttention(agent, "permission");
+    if (!hadPendingPermissions) {
+      if (this.agentRaisesAttention(agent)) {
+        this.broadcastAgentAttention(agent, "permission");
+      } else {
+        this.clearSuppressedAttention(agent);
+      }
     }
     this.emitState(agent);
   }
@@ -11000,7 +11008,8 @@ export class AgentManager {
       return;
     }
 
-    if (!raisesAttention(agent)) {
+    if (!this.agentRaisesAttention(agent)) {
+      this.clearSuppressedAttention(agent);
       return;
     }
 
@@ -11031,8 +11040,25 @@ export class AgentManager {
   // The failed state is only shown while error attention is unread, so every new failure raises
   // it, including one that keeps the lifecycle at "error". An error outranks an unread finish,
   // which would otherwise make the failure look green.
+  private agentRaisesAttention(
+    agent: Pick<ManagedAgent, "internal" | "background" | "cwd" | "workspaceId">,
+  ): boolean {
+    if (!raisesAttention(agent)) return false;
+    return !this.isAttentionSuppressed?.({
+      workspaceId: agent.workspaceId ?? undefined,
+      cwd: agent.cwd,
+    });
+  }
+
+  private clearSuppressedAttention(agent: ManagedAgent): void {
+    if (!agent.attention.requiresAttention) return;
+    agent.attention = { requiresAttention: false };
+    this.emitState(agent);
+  }
+
   private raiseErrorAttention(agent: ManagedAgent): void {
-    if (!raisesAttention(agent)) {
+    if (!this.agentRaisesAttention(agent)) {
+      this.clearSuppressedAttention(agent);
       return;
     }
     if (agent.attention.requiresAttention && agent.attention.attentionReason !== "finished") {

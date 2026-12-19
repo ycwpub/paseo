@@ -52,6 +52,25 @@ describe("飞书工作台事项总结", () => {
     ).toEqual({ kind: "need_context", before: 6, after: 2 });
     expect(() => parseMatterSummaryModelOutput('{"action":"final"}')).toThrow("未返回总结内容");
   });
+  it("宽松解析数字 id、sourceMessageIds 与 completed 等模型输出变体", () => {
+    const parsed = parseMatterSummaryModelOutput(
+      '```json\n{"action":"final","summary":"总结","subMatters":[{"id":21,"name":"跟进发票","description":"已提交","completed":true,"sourceMessageIds":["m1",42]}]}\n```',
+    );
+    expect(parsed).toEqual({
+      kind: "final",
+      summary: "总结",
+      subMatters: [
+        {
+          id: "21",
+          title: "跟进发票",
+          summary: "已提交",
+          status: "done",
+          messageIds: ["m1", "42"],
+        },
+      ],
+    });
+    expect(() => parseMatterSummaryModelOutput("not json")).toThrow("未返回有效 JSON");
+  });
   it("合并子事项时保留已有 id、按标题匹配并过滤不存在的消息", () => {
     const matter = {
       ...matterFor([message(), message({ id: "i2", messageId: "m2", createTime: base + 1000 })]),

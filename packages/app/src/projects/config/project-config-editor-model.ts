@@ -67,6 +67,7 @@ export interface ProjectInstructionTemplateDraft {
 
 export interface ProjectConfigDraft extends BaseProjectConfigDraft {
   projectAutoArchive: AutoArchiveDraft;
+  projectQuietCompletion: boolean;
   projectDirectoryMode: "single" | "multiple";
   projectDirectories: Record<ProjectDirectoryKey, ProjectDirectoryDraft[]>;
   projectIndexAutoGenerate: boolean;
@@ -241,6 +242,7 @@ export function configToDraft(config: PaseoConfigRaw | null | undefined): Projec
   return {
     ...configToBaseDraft(config),
     projectAutoArchive: projectAutoArchiveToDraft(config ?? {}),
+    projectQuietCompletion: config?.project?.quietCompletion === true,
     projectDirectoryMode: config?.project?.directoryMode ?? "single",
     projectDirectories: projectDirectoriesToDraft(config),
     projectIndexAutoGenerate: config?.project?.indexSkill?.autoGenerate === true,
@@ -272,6 +274,8 @@ export function applyDraftToConfig(input: {
       action: input.draft.projectAutoArchive.action ?? "archive",
     };
   }
+  if (input.draft.projectQuietCompletion) nextProject.quietCompletion = true;
+  else delete nextProject.quietCompletion;
   nextProject.directoryMode = input.draft.projectDirectoryMode;
 
   const nextDirectories: Record<string, unknown> = {

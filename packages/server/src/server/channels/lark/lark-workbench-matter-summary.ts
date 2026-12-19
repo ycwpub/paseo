@@ -6,6 +6,7 @@ import type {
   LarkWorkbenchSubMatter,
 } from "@getpaseo/protocol/channel/lark/workbench-types";
 import { messageDigest } from "./lark-workbench-matters.js";
+import { LarkUserError } from "./user-session/errors.js";
 
 export const MATTER_SUMMARY_MAX_CALLS = 3;
 export const MATTER_SUMMARY_MAX_SUB_MATTERS = 50;
@@ -17,25 +18,112 @@ const ModelSubMatterSchema = z.object({
   status: z.enum(["open", "done"]).default("open"),
   messageIds: z.array(z.string().min(1)).max(200).default([]),
 });
-const ModelResponseSchema = z.object({
-  action: z.enum(["final", "need_context"]).optional(),
-  contextRequest: z
-    .object({
-      before: z.number().int().nonnegative().optional(),
-      after: z.number().int().nonnegative().optional(),
-    })
-    .optional(),
-  summary: z.string().max(20000).optional(),
-  subMatters: z.array(ModelSubMatterSchema).max(MATTER_SUMMARY_MAX_SUB_MATTERS).optional(),
-});
+export type MatterSummarySubMatterInput = z.infer<typeof ModelSubMatterSchema>;
 export type MatterSummaryModelResponse =
   | { kind: "need_context"; before?: number; after?: number; reason?: string }
-  | { kind: "final"; summary: string; subMatters: z.infer<typeof ModelSubMatterSchema>[] };
+  | { kind: "final"; summary: string; subMatters: MatterSummarySubMatterInput[] };
+
+function textValue(value: unknown): string | undefined {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return undefined;
+}
+function idValue(value: unknown): string | undefined {
+  const text = textValue(value)?.trim();
+  return text ? text : undefined;
+}
+function statusValue(value: unknown): "open" | "done" {
+  const normalized = textValue(value)?.trim().toLowerCase() ?? "";
+  if (["done", "completed", "complete", "finished", "closed", "resolved"].includes(normalized))
+    return "done";
+  if (value === true) return "done";
+  return "open";
+}
+function messageIdList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const ids: string[] = [];
+  for (const entry of value) {
+    const id = idValue(entry);
+    if (id && !ids.includes(id)) ids.push(id);
+    if (ids.length >= 200) break;
+  }
+  return ids;
+}
+function normalizeSubMatterInput(value: unknown): MatterSummarySubMatterInput | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const title =
+    idValue(record.title) ??
+    idValue(record.name) ??
+    idValue(record.subject) ??
+    idValue(record.content);
+  if (!title) return null;
+  const summary =
+    idValue(record.summary) ??
+    idValue(record.description) ??
+    idValue(record.detail) ??
+    idValue(record.details) ??
+    "";
+  return {
+    id: idValue(record.id),
+    title: title.slice(0, 200),
+    summary: summary.slice(0, 4000),
+    status: statusValue(record.status ?? record.state ?? record.completed),
+    messageIds: messageIdList(
+      record.messageIds ?? record.sourceMessageIds ?? record.messages ?? record.message_ids,
+    ),
+  };
+}
+function actionValue(rawAction: string | undefined): "final" | "need_context" | undefined {
+  if (["need_context", "need-more-context", "needcontext"].includes(rawAction ?? ""))
+    return "need_context";
+  if (rawAction === "final" || rawAction === undefined) return "final";
+  return undefined;
+}
+function contextRequestValue(record: Record<string, unknown>): Record<string, unknown> {
+  if (record.contextRequest && typeof record.contextRequest === "object")
+    return record.contextRequest as Record<string, unknown>;
+  if (record.context && typeof record.context === "object")
+    return record.context as Record<string, unknown>;
+  return {};
+}
+function parseRawModelResponse(value: unknown): {
+  action?: "final" | "need_context";
+  before?: number;
+  after?: number;
+  summary?: string;
+  subMatters: MatterSummarySubMatterInput[];
+} {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new LarkUserError("总结模型未返回有效 JSON，请重试。");
+  const record = value as Record<string, unknown>;
+  const action = actionValue(idValue(record.action)?.trim().toLowerCase());
+  const request = contextRequestValue(record);
+  const integerValue = (entry: unknown) => {
+    const numeric = typeof entry === "number" ? entry : Number(textValue(entry));
+    return Number.isInteger(numeric) && numeric >= 0 ? numeric : undefined;
+  };
+  const rawSubMatters =
+    record.subMatters ?? record.sub_matters ?? record.submatters ?? record.items ?? record.tasks;
+  const subMatters = Array.isArray(rawSubMatters)
+    ? rawSubMatters
+        .map(normalizeSubMatterInput)
+        .filter((entry): entry is MatterSummarySubMatterInput => entry !== null)
+        .slice(0, MATTER_SUMMARY_MAX_SUB_MATTERS)
+    : [];
+  return {
+    action,
+    before: integerValue(request.before ?? record.before),
+    after: integerValue(request.after ?? record.after),
+    summary: textValue(record.summary ?? record.content),
+    subMatters,
+  };
+}
 
 function extractJson(text: string): unknown {
   const trimmed = text.trim();
   const withoutFence = trimmed
-    .replace(/^```(?:json)?\s*/iu, "")
+    .replace(/^```(?:json|JSON)?\s*/u, "")
     .replace(/\s*```$/u, "")
     .trim();
   try {
@@ -43,22 +131,33 @@ function extractJson(text: string): unknown {
   } catch {
     const start = withoutFence.indexOf("{");
     const end = withoutFence.lastIndexOf("}");
-    if (start >= 0 && end > start) return JSON.parse(withoutFence.slice(start, end + 1));
-    throw new Error("总结模型未返回有效 JSON。");
+    if (start >= 0 && end > start) {
+      try {
+        return JSON.parse(withoutFence.slice(start, end + 1));
+      } catch {
+        /* Fall through to the friendly error below. */
+      }
+    }
+    throw new LarkUserError("总结模型未返回有效 JSON，请重试或更换模型。");
   }
 }
 
 export function parseMatterSummaryModelOutput(text: string): MatterSummaryModelResponse {
-  const parsed = ModelResponseSchema.parse(extractJson(text));
+  const parsed = parseRawModelResponse(extractJson(text));
   if (parsed.action === "need_context" && !parsed.summary?.trim()) {
-    const before = parsed.contextRequest?.before;
-    const after = parsed.contextRequest?.after;
+    const before = parsed.before;
+    const after = parsed.after;
     if (before === undefined && after === undefined)
-      throw new Error("总结模型请求更多上下文时未提供前后数量。");
+      throw new LarkUserError("总结模型请求更多上下文时未提供前后数量。");
     return { kind: "need_context", before, after };
   }
-  if (!parsed.summary?.trim()) throw new Error("总结模型未返回总结内容。");
-  return { kind: "final", summary: parsed.summary.trim(), subMatters: parsed.subMatters ?? [] };
+  if (!parsed.summary?.trim())
+    throw new LarkUserError("总结模型未返回总结内容，请重试或更换模型。");
+  return {
+    kind: "final",
+    summary: parsed.summary.trim().slice(0, 20000),
+    subMatters: parsed.subMatters,
+  };
 }
 
 function subMatterId(matterId: string, title: string, index: number, used: Set<string>): string {
@@ -72,7 +171,7 @@ function subMatterId(matterId: string, title: string, index: number, used: Set<s
 }
 
 export function normalizeSubMatters(
-  raw: readonly z.infer<typeof ModelSubMatterSchema>[],
+  raw: readonly MatterSummarySubMatterInput[],
   matter: LarkWorkbenchMatter,
   now = new Date().toISOString(),
 ): LarkWorkbenchSubMatter[] {
@@ -176,7 +275,7 @@ export function buildMatterSummaryPrompt(input: {
               title: "子事项标题",
               summary: "子事项说明",
               status: "open | done",
-              messageIds: ["关联消息 ID"],
+              messageIds: ["关联消息 ID（字符串，必须是 context.sourceMessageIds 中的值）"],
             },
           ],
         }
@@ -184,9 +283,9 @@ export function buildMatterSummaryPrompt(input: {
           action: "final | need_context",
           contextRequest: { before: "需要扩展的前置消息数", after: "需要扩展的后置消息数" },
           summary: "action=final 时填写",
-          subMatters: "action=final 时填写",
+          subMatters: "action=final 时填写，字段名必须为 subMatters",
         },
-    rule: "只返回 JSON。默认已包含每条 @ 消息前后各 3 条消息；若不足以判断任务或子事项，且 mustFinalize=false，可返回 action=need_context 并给出更大的 before/after；否则返回 action=final。更新子事项时保留已有 id、合并重复内容、用 status 标记已完成或未完成。",
+    rule: "只返回 JSON。默认已包含每条 @ 消息前后各 3 条消息；若不足以判断任务或子事项，且 mustFinalize=false，可返回 action=need_context 并给出更大的 before/after；否则返回 action=final。更新子事项时保留已有 id、合并重复内容、用 status 标记已完成或未完成。子事项数组字段名必须是 subMatters；子事项状态使用 status=open|done（不要使用 completed）；关联消息字段名必须是 messageIds 字符串数组（不要使用 sourceMessageIds）；id 必须是字符串（数字 id 可省略）。",
   };
   return JSON.stringify(payload);
 }

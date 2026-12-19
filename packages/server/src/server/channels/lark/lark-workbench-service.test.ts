@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 import { LarkUserIdentityService } from "./user-session/service.js";
 import { LarkWorkbenchService, type WorkbenchAIInput } from "./lark-workbench-service.js";
@@ -221,6 +222,11 @@ it("automatically expands @ context and incrementally updates the chat matter su
       return { agentId: "agent-summary", summary: reply };
     },
   });
+  await s.service.manage("cfg", {
+    op: "configure",
+    accountId: s.account.id,
+    config: { watchedChatIds: ["20"] },
+  });
   s.service.start();
   for (let index = 0; index < 8; index++) {
     await s.identity.runtime.receive(
@@ -356,7 +362,7 @@ it("enriches original sender metadata and exposes unavailable membership rather 
   await s.identity.runtime.receive(
     s.account.id,
     s.account.version,
-    { ...message("105"), chatType: 2 },
+    { ...message("105"), chatType: 2, atMe: true, atUserIds: ["1"] },
     "realtime",
   );
   const result = await s.service.manage("r", {
@@ -758,4 +764,199 @@ it("does not inherit an account scenario over an explicit conversation model", a
   expect(s.runAI).toHaveBeenCalledWith(
     expect.objectContaining({ model: "explicit", modelScenarioId: undefined }),
   );
+});
+it("filters AI-summarized matters for the board and delegates matter handling", async () => {
+  const s = await setup({
+    runAI: async (input) => ({
+      agentId: "agent-handle",
+      summary: input.kind === "handle" ? "AI 处理结果" : "summary",
+    }),
+  });
+  await s.identity.runtime.receive(
+    s.account.id,
+    s.account.version,
+    { ...message("501"), fromId: "2", raw: { fromType: 1, senderName: "小王" } },
+    "realtime",
+  );
+  await s.identity.runtime.receive(
+    s.account.id,
+    s.account.version,
+    {
+      ...message("502"),
+      chatId: "11",
+      chatType: 2,
+      fromId: "2",
+      content: "@我 请处理",
+      atMe: true,
+      atUserIds: ["1"],
+      raw: { fromType: 1, senderName: "小王" },
+    },
+    "realtime",
+  );
+  const all = await s.service.manage("all", {
+    op: "matters",
+    accountId: s.account.id,
+  });
+  const privateMatter = all.matters!.find((matter) => matter.chatId === "10")!;
+  await s.service.store.updateMatterSummary({
+    accountId: s.account.id,
+    chatId: "10",
+    patch: {
+      summary: "已总结私聊",
+      summaryStatus: "ready",
+      summaryUpdatedAt: new Date().toISOString(),
+    },
+  });
+  const board = await s.service.manage("board", {
+    op: "matters",
+    accountId: s.account.id,
+    summarized: true,
+  });
+  expect(board.matters?.map((matter) => matter.chatId)).toEqual(["10"]);
+  expect(board.counts).toMatchObject({ summarized: 1 });
+  const review = await s.service.manage("handle-review", {
+    op: "handle_matter",
+    accountId: s.account.id,
+    matterId: privateMatter.id,
+    sendMode: "review",
+  });
+  expect(review.error).toBeNull();
+  expect(review.receipt).toBeUndefined();
+  expect(review.handoff).toMatchObject({
+    matterId: privateMatter.id,
+    chatId: "10",
+    text: "AI 处理结果",
+    sendMode: "review",
+  });
+  expect(s.sendText).not.toHaveBeenCalled();
+  expect(s.runAI).toHaveBeenCalledWith(
+    expect.objectContaining({
+      kind: "handle",
+      awaitResult: true,
+      messages: [expect.objectContaining({ messageId: "501" })],
+    }),
+  );
+  const auto = await s.service.manage("handle-auto", {
+    op: "handle_matter",
+    accountId: s.account.id,
+    matterId: privateMatter.id,
+    sendMode: "auto",
+  });
+  expect(auto.error).toBeNull();
+  expect(auto.handoff).toMatchObject({ sendMode: "auto", text: "AI 处理结果" });
+  expect(auto.receipt).toMatchObject({ state: "sent", messageId: "999" });
+  expect(s.sendText).toHaveBeenCalledWith(
+    expect.objectContaining({
+      chatId: "10",
+      text: "AI 处理结果",
+      requestId: auto.handoff!.clientRequestId,
+    }),
+  );
+});
+it("filters ignored chats and bots before persistence", async () => {
+  const s = await setup();
+  await s.service.manage("ignore", {
+    op: "configure",
+    accountId: s.account.id,
+    config: { ignoredChatIds: ["20"], ignoredBotIds: ["9"] },
+  });
+  await s.identity.runtime.receive(
+    s.account.id,
+    s.account.version,
+    {
+      ...message("601"),
+      chatId: "20",
+      chatType: 2,
+      fromId: "2",
+      atMe: true,
+      atUserIds: ["1"],
+      raw: { type: 2, fromType: 1, senderName: "小王" },
+    },
+    "realtime",
+  );
+  await s.identity.runtime.receive(
+    s.account.id,
+    s.account.version,
+    { ...message("602"), chatId: "10", chatType: 1, fromId: "9", raw: { type: 2, fromType: 1 } },
+    "realtime",
+  );
+  await s.identity.runtime.receive(
+    s.account.id,
+    s.account.version,
+    { ...message("603"), chatId: "10", chatType: 1, fromId: "2", raw: { type: 2, fromType: 1 } },
+    "realtime",
+  );
+  const result = await s.service.manage("r", {
+    op: "messages",
+    accountId: s.account.id,
+    filter: "messages",
+  });
+  expect(result.messages?.map((entry) => entry.messageId)).toEqual(["603"]);
+});
+it("sends text with @mentions and uploaded images then caches outbound images", async () => {
+  const s = await setup();
+  s.client.resolveUsers = async (ids) =>
+    ids.map((id) => ({ id, name: "张三", type: 1, avatarUrl: "", email: "" }));
+  s.client.uploadImage = vi.fn(async () => ({ imageKey: "img1" }));
+  s.client.sendImage = vi.fn(async () => ({ messageId: "1000" }));
+  const response = await s.service.manage("send", {
+    op: "send",
+    accountId: s.account.id,
+    chatId: "10",
+    text: "请看",
+    mentions: ["2"],
+    images: [{ dataBase64: "aGVsbG8=", mimeType: "image/png", fileName: "a.png" }],
+    clientRequestId: "rich-send",
+  });
+  expect(response.error).toBeNull();
+  expect(response.receipt).toMatchObject({ state: "sent", messageId: "999" });
+  expect(s.sendText).toHaveBeenCalledWith(
+    expect.objectContaining({
+      text: "请看 @张三",
+      mentions: [{ userId: "2", content: "张三", offset: 3 }],
+    }),
+  );
+  expect(s.client.uploadImage).toHaveBeenCalledWith(
+    expect.objectContaining({ fileName: "a.png", mimeType: "image/png" }),
+  );
+  expect(s.client.sendImage).toHaveBeenCalledWith(
+    expect.objectContaining({ chatId: "10", imageKey: "img1" }),
+  );
+  const stored = await s.service.manage("r", {
+    op: "messages",
+    accountId: s.account.id,
+    filter: "messages",
+  });
+  expect(stored.messages?.map((entry) => entry.content)).toEqual(["[图片]", "请看 @张三"]);
+  expect(stored.messages?.[0]).toMatchObject({ images: [{ key: "img1" }] });
+});
+it("downloads a message image as a data resource for the workbench", async () => {
+  const s = await setup();
+  await s.service.store.ingest({
+    accountId: s.account.id,
+    accountVersion: s.account.version,
+    userId: "1",
+    source: "realtime",
+    message: {
+      ...message("701"),
+      chatId: "10",
+      chatType: 1,
+      fromId: "2",
+      content: "[图片]",
+      raw: { type: 5, fromType: 1, content: JSON.stringify({ imageKey: "img2" }) },
+    },
+  });
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  s.client.downloadResource = vi.fn(async () => Readable.from([png]));
+  const response = await s.service.manage("img", {
+    op: "image",
+    accountId: s.account.id,
+    messageId: "701",
+    key: "img2",
+  });
+  expect(response.error).toBeNull();
+  expect(response.resource).toEqual({
+    mimeType: "image/png",
+    dataBase64: png.toString("base64"),
+  });
 });

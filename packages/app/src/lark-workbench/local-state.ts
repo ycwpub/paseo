@@ -10,6 +10,21 @@ const requestSchema = z.object({
   text: z.string(),
   state: z.enum(["sending", "unknown"]),
 });
+const handoffSchema = z.object({
+  matterId: z.string(),
+  chatId: z.string(),
+  threadId: z.string().optional(),
+  text: z.string(),
+  sendMode: z.enum(["review", "auto"]),
+  clientRequestId: z.string(),
+  receipt: z
+    .object({
+      state: z.enum(["sending", "sent", "failed", "unknown"]),
+      messageId: z.string().nullable().optional(),
+      error: z.string().nullable().optional(),
+    })
+    .optional(),
+});
 const schema = z.object({
   drafts: z.record(z.string(), z.string()),
   requests: z.record(z.string(), requestSchema),
@@ -32,12 +47,14 @@ const schema = z.object({
       }),
     )
     .default({}),
+  handoffs: z.record(z.string(), handoffSchema).default({}),
 });
 type Saved = z.infer<typeof schema>;
 interface LocalState extends Saved {
   aiPending: Record<string, boolean>;
   setAiPending: (key: string, pending: boolean) => void;
   setAi: (key: string, result: Saved["ai"][string]) => void;
+  setHandoff: (matterId: string, handoff: Saved["handoffs"][string]) => void;
   setDraft: (key: string, text: string) => void;
   setAccount: (serverId: string, accountId: string) => void;
   beginSend: (key: string, text: string) => z.infer<typeof requestSchema>;
@@ -51,9 +68,12 @@ export const useWorkbenchLocalState = create<LocalState>()(
       accounts: {},
       ai: {},
       aiPending: {},
+      handoffs: {},
       setAi: (key, result) => set((state) => ({ ai: { ...state.ai, [key]: result } })),
       setAiPending: (key, pending) =>
         set((state) => ({ aiPending: { ...state.aiPending, [key]: pending } })),
+      setHandoff: (matterId, handoff) =>
+        set((state) => ({ handoffs: { ...state.handoffs, [matterId]: handoff } })),
       setDraft: (key, text) => set((state) => ({ drafts: { ...state.drafts, [key]: text } })),
       setAccount: (serverId, accountId) =>
         set((state) => ({ accounts: { ...state.accounts, [serverId]: accountId } })),
@@ -86,7 +106,13 @@ export const useWorkbenchLocalState = create<LocalState>()(
     {
       name: "lark-workbench-local",
       storage: createValidatedPersistStorage(AsyncStorage, schema),
-      partialize: ({ drafts, requests, accounts, ai }) => ({ drafts, requests, accounts, ai }),
+      partialize: ({ drafts, requests, accounts, ai, handoffs }) => ({
+        drafts,
+        requests,
+        accounts,
+        ai,
+        handoffs,
+      }),
     },
   ),
 );

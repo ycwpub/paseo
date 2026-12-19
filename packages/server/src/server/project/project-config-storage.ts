@@ -29,6 +29,32 @@ export type ProjectConfigStorageProject = Pick<PersistedProjectRecord, "projectI
 
 const policyListeners = new Map<string, Set<(projectId: string) => void>>();
 const archiveListeners = new Map<string, Set<(projectId: string) => void>>();
+const quietCompletionListeners = new Map<string, Set<(projectId: string) => void>>();
+
+function emitProjectQuietCompletionChanges(
+  paseoHome: string,
+  projectId: string,
+  before: PaseoConfigRaw | null,
+  after: PaseoConfigRaw,
+): void {
+  if (before?.project?.quietCompletion === after.project?.quietCompletion) return;
+  for (const listener of quietCompletionListeners.get(path.resolve(paseoHome)) ?? [])
+    listener(projectId);
+}
+
+export function subscribeProjectQuietCompletionChanges(
+  paseoHome: string,
+  listener: (projectId: string) => void,
+): () => void {
+  const key = path.resolve(paseoHome);
+  const listeners = quietCompletionListeners.get(key) ?? new Set<(projectId: string) => void>();
+  listeners.add(listener);
+  quietCompletionListeners.set(key, listeners);
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) quietCompletionListeners.delete(key);
+  };
+}
 
 function emitProjectArchiveChanges(
   paseoHome: string,
@@ -314,6 +340,12 @@ export async function writeProjectConfigForProject(input: {
   });
   if (!writeResult.ok) return writeResult;
   emitProjectArchiveChanges(
+    input.paseoHome,
+    input.project.projectId,
+    current.config,
+    writeResult.config,
+  );
+  emitProjectQuietCompletionChanges(
     input.paseoHome,
     input.project.projectId,
     current.config,

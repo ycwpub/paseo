@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQueryClient } from "@tanstack/react-query";
 import { useFetchQuery } from "@/data/query";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
@@ -22,8 +22,9 @@ export function useWorkbench(
   const filter = query.filter ?? "messages";
   const completed = query.completed;
   const search = query.search?.trim() || undefined;
+  const summarized = query.summarized === true;
   const messageView = filter === "messages" || filter === "bot_private";
-  const scopeKey = JSON.stringify([accountId, filter, completed, search]);
+  const scopeKey = JSON.stringify([accountId, filter, completed, search, summarized]);
   const [pagination, setPagination] = useState({ scopeKey, pages: 1 });
   const pages = pagination.scopeKey === scopeKey ? pagination.pages : 1;
   const request = useCallback(
@@ -32,7 +33,12 @@ export function useWorkbench(
       if (!supported) throw new Error("当前主机不支持飞书工作台，请升级主机");
       const result = await client.manageLarkWorkbench(action);
       if (result.error) throw new Error(result.error);
-      if (action.op !== "list" && action.op !== "messages" && action.op !== "profile") {
+      if (
+        action.op !== "list" &&
+        action.op !== "messages" &&
+        action.op !== "profile" &&
+        action.op !== "image"
+      ) {
         await queryClient.invalidateQueries({ queryKey: ["lark-workbench", serverId] });
       }
       return result;
@@ -60,6 +66,7 @@ export function useWorkbench(
       pages,
     ],
     dataShape: "value",
+    placeholderData: keepPreviousData,
     staleTimeMs: 5000,
     refetchInterval: 10000,
     enabled: connected && supported && !!client && !!accountId && messageView,
@@ -98,9 +105,11 @@ export function useWorkbench(
       filter,
       completed ?? "any",
       search ?? "",
+      summarized,
       pages,
     ],
     dataShape: "value",
+    placeholderData: keepPreviousData,
     staleTimeMs: 5000,
     refetchInterval: 10000,
     enabled: connected && supported && !!client && !!accountId && !messageView,
@@ -115,6 +124,7 @@ export function useWorkbench(
               filter,
               completed,
               search,
+              ...(summarized ? { summarized: true } : {}),
               cursor: result.cursor ?? undefined,
               limit: 100,
             },

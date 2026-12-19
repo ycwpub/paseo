@@ -164,6 +164,7 @@ import {
 import { subscribeProjectHttpPolicyChanges } from "./project/project-config-storage.js";
 import { subscribeProjectArchiveChanges } from "./project/project-config-storage.js";
 import { ProjectAutoArchiveSettings } from "./project/project-auto-archive.js";
+import { ProjectQuietCompletionResolver } from "./project/project-quiet-completion.js";
 import { createProjectAutoArchive } from "./project/project-auto-archive-service.js";
 import { ProjectProxyRecorder } from "./project-call-permissions/project-proxy-recorder.js";
 import { AgentShareStore } from "./agent-share/agent-share-store.js";
@@ -1821,6 +1822,12 @@ async function assemblePaseoDaemon({
     logger,
     { runWorkspaceActivity },
   );
+  const projectQuietCompletion = new ProjectQuietCompletionResolver({
+    paseoHome: config.paseoHome,
+    projects: projectRegistry,
+    workspaces: workspaceRegistry,
+    logger,
+  });
   const workspaceLabelService = createWorkspaceLabelService({
     paseoHome: config.paseoHome,
     workspaceRegistry,
@@ -1975,6 +1982,7 @@ async function assemblePaseoDaemon({
     home: config.paseoHome,
     logger,
   });
+  await projectQuietCompletion.initialize();
   const agentManager: AgentManager = new AgentManager({
     runWorkspaceActivity,
     runWorkspaceLaunch: (id, run) =>
@@ -1999,6 +2007,7 @@ async function assemblePaseoDaemon({
         service: cloudDocumentCacheService,
         logger,
       }),
+    isAttentionSuppressed: (input) => projectQuietCompletion.isSuppressed(input),
     onWorkspaceStateMayHaveChanged: ({ cwd }) => {
       workspaceGitService.onWorkspaceStateMayHaveChanged(cwd);
     },

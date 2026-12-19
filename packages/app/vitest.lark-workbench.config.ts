@@ -4,10 +4,13 @@ import path from "node:path";
 
 export default defineConfig({
   ...config,
+  cacheDir: "/tmp/paseo-lark-workbench-vite-cache",
   optimizeDeps: {
     ...config.optimizeDeps,
     include: [
       ...(config.optimizeDeps?.include ?? []),
+      "react/compiler-runtime",
+      "katex",
       "zustand",
       "zustand/middleware",
       "zod",
@@ -15,6 +18,7 @@ export default defineConfig({
       "invariant",
       "@egjs/hammerjs",
       "@react-native-async-storage/async-storage",
+      "react-native-web > @react-native/normalize-colors",
     ],
   },
   resolve: {

@@ -43,6 +43,8 @@ describe("Lark workbench wire contract", () => {
     { op: "send", accountId: "a", chatId: "123", text: "hello", clientRequestId: "send-1" },
     { op: "conversation", accountId: "a", chatId: "123", settings: { projectId: "p" } },
     { op: "ai", accountId: "a", chatId: "123", kind: "summary" },
+    { op: "matters", accountId: "a", summarized: true },
+    { op: "handle_matter", accountId: "a", matterId: "m1", sendMode: "review" },
   ])("preserves the $op action without normalization on the wire", (action) => {
     expect(
       LarkWorkbenchRequestSchema.parse({

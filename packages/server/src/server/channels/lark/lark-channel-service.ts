@@ -1231,6 +1231,28 @@ export class LarkChannelService {
           ];
         });
       },
+      clearMatterUnread: async ({ accountId, chatIds, agentIds }) => {
+        if (!chatIds.length) return;
+        const chats = new Set(chatIds);
+        const targets = new Set(agentIds);
+        for (const record of await this.agentStorage.listAll()) {
+          const labels = record.labels;
+          if (
+            labels?.channel === "lark-workbench" &&
+            labels["lark.userAccountId"] === accountId &&
+            labels["lark.chatId"] !== undefined &&
+            chats.has(labels["lark.chatId"])
+          )
+            targets.add(record.id);
+        }
+        for (const agentId of targets) {
+          try {
+            await this.agentManager.clearAgentAttention(agentId);
+          } catch (error) {
+            this.logger.warn({ err: error, agentId, accountId }, "工作台清理事项关联未读失败");
+          }
+        }
+      },
       runAI: workbenchAgentRunner({
         createAgent: this.createAgent,
         manager: this.agentManager,

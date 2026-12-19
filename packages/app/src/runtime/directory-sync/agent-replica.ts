@@ -8,6 +8,7 @@ import { type AgentDirectoryDelta } from "@/utils/agent-directory-sync";
 import { reconcileAgentDirectory } from "@/utils/agent-directory-reconciliation";
 import { resolveProjectPlacement } from "@/utils/project-placement";
 import { applyLegacyDaemonWorkspaceOwnership } from "@/workspace/legacy-daemon-workspaces";
+import { dismissDesktopIsland } from "@/desktop/island/desktop-island";
 import {
   applyReplicaWaitStates,
   withReplicaWaitState,
@@ -126,6 +127,7 @@ export class AgentDirectoryReplica {
         : [{ kind: "agent", type: "delete", id: result.agentId }],
     );
     this.notifyStoppedRunning(previous, result.agent);
+    this.notifyAttentionCleared(previous, result.agent);
   }
 
   accept(agent: Agent): Agent {
@@ -172,7 +174,11 @@ export class AgentDirectoryReplica {
         ...Array.from(agents.values(), (value) => this.agentUpsert(value)),
       ]);
     }
-    for (const [agentId, agent] of agents) this.notifyStoppedRunning(previous.get(agentId), agent);
+    for (const [agentId, agent] of agents) {
+      const before = previous.get(agentId);
+      this.notifyStoppedRunning(before, agent);
+      this.notifyAttentionCleared(before, agent);
+    }
     return agents;
   }
 
@@ -244,6 +250,11 @@ export class AgentDirectoryReplica {
 
   private advance(agentId: string): void {
     this.lifecycleVersions.set(agentId, (this.lifecycleVersions.get(agentId) ?? 0) + 1);
+  }
+
+  private notifyAttentionCleared(previous: Agent | undefined, next: Agent | undefined): void {
+    if (!previous?.requiresAttention || !next || next.requiresAttention) return;
+    dismissDesktopIsland(`${this.serverId}:${next.id}`);
   }
 
   private notifyStoppedRunning(previous: Agent | undefined, next: Agent | undefined): void {

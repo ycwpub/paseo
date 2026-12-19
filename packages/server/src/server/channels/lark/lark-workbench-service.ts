@@ -121,6 +121,11 @@ export class LarkWorkbenchService {
         settings: LarkWorkbenchConversationSettings,
       ) => Promise<LarkWorkbenchConversationSettings>;
       tasks?: (accountId?: string) => NonNullable<LarkWorkbenchResponse["tasks"]>;
+      clearMatterUnread?: (input: {
+        accountId: string;
+        chatIds: string[];
+        agentIds: string[];
+      }) => Promise<void> | void;
       matterSummaryDebounceMs?: number;
       logger?: Pick<import("pino").Logger, "warn">;
     },
@@ -542,6 +547,29 @@ export class LarkWorkbenchService {
       if (!applied) this.rescheduleChangedMatter(accountId, chatId, revision);
     }
   }
+  private async clearMatterUnread(
+    accountId: string,
+    matters: readonly { chatId: string }[],
+  ): Promise<void> {
+    const clear = this.options.clearMatterUnread;
+    if (!clear) return;
+    const chatIds = [...new Set(matters.map((matter) => matter.chatId))];
+    const agentIds = new Set(
+      chatIds.flatMap((chatId) => this.store.boundAgentIds(accountId, chatId)),
+    );
+    for (const task of this.options.tasks?.(accountId) ?? []) {
+      if (task.accountId === accountId && chatIds.includes(task.chatId) && task.agentId)
+        agentIds.add(task.agentId);
+    }
+    try {
+      await clear({ accountId, chatIds, agentIds: [...agentIds] });
+    } catch (error) {
+      this.options.logger?.warn(
+        { err: error, accountId, chatIds },
+        "飞书工作台事项完成清理未读失败",
+      );
+    }
+  }
   allowsProcessing(accountId: string) {
     return this.store.config(accountId).enabled && !this.stopped;
   }
@@ -755,7 +783,15 @@ export class LarkWorkbenchService {
       case "complete_matter": {
         if (!this.options.identity.store.account(action.accountId))
           throw new LarkUserError("个人账号不存在。");
+        const completedMatters = action.completed
+          ? action.matterIds.flatMap((id) => {
+              const matter = this.store.matter(action.accountId, id);
+              return matter ? [matter] : [];
+            })
+          : [];
         await this.store.completeMatter(action.accountId, action.matterIds, action.completed);
+        if (completedMatters.length)
+          await this.clearMatterUnread(action.accountId, completedMatters);
         Object.assign(result, this.store.matters({ op: "matters", accountId: action.accountId }));
         return result;
       }

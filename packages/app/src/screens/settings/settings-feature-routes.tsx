@@ -37,6 +37,7 @@ import { UsageScopeScreen } from "@/usage/usage-scope-screen";
 import { ModelScenarioEditor } from "@/model-scenarios/model-scenario-editor";
 import { ModelGatewaySettingsPage } from "@/provider-settings/internal/model-gateway-settings-page";
 import { ModelAggregatorSettingsPage } from "@/provider-settings/internal/model-aggregator-settings-page";
+import { ModelAggregatorTargetPage } from "@/provider-settings/internal/model-aggregator-target-page";
 import { ModelApiSettingsPage } from "@/model-api/model-api-settings-page";
 
 export interface SettingsDetailHeader {
@@ -78,6 +79,14 @@ export function renderNestedSettingsContent(
       return <ModelGatewaySettingsPage serverId={view.serverId} />;
     case "model-aggregator":
       return <ModelAggregatorSettingsPage serverId={view.serverId} />;
+    case "model-aggregator-target":
+      return (
+        <ModelAggregatorTargetPage
+          serverId={view.serverId}
+          targetId={view.targetId}
+          newSourceType={view.newSourceType}
+        />
+      );
     case "model-api":
       return <ModelApiSettingsPage serverId={view.serverId} />;
     case "usage-budget":

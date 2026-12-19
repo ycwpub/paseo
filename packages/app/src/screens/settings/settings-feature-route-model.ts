@@ -34,6 +34,7 @@ export function getSettingsViewServerId(view: SettingsView): string | null {
     case "model-scenario":
     case "model-gateway":
     case "model-aggregator":
+    case "model-aggregator-target":
     case "model-api":
       return view.serverId;
     default:
@@ -48,6 +49,7 @@ const DETAIL_HOST_SECTIONS: Partial<Record<SettingsView["kind"], HostSectionSlug
   "model-scenario": "providers",
   "model-gateway": "providers",
   "model-aggregator": "providers",
+  "model-aggregator-target": "providers",
   "model-api": "providers",
 };
 

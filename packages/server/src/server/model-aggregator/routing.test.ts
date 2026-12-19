@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildUpstreamUrl,
   defaultAggregatorConfig,
+  effectiveRoutes,
   explainRoute,
   orderedRoutes,
   resolveRoute,
@@ -11,10 +12,27 @@ import {
 } from "./routing.js";
 
 const base = defaultAggregatorConfig();
+const legacyRoute = {
+  id: "route_legacy",
+  name: "Legacy",
+  enabled: true,
+  match: "prefix" as const,
+  pattern: "ferry-",
+  priority: 100,
+  targetId: "ferry",
+};
 
 describe("validateAggregatorConfig", () => {
-  it("accepts the default config", () => {
+  it("accepts the default config with source types, target matches and ark base without /v3", () => {
     expect(() => validateAggregatorConfig(base)).not.toThrow();
+    expect(base.routes).toEqual([]);
+    expect(base.targets.find((target) => target.id === "ferry")?.sourceType).toBe("ferry");
+    expect(base.targets.find((target) => target.id === "ferry")?.match?.pattern).toBe("ferry-");
+    const ark = base.targets.find((target) => target.id === "ark");
+    expect(ark?.sourceType).toBe("ark");
+    expect(ark?.baseUrl).toBe("https://ark-cn-beijing.bytedance.net/api");
+    expect(ark?.modelMapping?.prefix).toBe("ark-");
+    expect(ark?.match?.pattern).toBe("ark-");
   });
 
   it("rejects non-loopback host", () => {
@@ -27,7 +45,7 @@ describe("validateAggregatorConfig", () => {
   });
 
   it("rejects routes pointing at missing targets", () => {
-    const config = { ...base, routes: [{ ...base.routes[0], targetId: "nope" }] };
+    const config = { ...base, routes: [{ ...legacyRoute, targetId: "nope" }] };
     expect(() => validateAggregatorConfig(config)).toThrow(/引用的转发目标已删除/);
   });
 
@@ -54,10 +72,16 @@ describe("validateAggregatorConfig", () => {
     expect(() => validateAggregatorConfig(config)).toThrow(/转发循环/);
   });
 
-  it("rejects wildcard patterns without a star", () => {
+  it("rejects wildcard target match patterns without a star", () => {
     const config = {
       ...base,
-      routes: [{ ...base.routes[0], match: "wildcard", pattern: "ferry" }],
+      targets: [
+        {
+          ...base.targets[0]!,
+          match: { enabled: true, match: "wildcard" as const, pattern: "ferry" },
+        },
+      ],
+      routes: [],
     };
     expect(() => validateAggregatorConfig(config)).toThrow(/必须包含/);
   });
@@ -65,6 +89,68 @@ describe("validateAggregatorConfig", () => {
   it("rejects invalid http schemes", () => {
     const config = { ...base, targets: [{ ...base.targets[0], baseUrl: "ftp://127.0.0.1/x" }] };
     expect(() => validateAggregatorConfig(config)).toThrow(/http\/https/);
+  });
+
+  it("rejects legacy /v3 ark base URLs and modelsUrl on ark targets", () => {
+    const legacyArk = {
+      ...base,
+      targets: [
+        {
+          ...base.targets[1]!,
+          baseUrl: "https://ark.example/api/v3",
+        },
+      ],
+    };
+    expect(() => validateAggregatorConfig(legacyArk)).toThrow(/\/v3/);
+
+    const modelsUrlArk = {
+      ...base,
+      targets: [
+        {
+          ...base.targets[1]!,
+          modelsUrl: "https://ark.example/api/v3/models",
+        },
+      ],
+    };
+    expect(() => validateAggregatorConfig(modelsUrlArk)).toThrow(/模型列表/);
+  });
+
+  it("accepts structured ark models with quotas, concurrency and reasoning levels", () => {
+    const config = {
+      ...base,
+      targets: [
+        {
+          ...base.targets[1]!,
+          models: [
+            {
+              endpoint: "ep-20261214193227-fjkqw",
+              modelName: "deepseek-v4-1-flash-261214",
+              displayName: "DeepSeek V4.1 Flash",
+              contextWindow: 200_000,
+              tokensPerMinute: 120_000,
+              maxConcurrency: 4,
+              reasoningEfforts: ["low", "medium", "high"],
+            },
+          ],
+        },
+      ],
+      routes: [],
+    };
+    expect(() => validateAggregatorConfig(config)).not.toThrow();
+  });
+
+  it("rejects duplicate model endpoints on one target", () => {
+    const config = {
+      ...base,
+      targets: [
+        {
+          ...base.targets[1]!,
+          models: [{ endpoint: "ep-one" }, { endpoint: "ep-one", displayName: "duplicate" }],
+        },
+      ],
+      routes: [],
+    };
+    expect(() => validateAggregatorConfig(config)).toThrow(/模型接入点重复/);
   });
 
   it("rejects duplicate target prefixes and cross-target exposed model conflicts", () => {
@@ -121,7 +207,7 @@ describe("validateAggregatorConfig quota", () => {
   };
   const withQuota = () => ({
     ...base,
-    routes: [{ ...base.routes[0], quotaGroupId: "g1" }],
+    routes: [{ ...legacyRoute, quotaGroupId: "g1" }],
     quota,
   });
 
@@ -150,12 +236,12 @@ describe("validateAggregatorConfig quota", () => {
   it("rejects a route referencing a missing quota group or quota config", () => {
     const missingGroup = {
       ...withQuota(),
-      routes: [{ ...base.routes[0], quotaGroupId: "missing" }],
+      routes: [{ ...legacyRoute, targetId: "ferry", quotaGroupId: "missing" }],
     };
     expect(() => validateAggregatorConfig(missingGroup)).toThrow(/额度组不存在/);
     const withoutQuota = {
       ...base,
-      routes: [{ ...base.routes[0], quotaGroupId: "g1" }],
+      routes: [{ ...legacyRoute, quotaGroupId: "g1" }],
     };
     expect(() => validateAggregatorConfig(withoutQuota)).toThrow(/尚未配置额度/);
   });
@@ -191,47 +277,48 @@ describe("validateAggregatorConfig quota", () => {
 
 describe("matching", () => {
   it("matches exact, prefix and wildcard", () => {
+    expect(routeMatchesModel({ ...legacyRoute, match: "exact", pattern: "m1" }, "m1")).toBe(true);
     expect(
-      routeMatchesModel({ ...base.routes[0], match: "exact", pattern: "m1", enabled: true }, "m1"),
+      routeMatchesModel({ ...legacyRoute, match: "prefix", pattern: "ferry-" }, "ferry-x"),
     ).toBe(true);
     expect(
       routeMatchesModel(
-        { ...base.routes[0], match: "prefix", pattern: "ferry-", enabled: true },
-        "ferry-x",
-      ),
-    ).toBe(true);
-    expect(
-      routeMatchesModel(
-        { ...base.routes[0], match: "wildcard", pattern: "ark/*-flash", enabled: true },
+        { ...legacyRoute, match: "wildcard", pattern: "ark/*-flash" },
         "ark/a-flash",
       ),
     ).toBe(true);
   });
 
   it("does not match disabled rules", () => {
-    expect(routeMatchesModel({ ...base.routes[0], enabled: false }, "ferry-x")).toBe(false);
+    expect(routeMatchesModel({ ...legacyRoute, enabled: false }, "ferry-x")).toBe(false);
   });
 
   it("escapes regex metacharacters in wildcard patterns", () => {
     const re = wildcardToRegExp("a.b*");
-    expect(re.test("a.b")).toBe(true); // trailing * matches empty run
+    expect(re.test("a.b")).toBe(true);
     expect(re.test("a.bXYZ")).toBe(true);
-    expect(re.test("axb")).toBe(false); // '.' is a literal dot, not any-char
+    expect(re.test("axb")).toBe(false);
     expect(re.test("aXb")).toBe(false);
   });
 
   it("orders by priority desc with stable tie order", () => {
     const routes = [
-      { ...base.routes[0], id: "low", priority: 1 },
-      { ...base.routes[0], id: "high", priority: 100 },
-      { ...base.routes[0], id: "tie-a", priority: 50 },
-      { ...base.routes[0], id: "tie-b", priority: 50 },
+      { ...legacyRoute, id: "low", priority: 1 },
+      { ...legacyRoute, id: "high", priority: 100 },
+      { ...legacyRoute, id: "tie-a", priority: 50 },
+      { ...legacyRoute, id: "tie-b", priority: 50 },
     ];
     expect(orderedRoutes(routes).map((r) => r.id)).toEqual(["high", "tie-a", "tie-b", "low"]);
   });
 });
 
 describe("resolveRoute", () => {
+  it("derives implicit routes from target match conditions", () => {
+    const routes = effectiveRoutes(base);
+    expect(routes.map((route) => route.targetId)).toEqual(["ferry", "ark"]);
+    expect(routes.every((route) => route.pattern === `${route.targetId}-`)).toBe(true);
+  });
+
   it("routes ferry prefix without rewrite", () => {
     const resolved = resolveRoute(base, "ferry-deepseek");
     expect(resolved?.target.id).toBe("ferry");
@@ -239,16 +326,34 @@ describe("resolveRoute", () => {
     expect(resolved?.modelChanged).toBe(false);
   });
 
-  it("routes ep prefix to ark without rewrite", () => {
-    const resolved = resolveRoute(base, "ep-20261214193227-fjkqw");
-    expect(resolved?.target.id).toBe("ark");
-  });
-
-  it("rewrites ark alias to the real endpoint", () => {
-    const resolved = resolveRoute(base, "ark/deepseek-v4-1-flash");
+  it("routes ark prefix and strips it for the upstream endpoint", () => {
+    const resolved = resolveRoute(base, "ark-ep-20261214193227-fjkqw");
     expect(resolved?.target.id).toBe("ark");
     expect(resolved?.upstreamModel).toBe("ep-20261214193227-fjkqw");
     expect(resolved?.modelChanged).toBe(true);
+  });
+
+  it("supports explicit renames and model overrides on legacy routes", () => {
+    const config = {
+      ...base,
+      targets: [
+        {
+          ...base.targets[1]!,
+          modelMapping: { prefix: "ark-", renames: { "ep-real": "deepseek" } },
+        },
+      ],
+      routes: [
+        {
+          ...legacyRoute,
+          id: "legacy-alias",
+          targetId: "ark",
+          pattern: "team/",
+          modelOverride: "ep-x",
+        },
+      ],
+    };
+    expect(resolveRoute(config, "ark-deepseek")?.upstreamModel).toBe("ep-real");
+    expect(resolveRoute(config, "team/anything")?.upstreamModel).toBe("ep-x");
   });
 
   it("returns undefined for unknown models", () => {
@@ -261,15 +366,22 @@ describe("resolveRoute", () => {
     expect(resolved?.target.id).toBe("ark");
   });
 
-  it("first matching rule wins by priority", () => {
+  it("first matching rule wins by priority across target matches and legacy routes", () => {
     const config = {
       ...base,
-      routes: [
-        { ...base.routes[0], id: "r-low", match: "prefix", pattern: "m-", priority: 10 },
-        { ...base.routes[0], id: "r-high", match: "exact", pattern: "m-x", priority: 999 },
+      targets: [
+        {
+          ...base.targets[0]!,
+          match: { enabled: true, match: "prefix" as const, pattern: "m-", priority: 10 },
+        },
+        {
+          ...base.targets[1]!,
+          match: { enabled: true, match: "exact" as const, pattern: "m-x", priority: 999 },
+        },
       ],
+      routes: [],
     };
-    expect(resolveRoute(config, "m-x")?.route.id).toBe("r-high");
+    expect(resolveRoute(config, "m-x")?.route.id).toBe("target_match_ark");
   });
 });
 
@@ -298,12 +410,19 @@ describe("buildUpstreamUrl", () => {
 });
 
 describe("explainRoute", () => {
-  it("explains a matched route with final url and rewrite", () => {
-    const result = explainRoute(base, "ark/deepseek-v4-1-flash");
+  it("explains a matched ark prefix target with wire suffix mapping", () => {
+    const result = explainRoute(base, "ark-ep-20261214193227-fjkqw");
     expect(result.matched).toBe(true);
     expect(result.targetId).toBe("ark");
     expect(result.upstreamModel).toBe("ep-20261214193227-fjkqw");
     expect(result.finalUrl).toBe("https://ark-cn-beijing.bytedance.net/api/v3/responses");
+  });
+
+  it("explains a matched ferry target with /v1/responses", () => {
+    const result = explainRoute(base, "ferry-gpt-5");
+    expect(result.matched).toBe(true);
+    expect(result.targetId).toBe("ferry");
+    expect(result.finalUrl).toBe("http://127.0.0.1:8790/v1/responses");
   });
 
   it("explains an unmatched model", () => {

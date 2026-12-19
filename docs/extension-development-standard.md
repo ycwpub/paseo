@@ -1,5 +1,19 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 model-aggregator-sources
+
+聚合代理每个转发目标成为独立三级页面，路由匹配条件下沉为 `target.match`（含启用、精确/前缀/通配、优先级、真实模型覆盖与兜底额度）；上游使用聚合代理返回的模型名请求代理，Ferry 源默认 `ferry-` 前缀、方舟源默认统一 `ark-` 前缀。方舟源 Base URL 只保存公共前缀（如 `/api`），不同 Wire API 后缀统一映射为 `/v3/responses`、`/v3/chat/completions`、`/compatible/v1/messages`，Ferry 源为 `/responses`、`/chat/completions`、`/messages`，旧 `/api/v3` 地址自动归一化并在保存时拒绝。Ferry 源通过模型列表接口拉取，方舟源手动接入模型（Endpoint、模型名称、展示名、可选上下文窗口）；两类源每个模型均可设置可选 TPM、任务并发度与推理级别。Agent 接入卡片统一到目标三级页面，提供独立配置/替换配置、模型建议与高级路径。API 模型提供方前端独立管理入口移除，旧配置可通过聚合页「导入 API 模型提供方」迁移为方舟源目标；旧后端兼容与导入保留。
+
+Owned：`packages/protocol/src/model-aggregator.ts`、`model-aggregator-endpoint.ts`、
+`packages/server/src/server/model-aggregator/`（`routing.ts`、`store.ts`、`aggregator-runner.mjs`、
+`runner-source.ts`、`service.ts`、`import-api-providers.ts` 及定向测试）、
+`packages/app/src/provider-settings/internal/model-aggregator-*.ts(x)`、`ark-provider-list.tsx`、
+`packages/app/src/app/settings/hosts/[serverId]/model-aggregator/` 路由与 Settings 导航接线；
+文档 `docs/product-extensions/model-aggregator.md`。
+验证：protocol 端点映射 3 项、server 聚合定向 94 项、app 表单 16 项与 Chromium 浏览器 9 项通过；
+protocol/server/app typecheck、oxfmt 通过；oxlint 本次改动新增告警为 0（保留 aggregator-runner.mjs
+既有 16 项基线复杂度/嵌套三元告警）。未重启共享 6767 daemon。
+
 ## 2026-12-19 model-aggregator-pulled-models-persist
 
 聚合代理「拉取列表」后保留已拉取的模型列表：状态轮询或动作后 `status` 刷新返回的模型字段为空时，

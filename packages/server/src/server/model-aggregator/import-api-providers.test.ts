@@ -31,21 +31,33 @@ function connection(): ArkConnection {
 }
 
 describe("importApiProvidersIntoAggregator", () => {
-  it("imports connections as env-key targets with exact routes", () => {
+  it("imports connections as ark targets with shared base URL, manual models and an ark prefix match", () => {
     const first = importApiProvidersIntoAggregator(defaultAggregatorConfig(), {
       "ark-test": connection(),
     });
-    expect(first.summary).toEqual({ targetCount: 1, routeCount: 2, modelCount: 2 });
+    expect(first.summary).toEqual({ targetCount: 1, routeCount: 1, modelCount: 2 });
     const target = first.config.targets.find((item) => item.id === "api-ark-test");
     expect(target).toMatchObject({
       name: "团队方舟",
-      baseUrl: "https://ark.cn-beijing.bytedance.net/api/v3",
+      sourceType: "ark",
+      baseUrl: "https://ark.cn-beijing.bytedance.net/api",
+      wireApi: "responses",
       auth: { type: "bearer", envKey: "LIFE_SETTLE_ONCALL_ARK_API_KEY" },
-      models: ["ep-one", "ep-two"],
+      modelMapping: { prefix: "ark-" },
+      match: {
+        enabled: true,
+        match: "prefix",
+        pattern: "ark-",
+        priority: 110,
+      },
     });
-    const routes = first.config.routes.filter((route) => route.targetId === "api-ark-test");
-    expect(routes.map((route) => route.pattern).sort()).toEqual(["ep-one", "ep-two"]);
-    expect(routes.every((route) => route.match === "exact" && route.priority >= 110)).toBe(true);
+    expect(target?.models).toEqual([
+      { endpoint: "ep-one", displayName: "主模型" },
+      { endpoint: "ep-two", displayName: "备用模型" },
+    ]);
+    expect(first.config.routes.filter((route) => route.targetId === "api-ark-test")).toHaveLength(
+      0,
+    );
   });
 
   it("is idempotent and preserves unrelated user targets and routes", () => {
@@ -69,7 +81,10 @@ describe("importApiProvidersIntoAggregator", () => {
     const second = importApiProvidersIntoAggregator(first.config, { "ark-test": connection() });
     expect(second.config.targets.filter((item) => item.id === "api-ark-test")).toHaveLength(1);
     expect(second.config.routes.filter((route) => route.targetId === "api-ark-test")).toHaveLength(
-      2,
+      0,
+    );
+    expect(second.config.targets.find((item) => item.id === "api-ark-test")?.match?.pattern).toBe(
+      "ark-",
     );
     expect(second.config.targets.some((item) => item.id === "custom")).toBe(true);
     expect(second.config.routes.some((route) => route.id === "custom-route")).toBe(true);

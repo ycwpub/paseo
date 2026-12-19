@@ -16,6 +16,7 @@ import {
   buildProjectLarkGroupSettingsRoute,
   buildProjectLarkGroupsSettingsRoute,
   buildProjectMemoryRoute,
+  buildModelAggregatorSettingsRoute,
   buildSettingsHostSectionRoute,
   type HostMemorySettingsPage,
   type HostResourceSyncPage,
@@ -58,6 +59,12 @@ export type SettingsView =
   | { kind: "model-scenario"; serverId: string; scenarioId?: string }
   | { kind: "model-gateway"; serverId: string }
   | { kind: "model-aggregator"; serverId: string }
+  | {
+      kind: "model-aggregator-target";
+      serverId: string;
+      targetId: string;
+      newSourceType?: "ferry" | "ark";
+    }
   | { kind: "model-api"; serverId: string }
   | { kind: "memory-page"; serverId: string; page: HostMemorySettingsPage }
   | { kind: "resource-sync"; serverId: string; page: HostResourceSyncPage }
@@ -113,6 +120,10 @@ function isProjectResourceView(
 }
 
 export function returnFromSettings(view: SettingsView): void {
+  if (view.kind === "model-aggregator-target") {
+    router.dismissTo(buildModelAggregatorSettingsRoute(view.serverId));
+    return;
+  }
   if (view.kind === "provider") {
     router.dismissTo(
       arkPageParent(view.serverId, view.providerId, view.apiPage ?? { kind: "provider" }),

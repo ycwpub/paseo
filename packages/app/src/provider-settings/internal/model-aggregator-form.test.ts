@@ -6,38 +6,57 @@ import {
   createEmptyTarget,
   formFromStatus,
   moveDraft,
+  parseModelConcurrency,
+  parseModelQuotas,
+  parseModelRenames,
   validateForm,
+  type AggregatorTargetModelDraft,
 } from "./model-aggregator-form";
 import type { ModelAggregatorStatus } from "@getpaseo/protocol/model-aggregator";
 
+function modelDraft(
+  endpoint: string,
+  patch: Partial<AggregatorTargetModelDraft> = {},
+): AggregatorTargetModelDraft {
+  return {
+    endpoint,
+    modelName: "",
+    displayName: "",
+    contextWindow: "",
+    tokensPerMinute: "",
+    maxConcurrency: "",
+    reasoningEfforts: "",
+    ...patch,
+  };
+}
+
 function validForm() {
   const form = createDefaultFormState();
-  const target = createEmptyTarget();
-  target.id = "t1";
+  const target = createEmptyTarget("ferry", "t1");
   target.name = "Ferry";
   target.baseUrl = "http://127.0.0.1:8790/v1";
   target.authKind = "none";
   target.secretRef = "target-t1-key";
-  const route = createEmptyRoute("t1");
-  route.id = "r1";
-  route.match = "prefix";
-  route.pattern = "ferry-";
-  route.priority = "100";
   form.targets = [target];
-  form.routes = [route];
   form.defaultTargetId = "t1";
   return form;
 }
 
 describe("aggregator form model", () => {
-  it("builds a valid config and only includes freshly typed secrets", () => {
+  it("builds a valid config with target-level match conditions and no standalone routes", () => {
     const form = validForm();
     form.targets[0]!.authKind = "bearer";
     form.targets[0]!.secretInput = "sk-secret";
     const { config, secrets } = buildSavePayload(form);
     expect(config.port).toBe(8791);
+    expect(config.targets[0]!.sourceType).toBe("ferry");
     expect(config.targets[0]!.auth).toEqual({ type: "bearer", secretRef: "target-t1-key" });
-    expect(config.routes[0]).toMatchObject({ pattern: "ferry-", priority: 100, targetId: "t1" });
+    expect(config.targets[0]!.match).toMatchObject({
+      enabled: true,
+      match: "prefix",
+      pattern: "ferry-",
+    });
+    expect(config.routes).toEqual([]);
     expect(secrets).toEqual({ "target-t1-key": "sk-secret" });
   });
 
@@ -49,44 +68,118 @@ describe("aggregator form model", () => {
     expect(secrets).toEqual({});
   });
 
-  it("supports envKey auth, model list overrides and prefix/rename mapping", () => {
+  it("supports envKey auth, model mapping, structured models and per-model limits", () => {
     const form = validForm();
-    form.targets[0]!.authKind = "bearer";
-    form.targets[0]!.envKey = "LIFE_SETTLE_ONCALL_ARK_API_KEY";
-    form.targets[0]!.modelsUrl = "https://ark.example/v1/models";
-    form.targets[0]!.modelsText = "ep-one\nep-two";
-    form.targets[0]!.modelPrefix = "team/";
-    form.targets[0]!.renamesText = "ep-one=main\nep-two=mini";
+    const target = form.targets[0]!;
+    target.authKind = "bearer";
+    target.envKey = "LIFE_SETTLE_ONCALL_ARK_API_KEY";
+    target.modelsUrl = "https://ferry.example/v1/models";
+    target.modelPrefix = "ferry-";
+    target.renamesText = "ep-one=main\nep-two=mini";
+    target.models = [
+      modelDraft("ep-one", {
+        modelName: "deepseek-v4-1-flash-261214",
+        displayName: "DeepSeek V4.1 Flash",
+        contextWindow: "200000",
+        tokensPerMinute: "120000",
+        maxConcurrency: "4",
+        reasoningEfforts: "low, medium, high",
+      }),
+      modelDraft("ep-two"),
+    ];
     const { config, secrets } = buildSavePayload(form);
     expect(config.targets[0]).toMatchObject({
+      sourceType: "ferry",
       auth: { type: "bearer", envKey: "LIFE_SETTLE_ONCALL_ARK_API_KEY" },
-      modelsUrl: "https://ark.example/v1/models",
-      models: ["ep-one", "ep-two"],
-      modelMapping: { prefix: "team/", renames: { "ep-one": "main", "ep-two": "mini" } },
+      modelsUrl: "https://ferry.example/v1/models",
+      modelMapping: { prefix: "ferry-", renames: { "ep-one": "main", "ep-two": "mini" } },
+      modelQuotas: { "ep-one": 120000 },
+      modelConcurrency: { "ep-one": 4 },
+      match: { enabled: true, match: "prefix", pattern: "ferry-" },
     });
+    expect(config.targets[0]!.models).toEqual([
+      {
+        endpoint: "ep-one",
+        modelName: "deepseek-v4-1-flash-261214",
+        displayName: "DeepSeek V4.1 Flash",
+        contextWindow: 200000,
+        tokensPerMinute: 120000,
+        maxConcurrency: 4,
+        reasoningEfforts: ["low", "medium", "high"],
+      },
+      { endpoint: "ep-two" },
+    ]);
     expect(secrets).toEqual({});
     expect(validateForm(form)).toEqual([]);
   });
 
+  it("normalizes ark Base URL without /v3 and supports manual ark models", () => {
+    const form = validForm();
+    const ark = createEmptyTarget("ark", "ark");
+    ark.name = "方舟";
+    ark.baseUrl = "https://ark.example/api/v3";
+    ark.authKind = "bearer";
+    ark.envKey = "ARK_API_KEY";
+    ark.models = [
+      modelDraft("ep-20261214193227-fjkqw", {
+        modelName: "deepseek-v4-1-flash-261214",
+        displayName: "DeepSeek V4.1 Flash",
+        contextWindow: "200000",
+        reasoningEfforts: "low, high",
+      }),
+    ];
+    form.targets.push(ark);
+    expect(validateForm(form).some((issue) => issue.message.includes("不要包含 /v3"))).toBe(true);
+
+    const { config } = buildSavePayload(form);
+    const savedArk = config.targets.find((target) => target.id === "ark")!;
+    expect(savedArk.sourceType).toBe("ark");
+    expect(savedArk.baseUrl).toBe("https://ark.example/api");
+    expect(savedArk.wireApi).toBe("responses");
+    expect(savedArk.modelMapping).toEqual({ prefix: "ark-" });
+    expect(savedArk.match).toMatchObject({ match: "prefix", pattern: "ark-" });
+    expect(savedArk.models).toEqual([
+      {
+        endpoint: "ep-20261214193227-fjkqw",
+        modelName: "deepseek-v4-1-flash-261214",
+        displayName: "DeepSeek V4.1 Flash",
+        contextWindow: 200000,
+        reasoningEfforts: ["low", "high"],
+      },
+    ]);
+  });
+
+  it("rejects modelsUrl on ark targets", () => {
+    const form = validForm();
+    const ark = createEmptyTarget("ark", "ark");
+    ark.name = "方舟";
+    ark.modelsUrl = "https://ark.example/api/models";
+    form.targets.push(ark);
+    expect(validateForm(form).some((issue) => issue.message.includes("不支持模型列表地址"))).toBe(
+      true,
+    );
+  });
+
   it("rejects duplicate prefixes and cross-target exposed model conflicts", () => {
     const form = validForm();
-    const second = createEmptyTarget();
-    second.id = "t2";
+    const second = createEmptyTarget("ark", "t2");
     second.name = "Ark";
-    second.baseUrl = "https://ark.example/api/v3";
+    second.baseUrl = "https://ark.example/api";
     second.authKind = "none";
     second.secretRef = "target-t2-key";
     form.targets.push(second);
 
-    form.targets[0]!.modelsText = "shared-model";
-    form.targets[1]!.modelsText = "shared-model";
+    form.targets[0]!.models = [modelDraft("shared-model")];
+    form.targets[1]!.models = [modelDraft("shared-model")];
     form.targets[0]!.modelPrefix = "ferry/";
     form.targets[1]!.modelPrefix = "ferry/";
-    let issues = validateForm(form);
+    const issues = validateForm(form);
     expect(issues.some((issue) => issue.message.includes("相同的模型前缀"))).toBe(true);
     expect(issues.some((issue) => issue.message.includes("对外模型名重复"))).toBe(true);
 
     form.targets[1]!.modelPrefix = "ark/";
+    // Match conditions still overlap only if patterns match; make them distinct.
+    form.targets[1]!.matchPattern = "ark/";
     expect(validateForm(form)).toEqual([]);
   });
 
@@ -101,27 +194,42 @@ describe("aggregator form model", () => {
     expect(fields.filter((field) => field === "target:t1").length).toBeGreaterThanOrEqual(3);
   });
 
-  it("validates loopback host, port range, urls and references", () => {
+  it("validates loopback host, port range, urls, target matches and references", () => {
     const form = validForm();
     expect(validateForm(form)).toEqual([]);
     form.host = "0.0.0.0";
     form.port = "80";
     form.targets[0]!.baseUrl = "not-a-url";
-    form.routes[0]!.targetId = "missing";
-    form.routes[0]!.match = "wildcard";
-    form.routes[0]!.pattern = "abc";
+    form.routes.push({ ...createEmptyRoute("missing"), match: "wildcard", pattern: "abc" });
     const fields = validateForm(form).map((i) => i.field);
     expect(fields).toContain("host");
     expect(fields).toContain("port");
     expect(fields).toContain("target:t1");
-    expect(fields).toContain("route:r1");
+    expect(fields.some((field) => field.startsWith("route:"))).toBe(true);
   });
 
-  it("requires a wildcard pattern to contain a star", () => {
+  it("requires wildcard target match patterns to contain a star", () => {
     const form = validForm();
-    form.routes[0]!.match = "wildcard";
-    form.routes[0]!.pattern = "ep-*";
-    expect(validateForm(form).some((i) => i.field === "route:r1")).toBe(false);
+    form.targets[0]!.matchType = "wildcard";
+    form.targets[0]!.matchPattern = "ep-*";
+    expect(validateForm(form).some((i) => i.field === "target:t1")).toBe(false);
+    form.targets[0]!.matchPattern = "ep-";
+    expect(validateForm(form).some((i) => i.field === "target:t1")).toBe(true);
+  });
+
+  it("validates structured model numeric fields", () => {
+    const form = validForm();
+    form.targets[0]!.models = [
+      modelDraft("ep-one", {
+        contextWindow: "0",
+        tokensPerMinute: "0",
+        maxConcurrency: "999999",
+      }),
+    ];
+    const issues = validateForm(form);
+    expect(issues.some((issue) => issue.message.includes("上下文窗口"))).toBe(true);
+    expect(issues.some((issue) => issue.message.includes("每分钟 token 数"))).toBe(true);
+    expect(issues.some((issue) => issue.message.includes("任务并发度"))).toBe(true);
   });
 
   it("moves drafts within bounds", () => {
@@ -130,7 +238,7 @@ describe("aggregator form model", () => {
     expect(moveDraft([1, 2, 3], 2, 1)).toEqual([1, 2, 3]);
   });
 
-  it("round-trips a sanitized status into editable drafts without secrets", () => {
+  it("round-trips a sanitized status, migrates legacy routes into target matches and normalizes ark base", () => {
     const status = {
       config: {
         version: 1,
@@ -146,6 +254,9 @@ describe("aggregator form model", () => {
             name: "Ark",
             baseUrl: "https://ark.example/api/v3",
             auth: { type: "bearer", secretRef: "ref" },
+            models: ["ep-one", { endpoint: "ep-two", displayName: "Two", contextWindow: 32000 }],
+            modelQuotas: { "ep-one": 120000, "ep-three": 5000 },
+            modelConcurrency: { "ep-one": 4 },
           },
         ],
         routes: [
@@ -171,19 +282,32 @@ describe("aggregator form model", () => {
       ],
     } as unknown as ModelAggregatorStatus;
     const form = formFromStatus(status);
-    expect(form.targets[0]!.secretConfigured).toBe(true);
-    expect(form.targets[0]!.secretInput).toBe("");
-    expect(form.routes[0]!.priority).toBe("1");
+    const target = form.targets[0]!;
+    expect(target.secretConfigured).toBe(true);
+    expect(target.secretInput).toBe("");
+    expect(target.sourceType).toBe("ark");
+    expect(target.baseUrl).toBe("https://ark.example/api");
+    expect(target.matchType).toBe("exact");
+    expect(target.matchPattern).toBe("m");
+    expect(target.matchPriority).toBe("1");
+    expect(target.models).toEqual([
+      modelDraft("ep-one", { tokensPerMinute: "120000", maxConcurrency: "4" }),
+      modelDraft("ep-two", { displayName: "Two", contextWindow: "32000" }),
+      modelDraft("ep-three", { tokensPerMinute: "5000" }),
+    ]);
+    expect(form.routes).toEqual([]);
   });
 
-  it("builds per-model quotas, route fallback TPM and shared coordinator config", () => {
+  it("builds per-model quotas, target fallback limits and shared coordinator config", () => {
     const form = validForm();
     form.quotaEnabled = true;
     form.quotaConcurrencyEnabled = true;
-    form.targets[0]!.modelQuotasText = "ep-one=120000\nep-two=80000";
-    form.targets[0]!.modelConcurrencyText = "ep-one=4\nep-two=2";
-    form.routes[0]!.quotaTpm = "50000";
-    form.routes[0]!.quotaMaxConcurrency = "3";
+    form.targets[0]!.models = [
+      modelDraft("ep-one", { tokensPerMinute: "120000", maxConcurrency: "4" }),
+      modelDraft("ep-two", { tokensPerMinute: "80000", maxConcurrency: "2" }),
+    ];
+    form.targets[0]!.quotaTpm = "50000";
+    form.targets[0]!.quotaMaxConcurrency = "3";
     form.quotaCoordinatorMode = "client";
     form.quotaCoordinatorUrl = "http://10.0.0.2:8792";
     form.quotaCoordinatorSecretInput = "shared-secret";
@@ -191,9 +315,10 @@ describe("aggregator form model", () => {
     const { config, secrets } = buildSavePayload(form);
     expect(config.targets[0]!.modelQuotas).toEqual({ "ep-one": 120000, "ep-two": 80000 });
     expect(config.targets[0]!.modelConcurrency).toEqual({ "ep-one": 4, "ep-two": 2 });
-    expect(config.routes[0]!.quotaTpm).toBe(50000);
-    expect(config.routes[0]!.quotaMaxConcurrency).toBe(3);
-    expect(config.routes[0]!.quotaGroupId).toBeUndefined();
+    expect(config.targets[0]!.match).toMatchObject({
+      quotaTpm: 50000,
+      quotaMaxConcurrency: 3,
+    });
     expect(config.quota).toMatchObject({
       enabled: true,
       concurrencyEnabled: true,
@@ -209,47 +334,45 @@ describe("aggregator form model", () => {
     expect(validateForm(form)).toEqual([]);
   });
 
-  it("validates model quotas, route fallback TPM and quota settings", () => {
+  it("validates model quotas, target fallback limits and quota settings", () => {
     const form = validForm();
     form.quotaEnabled = true;
     form.quotaConcurrencyEnabled = true;
-    form.targets[0]!.modelQuotasText = "ep-one=0\nbad-line";
-    form.targets[0]!.modelConcurrencyText = "ep-one=0\nbad-line";
-    form.routes[0]!.quotaTpm = "0";
-    form.routes[0]!.quotaMaxConcurrency = "0";
+    form.targets[0]!.models = [modelDraft("ep-one", { tokensPerMinute: "0", maxConcurrency: "0" })];
+    form.targets[0]!.quotaTpm = "0";
+    form.targets[0]!.quotaMaxConcurrency = "0";
     form.quotaMaxWaitMs = "604800001";
     form.quotaSafetyRatio = "1.5";
     form.quotaOutputReserveTokens = "-1";
-    let fields = validateForm(form).map((issue) => issue.field);
+    const fields = validateForm(form).map((issue) => issue.field);
     expect(fields).toContain("target:t1");
     expect(fields).toContain("quotaMaxWaitMs");
     expect(fields).toContain("quotaSafetyRatio");
     expect(fields).toContain("quotaOutputReserveTokens");
-    expect(fields).toContain("route:r1");
 
     const client = validForm();
     client.quotaCoordinatorMode = "client";
     client.quotaCoordinatorUrl = "ftp://bad";
-    fields = validateForm(client).map((issue) => issue.field);
-    expect(fields).toContain("quotaCoordinatorUrl");
-    expect(fields).toContain("quotaCoordinatorSecret");
+    const clientFields = validateForm(client).map((issue) => issue.field);
+    expect(clientFields).toContain("quotaCoordinatorUrl");
+    expect(clientFields).toContain("quotaCoordinatorSecret");
 
     const host = validForm();
     host.quotaCoordinatorMode = "host";
     host.quotaCoordinatorServePort = host.port;
     host.quotaCoordinatorSecretConfigured = true;
-    fields = validateForm(host).map((issue) => issue.field);
-    expect(fields).toContain("quotaCoordinatorServePort");
+    expect(validateForm(host).map((issue) => issue.field)).toContain("quotaCoordinatorServePort");
   });
 
-  it("round-trips model quotas and migrates legacy quota groups", () => {
+  it("round-trips model limits, target match quotas and coordinator settings", () => {
     const form = validForm();
     form.quotaEnabled = true;
     form.quotaConcurrencyEnabled = true;
-    form.targets[0]!.modelQuotasText = "ep-one=1000";
-    form.targets[0]!.modelConcurrencyText = "ep-one=2";
-    form.routes[0]!.quotaTpm = "500";
-    form.routes[0]!.quotaMaxConcurrency = "5";
+    form.targets[0]!.models = [
+      modelDraft("ep-one", { tokensPerMinute: "1000", maxConcurrency: "2" }),
+    ];
+    form.targets[0]!.quotaTpm = "500";
+    form.targets[0]!.quotaMaxConcurrency = "5";
     form.quotaCoordinatorMode = "host";
     form.quotaCoordinatorServePort = "8792";
     form.quotaCoordinatorSecretConfigured = true;
@@ -261,38 +384,19 @@ describe("aggregator form model", () => {
     } as unknown as ModelAggregatorStatus);
     expect(roundTripped.quotaEnabled).toBe(true);
     expect(roundTripped.quotaConcurrencyEnabled).toBe(true);
-    expect(roundTripped.targets[0]!.modelQuotasText).toBe("ep-one=1000");
-    expect(roundTripped.targets[0]!.modelConcurrencyText).toBe("ep-one=2");
-    expect(roundTripped.routes[0]!.quotaTpm).toBe("500");
-    expect(roundTripped.routes[0]!.quotaMaxConcurrency).toBe("5");
+    const target = roundTripped.targets[0]!;
+    expect(target.models[0]).toMatchObject({ tokensPerMinute: "1000", maxConcurrency: "2" });
+    expect(target.quotaTpm).toBe("500");
+    expect(target.quotaMaxConcurrency).toBe("5");
     expect(roundTripped.quotaCoordinatorMode).toBe("host");
     expect(roundTripped.quotaCoordinatorServePort).toBe("8792");
     expect(roundTripped.quotaCoordinatorSecretConfigured).toBe(true);
     expect(roundTripped.quotaCoordinatorSecretInput).toBe("");
+  });
 
-    const legacy = buildSavePayload(form).config;
-    legacy.quota = {
-      ...legacy.quota!,
-      groups: [{ id: "g1", name: "旧组", tpm: 120000 }],
-    };
-    legacy.routes[0] = {
-      ...legacy.routes[0]!,
-      match: "exact",
-      pattern: "team/ep-one",
-      quotaGroupId: "g1",
-      quotaTpm: undefined,
-    };
-    legacy.targets[0] = {
-      ...legacy.targets[0]!,
-      modelMapping: { prefix: "team/" },
-      modelQuotas: undefined,
-    };
-    const migrated = formFromStatus({
-      config: legacy,
-      targets: [],
-      quotaSecretConfigured: true,
-    } as unknown as ModelAggregatorStatus);
-    expect(migrated.targets[0]!.modelQuotasText).toBe("ep-one=120000");
-    expect(migrated.routes[0]!.quotaTpm).toBe("120000");
+  it("parses legacy multiline helpers", () => {
+    expect(parseModelRenames("a=b\nc=d")).toEqual({ renames: { a: "b", c: "d" }, errors: [] });
+    expect(parseModelQuotas("ep=1000")).toEqual({ quotas: { ep: 1000 }, errors: [] });
+    expect(parseModelConcurrency("ep=4")).toEqual({ limits: { ep: 4 }, errors: [] });
   });
 });

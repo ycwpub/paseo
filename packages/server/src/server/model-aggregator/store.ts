@@ -4,11 +4,12 @@ import {
   writePrivateFileAtomicSync,
   ensurePrivateDirectory,
 } from "../private-files.js";
-import type { AggregatorConfig } from "@getpaseo/protocol/model-aggregator";
+import type { AggregatorConfig, AggregatorTarget } from "@getpaseo/protocol/model-aggregator";
 import type {
   AggregatorCoordinationSnapshot,
   AggregatorModelLimit,
 } from "@getpaseo/protocol/model-coordination";
+import { effectiveRoutes, targetModelEntries } from "./routing.js";
 import { aggregatorPaths } from "./paths.js";
 
 export type SecretMap = Record<string, string>;
@@ -56,6 +57,49 @@ export function mergeSecrets(existing: SecretMap, incoming?: SecretMap): SecretM
   return next;
 }
 
+// oxlint-disable-next-line complexity -- Weaves structured model metadata with legacy quota and concurrency maps into one runtime shape.
+function targetRuntimeModels(target: AggregatorTarget) {
+  const entries = targetModelEntries(target);
+  const modelConfigs: Record<
+    string,
+    {
+      modelName?: string;
+      displayName?: string;
+      contextWindow?: number;
+      reasoningEfforts?: string[];
+    }
+  > = {};
+  const modelQuotas: Record<string, number> = {};
+  for (const [model, tpm] of Object.entries(target.modelQuotas ?? {})) modelQuotas[model] = tpm;
+  const modelConcurrency: Record<string, number> = {};
+  for (const [model, concurrency] of Object.entries(target.modelConcurrency ?? {})) {
+    modelConcurrency[model] = concurrency;
+  }
+  for (const entry of entries) {
+    if (
+      entry.modelName ||
+      entry.displayName ||
+      entry.contextWindow ||
+      entry.reasoningEfforts?.length
+    ) {
+      modelConfigs[entry.endpoint] = {
+        ...(entry.modelName ? { modelName: entry.modelName } : {}),
+        ...(entry.displayName ? { displayName: entry.displayName } : {}),
+        ...(entry.contextWindow ? { contextWindow: entry.contextWindow } : {}),
+        ...(entry.reasoningEfforts?.length ? { reasoningEfforts: entry.reasoningEfforts } : {}),
+      };
+    }
+    if (entry.tokensPerMinute !== undefined) modelQuotas[entry.endpoint] = entry.tokensPerMinute;
+    if (entry.maxConcurrency !== undefined) modelConcurrency[entry.endpoint] = entry.maxConcurrency;
+  }
+  return {
+    models: entries.map((entry) => entry.endpoint),
+    ...(Object.keys(modelConfigs).length ? { modelConfigs } : {}),
+    ...(Object.keys(modelQuotas).length ? { modelQuotas } : {}),
+    ...(Object.keys(modelConcurrency).length ? { modelConcurrency } : {}),
+  };
+}
+
 /**
  * Build the private runtime snapshot consumed by the standalone runner.
  * Credential material is resolved here and embedded only in runtime.json (0600).
@@ -72,19 +116,22 @@ export function buildRuntimeSnapshot(
     defaultTargetId: config.defaultTargetId,
     targets: config.targets.map((target) => {
       const auth = target.auth;
+      const runtimeModels = targetRuntimeModels(target);
       const common = {
         id: target.id,
         name: target.name,
+        ...(target.sourceType ? { sourceType: target.sourceType } : {}),
         baseUrl: target.baseUrl,
         ...(target.wireApi ? { wireApi: target.wireApi } : {}),
         ...(target.modelsUrl ? { modelsUrl: target.modelsUrl } : {}),
-        ...(target.models?.length ? { models: target.models } : {}),
+        ...(runtimeModels.models.length ? { models: runtimeModels.models } : {}),
+        ...(runtimeModels.modelConfigs ? { modelConfigs: runtimeModels.modelConfigs } : {}),
         ...(target.modelMapping ? { modelMapping: target.modelMapping } : {}),
-        ...(target.modelQuotas && Object.keys(target.modelQuotas).length
-          ? { modelQuotas: target.modelQuotas }
+        ...(runtimeModels.modelQuotas && Object.keys(runtimeModels.modelQuotas).length
+          ? { modelQuotas: runtimeModels.modelQuotas }
           : {}),
-        ...(target.modelConcurrency && Object.keys(target.modelConcurrency).length
-          ? { modelConcurrency: target.modelConcurrency }
+        ...(runtimeModels.modelConcurrency && Object.keys(runtimeModels.modelConcurrency).length
+          ? { modelConcurrency: runtimeModels.modelConcurrency }
           : {}),
       };
       if (auth.type === "none") {
@@ -112,7 +159,7 @@ export function buildRuntimeSnapshot(
         },
       };
     }),
-    routes: config.routes,
+    routes: effectiveRoutes(config),
     quota: config.quota
       ? {
           enabled: config.quota.enabled,

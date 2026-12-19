@@ -13,6 +13,13 @@ Base URL、Wire API 与认证方式（Bearer / 自定义头 / 无认证），密
 Owned：`packages/protocol/src/model-aggregator.ts`、`packages/server/src/server/model-gateway/verification.ts`、`packages/server/src/server/model-aggregator/{service,service.test}.ts`、`packages/app/src/provider-settings/internal/model-aggregator-{controls,form,target-page}.tsx`、`packages/app/src/provider-settings/internal/model-aggregator-panel.browser.test.tsx`；文档 `docs/product-extensions/model-aggregator.md`。
 验证：聚合服务/存储/路由与方舟验证探测定向测试 99 项、App 表单 22 项、聚合面板 Chromium 浏览器 20 项通过；protocol/client/server/app typecheck、改动文件 oxlint 与 oxfmt 通过。未提交、未合并，未重启共享 6767 daemon。
 
+## 2026-12-19 model-aggregator-list-pagination
+
+模型聚合代理「模型配置」（Ferry 模型列表 / 自定义三方源模型列表 / 方舟手动模型）与聚合页「聚合模型列表」改为分页展示，每页 10 条，并支持搜索：目标模型列表按模型 ID、模型名、展示名过滤，聚合模型列表按模型 ID、展示名、模型名、来源目标、上游 ID 过滤，搜索覆盖全部条目并回到第一页。分页保留原始数组索引进行编辑与删除；新增模型后清空搜索并跳到新模型所在页，拉取模型列表后回到第一页；单页时隐藏上一页/下一页。
+
+Owned：`packages/app/src/provider-settings/internal/model-aggregator-{panel,target-page}.tsx`、`model-list-pagination.tsx`、`model-aggregator-panel.browser.test.tsx`；文档 `docs/product-extensions/model-aggregator.md`。
+验证：聚合面板 Chromium 浏览器定向测试 20 项通过；app typecheck、改动文件 oxlint 与 oxfmt 通过。
+
 ## 2026-12-19 model-aggregator-control-conversion
 
 统一模型协调服务与模型聚合代理共用同一监听端口，通过 `/model/control` 路径提供健康检查

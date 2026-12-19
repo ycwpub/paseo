@@ -158,7 +158,7 @@ const zhCN: typeof en = {
     "方舟模型返回 3004 或 429 Too Many Requests 等访问量过大错误时，等待该间隔后自动发送“继续”。留空默认 60 秒。",
   overloadAutoContinuePlaceholder: "60",
   modelLimitHint:
-    "留空表示不限制。TPM 经透明聚合代理生效；任务并发度会在每次智能体对话前申请并发锁。",
+    "留空表示不限制。TPM 经模型聚合代理生效；任务并发度会在每次智能体对话前申请并发锁。",
   modelLimitPlaceholder: "不限制",
   reasoningEffortsHint:
     "逗号分隔的推理级别，例如 low, medium, high。第一个级别作为 Codex 和 TRAE CLI 的默认级别。",

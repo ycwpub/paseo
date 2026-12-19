@@ -1,9 +1,10 @@
-# 内置透明模型聚合代理
+# 内置模型聚合代理
 
-Paseo 内置透明模型聚合代理，在“Agent 与模型”主页面展示多个聚合来源与“配置”入口，
+Paseo 内置模型聚合代理，在“Agent 与模型”主页面展示多个聚合来源与“配置”入口，
 配置表单位于二级页面。每个转发目标是一个独立的三级页面（
 `/settings/hosts/:serverId/model-aggregator/:targetId`），用于集中配置该下游源的基本信息、
-匹配条件、模型列表、每模型额度/并发/推理级别以及 Agent 接入。
+匹配条件、模型列表、每模型额度/并发/推理级别以及 Agent 接入。模型协议转换（旧版 LiteLLM
+兼容）与统一模型协调服务已整合进模型聚合代理二级配置页，不再作为独立顶层入口展示。
 代理运行时是与 daemon 分离的零依赖 Node 服务，默认保持同协议 HTTP 转发，
 也可按目标声明的上游协议（`wireApi`：Responses、Chat Completions、Messages）
 在代理内置完成三种协议之间的请求与响应/SSE 互转；不自动切换模型、重放任务或
@@ -121,13 +122,18 @@ Ferry 源与方舟源都可在目标三级页面中为每个模型单独设置�
 图像、token/温度等字段，并把上游 JSON 或 SSE 响应转换回入站协议格式；请求路径
 按上述 Ferry / 方舟协议后缀映射统一改写。
 
-统一模型协调服务已整合进聚合代理运行器，统一提供模型 TPM 令牌桶与任务并发锁：
+统一模型协调服务已整合进聚合代理运行器，其配置也位于模型聚合代理二级页面，统一提供模型
+TPM 令牌桶与任务并发锁：
 主监听端口与可选协调监听端口（`coordination.listenHost` / `coordination.listenPort`，
 默认 `127.0.0.1:8792`）均提供 Bearer 鉴权的
 `/__paseo/quota/acquire|settle|release|health` 与
 `/__paseo/locks/acquire|renew|release|health`，健康检查 `/healthz` 无需鉴权。
 本机协调密钥由 Paseo 自动生成并保存于私有 `secrets.json`，请求本机协调服务时使用
-本机密钥；指向其他主机时按 `remoteHosts` 中对应主机 ID 保存并使用该主机密钥。
+本机密钥。跨主机共享不再维护“其他主机”列表：在来源主机点击「复制本机密钥」（显式
+`localSecret` 操作才返回一次密钥，普通状态仍不回显），在目标主机的协调服务地址直接填写
+对方 `IP:端口`（可省略 `http://`），界面会将该地址作为其他主机并要求填写粘贴的协调密钥；
+服务端保存时同样校验远程地址必须存在对应协调密钥。`remoteHosts` 仍以单个地址对应的主机条目
+保存兼容密钥映射。
 旧配置的 `quota.coordinatorServeHost` / `coordinatorServePort` / `coordinatorSecret`
 及 `quota.coordinatorUrl` 仍兼容读取。修改监听地址/端口需要重启聚合服务。
 
@@ -153,6 +159,11 @@ Linux 未开启 linger 时提示登录前不保证启动；其他平台明确提
 切换失败恢复原配置及原服务状态，不终止占用端口的其他进程。
 删除 Paseo 配置不会隐式删除独立代理或凭据，卸载服务是单独明确操作。
 
+模型聚合代理已注入 Paseo 的进程管理：存在聚合配置时「进程管理」会列出 `model-aggregator-local`，
+展示运行状态、PID、端口与健康检查；启动、停止、重启、日志委托给同一个聚合登录服务，
+不会创建第二个进程控制器；配置编辑仍在模型聚合代理页面进行。独立 LiteLLM 兼容代理继续作为
+单独进程条目列出。
+
 ## 架构接入
 
 - 协议与校验位于 `packages/protocol/src/model-aggregator.ts`，
@@ -166,9 +177,12 @@ Linux 未开启 linger 时提示登录前不保证启动；其他平台明确提
   配置与密钥存储 `store.ts`、独立运行器 `aggregator-runner.mjs`、OS 服务
   `autostart.ts`、Codex 配置写入 `codex-profile.ts`、多 Agent 配置生成 `agent-profile.ts`、
   API 模型提供方导入 `import-api-providers.ts`、旧代理导入 `import-existing.ts`、
-  路径与 Node 运行时探测 `paths.ts` / `node-runtime.ts`，以及会话薄接线 `session.ts`。
+  进程管理投影 `process.ts`、路径与 Node 运行时探测 `paths.ts` / `node-runtime.ts`，
+  以及会话薄接线 `session.ts`。
 - App 主页面概览位于 `model-aggregator-overview.tsx`，二级配置页位于
-  `model-aggregator-panel.tsx` 与 `model-aggregator-form.ts`，每个转发目标的三级配置页位于
+  `model-aggregator-panel.tsx` 与 `model-aggregator-form.ts`（同时内嵌
+  `model-coordination-panel.tsx` 与旧版 LiteLLM `ModelGatewayManagement`），每个转发目标的
+  三级配置页位于
   `model-aggregator-target-page.tsx`（路由
   `packages/app/src/app/settings/hosts/[serverId]/model-aggregator/[targetId].tsx`），
   Agent 接入卡片位于 `model-aggregator-agent-card.tsx`，挂载在现有“Agent 与模型”列表；
@@ -184,6 +198,8 @@ SSE 增量与取消、密钥脱敏、文件权限、自启文件生成、旧配�
 配置存储与状态查询；额度令牌桶覆盖排队放行、取消等待、60 秒窗口超时 429 与自动
 续跑特征匹配、三种协议 usage 结算、上游 429 释放、未配置模型 TPM 时开启开关不限流
 以及跨实例共享协调端鉴权与共享账本；模型任务并发度覆盖目标+模型隔离、别名共享、
-路由兜底、远端协调锁及未配置并发度时开启开关不生效；App 侧覆盖表单校验、二级面板与
-三级目标页交互、Ferry 模型拉取、Agent 接入和 390px 窄屏布局。
+路由兜底、远端协调锁及未配置并发度时开启开关不生效；进程管理投影覆盖
+`model-aggregator-local` 快照与启停/日志委托；App 侧覆盖表单校验、二级面板内嵌
+协调服务与旧版协议转换入口、复制本机密钥、其他主机密钥必填校验、三级目标页交互、
+Ferry 模型拉取、Agent 接入和 390px 窄屏布局。
 真实 Ferry／方舟联调需避开本机既有独立代理占用的 8791 端口，并使用隔离端口。

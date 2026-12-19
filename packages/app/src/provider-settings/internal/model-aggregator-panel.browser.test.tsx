@@ -11,13 +11,24 @@ import { ModelAggregatorPanel as ModelAggregatorOverview } from "./model-aggrega
 
 const fixture = vi.hoisted(() => ({
   request: vi.fn(),
+  coordinationRequest: vi.fn(),
+  gatewayRequest: vi.fn(),
+  copy: vi.fn(),
   supported: true,
   push: vi.fn(),
   replace: vi.fn(),
   dismissTo: vi.fn(),
 }));
 
-const client = { requestModelAggregator: fixture.request };
+const client = {
+  requestModelAggregator: fixture.request,
+  requestModelCoordination: fixture.coordinationRequest,
+  requestModelGateway: fixture.gatewayRequest,
+};
+
+vi.mock("@/utils/copy-to-clipboard", () => ({
+  copyToClipboard: fixture.copy,
+}));
 
 vi.mock("expo-router", () => ({
   router: {
@@ -145,11 +156,50 @@ function mountPanel() {
   return mount(<ModelAggregatorPanel serverId="test" />);
 }
 
+const coordinationStatusFixture = {
+  supported: true,
+  platform: "darwin" as const,
+  directory: "/tmp/paseo-coordination",
+  installed: true,
+  running: true,
+  health: true,
+  pid: 4321,
+  port: 8792,
+  host: "127.0.0.1",
+  autostart: true,
+  nodePath: "/usr/local/bin/node",
+  secretConfigured: true,
+  embedded: true,
+  config: {
+    version: 1 as const,
+    enabled: true,
+    host: "127.0.0.1",
+    port: 8792,
+    autostart: true,
+    coordinatorUrl: "",
+    remoteHosts: [],
+    fallbackLocal: true,
+    tpmWaitMs: 86_400_000,
+    lockWaitMs: 86_400_000,
+  },
+};
+
+const gatewayStatusFixture = {
+  stage: "absent" as const,
+  port: 4500,
+  providerIds: [],
+  routeCount: 0,
+  running: false,
+  supported: true,
+  directory: "/tmp/paseo-gateway",
+};
+
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   await page.viewport(1100, 1500);
   vi.clearAllMocks();
   fixture.supported = true;
+  fixture.copy.mockResolvedValue(undefined);
   fixture.request.mockImplementation(async (action: { type: string }) => {
     if (action.type === "testRoute") {
       return {
@@ -169,6 +219,16 @@ beforeEach(async () => {
     }
     return { result: statusFixture, error: null };
   });
+  fixture.coordinationRequest.mockImplementation(async (action: { type: string }) => {
+    if (action.type === "localSecret") {
+      return {
+        result: { ...coordinationStatusFixture, localSecret: "local-secret" },
+        error: null,
+      };
+    }
+    return { result: coordinationStatusFixture, error: null };
+  });
+  fixture.gatewayRequest.mockResolvedValue({ result: gatewayStatusFixture, error: null });
 });
 
 afterEach(cleanup);
@@ -198,7 +258,7 @@ it("loads targets, tests a route and saves target match conditions without stand
   );
   expect(screen.getByTestId("aggregator-test-result").textContent).toContain("方舟");
 
-  await page.getByRole("button", { name: "保存配置", exact: true }).click();
+  await page.getByTestId("aggregator-save").click();
   await waitFor(() =>
     expect(fixture.request.mock.calls.some((call) => call[0]?.type === "save")).toBe(true),
   );
@@ -269,28 +329,50 @@ it("keeps the pulled model list when status polling refreshes without models", a
   expect(screen.queryByText("尚未拉取模型列表。")).toBeNull();
 });
 
-it("configures a shared quota coordinator and saves secrets", async () => {
+it("embeds coordination and legacy gateway sections inside the aggregator page", async () => {
   mountPanel();
-  await waitFor(() =>
-    expect((screen.getByTestId("aggregator-port") as HTMLInputElement).value).toBe("8791"),
-  );
-
-  await page.getByRole("button", { name: "开放共享端", exact: true }).click();
-  await page.getByTestId("aggregator-quota-serve-port").fill("8792");
-  await page.getByTestId("aggregator-quota-coordinator-secret").fill("shared-secret");
-
-  await page.getByRole("button", { name: "保存配置", exact: true }).click();
-  await waitFor(() =>
-    expect(fixture.request.mock.calls.some((call) => call[0]?.type === "save")).toBe(true),
-  );
-  const saveCall = fixture.request.mock.calls.find((call) => call[0]?.type === "save");
-  expect(saveCall?.[0].config.quota).toMatchObject({
-    groups: [],
-    coordinatorServeHost: "127.0.0.1",
-    coordinatorServePort: 8792,
-    coordinatorSecretRef: "quota-coordinator",
+  await waitFor(() => {
+    expect(screen.getByTestId("model-coordination-panel")).toBeTruthy();
+    expect(screen.getByText("协议转换（旧版 LiteLLM 兼容）")).toBeTruthy();
   });
-  expect(saveCall?.[0].secrets).toEqual({ "quota-coordinator": "shared-secret" });
+  expect(screen.getAllByText(/模型聚合代理/).length).toBeGreaterThan(0);
+  expect(screen.queryByText("模型聚合透明代理")).toBeNull();
+});
+
+it("copies the local coordination secret and requires a pasted secret for remote hosts", async () => {
+  mountPanel();
+  await waitFor(() => expect(screen.getByTestId("coordination-copy-local-secret")).toBeTruthy());
+
+  await page.getByTestId("coordination-copy-local-secret").click();
+  await waitFor(() =>
+    expect(fixture.coordinationRequest).toHaveBeenCalledWith({ type: "localSecret" }),
+  );
+  expect(fixture.copy).toHaveBeenCalledWith("local-secret");
+
+  await page.getByTestId("coordination-url").fill("10.0.0.2:8792");
+  await waitFor(() => expect(screen.getByTestId("coordination-remote-secret")).toBeTruthy());
+  await page.getByTestId("coordination-save").click();
+  await waitFor(() => expect(screen.getByText(/必须填写从对方主机复制的协调密钥/)).toBeTruthy());
+  expect(fixture.coordinationRequest.mock.calls.some((call) => call[0]?.type === "save")).toBe(
+    false,
+  );
+
+  await page.getByTestId("coordination-remote-secret").fill("pasted-remote-secret");
+  await page.getByTestId("coordination-save").click();
+  await waitFor(() =>
+    expect(fixture.coordinationRequest.mock.calls.some((call) => call[0]?.type === "save")).toBe(
+      true,
+    ),
+  );
+  const saveCall = fixture.coordinationRequest.mock.calls.find((call) => call[0]?.type === "save");
+  expect(saveCall?.[0].config.coordinatorUrl).toBe("http://10.0.0.2:8792");
+  expect(saveCall?.[0].config.remoteHosts).toEqual([
+    { id: "remote-10-0-0-2-8792", url: "http://10.0.0.2:8792" },
+  ]);
+  expect(saveCall?.[0].remoteSecrets).toEqual({
+    "remote-10-0-0-2-8792": "pasted-remote-secret",
+  });
+  expect(screen.queryByTestId("coordination-add-host")).toBeNull();
 });
 
 it("renders nothing and sends no status request on hosts without the capability", async () => {
@@ -406,6 +488,6 @@ it("shows port validation and stays usable at a narrow viewport", async () => {
   await page.getByTestId("aggregator-port").fill("1023");
   await waitFor(() => expect(screen.getAllByText(/端口需为 1024–65535/).length).toBeGreaterThan(0));
 
-  await page.getByRole("button", { name: "保存配置", exact: true }).click();
+  await page.getByTestId("aggregator-save").click();
   expect(fixture.request.mock.calls.some((call) => call[0]?.type === "save")).toBe(false);
 });

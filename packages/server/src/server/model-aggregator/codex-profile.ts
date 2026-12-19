@@ -25,7 +25,7 @@ export function renderProviderBlock(host: string, port: number): string {
   const baseUrl = `http://${host}:${port}/v1`;
   return [
     `[model_providers.${PROVIDER}]`,
-    'name = "聚合模型（透明聚合代理）"',
+    'name = "聚合模型（模型聚合代理）"',
     `base_url = "${baseUrl}"`,
     'wire_api = "responses"',
     "request_max_retries = 4",

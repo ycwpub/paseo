@@ -120,6 +120,8 @@ export const ModelCoordinationStatusSchema = z.object({
   config: ModelCoordinationConfigSchema.optional(),
   /** Whether this host's auto-generated coordination secret is present. */
   secretConfigured: z.boolean(),
+  /** Returned only for an explicit localSecret copy request, never in regular status. */
+  localSecret: z.string().optional(),
   /** Remote host ids that already have a stored coordination secret. */
   remoteSecretHostIds: z.array(z.string()).optional(),
   /** Coordination is provided by the built-in model aggregator. */
@@ -132,6 +134,7 @@ export type ModelCoordinationStatus = z.infer<typeof ModelCoordinationStatusSche
 
 export const ModelCoordinationActionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("status") }),
+  z.object({ type: z.literal("localSecret") }),
   z.object({
     type: z.literal("save"),
     config: ModelCoordinationConfigSchema,

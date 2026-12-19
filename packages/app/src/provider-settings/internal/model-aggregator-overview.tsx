@@ -46,7 +46,7 @@ export function ModelAggregatorPanel({ serverId }: { serverId: string }) {
   if (!supported || (!connected && status === null)) return null;
   const sources = status?.targets ?? status?.config?.targets ?? [];
   return (
-    <SettingsSection title="模型聚合透明代理" testID="model-aggregator-panel">
+    <SettingsSection title="模型聚合代理" testID="model-aggregator-panel">
       <SettingsCard>
         {sources.map((source) => (
           <SettingsRow
@@ -59,7 +59,7 @@ export function ModelAggregatorPanel({ serverId }: { serverId: string }) {
         {sources.length === 0 ? (
           <Text style={emptyStyle}>{loadError ?? "尚未配置模型来源。"}</Text>
         ) : null}
-        <SettingsRow label="模型聚合透明代理配置">
+        <SettingsRow label="模型聚合代理配置">
           <Button variant="outline" onPress={openConfig}>
             配置
           </Button>

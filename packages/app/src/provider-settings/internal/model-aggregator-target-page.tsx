@@ -389,7 +389,7 @@ export function ModelAggregatorTargetPage({
     return (
       <SettingsSection title="转发目标配置">
         <SettingsCard>
-          <Text style={styles.hint}>{host.loadError ?? "正在读取模型聚合透明代理状态…"}</Text>
+          <Text style={styles.hint}>{host.loadError ?? "正在读取模型聚合代理状态…"}</Text>
         </SettingsCard>
       </SettingsSection>
     );
@@ -792,7 +792,7 @@ export function ModelAggregatorTargetPage({
           </Text>
         ) : null}
         <Text style={styles.hint}>
-          保存后如需让新配置生效，可回到「模型聚合透明代理」页面执行安装/重启。
+          保存后如需让新配置生效，可回到「模型聚合代理」页面执行安装/重启。
         </Text>
       </SettingsCard>
 

@@ -32,6 +32,28 @@ Owned：`packages/protocol/src/channel/lark/workbench-types.ts`、`workbench.ts`
 验证：contacts 单测 4 项、store 3 项、service 21 项、app model 7 项及 lark-workbench Chromium 浏览器
 23 项通过；protocol/server/app typecheck 通过。未重启共享 6767 daemon。
 
+## 2026-12-19 model-aggregator-consolidation
+
+“模型聚合透明代理”统一更名为“模型聚合代理”。旧版 LiteLLM 协议转换管理与统一模型协调服务不再作为
+Provider 设置页独立入口，均整合进模型聚合代理二级配置页（旧版协议转换管理保留兼容路由）。协调服务
+跨主机共享改为显式「复制本机密钥」（`modelCoordination.localSecret` 动作一次性返回本机密钥），不再维护
+“其他主机”列表；在协调服务地址直接填写其他主机 `IP:端口`（自动补齐 `http://`），非回环地址时界面与
+服务端均要求填写粘贴的协调密钥并按地址派生单个 `remoteHosts` 兼容条目。模型聚合代理注入 Paseo 进程
+管理：存在聚合配置时列出 `model-aggregator-local` 状态并展示 PID/端口/健康检查，启动、停止、重启、
+日志委托给同一聚合登录服务，配置编辑仍回聚合页面。顺带修正 LiteLLM 网关服务缓存忽略传入 home 导致
+测试读取真实用户目录的问题。
+
+Owned：`packages/protocol/src/model-coordination.ts`、
+`packages/server/src/server/model-coordination/service.ts`、
+`packages/server/src/server/model-aggregator/process.ts`（及测试）、
+`packages/server/src/server/process-management/service.ts`、
+`packages/server/src/server/model-gateway/service.ts`、
+`packages/app/src/provider-settings/internal/model-coordination-panel.tsx`、
+`model-aggregator-panel.tsx`、`model-gateway-panel.tsx`、`ark-provider-list.tsx` 及对应测试；
+文档 `docs/product-extensions/model-aggregator.md`、`docs/product-extensions/model-gateway.md`。
+验证：server 聚合/协调/进程管理/网关定向 153 项、app Chromium 浏览器 32 项与入口单测 2 项通过；
+protocol/server typecheck、oxlint（改动文件）、oxfmt 通过。未提交、未合并、未安装，未重启共享 6767 daemon。
+
 ## 2026-12-19 model-aggregator-sources
 
 聚合代理每个转发目标成为独立三级页面，路由匹配条件下沉为 `target.match`（含启用、精确/前缀/通配、优先级、真实模型覆盖与兜底额度）；上游使用聚合代理返回的模型名请求代理，Ferry 源默认 `ferry-` 前缀、方舟源默认统一 `ark-` 前缀。方舟源 Base URL 只保存公共前缀（如 `/api`），不同 Wire API 后缀统一映射为 `/v3/responses`、`/v3/chat/completions`、`/compatible/v1/messages`，Ferry 源为 `/responses`、`/chat/completions`、`/messages`，旧 `/api/v3` 地址自动归一化并在保存时拒绝。Ferry 源通过模型列表接口拉取，方舟源手动接入模型（Endpoint、模型名称、展示名、可选上下文窗口）；两类源每个模型均可设置可选 TPM、任务并发度与推理级别。Agent 接入卡片统一到目标三级页面，提供独立配置/替换配置、模型建议与高级路径。API 模型提供方前端独立管理入口移除，旧配置可通过聚合页「导入 API 模型提供方」迁移为方舟源目标；旧后端兼容与导入保留。

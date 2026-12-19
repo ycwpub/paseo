@@ -35,6 +35,26 @@ function matchTypeLabel(matchType: AggregatorTargetDraft["matchType"]): string {
   return "通配";
 }
 
+const routeProtocolLabels: Record<string, string> = {
+  responses: "Responses",
+  chat_completions: "Chat Completions",
+  messages: "Messages",
+};
+
+function routeTestUrlText(result: {
+  finalUrl?: string;
+  finalUrls?: Array<{ protocol: string; url: string }>;
+}): string {
+  if (result.finalUrl) return result.finalUrl;
+  if (result.finalUrls?.length) {
+    const urls = result.finalUrls
+      .map((item) => `${routeProtocolLabels[item.protocol] ?? item.protocol} → ${item.url}`)
+      .join("；");
+    return `跟随入站协议（${urls}）`;
+  }
+  return "未知";
+}
+
 function checkGlyph(status: string): string {
   if (status === "pass") return "✓";
   if (status === "warn") return "!";
@@ -56,6 +76,7 @@ function TargetSummaryCardRow({
   onTest,
   onDelete,
   onMakeDefault,
+  onToggleEnabled,
 }: {
   target: AggregatorTargetDraft;
   index: number;
@@ -65,6 +86,7 @@ function TargetSummaryCardRow({
   onTest: () => void;
   onDelete: () => void;
   onMakeDefault: () => void;
+  onToggleEnabled: (active: boolean) => void;
 }) {
   const styles = useAggregatorStyles();
   const exposed = exposedModelIdsForDraft(target);
@@ -98,6 +120,17 @@ function TargetSummaryCardRow({
         <Button size="sm" variant="ghost" onPress={onDelete}>
           删除
         </Button>
+      </View>
+      <View style={styles.row}>
+        <Text style={styles.label}>启用此源</Text>
+        <Switch
+          value={target.matchEnabled}
+          onValueChange={onToggleEnabled}
+          testID={`agg-target-enabled-${index}`}
+        />
+        <Text style={styles.hint}>
+          {target.matchEnabled ? "生效中" : "已停用，不参与路由和模型列表"}
+        </Text>
       </View>
       <Text style={styles.hint}>Base URL：{target.baseUrl}</Text>
       <Text style={styles.hint}>匹配条件：{matchLabel}</Text>
@@ -138,6 +171,19 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
 
   const patch = useCallback((patchValue: Partial<AggregatorFormState>) => {
     setForm((current) => (current ? { ...current, ...patchValue } : current));
+  }, []);
+
+  const setTargetEnabled = useCallback((id: string, active: boolean) => {
+    setForm((current) =>
+      current
+        ? {
+            ...current,
+            targets: current.targets.map((target) =>
+              target.id === id ? { ...target, matchEnabled: active } : target,
+            ),
+          }
+        : current,
+    );
   }, []);
 
   const removeTarget = useCallback((id: string) => {
@@ -274,7 +320,7 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
         setTestResult(
           `命中 ${result.targetName ?? result.targetId ?? ""}${
             result.routeName ? ` · ${result.routeName}` : ""
-          }，上游模型 ${result.upstreamModel ?? result.model}，最终 URL ${result.finalUrl ?? ""}`,
+          }，上游模型 ${result.upstreamModel ?? result.model}，最终 URL ${routeTestUrlText(result)}`,
         );
       } else {
         setTestResult(result.error ?? "没有命中任何路由。");
@@ -557,6 +603,7 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
                   onTest={() => void handleTestTarget(target.id)}
                   onDelete={() => removeTarget(target.id)}
                   onMakeDefault={() => patch({ defaultTargetId: target.id })}
+                  onToggleEnabled={(active) => setTargetEnabled(target.id, active)}
                 />
               ))}
             </SettingsCard>

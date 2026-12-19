@@ -135,7 +135,7 @@ describe("aggregator form model", () => {
     const savedArk = config.targets.find((target) => target.id === "ark")!;
     expect(savedArk.sourceType).toBe("ark");
     expect(savedArk.baseUrl).toBe("https://ark.example/api");
-    expect(savedArk.wireApi).toBe("responses");
+    expect(savedArk.wireApi).toBeUndefined();
     expect(savedArk.modelMapping).toEqual({ prefix: "ark-" });
     expect(savedArk.match).toMatchObject({ match: "prefix", pattern: "ark-" });
     expect(savedArk.models).toEqual([
@@ -147,6 +147,16 @@ describe("aggregator form model", () => {
         reasoningEfforts: ["low", "high"],
       },
     ]);
+  });
+
+  it("defaults new ferry and ark targets to transparent wire passthrough", () => {
+    const ferry = createEmptyTarget("ferry", "f1");
+    const ark = createEmptyTarget("ark", "a1");
+    expect(ferry.wireApi).toBe("");
+    expect(ark.wireApi).toBe("");
+    const form = validForm();
+    const { config } = buildSavePayload(form);
+    expect(config.targets[0]!.wireApi).toBeUndefined();
   });
 
   it("rejects modelsUrl on ark targets", () => {
@@ -287,6 +297,7 @@ describe("aggregator form model", () => {
     expect(target.secretInput).toBe("");
     expect(target.sourceType).toBe("ark");
     expect(target.baseUrl).toBe("https://ark.example/api");
+    expect(target.wireApi).toBe("");
     expect(target.matchType).toBe("exact");
     expect(target.matchPattern).toBe("m");
     expect(target.matchPriority).toBe("1");

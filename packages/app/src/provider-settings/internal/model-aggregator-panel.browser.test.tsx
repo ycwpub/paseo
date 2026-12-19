@@ -280,6 +280,63 @@ it("loads targets, tests a route and saves target match conditions without stand
   });
 });
 
+it("toggles a target source from the list and saves it as disabled", async () => {
+  mountPanel();
+  await waitFor(() =>
+    expect((screen.getByTestId("aggregator-port") as HTMLInputElement).value).toBe("8791"),
+  );
+  await page.getByTestId("agg-target-enabled-0").click();
+  await page.getByRole("button", { name: "保存配置", exact: true }).click();
+  await waitFor(() =>
+    expect(fixture.request.mock.calls.some((call) => call[0]?.type === "save")).toBe(true),
+  );
+  const saveCall = fixture.request.mock.calls.find((call) => call[0]?.type === "save");
+  const savedArk = saveCall?.[0].config.targets.find(
+    (target: { id: string }) => target.id === "ark",
+  );
+  expect(savedArk.match.enabled).toBe(false);
+});
+
+it("labels a transparent route test with every inbound protocol URL", async () => {
+  fixture.request.mockImplementation(async (action: { type: string }) => {
+    if (action.type === "testRoute") {
+      return {
+        result: {
+          ...statusFixture,
+          routeTest: {
+            model: "ferry-gpt-5",
+            matched: true,
+            targetName: "Ferry",
+            finalUrls: [
+              { protocol: "responses", url: "http://127.0.0.1:8790/v1/responses" },
+              {
+                protocol: "chat_completions",
+                url: "http://127.0.0.1:8790/v1/chat/completions",
+              },
+              { protocol: "messages", url: "http://127.0.0.1:8790/v1/messages" },
+            ],
+            upstreamModel: "ferry-gpt-5",
+          },
+        },
+        error: null,
+      };
+    }
+    return { result: statusFixture, error: null };
+  });
+  mountPanel();
+  await waitFor(() =>
+    expect((screen.getByTestId("aggregator-port") as HTMLInputElement).value).toBe("8791"),
+  );
+  await page.getByTestId("aggregator-test-model").fill("ferry-gpt-5");
+  await page.getByRole("button", { name: "测试匹配", exact: true }).click();
+  await waitFor(() =>
+    expect(screen.getByTestId("aggregator-test-result").textContent).toContain("跟随入站协议"),
+  );
+  const text = screen.getByTestId("aggregator-test-result").textContent ?? "";
+  expect(text).toContain("Chat Completions → http://127.0.0.1:8790/v1/chat/completions");
+  expect(text).toContain("Messages → http://127.0.0.1:8790/v1/messages");
+});
+
 it("opens a target detail page and adds Ferry/Ark targets through navigation", async () => {
   mountPanel();
   await waitFor(() => expect(screen.getByTestId("agg-open-target-0")).toBeTruthy());

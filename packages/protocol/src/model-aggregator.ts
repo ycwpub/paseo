@@ -258,6 +258,14 @@ export const AggregatorRouteTestSchema = z.object({
   targetId: z.string().optional(),
   targetName: z.string().optional(),
   finalUrl: z.string().optional(),
+  finalUrls: z
+    .array(
+      z.object({
+        protocol: z.enum(["responses", "chat_completions", "messages"]),
+        url: z.string(),
+      }),
+    )
+    .optional(),
   upstreamModel: z.string().optional(),
   modelChanged: z.boolean().optional(),
   error: z.string().optional(),

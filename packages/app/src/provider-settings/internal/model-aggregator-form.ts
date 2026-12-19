@@ -140,7 +140,7 @@ export function createEmptyTarget(
       sourceType === "ark"
         ? "https://ark-cn-beijing.bytedance.net/api"
         : "http://127.0.0.1:8790/v1",
-    wireApi: "responses",
+    wireApi: "",
     authKind: "bearer",
     headerName: "",
     valuePrefix: "Bearer ",
@@ -699,7 +699,7 @@ function targetDraftFromConfig(
     name: pub.name,
     sourceType,
     baseUrl,
-    wireApi: pub.wireApi ?? "responses",
+    wireApi: pub.wireApi ?? "",
     authKind: auth.type,
     headerName: auth.type === "header" ? auth.headerName : "",
     valuePrefix: auth.type === "header" ? (auth.valuePrefix ?? "") : "Bearer ",

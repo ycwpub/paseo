@@ -26,6 +26,10 @@ async function setup() {
   return { home, store };
 }
 
+function journalPath(store: LarkWorkbenchStore) {
+  return path.join(path.dirname(store.filePath), "lark-workbench-messages.ndjson");
+}
+
 function message(overrides: Partial<LarkIncomingMessage> = {}): LarkIncomingMessage {
   return {
     messageId: "300",
@@ -378,16 +382,19 @@ describe("private Lark workbench inbox persistence", () => {
     await store.conversation(conversation);
     const input = message();
     await ingest(store, input);
-    const afterFirstIngest = (await stat(store.filePath)).ino;
+    const mainInode = (await stat(store.filePath)).ino;
+    const journalSize = (await stat(journalPath(store))).size;
 
     await ingest(store, input);
-    expect((await stat(store.filePath)).ino).toBe(afterFirstIngest);
+    expect((await stat(store.filePath)).ino).toBe(mainInode);
+    expect((await stat(journalPath(store))).size).toBe(journalSize);
 
     await store.conversation(conversation);
-    expect((await stat(store.filePath)).ino).toBe(afterFirstIngest);
+    expect((await stat(store.filePath)).ino).toBe(mainInode);
 
     await ingest(store, message({ messageId: "301" }));
-    expect((await stat(store.filePath)).ino).not.toBe(afterFirstIngest);
+    expect((await stat(store.filePath)).ino).toBe(mainInode);
+    expect((await stat(journalPath(store))).size).toBeGreaterThan(journalSize);
   });
 
   it("does not rewrite replayed history messages after reopening the snapshot", async () => {
@@ -404,22 +411,30 @@ describe("private Lark workbench inbox persistence", () => {
     const reopened = new LarkWorkbenchStore(home);
     await reopened.initialize();
     const before = (await stat(reopened.filePath)).ino;
+    const journalSize = (await stat(journalPath(store))).size;
     await ingest(reopened, input);
     expect((await stat(reopened.filePath)).ino).toBe(before);
+    expect((await stat(journalPath(store))).size).toBe(journalSize);
   });
 
   it("persists private atomic snapshots without account credentials", async () => {
-    const { store } = await setup();
+    const { home, store } = await setup();
     await Promise.all([ingest(store), ingest(store, message({ messageId: "301" }))]);
     const snapshot = JSON.parse(await readFile(store.filePath, "utf8"));
-    expect(snapshot.messages).toHaveLength(2);
+    expect(snapshot.messages).toEqual([]);
     expect(snapshot).not.toHaveProperty("credentials");
     expect((await stat(store.filePath)).mode & 0o777).toBe(0o600);
     expect((await stat(path.dirname(store.filePath))).mode & 0o777).toBe(0o700);
+    expect((await stat(journalPath(store))).mode & 0o777).toBe(0o600);
+    const reopened = new LarkWorkbenchStore(home);
+    await reopened.initialize();
+    expect(
+      reopened.messages({ op: "messages", accountId: "account-a", filter: "messages" }).messages,
+    ).toHaveLength(2);
   });
 
   it("drops oversized source payloads but keeps content, metadata and categories", async () => {
-    const { store } = await setup();
+    const { home, store } = await setup();
     await ingest(
       store,
       message({
@@ -435,8 +450,14 @@ describe("private Lark workbench inbox persistence", () => {
         },
       }),
     );
-    const snapshot = JSON.parse(await readFile(store.filePath, "utf8"));
-    expect(snapshot.messages[0].raw).toEqual({
+    const reopened = new LarkWorkbenchStore(home);
+    await reopened.initialize();
+    const stored = reopened.messages({
+      op: "messages",
+      accountId: "account-a",
+      filter: "messages",
+    }).messages[0];
+    expect(stored.raw).toEqual({
       type: 14,
       fromType: 1,
       status: 1,
@@ -444,18 +465,24 @@ describe("private Lark workbench inbox persistence", () => {
       senderName: "值班机器人",
       cardId: "card-1",
     });
-    expect(snapshot.messages[0].content).toBe("告警正文");
-    expect(snapshot.messages[0].categories).toEqual(["mention", "watched_group", "watched_user"]);
+    expect(stored.content).toBe("告警正文");
+    expect(stored.categories).toEqual(["mention", "watched_group", "watched_user"]);
   });
 
-  it("compacts legacy snapshots and resets interrupted syncs on startup", async () => {
+  it("migrates and compacts legacy snapshots and resets interrupted syncs on startup", async () => {
     const { home, store } = await setup();
     await ingest(store, message());
+    const journal = (await readFile(journalPath(store), "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
     const snapshot = JSON.parse(await readFile(store.filePath, "utf8"));
-    snapshot.messages[0].raw = {
-      ...snapshot.messages[0].raw,
-      content: { richText: "x".repeat(100_000) },
-    };
+    snapshot.messages = [
+      {
+        ...journal[0],
+        raw: { ...journal[0].raw, content: { richText: "x".repeat(100_000) } },
+      },
+    ];
     snapshot.sync = [
       {
         accountId: "account-a",
@@ -465,15 +492,27 @@ describe("private Lark workbench inbox persistence", () => {
         error: null,
       },
     ];
+    await rm(journalPath(store), { force: true });
     await writeFile(store.filePath, JSON.stringify(snapshot));
     const reopened = new LarkWorkbenchStore(home);
     await reopened.initialize();
     const saved = JSON.parse(await readFile(store.filePath, "utf8"));
-    expect(saved.messages[0].raw).toEqual({ type: 2, fromType: 1 });
+    expect(saved.messages).toEqual([]);
     expect(saved.sync[0]).toMatchObject({
       state: "error",
       error: "上次同步中断，请重新同步。",
     });
+    const stored = reopened.messages({
+      op: "messages",
+      accountId: "account-a",
+      filter: "messages",
+    }).messages[0];
+    expect(stored.raw).toEqual({ type: 2, fromType: 1 });
+    const reloaded = new LarkWorkbenchStore(home);
+    await reloaded.initialize();
+    expect(
+      reloaded.messages({ op: "messages", accountId: "account-a", filter: "messages" }).messages,
+    ).toHaveLength(1);
   });
 
   it("persists a whole ingest batch with one atomic snapshot write", async () => {
@@ -512,6 +551,7 @@ describe("private Lark workbench inbox persistence", () => {
     ]);
     expect(stored.map((entry) => entry?.messageId)).toEqual(["batch-1", "batch-2"]);
     expect(spy).toHaveBeenCalledTimes(1);
+    expect((await readFile(journalPath(store), "utf8")).trim().split("\n")).toHaveLength(2);
     expect(
       store.messages({ op: "messages", accountId: "account-a", filter: "messages" }).messages,
     ).toHaveLength(2);

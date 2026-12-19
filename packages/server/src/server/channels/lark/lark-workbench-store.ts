@@ -1118,6 +1118,25 @@ export class LarkWorkbenchStore {
   binding(key: string) {
     return this.state.bindings[key];
   }
+  // Agents bound to this chat: automatic summaries/handling plus manual AI requests.
+  boundAgentIds(accountId: string, chatId: string): string[] {
+    const agents = new Set<string>();
+    for (const [key, agentId] of Object.entries(this.state.bindings)) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(key);
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(parsed)) continue;
+      const scoped =
+        parsed[0] === "matter-summary" || parsed[0] === "matter-handle"
+          ? parsed[1] === accountId && parsed[2] === chatId
+          : parsed[0] === accountId && parsed[1] === chatId;
+      if (scoped) agents.add(agentId);
+    }
+    return [...agents];
+  }
   bind(key: string, agentId: string) {
     return this.apply((state) => {
       if (state.bindings[key] === agentId) return { result: undefined, changed: false };

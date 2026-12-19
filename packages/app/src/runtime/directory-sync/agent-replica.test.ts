@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { dismissDesktopIsland } from "@/desktop/island/desktop-island";
 import type { DaemonClient, FetchAgentsEntry } from "@getpaseo/client/internal/daemon-client";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import {
@@ -11,6 +12,10 @@ import type { DirectoryReplicaMutation } from "@/runtime/replica-cache";
 import { useDraftStore } from "@/stores/draft-store";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { AgentDirectoryReplica } from "./agent-replica";
+
+vi.mock("@/desktop/island/desktop-island", () => ({
+  dismissDesktopIsland: vi.fn(),
+}));
 
 function payload(title: string): AgentSnapshotPayload {
   return {
@@ -109,6 +114,37 @@ describe("AgentDirectoryReplica", () => {
       expect(selectAgentTimelineState(store.getSession(serverId), "agent")).toMatchObject({
         status: "cold",
       });
+      store.clearSession(serverId);
+    },
+  );
+
+  it.each(["delta", "snapshot"] as const)(
+    "dismisses the island notification when unread attention clears by %s",
+    (update) => {
+      const serverId = `agent-replica-attention-cleared-${update}`;
+      const store = useSessionStore.getState();
+      store.initializeSession(serverId, null as unknown as DaemonClient);
+      const replica = new AgentDirectoryReplica(serverId, () => undefined);
+      const unread = {
+        ...payload("Lark matter summary"),
+        id: "lark-agent",
+        requiresAttention: true,
+        attentionReason: "finished" as const,
+      };
+      const read = {
+        ...unread,
+        requiresAttention: false,
+        attentionReason: null,
+      };
+      replica.commitSnapshot([entry(unread)], []);
+      vi.clearAllMocks();
+      if (update === "delta") {
+        replica.applyDelta({ kind: "upsert", agent: read, project: entry(read).project });
+      } else {
+        replica.commitSnapshot([entry(read)], []);
+      }
+
+      expect(dismissDesktopIsland).toHaveBeenCalledWith(`${serverId}:lark-agent`);
       store.clearSession(serverId);
     },
   );

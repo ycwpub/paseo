@@ -8,6 +8,7 @@ import { LarkWorkbenchService, type WorkbenchAIInput } from "./lark-workbench-se
 import { LarkWorkbenchStore } from "./lark-workbench-store.js";
 import type { LarkProtocolClientLike } from "./user-session/protocol/client.js";
 import type { LarkIncomingMessage } from "./user-session/protocol/proto.js";
+import type { LarkWorkbenchResponse } from "@getpaseo/protocol/channel/lark/workbench-types";
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -30,10 +31,17 @@ const message = (id: string): LarkIncomingMessage => ({
   atMe: false,
   raw: {},
 });
+interface ClearMatterUnreadInput {
+  accountId: string;
+  chatIds: string[];
+  agentIds: string[];
+}
 async function setup(
   options: {
     debounceMs?: number;
     runAI?: (input: WorkbenchAIInput) => Promise<{ agentId: string; summary?: string }>;
+    tasks?: (accountId?: string) => NonNullable<LarkWorkbenchResponse["tasks"]>;
+    clearMatterUnread?: (input: ClearMatterUnreadInput) => Promise<void> | void;
   } = {},
 ) {
   const home = await mkdtemp(path.join(os.tmpdir(), "workbench-service-"));
@@ -87,10 +95,15 @@ async function setup(
     },
   });
   const runAI = vi.fn(options.runAI ?? (async () => ({ agentId: "agent-1", summary: "summary" })));
+  const clearMatterUnread = vi.fn<(input: ClearMatterUnreadInput) => Promise<void> | void>(
+    options.clearMatterUnread ?? (async () => {}),
+  );
   const service = new LarkWorkbenchService(home, {
     identity,
     runAI,
     bindConversation: async () => ({}),
+    ...(options.tasks ? { tasks: options.tasks } : {}),
+    clearMatterUnread,
     matterSummaryDebounceMs: options.debounceMs ?? 15_000,
   });
   await service.initialize();
@@ -105,7 +118,7 @@ async function setup(
     await identity.stop();
     await rm(home, { recursive: true, force: true });
   });
-  return { service, identity, account, client, sendText, runAI, home };
+  return { service, identity, account, client, sendText, runAI, clearMatterUnread, home };
 }
 it("persists all visible realtime messages independently of substitute task admission", async () => {
   const s = await setup();
@@ -172,6 +185,86 @@ it("automatically filters observed messages into persisted matters for the workb
     completed: true,
   });
   expect(history.matters?.map((matter) => matter.id)).toEqual([matterId]);
+});
+it("clears agents associated with a completed matter and keeps them when restoring", async () => {
+  const s = await setup({
+    tasks: (accountId) => [
+      {
+        id: "task-10",
+        kind: "substitute",
+        accountId: accountId ?? "",
+        chatId: "10",
+        messageId: "201",
+        configurationId: "mode-10",
+        agentId: "agent-task-10",
+        status: "sent",
+      },
+      {
+        id: "task-11",
+        kind: "substitute",
+        accountId: accountId ?? "",
+        chatId: "11",
+        messageId: "211",
+        configurationId: "mode-11",
+        agentId: "agent-task-11",
+        status: "sent",
+      },
+    ],
+  });
+  await s.service.store.ingest({
+    accountId: s.account.id,
+    accountVersion: s.account.version,
+    userId: "1",
+    source: "realtime",
+    message: { ...message("201"), chatId: "10", chatType: 1, fromId: "2" },
+  });
+  await s.service.store.ingest({
+    accountId: s.account.id,
+    accountVersion: s.account.version,
+    userId: "1",
+    source: "realtime",
+    message: {
+      ...message("211"),
+      chatId: "11",
+      chatType: 2,
+      fromId: "2",
+      atMe: true,
+      atUserIds: ["1"],
+    },
+  });
+  const bindings: Array<[unknown[], string]> = [
+    [["matter-summary", s.account.id, "10", "project-a", "", "", ""], "agent-summary-10"],
+    [["matter-handle", s.account.id, "10", "", "project-a", "", "", ""], "agent-handle-10"],
+    [[s.account.id, "10", "", "project-a", "", "", ""], "agent-ai-10"],
+    [["matter-summary", s.account.id, "11", "project-a", "", "", ""], "agent-summary-11"],
+  ];
+  for (const [key, agentId] of bindings) await s.service.store.bind(JSON.stringify(key), agentId);
+  const listed = await s.service.manage("r", {
+    op: "matters",
+    accountId: s.account.id,
+  });
+  const matter = listed.matters!.find((entry) => entry.chatId === "10")!;
+  await s.service.manage("complete", {
+    op: "complete_matter",
+    accountId: s.account.id,
+    matterIds: [matter.id],
+    completed: true,
+  });
+  expect(s.clearMatterUnread).toHaveBeenCalledTimes(1);
+  const cleared = s.clearMatterUnread.mock.calls[0]![0];
+  expect(cleared.accountId).toBe(s.account.id);
+  expect(cleared.chatIds).toEqual(["10"]);
+  expect(new Set(cleared.agentIds)).toEqual(
+    new Set(["agent-summary-10", "agent-handle-10", "agent-ai-10", "agent-task-10"]),
+  );
+  s.clearMatterUnread.mockClear();
+  await s.service.manage("restore", {
+    op: "complete_matter",
+    accountId: s.account.id,
+    matterIds: [matter.id],
+    completed: false,
+  });
+  expect(s.clearMatterUnread).not.toHaveBeenCalled();
 });
 it("automatically expands @ context and incrementally updates the chat matter summary and sub-matters", async () => {
   let chatCalls = 0;

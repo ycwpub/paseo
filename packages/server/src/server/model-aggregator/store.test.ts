@@ -79,6 +79,42 @@ describe("secrets", () => {
     });
   });
 
+  it("forwards downstream source priority into runtime targets for inherited model priority", () => {
+    const config = defaultAggregatorConfig();
+    config.targets[1]!.match = { enabled: true, match: "prefix", pattern: "ark-", priority: 200 };
+    expect(
+      buildRuntimeSnapshot(config, {}).targets.map((target) => [target.id, target.sourcePriority]),
+    ).toEqual([
+      ["ferry", 100],
+      ["ark", 200],
+    ]);
+
+    const legacy = defaultAggregatorConfig();
+    delete legacy.targets[1]!.match;
+    legacy.routes = [
+      {
+        id: "r-ark",
+        name: "ark",
+        enabled: true,
+        match: "prefix",
+        pattern: "ark-",
+        priority: 150,
+        targetId: "ark",
+      },
+    ];
+    expect(
+      buildRuntimeSnapshot(legacy, {}).targets.find((target) => target.id === "ark")
+        ?.sourcePriority,
+    ).toBe(150);
+
+    const withoutPriority = defaultAggregatorConfig();
+    delete withoutPriority.targets[1]!.match;
+    expect(
+      buildRuntimeSnapshot(withoutPriority, {}).targets.find((target) => target.id === "ark")
+        ?.sourcePriority,
+    ).toBe(100);
+  });
+
   it("normalizes supported wire API arrays and legacy values in the runtime snapshot", () => {
     const config = defaultAggregatorConfig();
     const first = config.targets[0]!;

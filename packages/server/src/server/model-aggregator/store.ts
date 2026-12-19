@@ -4,7 +4,11 @@ import {
   writePrivateFileAtomicSync,
   ensurePrivateDirectory,
 } from "../private-files.js";
-import type { AggregatorConfig, AggregatorTarget } from "@getpaseo/protocol/model-aggregator";
+import {
+  MODEL_AGGREGATOR_DEFAULT_MODEL_PRIORITY,
+  type AggregatorConfig,
+  type AggregatorTarget,
+} from "@getpaseo/protocol/model-aggregator";
 import type {
   AggregatorCoordinationSnapshot,
   AggregatorModelLimit,
@@ -118,6 +122,19 @@ function runtimeTargetSecret(
   return auth.envKey ? (resolvedEnv?.[auth.envKey]?.trim() ?? "") : "";
 }
 
+/** Models without a per-model priority inherit the owning downstream source priority. */
+function targetSourcePriority(config: AggregatorConfig, target: AggregatorTarget): number {
+  if (target.match?.priority !== undefined) return target.match.priority;
+  let routePriority: number | undefined;
+  for (const route of config.routes) {
+    if (route.targetId !== target.id) continue;
+    if (routePriority === undefined || route.priority > routePriority) {
+      routePriority = route.priority;
+    }
+  }
+  return routePriority ?? MODEL_AGGREGATOR_DEFAULT_MODEL_PRIORITY;
+}
+
 /**
  * Build the private runtime snapshot consumed by the standalone runner.
  * Credential material is resolved here and embedded only in runtime.json (0600).
@@ -140,6 +157,7 @@ export function buildRuntimeSnapshot(
       const common = {
         id: target.id,
         name: target.name,
+        sourcePriority: targetSourcePriority(config, target),
         ...(target.sourceType ? { sourceType: target.sourceType } : {}),
         baseUrl: target.baseUrl,
         wireApi: wireApis[0] ?? AGGREGATOR_DEFAULT_WIRE_API,

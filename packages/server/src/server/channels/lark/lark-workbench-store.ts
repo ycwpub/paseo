@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -140,12 +140,51 @@ function meeting(raw: Record<string, unknown>): LarkWorkbenchMeeting | undefined
 
 export class LarkWorkbenchStore {
   readonly filePath: string;
+  private readonly messagesPath: string;
   private state = empty();
   private tail: Promise<unknown> = Promise.resolve();
   constructor(home: string) {
     this.filePath = path.join(home, "channels", "lark-workbench.json");
+    this.messagesPath = path.join(home, "channels", "lark-workbench-messages.ndjson");
+  }
+  private messageKey(message: Pick<LarkWorkbenchMessage, "accountId" | "messageId">) {
+    return `${message.accountId}\u0000${message.messageId}`;
+  }
+  private async readJournal(): Promise<LarkWorkbenchMessage[]> {
+    let text: string;
+    try {
+      text = await readFile(this.messagesPath, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+    const messages = new Map<string, LarkWorkbenchMessage>();
+    for (const line of text.split("\n")) {
+      if (!line.trim()) continue;
+      // A crash may leave a partial trailing line; that write was never acknowledged.
+      try {
+        const message = LarkWorkbenchMessageSchema.parse(JSON.parse(line));
+        const key = this.messageKey(message);
+        messages.delete(key);
+        messages.set(key, message);
+      } catch {
+        continue;
+      }
+    }
+    return [...messages.values()];
+  }
+  private async persistMain(state: Snapshot) {
+    // Messages live in an append-only journal; keeping them out of the main snapshot avoids
+    // rewriting tens or hundreds of MB every time one message arrives.
+    await writePrivateFileAtomic(this.filePath, JSON.stringify({ ...state, messages: [] }));
+  }
+  private async appendMessages(messages: LarkWorkbenchMessage[]) {
+    await mkdir(path.dirname(this.messagesPath), { recursive: true, mode: 0o700 });
+    const lines = messages.map((message) => JSON.stringify(message)).join("\n");
+    await appendFile(this.messagesPath, `${lines}\n`, { mode: 0o600 });
   }
   async initialize() {
+    let legacyMessages: LarkWorkbenchMessage[] = [];
     try {
       const value = JSON.parse(await readFile(this.filePath, "utf8"));
       const validated = z
@@ -166,20 +205,39 @@ export class LarkWorkbenchStore {
             .default([]),
         })
         .parse(value);
-      this.state = { ...empty(), ...value, ...validated };
+      this.state = { ...empty(), ...value, ...validated, messages: [] };
+      legacyMessages = validated.messages;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-    // Compact legacy snapshots, interrupted sends and stale sync state on startup.
+    const journalMessages = await this.readJournal();
+    if (legacyMessages.length > 0) {
+      // One-time migration: move embedded messages into the append-only journal, stripping
+      // rich payloads that the workbench never reads.
+      const merged = new Map<string, LarkWorkbenchMessage>();
+      for (const message of legacyMessages) {
+        const raw = message.raw ? compactStoredRaw(message.raw) : undefined;
+        const compacted =
+          raw && !isDeepStrictEqual(raw, message.raw) ? { ...message, raw } : message;
+        merged.set(this.messageKey(compacted), compacted);
+      }
+      for (const message of journalMessages) {
+        const key = this.messageKey(message);
+        merged.delete(key);
+        merged.set(key, message);
+      }
+      const all = [...merged.values()];
+      await mkdir(path.dirname(this.messagesPath), { recursive: true, mode: 0o700 });
+      const lines = all.map((message) => JSON.stringify(message)).join("\n");
+      await writePrivateFileAtomic(this.messagesPath, `${lines}\n`);
+      await this.persistMain({ ...this.state, messages: [] });
+      this.state.messages = all;
+    } else {
+      this.state.messages = journalMessages;
+    }
+    // Reset interrupted sends and stale sync state on startup.
     await this.apply((state) => {
       let changed = false;
-      state.messages = state.messages.map((message) => {
-        if (!message.raw) return message;
-        const raw = compactStoredRaw(message.raw);
-        if (isDeepStrictEqual(raw, message.raw)) return message;
-        changed = true;
-        return { ...message, raw };
-      });
       state.sync = state.sync.map((status) => {
         if (status.state !== "syncing") return status;
         changed = true;
@@ -197,19 +255,29 @@ export class LarkWorkbenchStore {
       return { result: undefined, changed };
     });
   }
-  private async apply<T>(fn: (state: Snapshot) => { result: T; changed: boolean }): Promise<T> {
+  private async apply<T>(
+    fn: (state: Snapshot) => {
+      result: T;
+      changed: boolean;
+      messages?: LarkWorkbenchMessage[];
+    },
+  ): Promise<T> {
     const task = this.tail.then(async () => {
       // Shallow copy: the snapshot holds hundreds of MB of raw messages; cloning it on every
       // mutation made one incoming message cost seconds of CPU. Mutations replace fields/arrays
       // instead of mutating nested objects in place.
       const next = { ...this.state };
       // oxlint-disable-next-line promise/no-callback-in-promise -- This synchronous transaction callback runs inside the serialized write queue.
-      const { result, changed } = fn(next);
+      const { result, changed, messages } = fn(next);
+      if (messages?.length) {
+        // oxlint-disable-next-line promise/no-callback-in-promise -- appendFile returns a Promise; it is not a callback API.
+        await this.appendMessages(messages);
+      }
       if (changed) {
         // oxlint-disable-next-line promise/no-callback-in-promise -- The atomic write returns a Promise; it is not a callback API.
-        await writePrivateFileAtomic(this.filePath, JSON.stringify(next));
-        this.state = next;
+        await this.persistMain(next);
       }
+      if (changed || messages?.length) this.state = next;
       return structuredClone(result);
     });
     this.tail = task.catch(() => undefined);
@@ -311,13 +379,21 @@ export class LarkWorkbenchStore {
     return { result: next, changed: true };
   }
   async ingest(input: LarkWorkbenchIngestInput) {
-    return this.apply((state) => this.applyIngest(state, input));
+    return this.apply((state) => {
+      const outcome = this.applyIngest(state, input);
+      return {
+        result: outcome.result,
+        changed: outcome.changed,
+        messages: outcome.message ? [outcome.message] : undefined,
+      };
+    });
   }
-  // History sync prepares a page of messages up front so the whole page persists in one atomic
-  // write instead of rewriting the snapshot once per message.
+  // History sync prepares a page of messages up front so the whole page is flushed in one
+  // journal append instead of rewriting the snapshot once per message.
   async ingestBatch(entries: LarkWorkbenchIngestEntry[]) {
     return this.apply((state) => {
       let changed = false;
+      const messages: LarkWorkbenchMessage[] = [];
       const results: Array<LarkWorkbenchMessage | undefined> = [];
       for (const entry of entries) {
         if (entry.conversation)
@@ -328,16 +404,21 @@ export class LarkWorkbenchStore {
         }
         const outcome = this.applyIngest(state, entry.input);
         changed = outcome.changed || changed;
+        if (outcome.message) messages.push(outcome.message);
         results.push(outcome.result);
       }
-      return { result: results, changed };
+      return { result: results, changed, messages };
     });
   }
   // oxlint-disable-next-line complexity -- Preserve source fields, categories and manual completion in one atomic snapshot mutation.
   private applyIngest(
     state: Snapshot,
     input: LarkWorkbenchIngestInput,
-  ): { result: LarkWorkbenchMessage | undefined; changed: boolean } {
+  ): {
+    result: LarkWorkbenchMessage | undefined;
+    changed: boolean;
+    message?: LarkWorkbenchMessage;
+  } {
     const config = state.configs.find((c) => c.accountId === input.accountId);
     if (!config?.enabled) return { result: undefined, changed: false };
     const m = input.message;
@@ -406,10 +487,20 @@ export class LarkWorkbenchStore {
     const hasConversation = state.conversations.some(
       (c) => c.accountId === input.accountId && c.chatId === m.chatId,
     );
-    // Warm/history sync replays already-stored messages; rewriting the entire snapshot for
-    // an identical record burned a full core and hundreds of MB of disk writes per replay.
-    if (old && hasConversation && isSameStoredValue(old, value)) {
-      return { result: old, changed: false };
+    // Warm/history sync replays already-stored messages; persisting an identical record burned
+    // a full core and hundreds of MB of disk writes per replay.
+    if (old && isSameStoredValue(old, value)) {
+      if (hasConversation) return { result: old, changed: false };
+      state.conversations = [
+        ...state.conversations,
+        {
+          accountId: input.accountId,
+          chatId: m.chatId,
+          chatType: value.chatType,
+          name: m.chatId,
+        },
+      ];
+      return { result: old, changed: true };
     }
     state.messages = [
       ...state.messages.filter(
@@ -417,6 +508,7 @@ export class LarkWorkbenchStore {
       ),
       value,
     ];
+    let changed = false;
     if (!hasConversation) {
       state.conversations = [
         ...state.conversations,
@@ -427,8 +519,9 @@ export class LarkWorkbenchStore {
           name: m.chatId,
         },
       ];
+      changed = true;
     }
-    return { result: value, changed: true };
+    return { result: value, changed, message: value };
   }
   messages(action: Extract<LarkWorkbenchAction, { op: "messages" }>) {
     const all = this.state.messages.filter((m) => m.accountId === action.accountId);
@@ -516,18 +609,19 @@ export class LarkWorkbenchStore {
   complete(accountId: string, messageIds: string[], completed: boolean) {
     const ids = new Set(messageIds);
     return this.apply((state) => {
-      let changed = false;
+      const messages: LarkWorkbenchMessage[] = [];
       state.messages = state.messages.map((m) => {
         if (m.accountId !== accountId || (!ids.has(m.messageId) && !ids.has(m.id))) return m;
         if (m.completed === completed) return m;
-        changed = true;
-        return {
+        const next = {
           ...m,
           completed,
           completedAt: completed ? new Date().toISOString() : null,
         };
+        messages.push(next);
+        return next;
       });
-      return { result: undefined, changed };
+      return { result: undefined, changed: false, messages };
     });
   }
   syncStatus(accountId: string) {

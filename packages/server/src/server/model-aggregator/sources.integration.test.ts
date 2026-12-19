@@ -1,0 +1,214 @@
+import { spawn } from "node:child_process";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+const RUNNER = path.join(path.dirname(fileURLToPath(import.meta.url)), "aggregator-runner.mjs");
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.listen(0, "127.0.0.1", () => {
+      const port = (server.address() as { port: number }).port;
+      server.close(() => resolve(port));
+    });
+    server.on("error", reject);
+  });
+}
+
+describe("aggregator runner source types (end-to-end)", () => {
+  const captured: Array<{ method?: string; url?: string; body: string }> = [];
+  let upstream: ReturnType<typeof createServer>;
+  let upstreamPort = 0;
+  let runnerPort = 0;
+  let dir = "";
+  let child: ReturnType<typeof spawn>;
+  let baseUrl = "";
+
+  beforeAll(async () => {
+    const handleUpstreamRequest: Parameters<typeof createServer>[0] = (req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk) => chunks.push(chunk));
+      req.on("end", () => {
+        const body = Buffer.concat(chunks).toString("utf8");
+        captured.push({ method: req.method, url: req.url, body });
+        if (req.url === "/v1/models") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ object: "list", data: [{ id: "ferry-only" }] }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+      });
+    };
+    upstream = createServer(handleUpstreamRequest);
+    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", () => resolve()));
+    upstreamPort = (upstream.address() as { port: number }).port;
+
+    runnerPort = await freePort();
+    dir = await mkdtemp(path.join(tmpdir(), "agg-sources-"));
+    const runtime = {
+      host: "127.0.0.1",
+      port: runnerPort,
+      maxBodyBytes: 1024 * 1024,
+      targets: [
+        {
+          id: "ferry",
+          name: "Ferry",
+          sourceType: "ferry",
+          baseUrl: `http://127.0.0.1:${upstreamPort}/v1`,
+          wireApi: "responses",
+          auth: { type: "none" },
+          match: { enabled: true, match: "prefix", pattern: "ferry-", priority: 100 },
+        },
+        {
+          id: "ark-responses",
+          name: "Ark Responses",
+          sourceType: "ark",
+          baseUrl: `http://127.0.0.1:${upstreamPort}/api`,
+          wireApi: "responses",
+          auth: { type: "none" },
+          models: ["ep-resp"],
+          modelConfigs: {
+            "ep-resp": {
+              modelName: "deepseek-v4-1-flash-261214",
+              displayName: "DeepSeek V4.1 Flash",
+              contextWindow: 200_000,
+              reasoningEfforts: ["low", "high"],
+            },
+          },
+          modelMapping: { prefix: "ark-r-" },
+          match: { enabled: true, match: "prefix", pattern: "ark-r-", priority: 90 },
+        },
+        {
+          id: "ark-chat",
+          name: "Ark Chat",
+          sourceType: "ark",
+          baseUrl: `http://127.0.0.1:${upstreamPort}/api`,
+          wireApi: "chat_completions",
+          auth: { type: "none" },
+          models: ["ep-chat"],
+          modelMapping: { prefix: "ark-c-" },
+          match: { enabled: true, match: "prefix", pattern: "ark-c-", priority: 89 },
+        },
+        {
+          id: "ark-messages",
+          name: "Ark Messages",
+          sourceType: "ark",
+          baseUrl: `http://127.0.0.1:${upstreamPort}/api`,
+          wireApi: "messages",
+          auth: { type: "none" },
+          models: ["ep-msg"],
+          modelMapping: { prefix: "ark-m-" },
+          match: { enabled: true, match: "prefix", pattern: "ark-m-", priority: 88 },
+        },
+      ],
+      routes: [],
+    };
+    await writeFile(path.join(dir, "runtime.json"), JSON.stringify(runtime), { mode: 0o600 });
+    child = spawn(process.execPath, [RUNNER], {
+      env: {
+        ...process.env,
+        AGGREGATOR_RUNTIME: path.join(dir, "runtime.json"),
+        AGGREGATOR_PORT: String(runnerPort),
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    child.stderr?.on("data", () => {});
+    baseUrl = `http://127.0.0.1:${runnerPort}`;
+    const deadline = Date.now() + 10_000;
+    for (;;) {
+      try {
+        const response = await fetch(`${baseUrl}/healthz`);
+        if (response.ok) break;
+      } catch {
+        /* not ready */
+      }
+      if (Date.now() > deadline) throw new Error("runner did not become healthy");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }, 30_000);
+
+  afterAll(async () => {
+    child?.kill("SIGTERM");
+    if (child) await once(child, "exit").catch(() => {});
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("lists Ferry models from its list API and Ark manual models with metadata", async () => {
+    const response = await fetch(`${baseUrl}/v1/models`);
+    expect(response.status).toBe(200);
+    const json = (await response.json()) as {
+      data: Array<Record<string, unknown>>;
+    };
+    const ids = json.data.map((entry) => entry.id);
+    expect(ids).toContain("ferry-only");
+    expect(ids).toContain("ark-r-ep-resp");
+    expect(ids).toContain("ark-c-ep-chat");
+    expect(ids).toContain("ark-m-ep-msg");
+    const arkModel = json.data.find((entry) => entry.id === "ark-r-ep-resp")!;
+    expect(arkModel).toMatchObject({
+      display_name: "DeepSeek V4.1 Flash",
+      model_name: "deepseek-v4-1-flash-261214",
+      context_window: 200_000,
+      supported_reasoning_levels: [
+        { effort: "low", description: "low" },
+        { effort: "high", description: "high" },
+      ],
+    });
+    // Ark has no models API, so the runner must not probe `/api/models`.
+    expect(captured.some((request) => request.url === "/api/models")).toBe(false);
+    expect(captured.some((request) => request.url === "/v1/models")).toBe(true);
+  });
+
+  it("applies unified ferry / ark wire API suffix mappings and strips model prefix", async () => {
+    const cases: Array<{
+      incoming: string;
+      model: string;
+      upstreamPath: string;
+      upstreamModel: string;
+    }> = [
+      {
+        incoming: "/v1/responses",
+        model: "ferry-only",
+        upstreamPath: "/v1/responses",
+        upstreamModel: "ferry-only",
+      },
+      {
+        incoming: "/v1/responses",
+        model: "ark-r-ep-resp",
+        upstreamPath: "/api/v3/responses",
+        upstreamModel: "ep-resp",
+      },
+      {
+        incoming: "/v1/chat/completions",
+        model: "ark-c-ep-chat",
+        upstreamPath: "/api/v3/chat/completions",
+        upstreamModel: "ep-chat",
+      },
+      {
+        incoming: "/v1/messages",
+        model: "ark-m-ep-msg",
+        upstreamPath: "/api/compatible/v1/messages",
+        upstreamModel: "ep-msg",
+      },
+    ];
+    for (const testCase of cases) {
+      const before = captured.length;
+      const response = await fetch(`${baseUrl}${testCase.incoming}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: testCase.model, input: "hi", messages: [] }),
+      });
+      expect(response.status).toBe(200);
+      const request = captured.slice(before).at(-1)!;
+      expect(request.url).toBe(testCase.upstreamPath);
+      expect(JSON.parse(request.body).model).toBe(testCase.upstreamModel);
+    }
+  });
+});

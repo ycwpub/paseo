@@ -102,8 +102,12 @@ describe("buildLegacyImport", () => {
       expect(aliasRoute).toMatchObject({ targetId: "ark", modelOverride: "ep-123" });
       const epRoute = imported.config.routes.find((r) => r.modelOverride === "ep-456");
       expect(epRoute?.pattern).toBe("ark/ep-456");
-      // Generic prefix routes remain.
-      expect(imported.config.routes.some((r) => r.pattern === "ferry-")).toBe(true);
+      // Generic prefix conditions now live on targets.
+      const ferry = imported.config.targets.find((target) => target.id === "ferry");
+      expect(ferry?.match).toMatchObject({ enabled: true, match: "prefix", pattern: "ferry-" });
+      const ark = imported.config.targets.find((target) => target.id === "ark");
+      expect(ark?.match?.pattern).toBe("ark-");
+      expect(ark?.baseUrl).toBe("https://ark-cn-beijing.bytedance.net/api");
     } finally {
       delete process.env.AGGREGATOR_LEGACY_DIR;
     }

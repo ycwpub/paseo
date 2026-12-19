@@ -153,9 +153,10 @@ it("does not offer creating a new model provider from the add agent sheet", () =
   expect(screen.getByText("Custom catalog provider")).toBeTruthy();
 });
 
-it("shows Ark settings alongside existing custom providers", () => {
+it("shows existing custom providers without the removed standalone API model provider section", () => {
   render(<ProviderList serverId="remote" onOpenProvider={noop} />);
   expect(screen.getByText("My existing provider")).toBeTruthy();
-  expect(screen.getByTestId("managed-ark-list").textContent).toBe("remote");
+  expect(screen.queryByTestId("managed-ark-list")).toBeNull();
+  expect(screen.queryByText("API 模型提供方")).toBeNull();
   expect(screen.getByTestId("provider-list-add-row")).toBeTruthy();
 });

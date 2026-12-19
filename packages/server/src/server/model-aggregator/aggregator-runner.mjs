@@ -112,9 +112,34 @@ function orderedRoutes(routes) {
     .map(({ route }) => route);
 }
 
+function fallbackTargetRoutes(snapshot) {
+  const routes = [];
+  (snapshot.targets || []).forEach((target, index) => {
+    const match = target && target.match;
+    if (!match) return;
+    routes.push({
+      id: `target_match_${target.id}`,
+      name: `${target.name || target.id} 匹配条件`,
+      enabled: match.enabled !== false,
+      match: match.match,
+      pattern: match.pattern,
+      priority: Number.isFinite(Number(match.priority)) ? Number(match.priority) : 1000 - index,
+      targetId: target.id,
+      ...(match.modelOverride ? { modelOverride: match.modelOverride } : {}),
+      ...(match.quotaTpm ? { quotaTpm: match.quotaTpm } : {}),
+      ...(match.quotaMaxConcurrency ? { quotaMaxConcurrency: match.quotaMaxConcurrency } : {}),
+    });
+  });
+  return routes;
+}
+
+function effectiveRoutes(snapshot) {
+  return [...(snapshot.routes || []), ...fallbackTargetRoutes(snapshot)];
+}
+
 function resolveRoute(snapshot, model) {
   if (typeof model === "string" && model.length > 0) {
-    for (const route of orderedRoutes(snapshot.routes || [])) {
+    for (const route of orderedRoutes(effectiveRoutes(snapshot))) {
       if (!routeMatches(route, model)) continue;
       const target = (snapshot.targets || []).find((item) => item.id === route.targetId);
       if (!target) continue;
@@ -134,6 +159,54 @@ function resolveRoute(snapshot, model) {
       };
   }
   return null;
+}
+
+const WIRE_API_PATHS = {
+  ferry: {
+    responses: "/responses",
+    chat_completions: "/chat/completions",
+    messages: "/messages",
+  },
+  ark: {
+    responses: "/v3/responses",
+    chat_completions: "/v3/chat/completions",
+    messages: "/compatible/v1/messages",
+  },
+};
+
+function normalizeSourceBasePath(sourceType, basePath) {
+  let pathname = String(basePath || "").replace(/\/+$/u, "");
+  if (sourceType === "ark") {
+    if (pathname.endsWith("/v3")) pathname = pathname.slice(0, -3);
+    else if (pathname.endsWith("/compatible/v1"))
+      pathname = pathname.slice(0, -"/compatible/v1".length);
+  }
+  return pathname.replace(/\/+$/u, "");
+}
+
+function resolveSourceTargetUrl(target, wireApi, search) {
+  if (!target || !target.sourceType) return null;
+  const mapping = WIRE_API_PATHS[target.sourceType];
+  if (!mapping) return null;
+  const protocol = wireApi && mapping[wireApi] ? wireApi : "responses";
+  const base = new URL(target.baseUrl);
+  const basePath = normalizeSourceBasePath(target.sourceType, base.pathname);
+  const out = new URL(base.origin);
+  out.pathname = `${basePath}${mapping[protocol]}` || "/";
+  out.search = search || "";
+  return out;
+}
+
+function resolveForwardTargetUrl(target, conversion, upstreamPathname, incomingUrl) {
+  const upstreamWireApi =
+    (conversion && conversion.to) ||
+    target.wireApi ||
+    inferProtocolFromPath(upstreamPathname || incomingUrl.pathname) ||
+    "responses";
+  return (
+    resolveSourceTargetUrl(target, upstreamWireApi, incomingUrl.search) ||
+    buildUpstreamUrl(target.baseUrl, upstreamPathname || incomingUrl.pathname, incomingUrl.search)
+  );
 }
 
 function buildUpstreamUrl(baseUrl, incomingPathname, search) {
@@ -3098,10 +3171,12 @@ function forward({
   upstreamPathname,
   conversion,
 }) {
-  const targetUrl = buildUpstreamUrl(
-    resolved.target.baseUrl,
-    upstreamPathname || new URL(req.url, "http://aggregator.local").pathname,
-    new URL(req.url, "http://aggregator.local").search,
+  const incomingUrl = new URL(req.url, "http://aggregator.local");
+  const targetUrl = resolveForwardTargetUrl(
+    resolved.target,
+    conversion,
+    upstreamPathname,
+    incomingUrl,
   );
 
   const headers = {};
@@ -3401,28 +3476,55 @@ function forward({
   upstreamReq.end();
 }
 
+function buildTargetModelEntry(target, config, base, exposedId, upstream) {
+  const displayName =
+    config.displayName || config.modelName || base.display_name || base.name || undefined;
+  const entry = {
+    ...base,
+    id: exposedId,
+    object: typeof base.object === "string" ? base.object : "model",
+    owned_by: typeof base.owned_by === "string" && base.owned_by ? base.owned_by : target.id,
+    target_id: target.id,
+    upstream_id: upstream,
+    ...(displayName ? { display_name: displayName } : {}),
+    ...(config.modelName ? { model_name: config.modelName } : {}),
+    ...(config.contextWindow ? { context_window: config.contextWindow } : {}),
+  };
+  if (Array.isArray(config.reasoningEfforts) && config.reasoningEfforts.length) {
+    entry.supported_reasoning_levels = config.reasoningEfforts.map((effort) => ({
+      effort,
+      description: effort,
+    }));
+  }
+  return entry;
+}
+
 function collectTargetModelEntries(target) {
   return new Promise((resolve) => {
     const entries = new Map();
+    const modelConfigs =
+      target.modelConfigs && typeof target.modelConfigs === "object" ? target.modelConfigs : {};
     const add = (raw, upstreamId) => {
       const upstream = typeof upstreamId === "string" && upstreamId ? upstreamId : raw?.id;
       if (!upstream) return;
       const exposedId = mapUpstreamModelId(target, upstream);
       if (entries.has(exposedId)) return;
+      const config =
+        modelConfigs[upstream] && typeof modelConfigs[upstream] === "object"
+          ? modelConfigs[upstream]
+          : {};
       const base =
         raw && typeof raw === "object" && !Array.isArray(raw)
           ? raw
           : { object: "model", id: exposedId };
-      entries.set(exposedId, {
-        ...base,
-        id: exposedId,
-        object: typeof base.object === "string" ? base.object : "model",
-        owned_by: typeof base.owned_by === "string" && base.owned_by ? base.owned_by : target.id,
-        target_id: target.id,
-        upstream_id: upstream,
-      });
+      entries.set(exposedId, buildTargetModelEntry(target, config, base, exposedId, upstream));
     };
     for (const upstreamId of target.models || []) add(undefined, upstreamId);
+    // Ark has no model list API; its models are manual entries only.
+    if (target.sourceType === "ark") {
+      resolve([...entries.values()]);
+      return;
+    }
     try {
       const base = target.baseUrl.replace(/\/+$/, "");
       const url = new URL(target.modelsUrl || base + "/models");

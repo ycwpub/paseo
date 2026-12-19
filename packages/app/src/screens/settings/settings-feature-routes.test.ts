@@ -77,6 +77,12 @@ describe("settings feature routes", () => {
     },
   );
 
+  it("keeps the third-level aggregator target page under Agent 与模型 with its host", () => {
+    const view = { kind: "model-aggregator-target", serverId: "host", targetId: "ark" } as const;
+    expect(getSettingsViewServerId(view)).toBe("host");
+    expect(getHostSectionAfterHostSwitch(view)).toBe("providers");
+  });
+
   it("keeps Assistant memory under the Assistant host section", () => {
     expect(
       getHostSectionAfterHostSwitch({

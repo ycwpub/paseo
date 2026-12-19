@@ -5,7 +5,15 @@ import {
   type AggregatorRoute,
   type AggregatorRouteTest,
   type AggregatorTarget,
+  type AggregatorTargetMatch,
+  type AggregatorTargetModel,
 } from "@getpaseo/protocol/model-aggregator";
+import {
+  AGGREGATOR_DEFAULT_WIRE_API,
+  hasLegacyArkWireVersionPath,
+  normalizeAggregatorBaseUrl,
+  resolveAggregatorTargetUrl,
+} from "@getpaseo/protocol/model-aggregator-endpoint";
 
 /** First release binds loopback only; these are the accepted listen hosts. */
 export const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
@@ -148,6 +156,27 @@ function validateQuota(config: AggregatorConfig): void {
   validateRouteQuotaGroups(config, groupIds);
 }
 
+/** Normalize static/manual target model entries into structured records. */
+export function targetModelEntries(target: AggregatorTarget): AggregatorTargetModel[] {
+  const entries = target.models ?? [];
+  const byEndpoint = new Map<string, AggregatorTargetModel>();
+  for (const entry of entries) {
+    if (typeof entry === "string") {
+      if (!byEndpoint.has(entry)) byEndpoint.set(entry, { endpoint: entry });
+      continue;
+    }
+    byEndpoint.set(entry.endpoint, {
+      ...byEndpoint.get(entry.endpoint),
+      ...entry,
+    });
+  }
+  return [...byEndpoint.values()];
+}
+
+export function targetModelUpstreamIds(target: AggregatorTarget): string[] {
+  return targetModelEntries(target).map((entry) => entry.endpoint);
+}
+
 function assertSafeBaseUrl(target: AggregatorTarget, config: AggregatorConfig): void {
   let url: URL;
   try {
@@ -161,6 +190,12 @@ function assertSafeBaseUrl(target: AggregatorTarget, config: AggregatorConfig): 
   if (url.username || url.password) {
     throw new AggregatorConfigError(
       `目标「${target.name}」的 URL 中不能内嵌凭据，请改用认证配置。`,
+      "baseUrl",
+    );
+  }
+  if (target.sourceType === "ark" && hasLegacyArkWireVersionPath(target.baseUrl)) {
+    throw new AggregatorConfigError(
+      `目标「${target.name}」的方舟 Base URL 应填写公共前缀（如 https://ark-cn-beijing.bytedance.net/api），不要包含 /v3；不同 Wire API 的后缀会自动拼接。`,
       "baseUrl",
     );
   }
@@ -187,7 +222,27 @@ function validateTargetAuth(target: AggregatorTarget): void {
   }
 }
 
+// oxlint-disable-next-line complexity -- Validates Ark manual models, structured endpoint fields, duplicates and optional per-model limits in one place.
 function validateTargetModels(target: AggregatorTarget): void {
+  if (target.sourceType === "ark" && target.modelsUrl) {
+    throw new AggregatorConfigError(
+      `目标「${target.name}」为方舟源，不支持模型列表地址，请手动添加模型。`,
+      "modelsUrl",
+    );
+  }
+  const seenEndpoints = new Set<string>();
+  for (const entry of target.models ?? []) {
+    const endpoint = typeof entry === "string" ? entry : entry.endpoint;
+    if (!endpoint) continue;
+    if (seenEndpoints.has(endpoint)) {
+      throw new AggregatorConfigError(
+        `目标「${target.name}」的模型接入点重复：${endpoint}`,
+        "models",
+      );
+    }
+    seenEndpoints.add(endpoint);
+  }
+  if (target.match) validatePattern(targetToRoute(target, target.match));
   if (target.modelsUrl) {
     let url: URL;
     try {
@@ -224,7 +279,10 @@ function validateTargetModels(target: AggregatorTarget): void {
     seen.set(exposed, upstream);
   }
   const exposedNames = new Map<string, string>();
-  const knownUpstreams = new Set([...(target.models ?? []), ...Object.keys(mapping.renames ?? {})]);
+  const knownUpstreams = new Set([
+    ...targetModelUpstreamIds(target),
+    ...Object.keys(mapping.renames ?? {}),
+  ]);
   for (const upstream of knownUpstreams) {
     const exposed = mapUpstreamModelId(target, upstream);
     const previous = exposedNames.get(exposed);
@@ -259,7 +317,7 @@ function validateCrossTargetModels(config: AggregatorConfig): void {
   const ownersByExposed = new Map<string, AggregatorTarget[]>();
   for (const target of config.targets) {
     const renames = target.modelMapping?.renames ?? {};
-    const knownUpstreams = new Set([...(target.models ?? []), ...Object.keys(renames)]);
+    const knownUpstreams = new Set([...targetModelUpstreamIds(target), ...Object.keys(renames)]);
     for (const upstream of knownUpstreams) {
       const exposed = mapUpstreamModelId(target, upstream);
       const owners = ownersByExposed.get(exposed) ?? [];
@@ -304,6 +362,39 @@ export function resolveUpstreamModelId(target: AggregatorTarget, exposedId: stri
 }
 
 const WILDCARD_ALLOWED = /^[A-Za-z0-9_./:\-*?]+$/;
+
+function targetToRoute(
+  target: AggregatorTarget,
+  match: AggregatorTargetMatch,
+  fallbackPriority = 0,
+): AggregatorRoute {
+  return {
+    id: `target_match_${target.id}`,
+    name: `${target.name} 匹配条件`,
+    enabled: match.enabled,
+    match: match.match,
+    pattern: match.pattern,
+    priority: match.priority ?? fallbackPriority,
+    targetId: target.id,
+    ...(match.modelOverride ? { modelOverride: match.modelOverride } : {}),
+    ...(match.quotaTpm ? { quotaTpm: match.quotaTpm } : {}),
+    ...(match.quotaMaxConcurrency ? { quotaMaxConcurrency: match.quotaMaxConcurrency } : {}),
+  };
+}
+
+/**
+ * Effective route list: legacy standalone routes plus implicit routes derived
+ * from each target's match condition. New configs put matching conditions on
+ * the target itself and keep `routes` empty.
+ */
+export function effectiveRoutes(config: AggregatorConfig): AggregatorRoute[] {
+  const routes: AggregatorRoute[] = [...config.routes];
+  config.targets.forEach((target, index) => {
+    if (!target.match) return;
+    routes.push(targetToRoute(target, target.match, 1000 - index));
+  });
+  return routes;
+}
 
 function validatePattern(route: AggregatorRoute): void {
   if (route.match === "wildcard") {
@@ -371,7 +462,7 @@ export function resolveRoute(
   model: string | undefined,
 ): ResolvedRoute | undefined {
   if (model !== undefined && model.length > 0) {
-    for (const route of orderedRoutes(config.routes)) {
+    for (const route of orderedRoutes(effectiveRoutes(config))) {
       if (!routeMatchesModel(route, model)) continue;
       const target = config.targets.find((item) => item.id === route.targetId);
       if (!target) continue;
@@ -422,13 +513,30 @@ export function buildUpstreamUrl(baseUrl: string, incomingPathname: string, sear
   return out.toString();
 }
 
+function resolveTargetFinalUrl(target: AggregatorTarget): string {
+  if (target.sourceType) {
+    const baseUrl = normalizeAggregatorBaseUrl(target.sourceType, target.baseUrl);
+    return resolveAggregatorTargetUrl(
+      { sourceType: target.sourceType, baseUrl },
+      target.wireApi ?? AGGREGATOR_DEFAULT_WIRE_API,
+    );
+  }
+  const incoming = new URL("http://aggregator.local/v1/responses");
+  if (target.wireApi && target.wireApi !== "responses") {
+    let protocolPath = "/responses";
+    if (target.wireApi === "messages") protocolPath = "/messages";
+    else if (target.wireApi === "chat_completions") protocolPath = "/chat/completions";
+    return buildUpstreamUrl(target.baseUrl, protocolPath);
+  }
+  return buildUpstreamUrl(target.baseUrl, incoming.pathname);
+}
+
 export function explainRoute(config: AggregatorConfig, model: string): AggregatorRouteTest {
   const resolved = resolveRoute(config, model);
   if (!resolved) {
     return { model, matched: false, error: `没有匹配模型「${model}」的启用路由。` };
   }
-  const incoming = new URL("http://aggregator.local/v1/responses");
-  const finalUrl = buildUpstreamUrl(resolved.target.baseUrl, incoming.pathname);
+  const finalUrl = resolveTargetFinalUrl(resolved.target);
   return {
     model,
     matched: true,
@@ -461,45 +569,33 @@ export function defaultAggregatorConfig(port = 8791): AggregatorConfig {
       {
         id: "ferry",
         name: "Ferry 本机网关",
+        sourceType: "ferry",
         baseUrl: "http://127.0.0.1:8790/v1",
+        wireApi: "responses",
         auth: { type: "bearer", secretRef: "ferry" },
+        match: {
+          enabled: true,
+          match: "prefix",
+          pattern: "ferry-",
+          priority: 100,
+        },
       },
       {
         id: "ark",
         name: "团队方舟",
-        baseUrl: "https://ark-cn-beijing.bytedance.net/api/v3",
+        sourceType: "ark",
+        baseUrl: "https://ark-cn-beijing.bytedance.net/api",
+        wireApi: "responses",
         auth: { type: "bearer", secretRef: "ark" },
+        modelMapping: { prefix: "ark-" },
+        match: {
+          enabled: true,
+          match: "prefix",
+          pattern: "ark-",
+          priority: 90,
+        },
       },
     ],
-    routes: [
-      {
-        id: "route_ferry_prefix",
-        name: "Ferry 模型前缀",
-        enabled: true,
-        match: "prefix",
-        pattern: "ferry-",
-        priority: 100,
-        targetId: "ferry",
-      },
-      {
-        id: "route_ark_ep_prefix",
-        name: "方舟 EP 前缀",
-        enabled: true,
-        match: "prefix",
-        pattern: "ep-",
-        priority: 90,
-        targetId: "ark",
-      },
-      {
-        id: "route_ark_alias",
-        name: "方舟别名映射",
-        enabled: true,
-        match: "prefix",
-        pattern: "ark/",
-        priority: 80,
-        targetId: "ark",
-        modelOverride: "ep-20261214193227-fjkqw",
-      },
-    ],
+    routes: [],
   };
 }

@@ -50,6 +50,12 @@ export const AggregatorAuthSchema = z.discriminatedUnion("type", [
 ]);
 export type AggregatorAuth = z.infer<typeof AggregatorAuthSchema>;
 
+export const AggregatorSourceTypeSchema = z.enum(["ferry", "ark"]);
+export type AggregatorSourceType = z.infer<typeof AggregatorSourceTypeSchema>;
+
+export const AggregatorMatchSchema = z.enum(["exact", "prefix", "wildcard"]);
+export type AggregatorMatch = z.infer<typeof AggregatorMatchSchema>;
+
 export const AggregatorModelMappingSchema = z.object({
   // Prefix added to every model exposed by this target.
   prefix: z.string().max(128).optional(),
@@ -58,10 +64,51 @@ export const AggregatorModelMappingSchema = z.object({
 });
 export type AggregatorModelMapping = z.infer<typeof AggregatorModelMappingSchema>;
 
+export const AggregatorTargetModelSchema = z.object({
+  // Upstream model id (Ark endpoint, Ferry model id, ...).
+  endpoint: z.string().min(1).max(512),
+  // Model name returned by the upstream API, used as metadata/display fallback.
+  modelName: z.string().min(1).max(512).optional(),
+  // Human-readable label shown by the catalog UI.
+  displayName: z.string().min(1).max(512).optional(),
+  contextWindow: z.number().int().positive().optional(),
+  // Optional per-model limits; blank/absent means unlimited.
+  tokensPerMinute: z.number().int().min(1).max(100_000_000).optional(),
+  maxConcurrency: z.number().int().min(1).max(MODEL_AGGREGATOR_MAX_MODEL_CONCURRENCY).optional(),
+  // Optional supported reasoning levels for this model.
+  reasoningEfforts: z.array(z.string().min(1).max(64)).max(20).optional(),
+});
+export type AggregatorTargetModel = z.infer<typeof AggregatorTargetModelSchema>;
+
+export const AggregatorTargetModelEntrySchema = z.union([
+  z.string().min(1).max(512),
+  AggregatorTargetModelSchema,
+]);
+export type AggregatorTargetModelEntry = z.infer<typeof AggregatorTargetModelEntrySchema>;
+
+export const AggregatorTargetMatchSchema = z.object({
+  enabled: z.boolean().default(true),
+  match: AggregatorMatchSchema,
+  pattern: z.string().min(1).max(512),
+  priority: z.number().int().min(-100000).max(100000).optional(),
+  modelOverride: z.string().min(1).max(256).optional(),
+  quotaTpm: z.number().int().min(1).max(100_000_000).optional(),
+  quotaMaxConcurrency: z
+    .number()
+    .int()
+    .min(1)
+    .max(MODEL_AGGREGATOR_MAX_MODEL_CONCURRENCY)
+    .optional(),
+});
+export type AggregatorTargetMatch = z.infer<typeof AggregatorTargetMatchSchema>;
+
 export const AggregatorTargetSchema = z.object({
   id: z.string().min(1).max(128),
   name: z.string().min(1).max(128),
-  // Full base URL including any base path, e.g. http://127.0.0.1:8790/v1.
+  // Model source kind. Controls wire API suffix mapping and whether models are manual.
+  sourceType: AggregatorSourceTypeSchema.optional(),
+  // Full shared base URL including base path. Ark uses the shared `/api` prefix
+  // without `/v3`; wire API suffixes are resolved per protocol.
   baseUrl: z.string().min(1).max(2048),
   auth: AggregatorAuthSchema,
   // Upstream wire protocol. When set and different from the incoming endpoint,
@@ -81,8 +128,11 @@ export const AggregatorTargetSchema = z.object({
       }
     }, "模型列表地址需为 http/https URL")
     .optional(),
-  // Optional static upstream model ids, merged with models fetched from modelsUrl.
-  models: z.array(z.string().min(1).max(512)).max(500).optional(),
+  // Static/manual models, merged with models fetched from modelsUrl (Ferry).
+  // Ark sources use this manual list because the upstream has no model list API.
+  models: z.array(AggregatorTargetModelEntrySchema).max(500).optional(),
+  // Target-level route matching condition (replaces standalone route rules in the UI).
+  match: AggregatorTargetMatchSchema.optional(),
   modelMapping: AggregatorModelMappingSchema.optional(),
   // Per-model TPM keyed by upstream model id. All exposed aliases of the same
   // upstream model share one token bucket automatically.
@@ -99,9 +149,6 @@ export const AggregatorTargetSchema = z.object({
     .optional(),
 });
 export type AggregatorTarget = z.infer<typeof AggregatorTargetSchema>;
-
-export const AggregatorMatchSchema = z.enum(["exact", "prefix", "wildcard"]);
-export type AggregatorMatch = z.infer<typeof AggregatorMatchSchema>;
 
 export const AggregatorRouteSchema = z.object({
   id: z.string().min(1).max(128),

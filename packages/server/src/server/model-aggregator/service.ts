@@ -26,6 +26,11 @@ import {
   type SecretMap,
 } from "./store.js";
 import { validateAggregatorConfig, explainRoute, defaultAggregatorConfig } from "./routing.js";
+import {
+  AGGREGATOR_DEFAULT_WIRE_API,
+  normalizeAggregatorBaseUrl,
+  resolveAggregatorTargetUrl,
+} from "@getpaseo/protocol/model-aggregator-endpoint";
 import { resolveNodePath } from "./node-runtime.js";
 import { AggregatorAutostart } from "./autostart.js";
 import { buildLegacyImport } from "./import-existing.js";
@@ -538,7 +543,17 @@ async function probeTarget(
   if (auth.type === "bearer" && secret) headers.authorization = `Bearer ${secret}`;
   if (auth.type === "header" && secret)
     headers[auth.headerName] = `${auth.valuePrefix ?? ""}${secret}`;
-  const url = target.modelsUrl ?? target.baseUrl.replace(/\/+$/, "") + "/models";
+  const url =
+    target.modelsUrl ??
+    (target.sourceType === "ark"
+      ? resolveAggregatorTargetUrl(
+          {
+            sourceType: "ark",
+            baseUrl: normalizeAggregatorBaseUrl("ark", target.baseUrl),
+          },
+          target.wireApi ?? AGGREGATOR_DEFAULT_WIRE_API,
+        )
+      : target.baseUrl.replace(/\/+$/, "") + "/models");
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 6000);

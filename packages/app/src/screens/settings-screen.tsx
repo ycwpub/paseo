@@ -1427,6 +1427,7 @@ const SIMPLE_HOST_DETAIL_HEADERS: Partial<
   "model-api": { title: "对外提供 Agent 能力", Icon: Cpu },
 };
 
+// oxlint-disable-next-line complexity -- Detail headers resolve every settings view kind, including the new aggregator target page, in one lookup chain.
 function resolveSettingsDetailHeader(input: {
   view: SettingsView;
   channelDetailNavigation: LarkChannelDetailNavigation | null;
@@ -1463,6 +1464,13 @@ function resolveSettingsDetailHeader(input: {
   if (view.kind === "provider") {
     return {
       title: t("settings.hostSections.providers"),
+      Icon: Boxes,
+      onBack: callbacks.backFromDetail,
+    };
+  }
+  if (view.kind === "model-aggregator-target") {
+    return {
+      title: view.targetId === "new" ? "新增转发目标" : "转发目标配置",
       Icon: Boxes,
       onBack: callbacks.backFromDetail,
     };
@@ -1842,6 +1850,7 @@ function SettingsScreenContent({
       view.kind === "model-scenario" ||
       view.kind === "model-gateway" ||
       view.kind === "model-aggregator" ||
+      view.kind === "model-aggregator-target" ||
       view.kind === "model-api" ||
       view.kind === "usage-budget"
     ) {

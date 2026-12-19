@@ -79,6 +79,24 @@ export function buildModelAggregatorSettingsRoute(serverId: string) {
   return `/settings/hosts/${encodeSegment(normalized)}/model-aggregator` as const;
 }
 
+export function buildModelAggregatorTargetSettingsRoute(
+  serverId: string,
+  targetId: string,
+  sourceType?: "ferry" | "ark",
+) {
+  const normalizedServer = trimNonEmpty(serverId);
+  if (!normalizedServer) {
+    throw new Error("buildModelAggregatorTargetSettingsRoute requires a non-empty serverId");
+  }
+  const normalizedTarget = trimNonEmpty(targetId) ?? "new";
+  const base =
+    `/settings/hosts/${encodeSegment(normalizedServer)}/model-aggregator/${encodeSegment(normalizedTarget)}` as const;
+  if (normalizedTarget === "new" && sourceType) {
+    return `${base}?sourceType=${sourceType}` as const;
+  }
+  return base;
+}
+
 export const HOST_RESOURCE_SYNC_PAGES = [
   "memory",
   "knowledge",

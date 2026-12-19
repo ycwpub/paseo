@@ -333,6 +333,19 @@ describe("private Lark workbench inbox persistence", () => {
     expect(result.counts.all).toBe(1);
   });
 
+  it("upgrades placeholder system message text without marking the source edited", async () => {
+    const { store } = await setup();
+    await ingest(store, message({ type: 6, content: "[系统消息]" }));
+    await ingest(store, message({ type: 6, content: "田尧 invited 胡志金 to the group." }));
+    const stored = store
+      .messages({ op: "messages", accountId: "account-a", filter: "messages" })
+      .messages.find((entry) => entry.messageId === "300");
+    expect(stored).toMatchObject({
+      content: "田尧 invited 胡志金 to the group.",
+      edited: false,
+    });
+  });
+
   it("isolates identical source message IDs and completion by account", async () => {
     const { store } = await setup();
     await store.configure({ accountId: "account-b", enabled: true });

@@ -326,6 +326,7 @@ export type LarkWorkbenchAction =
       op: "handle_matter";
       accountId: string;
       matterId: string;
+      subMatterIds?: string[];
       sendMode: "review" | "auto";
       prompt?: string;
     };

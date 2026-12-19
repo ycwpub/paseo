@@ -906,11 +906,24 @@ export class LarkWorkbenchService {
       .find((conversation) => conversation.chatId === matter.chatId)?.settings;
     const projectId = settings?.projectId ?? config.defaultProjectId;
     if (!projectId) throw new LarkUserError("指派 AI 处理前请先选择可用的 Project。");
+    const selectedSubMatterIds = [...new Set(action.subMatterIds ?? [])];
+    const subMatters = selectedSubMatterIds.length
+      ? matter.subMatters.filter((subMatter) => selectedSubMatterIds.includes(subMatter.id))
+      : matter.subMatters;
+    if (selectedSubMatterIds.length && subMatters.length !== selectedSubMatterIds.length)
+      throw new LarkUserError("所选子事项不存在，请刷新事项后重试。");
     const linked = this.store
       .matterMessages(action.accountId, matter.chatId)
       .filter((message) => matter.messageIds.includes(message.messageId))
       .sort((left, right) => left.createTime - right.createTime || left.id.localeCompare(right.id));
-    const messages = linked.slice(-500);
+    const selectedMessageIds = new Set(
+      selectedSubMatterIds.length ? subMatters.flatMap((subMatter) => subMatter.messageIds) : [],
+    );
+    const scopedMessages =
+      selectedMessageIds.size > 0
+        ? linked.filter((message) => selectedMessageIds.has(message.messageId))
+        : [];
+    const messages = (scopedMessages.length ? scopedMessages : linked).slice(-500);
     const threadId = messages.at(-1)?.threadId;
     const scope: LarkWorkbenchSourceScope = {
       accountId: action.accountId,
@@ -937,7 +950,7 @@ export class LarkWorkbenchService {
         chatName: matter.chatName,
         categories: matter.categories,
         summary: matter.summary,
-        subMatters: matter.subMatters.map((subMatter) => ({
+        subMatters: subMatters.map((subMatter) => ({
           title: subMatter.title,
           summary: subMatter.summary,
           status: subMatter.status,

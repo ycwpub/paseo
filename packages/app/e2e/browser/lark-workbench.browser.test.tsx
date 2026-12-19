@@ -23,6 +23,13 @@ vi.mock("@/utils/open-external-url", () => ({
     opened.urls.push(url);
   },
 }));
+const clipboard = vi.hoisted(() => ({ copied: [] as string[] }));
+vi.mock("expo-clipboard", () => ({
+  setStringAsync: async (value: string) => {
+    clipboard.copied.push(value);
+    return true;
+  },
+}));
 
 const message: LarkWorkbenchMessage = {
   id: "one",
@@ -1497,6 +1504,107 @@ test("AI 对话内可指派处理并审核或直接发送", async () => {
   });
   await expect.element(page.getByText("直接处理结果", { exact: true })).toBeVisible();
   await expect.element(page.getByText("已发送给用户", { exact: true })).toBeVisible();
+});
+
+test("AI 面板移除总结当前话题按钮，结果按事项持久保留且支持多子事项勾选委派", async () => {
+  await page.viewport(1500, 950);
+  clipboard.copied.length = 0;
+  const multiSubMatters = matterFixture({
+    subMatters: [
+      {
+        id: "sub-one",
+        title: "确认会议时间",
+        summary: "周五前回复",
+        status: "open",
+        messageIds: ["source-one"],
+        updatedAt: "2026-12-19T02:00:00.000Z",
+      },
+      {
+        id: "sub-two",
+        title: "补充参会人",
+        summary: "抄送负责人",
+        status: "open",
+        messageIds: ["source-two"],
+        updatedAt: "2026-12-19T02:00:00.000Z",
+      },
+    ],
+  });
+  const otherMatter = matterFixture({
+    id: "matter-two",
+    chatId: "chat-two",
+    chatName: "其他群",
+    messageIds: ["source-three"],
+    messageCount: 1,
+    subMatters: [],
+  });
+  mountWorkbench({
+    config: { defaultProjectId: "project-a" },
+    matters: [multiSubMatters, otherMatter],
+    messages: [
+      linkedTarget,
+      linkedReply,
+      {
+        ...linkedTarget,
+        id: "source-three-id",
+        messageId: "source-three",
+        chatId: "chat-two",
+        chatName: "其他群",
+      },
+    ],
+  });
+  request.mockImplementation(async (action) => {
+    if (action.op === "ai")
+      return {
+        requestId: "test",
+        error: null,
+        agentId: "actual-agent",
+        summary: "事项 AI 结果",
+        sourceScope: { accountId: "account", chatId: "chat", messageIds: ["source-one"] },
+      };
+    if (action.op === "handle_matter")
+      return {
+        requestId: "test",
+        error: null,
+        handoff: {
+          matterId: action.matterId,
+          chatId: "chat",
+          text: "子事项处理结果",
+          sendMode: action.sendMode,
+          clientRequestId: "handoff-sub",
+        },
+      };
+    return { requestId: "test", error: null };
+  });
+  await page.getByTestId("workbench-matter-matter-one").click();
+  await expect.element(page.getByText("AI 对话", { exact: true })).toBeVisible();
+  expect(page.getByRole("button", { name: "总结当前话题", exact: true }).elements()).toHaveLength(
+    0,
+  );
+  await page.getByRole("textbox", { name: "AI 指令" }).fill("分析会议安排");
+  await page.getByRole("button", { name: "发送 AI 指令", exact: true }).click();
+  await expect.element(page.getByText("事项 AI 结果", { exact: true })).toBeVisible();
+  await page.getByTestId("workbench-matter-matter-two").click();
+  await page.getByTestId("workbench-matter-matter-one").click();
+  await expect.element(page.getByText("事项 AI 结果", { exact: true })).toBeVisible();
+  await page.getByRole("checkbox", { name: "选择子事项 确认会议时间", exact: true }).click();
+  await page.getByRole("checkbox", { name: "选择子事项 补充参会人", exact: true }).click();
+  await expect
+    .element(page.getByTestId("workbench-handoff"))
+    .toHaveTextContent("将已选 2 个子事项交给 AI 处理");
+  await page.getByRole("button", { name: "指派 AI 处理", exact: true }).click();
+  expect(request).toHaveBeenCalledWith({
+    op: "handle_matter",
+    accountId: "account",
+    matterId: "matter-one",
+    subMatterIds: ["sub-one", "sub-two"],
+    sendMode: "review",
+  });
+  await expect.element(page.getByText("子事项处理结果", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "复制群名", exact: true }).click();
+  expect(clipboard.copied).toEqual(["项目群"]);
+  await expect.element(page.getByRole("button", { name: "已复制群名", exact: true })).toBeVisible();
+  expect(page.getByRole("button", { name: "@小王", exact: true }).elements()).toHaveLength(0);
+  await expect.element(page.getByRole("textbox", { name: "@用户 ID" })).toBeVisible();
 });
 
 test("事项看板仅展示 AI 已总结事项并支持完成与委派处理", async () => {

@@ -212,6 +212,26 @@ describe("Lark protocol protobuf", () => {
     expect(message.raw.content).not.toBe(bytes.toString("base64"));
   });
 
+  it("decodes system message templates with rendered variables", () => {
+    // Independent wire fixture from a personal gateway SYSTEM message:
+    // template (1) and variables map (2) replace {from_user}/{to_chatters}.
+    const content = Buffer.from(
+      "0a567b66726f6d5f757365727d20696e7669746564207b746f5f63686174746572737d20746f207468652067726f75702e204e6577206d656d626572732063616e207669657720616c6c206368617420686973746f72792e12180a0b746f5f63686174746572731209e883a1e5bf97e9879112130a0966726f6d5f757365721206e794b0e5b0a7180722002a280a0b746f5f6368617474657273121910051a133731303430383437353438353639303236353840012a260a0966726f6d5f75736572121910051a1337353836343934353932333631393538333539400130073a240a0966726f6d5f75736572121710051a13373538363439343539323336313935383335393a260a0b746f5f6368617474657273121710051a133731303430383437353438353639303236353842240a0966726f6d5f75736572121710051a133735383634393435393233363139353833353942260a0b746f5f6368617474657273121710051a1337313034303834373534383536393032363538",
+      "hex",
+    );
+    const message = decodeMessage({ id: "message", type: 6, content }, false);
+    expect(message.content).toBe(
+      "田尧 invited 胡志金 to the group. New members can view all chat history.",
+    );
+    expect(JSON.parse(String(message.raw.content))).toMatchObject({
+      template:
+        "{from_user} invited {to_chatters} to the group. New members can view all chat history.",
+      variables: { from_user: "田尧", to_chatters: "胡志金" },
+      text: message.content,
+    });
+    expect(decodeMessageContent(6, Buffer.from([255]))).toBe("[系统消息]");
+  });
+
   it("retains image and file keys from pure media message bodies", () => {
     const imageBytes = encode("messages.PutMessageRequest.Content", {
       imageKey: "img_v3_02abc",

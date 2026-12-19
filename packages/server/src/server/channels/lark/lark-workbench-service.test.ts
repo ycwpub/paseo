@@ -888,6 +888,72 @@ it("filters AI-summarized matters for the board and delegates matter handling", 
     }),
   );
 });
+it("delegates only selected sub-matters and their source messages to AI", async () => {
+  const s = await setup({
+    runAI: async (input) => ({ agentId: "agent-sub", summary: `${input.kind}-result` }),
+  });
+  for (const [id, content] of [
+    ["511", "子事项一的消息"],
+    ["512", "子事项二的消息"],
+  ] as const)
+    await s.identity.runtime.receive(
+      s.account.id,
+      s.account.version,
+      { ...message(id), fromId: "2", content, raw: { fromType: 1, senderName: "小王" } },
+      "realtime",
+    );
+  await s.service.store.updateMatterSummary({
+    accountId: s.account.id,
+    chatId: "10",
+    patch: {
+      summary: "包含两个子事项",
+      summaryStatus: "ready",
+      subMatters: [
+        {
+          id: "sub-a",
+          title: "子事项一",
+          summary: "处理一",
+          status: "open",
+          messageIds: ["511"],
+          updatedAt: "2026-12-19T02:00:00.000Z",
+        },
+        {
+          id: "sub-b",
+          title: "子事项二",
+          summary: "处理二",
+          status: "open",
+          messageIds: ["512"],
+          updatedAt: "2026-12-19T02:00:00.000Z",
+        },
+      ],
+    },
+  });
+  const matter = (
+    await s.service.manage("matters", { op: "matters", accountId: s.account.id })
+  ).matters!.find((entry) => entry.chatId === "10")!;
+  const response = await s.service.manage("selected", {
+    op: "handle_matter",
+    accountId: s.account.id,
+    matterId: matter.id,
+    subMatterIds: ["sub-b"],
+    sendMode: "review",
+  });
+  expect(response.error).toBeNull();
+  const aiInput = s.runAI.mock.calls.at(-1)![0];
+  expect(JSON.parse(aiInput.prompt!)).toMatchObject({
+    matter: { subMatters: [{ title: "子事项二", summary: "处理二", status: "open" }] },
+  });
+  expect(aiInput.messages.map((entry) => entry.messageId)).toEqual(["512"]);
+  await expect(
+    s.service.manage("missing-sub", {
+      op: "handle_matter",
+      accountId: s.account.id,
+      matterId: matter.id,
+      subMatterIds: ["missing"],
+      sendMode: "review",
+    }),
+  ).resolves.toMatchObject({ error: expect.stringContaining("所选子事项不存在") });
+});
 it("filters ignored chats and bots before persistence", async () => {
   const s = await setup();
   await s.service.manage("ignore", {

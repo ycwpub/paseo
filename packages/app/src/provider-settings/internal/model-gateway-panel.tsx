@@ -291,6 +291,16 @@ function canRunGatewayDiagnosis(
   if (!diagnostics || !canInstall || state.disabled || state.portError) return false;
   return state.status?.supported !== false;
 }
+function gatewayActionDisabled(
+  type: (typeof actionTypes)[number],
+  state: ModelGatewayFormState,
+): boolean {
+  if (state.disabled || !state.status?.port || state.status.supported === false) return true;
+  const running = state.status.running;
+  if (type === "start") return running;
+  if (type === "logs") return false;
+  return !running;
+}
 function GatewayInstall({
   form,
   state,
@@ -327,7 +337,9 @@ function GatewayInstall({
               disabled={editDisabled}
             />
           ))}
-          <Text>留空使用目标主机默认路径；支持 ~/，检查环境不会下载或安装。</Text>
+          <Text>
+            已填入当前生效路径；留空使用目标主机默认路径，支持 ~/，检查环境不会下载或安装。
+          </Text>
           {state.installation ? <GatewayPlan installation={state.installation} /> : null}
         </>
       ) : null}
@@ -367,7 +379,7 @@ function GatewayInstall({
           <GatewayAction
             key={type}
             type={type}
-            disabled={state.disabled || !state.status?.port}
+            disabled={gatewayActionDisabled(type, state)}
             run={form.run}
           />
         ))}

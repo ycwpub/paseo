@@ -24,10 +24,37 @@ export interface ModelGatewayFormState {
   canConfirm: boolean;
   disabled: boolean;
 }
+type GatewayPathKey = keyof ModelGatewayInstallPaths;
+function mergeSeededPaths(
+  current: ModelGatewayInstallPaths,
+  seeded: ModelGatewayInstallPaths,
+  touched: Set<GatewayPathKey>,
+): ModelGatewayInstallPaths {
+  return {
+    python: touched.has("python") ? current.python : seeded.python,
+    venv: touched.has("venv") ? current.venv : seeded.venv,
+    litellm: touched.has("litellm") ? current.litellm : seeded.litellm,
+  };
+}
+function mergeInspectedPaths(
+  current: ModelGatewayInstallPaths,
+  inspected: ModelGatewayInstallPaths,
+  touched: Set<GatewayPathKey>,
+): ModelGatewayInstallPaths {
+  const keep = (component: GatewayPathKey) => touched.has(component) && current[component].trim();
+  return {
+    python: keep("python") ? current.python : inspected.python,
+    venv: keep("venv") ? current.venv : inspected.venv,
+    litellm: keep("litellm") ? current.litellm : inspected.litellm,
+  };
+}
 export function openModelGatewayForm(connection: GatewayConnection) {
   let active = true;
   let revision = 0;
   let portSeeded = false;
+  let pathsSeeded = false;
+  let pathsResolved = false;
+  const touchedPaths = new Set<GatewayPathKey>();
   let confirmed = false;
   const listeners = new Set<() => void>();
   let state: ModelGatewayFormState = {
@@ -86,7 +113,9 @@ export function openModelGatewayForm(connection: GatewayConnection) {
   function currentPaths(): Partial<ModelGatewayInstallPaths> {
     const paths: Partial<ModelGatewayInstallPaths> = {};
     for (const component of ["python", "venv", "litellm"] as const) {
-      if (state.paths[component].trim()) paths[component] = state.paths[component];
+      if (!state.paths[component].trim()) continue;
+      if (!pathsResolved && !touchedPaths.has(component)) continue;
+      paths[component] = state.paths[component];
     }
     return paths;
   }
@@ -103,11 +132,9 @@ export function openModelGatewayForm(connection: GatewayConnection) {
         installation = result.installation ?? null;
         checks = null;
         if (installation) {
-          paths = {
-            python: paths.python.trim() ? paths.python : installation.paths.python,
-            venv: paths.venv.trim() ? paths.venv : installation.paths.venv,
-            litellm: paths.litellm.trim() ? paths.litellm : installation.paths.litellm,
-          };
+          paths = mergeInspectedPaths(paths, installation.paths, touchedPaths);
+          pathsResolved = true;
+          pathsSeeded = true;
         }
       }
       if (action.type === "diagnose") checks = result.checks ?? null;
@@ -155,6 +182,7 @@ export function openModelGatewayForm(connection: GatewayConnection) {
     setPath(component: keyof ModelGatewayInstallPaths, path: string) {
       if (!active || (state.busy && state.busy !== "inspect") || state.paths[component] === path)
         return;
+      touchedPaths.add(component);
       state = { ...state, paths: { ...state.paths, [component]: path } };
       invalidate();
     },
@@ -212,11 +240,16 @@ export function openModelGatewayForm(connection: GatewayConnection) {
           portSeeded = true;
           if (result.port) port = String(result.port);
         }
+        let paths = state.paths;
+        if (!pathsSeeded && result.paths) {
+          paths = mergeSeededPaths(paths, result.paths, touchedPaths);
+          pathsSeeded = true;
+        }
         const installation =
           confirmed && state.installation && result.installation
             ? result.installation
             : state.installation;
-        publish({ ...state, port, status: mergeStatus(result), installation });
+        publish({ ...state, port, paths, status: mergeStatus(result), installation });
       } catch (error) {
         if (active && current === revision)
           publish({

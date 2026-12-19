@@ -286,6 +286,33 @@ it("treats whitespace-only inputs as blank defaults", async () => {
   expect(request).toHaveBeenCalledWith({ type: "inspect", port: 4000 });
   expect(form.getState().paths).toEqual(paths);
 });
+it("shows host paths before checking and omits untouched defaults from inspection", async () => {
+  const request = vi.fn(async (action: ModelGatewayAction) =>
+    action.type === "status" ? { ...status, paths } : inspected,
+  );
+  const form = openModelGatewayForm({ request, canManage: true, canInstall: true });
+  await form.poll();
+  expect(form.getState().paths).toEqual(paths);
+  await form.check();
+  expect(request).toHaveBeenLastCalledWith({ type: "inspect", port: 4000 });
+  expect(form.getState().paths).toEqual(paths);
+});
+it("seeds host paths without overwriting earlier edits", async () => {
+  const request = vi.fn(async (action: ModelGatewayAction) =>
+    action.type === "status" ? { ...status, paths } : inspected,
+  );
+  const form = openModelGatewayForm({ request, canManage: true, canInstall: true });
+  form.setPath("python", "~/edited");
+  await form.poll();
+  expect(form.getState().paths).toEqual({ ...paths, python: "~/edited" });
+  await form.check();
+  expect(request).toHaveBeenLastCalledWith({
+    type: "inspect",
+    port: 4000,
+    paths: { python: "~/edited" },
+  });
+  expect(form.getState().paths).toEqual({ ...paths, python: "~/edited" });
+});
 it("diagnoses the current port and paths, then clears stale checks when inputs change", async () => {
   const { form, request } = setup();
   const checks = [

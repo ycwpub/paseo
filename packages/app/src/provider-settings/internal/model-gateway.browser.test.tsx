@@ -205,24 +205,50 @@ it("checks host defaults without installing, shows all actions, and explicitly c
   });
 });
 it("restores saved installation inputs and sends start/stop through the host", async () => {
-  fixture.request.mockResolvedValue({
-    result: {
-      ...absent,
-      stage: "ready",
-      port: 4500,
-      providerIds: [provider.id],
-    },
-    error: null,
+  const stopped = {
+    ...absent,
+    stage: "ready",
+    port: 4500,
+    providerIds: [provider.id],
+    paths: installPaths,
+  };
+  let running = false;
+  fixture.request.mockImplementation(async (action) => {
+    if (action.type === "start") running = true;
+    if (action.type === "stop") running = false;
+    return { result: { ...stopped, running }, error: null };
   });
   mount(<ModelGatewayPanel serverId="test" />);
   await page.getByRole("button", { name: "管理代理" }).click();
   await waitFor(() =>
     expect((screen.getByTestId("model-gateway-port") as HTMLInputElement).value).toBe("4500"),
   );
+  expect((screen.getByTestId("model-gateway-python") as HTMLInputElement).value).toBe(
+    installPaths.python,
+  );
+  expect((screen.getByTestId("model-gateway-venv") as HTMLInputElement).value).toBe(
+    installPaths.venv,
+  );
+  expect((screen.getByTestId("model-gateway-litellm") as HTMLInputElement).value).toBe(
+    installPaths.litellm,
+  );
+  const action = (name: string) =>
+    screen.getByRole("button", { name }).getAttribute("aria-disabled");
+  expect(action("启动")).toBeNull();
+  expect(action("停止")).toBe("true");
+  expect(action("重启")).toBe("true");
+  expect(action("测试")).toBe("true");
+  expect(action("日志")).toBeNull();
   await page.getByRole("button", { name: "启动", exact: true }).click();
   await waitFor(() => expect(fixture.request).toHaveBeenCalledWith({ type: "start" }));
+  await waitFor(() => expect(action("启动")).toBe("true"));
+  expect(action("停止")).toBeNull();
+  expect(action("重启")).toBeNull();
+  expect(action("测试")).toBeNull();
   await page.getByRole("button", { name: "停止", exact: true }).click();
   await waitFor(() => expect(fixture.request).toHaveBeenCalledWith({ type: "stop" }));
+  await waitFor(() => expect(action("停止")).toBe("true"));
+  expect(action("启动")).toBeNull();
 });
 it("gates unsupported hosts without sending unknown actions", async () => {
   fixture.supported = false;

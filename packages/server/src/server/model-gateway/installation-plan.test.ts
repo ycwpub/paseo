@@ -2,7 +2,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { inspectGatewayInstallation, type InstallationProbes } from "./installation-plan.js";
+import {
+  effectiveGatewayInstallPaths,
+  inspectGatewayInstallation,
+  type InstallationProbes,
+} from "./installation-plan.js";
 
 let home: string;
 let directory: string;
@@ -248,6 +252,42 @@ it("blocks an existing venv that lacks both pip and ensurepip", async () => {
   expect(plan.pip).toMatchObject({
     operation: "unavailable",
     error: expect.stringMatching(/pip.*ensurepip/),
+  });
+});
+it("reports default effective paths before an installation exists", async () => {
+  expect(await effectiveGatewayInstallPaths(directory, home)).toEqual({
+    python: path.join(home, ".pyenv/versions/3.12.12"),
+    venv: path.join(directory, "venv"),
+    litellm: path.join(directory, "venv/lib/python3.12/site-packages"),
+  });
+});
+it("reports saved runtime paths and normalizes the LiteLLM package directory", async () => {
+  await mkdir(directory, { recursive: true });
+  await writeFile(
+    path.join(directory, "runtime.json"),
+    JSON.stringify({
+      python: "/custom/python/bin/python3",
+      venv: "/custom/venv",
+      litellm: "/custom/packages/litellm",
+    }),
+  );
+  expect(await effectiveGatewayInstallPaths(directory, home)).toEqual({
+    python: "/custom/python/bin/python3",
+    venv: "/custom/venv",
+    litellm: "/custom/packages",
+  });
+});
+it("derives effective paths for legacy venv installations without runtime.json", async () => {
+  const venv = path.join(directory, "venv");
+  await mkdir(venv, { recursive: true });
+  await writeFile(
+    path.join(venv, "pyvenv.cfg"),
+    "home = /legacy/python/bin\nexecutable = /legacy/python/bin/python3.12\nversion = 3.12.12\n",
+  );
+  expect(await effectiveGatewayInstallPaths(directory, home)).toEqual({
+    python: "/legacy/python/bin/python3.12",
+    venv,
+    litellm: path.join(venv, "lib/python3.12/site-packages"),
   });
 });
 it("blocks creating a venv from a Python without ensurepip", async () => {

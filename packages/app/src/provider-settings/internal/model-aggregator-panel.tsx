@@ -43,6 +43,14 @@ interface AggregatorCallResult {
 
 type ValidationIssue = ReturnType<typeof validateForm>[number];
 
+function keepPulledModels(
+  previous: ModelAggregatorStatus | null,
+  next: ModelAggregatorStatus,
+): ModelAggregatorStatus {
+  if (next.models !== undefined || previous?.models === undefined) return next;
+  return { ...next, models: previous.models };
+}
+
 function useAggregatorHost(serverId: string, active: boolean) {
   const client = useHostRuntimeClient(serverId);
   const [status, setStatus] = useState<ModelAggregatorStatus | null>(null);
@@ -54,7 +62,8 @@ function useAggregatorHost(serverId: string, active: boolean) {
     try {
       const payload = await client.requestModelAggregator({ type: "status" });
       if (payload.result) {
-        setStatus(payload.result);
+        const nextStatus = payload.result;
+        setStatus((previous) => keepPulledModels(previous, nextStatus));
         setLoadError(null);
       } else {
         setLoadError(payload.error ?? "读取聚合状态失败。");
@@ -82,7 +91,10 @@ function useAggregatorHost(serverId: string, active: boolean) {
           status: payload.result,
           error: payload.error ?? null,
         };
-        if (result.status) setStatus(result.status);
+        if (result.status) {
+          const nextStatus = result.status;
+          setStatus((previous) => keepPulledModels(previous, nextStatus));
+        }
         return result;
       } catch (error) {
         return {

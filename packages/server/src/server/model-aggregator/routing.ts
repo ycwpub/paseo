@@ -235,8 +235,9 @@ function validateTargetModels(target: AggregatorTarget): void {
     const endpoint = typeof entry === "string" ? entry : entry.endpoint;
     if (!endpoint) continue;
     if (seenEndpoints.has(endpoint)) {
+      const keyLabel = target.sourceType === "ferry" ? "模型 ID " : "模型接入点";
       throw new AggregatorConfigError(
-        `目标「${target.name}」的模型接入点重复：${endpoint}`,
+        `目标「${target.name}」的${keyLabel}重复：${endpoint}`,
         "models",
       );
     }

@@ -155,6 +155,20 @@ describe("validateAggregatorConfig", () => {
     expect(() => validateAggregatorConfig(config)).toThrow(/模型接入点重复/);
   });
 
+  it("calls duplicate Ferry entries model IDs instead of Ark endpoints", () => {
+    const config = {
+      ...base,
+      targets: [
+        {
+          ...base.targets[0]!,
+          models: ["claude-gpt-6-2-astra-ap", "claude-gpt-6-2-astra-ap"],
+        },
+      ],
+      routes: [],
+    };
+    expect(() => validateAggregatorConfig(config)).toThrow(/模型 ID 重复/);
+  });
+
   it("rejects duplicate target prefixes and cross-target exposed model conflicts", () => {
     const shared = { ...base.targets[0]!, models: ["shared-model"] };
     const duplicatePrefix = {

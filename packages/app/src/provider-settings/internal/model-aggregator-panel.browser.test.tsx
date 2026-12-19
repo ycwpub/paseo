@@ -539,6 +539,7 @@ it("target detail page pulls Ferry models from the aggregator model list", async
   expect((screen.getByTestId("agg-model-endpoint-0") as HTMLInputElement).value).toBe(
     "ferry-alpha",
   );
+  expect(screen.getByText("模型 ID（Ferry 上游）")).toBeTruthy();
 
   await page.getByTestId("agg-target-save").click();
   await waitFor(() =>

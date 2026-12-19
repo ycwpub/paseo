@@ -819,6 +819,7 @@ export function validateTargetExtras(target: AggregatorTargetDraft): FormIssue[]
     }
   }
   const seenEndpoints = new Set<string>();
+  const modelKeyLabel = target.sourceType === "ferry" ? "模型 ID " : "接入点";
   for (const model of target.models) {
     const endpoint = model.endpoint.trim();
     const hasMetadata =
@@ -830,12 +831,12 @@ export function validateTargetExtras(target: AggregatorTargetDraft): FormIssue[]
       model.reasoningEfforts.trim();
     if (!endpoint) {
       if (hasMetadata) {
-        issues.push({ field, message: `目标 ${label} 存在缺少接入点的模型配置。` });
+        issues.push({ field, message: `目标 ${label} 存在缺少${modelKeyLabel}的模型配置。` });
       }
       continue;
     }
     if (seenEndpoints.has(endpoint)) {
-      issues.push({ field, message: `目标 ${label} 的模型接入点重复：${endpoint}` });
+      issues.push({ field, message: `目标 ${label} 的${modelKeyLabel}重复：${endpoint}` });
     }
     seenEndpoints.add(endpoint);
     if (model.contextWindow.trim()) {

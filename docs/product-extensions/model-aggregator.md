@@ -26,6 +26,7 @@ Paseo 生成的 Agent 配置使用的占位凭据 `aggregator` 会被识别并�
 
 - **Ferry 源（`ferry`）**：Ferry 自带 `ferry-` 模型前缀并提供模型列表接口；默认 Base URL
   `http://127.0.0.1:8790/v1`，代理按协议拼接 `/responses`、`/chat/completions`、`/messages`。
+  模型标识是 Ferry 上游模型 ID（如 `claude-gpt-6-2-astra-ap`），不称为接入点；接入点只指方舟 Endpoint。
 - **方舟源（`ark`）**：方舟不提供模型列表接口，需要手动接入模型（Endpoint 接入点、模型名称
   API 返回、展示名、上下文窗口 token 数可选）；Base URL 只填公共前缀（如
   `https://ark-cn-beijing.bytedance.net/api`），不包含 `/v3`。对外模型默认使用可自定义的

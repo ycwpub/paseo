@@ -1553,7 +1553,8 @@ testRoute/testTarget/importExisting/writeCodexProfile/uninstallService。
 LaunchAgent 与 Linux 用户 systemd 自启、Node 运行时探测、旧代理导入和 Codex
 `[model_providers.aggregator]` 写入与备份。默认监听 `127.0.0.1:8791`，
 端口 1024–65535，首期仅回环；目标支持无认证、Bearer 和自定义请求头，凭据只以
-引用名和 `secretConfigured` 暴露，状态与 RPC 不回传明文。规则支持精确、前缀和
+引用名和 `secretConfigured` 暴露，状态与 RPC 不回传明文。源类型区分术语：Ferry 目标填写
+上游模型 ID（如 `claude-gpt-6-2-astra-ap`），方舟目标才使用 Endpoint 接入点，表单标签与重复校验按来源切换。规则支持精确、前缀和
 `*`/`?` 通配，按优先级降序、同级按列表顺序首个匹配；无模型映射按原始字节透传，
 映射仅改 `model` 字段；不替换 session/缓存身份字段；SSE 流式转发并支持取消与背压。
 保存为原子写入，路由热更新不重启 daemon，修改端口重启并失败回滚，不终止占用端口的

@@ -1,6 +1,7 @@
 import type {
   LarkWorkbenchAction,
   LarkWorkbenchFilter,
+  LarkWorkbenchMatter,
   LarkWorkbenchMessage,
   LarkWorkbenchProfile,
   LarkWorkbenchConversation,
@@ -43,6 +44,33 @@ export function mergeWorkbenchMessages(
     messages.set(JSON.stringify([message.accountId, message.id]), message);
   }
   return [...messages.values()].sort((a, b) => b.createTime - a.createTime);
+}
+
+export function mergeWorkbenchMatters(
+  previous: readonly LarkWorkbenchMatter[],
+  incoming: readonly LarkWorkbenchMatter[],
+): LarkWorkbenchMatter[] {
+  const matters = new Map<string, LarkWorkbenchMatter>();
+  for (const matter of [...previous, ...incoming]) {
+    matters.set(JSON.stringify([matter.accountId, matter.id]), matter);
+  }
+  return [...matters.values()].sort((a, b) => b.lastMessageAt - a.lastMessageAt);
+}
+
+export function filterWorkbenchMatters(
+  matters: readonly LarkWorkbenchMatter[],
+  scope: {
+    accountId: string;
+    chatId?: string;
+    senderId?: string;
+  },
+): LarkWorkbenchMatter[] {
+  return matters.filter((matter) => {
+    if (matter.accountId !== scope.accountId) return false;
+    if (scope.chatId && matter.chatId !== scope.chatId) return false;
+    if (scope.senderId && !matter.senderIds.includes(scope.senderId)) return false;
+    return true;
+  });
 }
 
 export function filterWorkbenchMessages(

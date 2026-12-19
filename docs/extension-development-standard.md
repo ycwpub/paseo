@@ -331,6 +331,19 @@ bootstrap 仅接入既有 userIdentity、Agent 目录及 start/close；工具目
 runtime/session、权限与 WebSocket 只接入口、消息观察和公共任务竞争。
 使用与真实账号验收边界：[飞书工作台](lark-workbench.md)。
 
+## 2026-12-19 lark-workbench-matters
+
+飞书工作台将每个命中规则的群聊或私聊定义为唯一持久化事项，会话内消息全部关联为
+上下文；完成后的新消息增量更新原事项并重新打开。事项支持自动 AI 总结与多个子事项：
+群聊默认取 @ 消息前后各 3 条上下文，私聊取会话消息，模型可要求扩大上下文范围；
+消息变化后防抖增量更新，保留子事项 ID，未配置 Project 或失败时保留旧总结并支持手动
+刷新，旧快照初始化迁移为会话级事项。前端展示总结、子事项、关联消息和事项级计数，
+原始消息视图保持不变。
+归属：`server/src/server/channels/lark/lark-workbench-matters.ts`、
+`lark-workbench-matter-summary.ts`、`lark-workbench-store.ts`、`lark-workbench-service.ts`、
+`lark-workbench-agent.ts`、`protocol/src/channel/lark/workbench*`、`app/src/lark-workbench/`。
+完整监听沿用个人 runtime 的消息观察与补拉；验收边界见[飞书工作台](lark-workbench.md)。
+
 ## 2026-12-17 schedule-result-notifications
 
 定时任务可选择飞书用户、飞书机器人或企业微信机器人结果通知，旧任务默认不通知。

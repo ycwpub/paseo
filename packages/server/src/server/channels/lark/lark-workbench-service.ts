@@ -13,6 +13,18 @@ import { personalErrorCode, safePersonalError, LarkUserError } from "./user-sess
 import { LarkWorkbenchStore, type LarkWorkbenchIngestEntry } from "./lark-workbench-store.js";
 import { effectiveWorkbenchModel } from "./lark-workbench-model.js";
 import { LarkWorkbenchProfiles } from "./lark-workbench-profiles.js";
+import {
+  MATTER_SUMMARY_MAX_CALLS,
+  buildMatterSummaryPrompt,
+  changedSummaryMessages,
+  normalizeSubMatters,
+  parseMatterSummaryModelOutput,
+} from "./lark-workbench-matter-summary.js";
+import {
+  MATTER_SUMMARY_MAX_RADIUS,
+  MATTER_SUMMARY_SURROUNDING,
+  selectMatterSummaryContext,
+} from "./lark-workbench-matters.js";
 
 export interface WorkbenchAIInput extends LarkWorkbenchSourceScope {
   projectId: string;
@@ -20,8 +32,9 @@ export interface WorkbenchAIInput extends LarkWorkbenchSourceScope {
   model?: string | null;
   modelScenarioId?: string | null;
   prompt: string;
-  kind: "summary" | "reply";
+  kind: "summary" | "reply" | "matter";
   messages: LarkWorkbenchMessage[];
+  awaitResult?: boolean;
   agentId?: string;
   onAgent: (agentId: string) => Promise<void>;
 }
@@ -42,7 +55,13 @@ export class LarkWorkbenchService {
     { expires: number; value: import("./user-session/protocol/proto.js").LarkChatInfo }
   >();
   private timer?: NodeJS.Timeout;
+  private started = false;
   private stopped = false;
+  private readonly summaryDebounceMs: number;
+  private readonly summaryTimers = new Map<string, NodeJS.Timeout>();
+  private readonly summaryForce = new Set<string>();
+  private readonly summaryQueued = new Map<string, boolean>();
+  private readonly summaryInFlight = new Set<string>();
   private readonly pending = new Map<
     string,
     { fingerprint: string; operation: Promise<LarkWorkbenchResponse> }
@@ -65,11 +84,13 @@ export class LarkWorkbenchService {
         settings: LarkWorkbenchConversationSettings,
       ) => Promise<LarkWorkbenchConversationSettings>;
       tasks?: (accountId?: string) => NonNullable<LarkWorkbenchResponse["tasks"]>;
+      matterSummaryDebounceMs?: number;
       logger?: Pick<import("pino").Logger, "warn">;
     },
   ) {
     this.store = new LarkWorkbenchStore(home);
     this.profiles = new LarkWorkbenchProfiles(this.store, options.identity);
+    this.summaryDebounceMs = options.matterSummaryDebounceMs ?? 15_000;
   }
   async initialize() {
     await this.store.initialize();
@@ -190,16 +211,23 @@ export class LarkWorkbenchService {
     source: "history" | "realtime",
   ) {
     const entry = await this.prepareIngest(accountId, version, message, source);
-    return (await this.store.ingestBatch([entry]))[0];
+    const stored = (await this.store.ingestBatch([entry]))[0];
+    if (stored && this.started && !this.stopped)
+      this.scheduleMatterSummary(accountId, stored.chatId);
+    return stored;
   }
   start() {
     clearInterval(this.timer);
     this.stopped = false;
+    this.started = true;
     const warm = () => {
       for (const config of this.store.configs())
         if (config.enabled) void this.warmAccount(config.accountId);
     };
     warm();
+    for (const matter of this.store.mattersAwaitingSummary(undefined, true))
+      if (this.store.config(matter.accountId).enabled)
+        this.scheduleMatterSummary(matter.accountId, matter.chatId, 0);
     this.timer = setInterval(warm, 60000);
     this.timer.unref();
   }
@@ -240,7 +268,238 @@ export class LarkWorkbenchService {
   }
   stop() {
     this.stopped = true;
+    this.started = false;
     clearInterval(this.timer);
+    for (const timer of this.summaryTimers.values()) clearTimeout(timer);
+    this.summaryTimers.clear();
+    this.summaryForce.clear();
+    this.summaryQueued.clear();
+  }
+  private summaryKey(accountId: string, chatId: string) {
+    return JSON.stringify([accountId, chatId]);
+  }
+  private summaryBindingKey(
+    accountId: string,
+    chatId: string,
+    projectId: string,
+    selection: { provider?: string | null; model?: string | null; modelScenarioId?: string | null },
+  ) {
+    return JSON.stringify([
+      "matter-summary",
+      accountId,
+      chatId,
+      projectId,
+      selection.provider ?? "",
+      selection.model ?? "",
+      selection.modelScenarioId ?? "",
+    ]);
+  }
+  private schedulePendingMatterSummaries(accountId: string, includeFailures = true) {
+    if (!this.started || this.stopped) return;
+    for (const matter of this.store.mattersAwaitingSummary(accountId, includeFailures))
+      this.scheduleMatterSummary(matter.accountId, matter.chatId, 0);
+  }
+  private scheduleMatterSummary(
+    accountId: string,
+    chatId: string,
+    delay = this.summaryDebounceMs,
+    force = false,
+  ) {
+    if (!this.started || this.stopped) return;
+    const key = this.summaryKey(accountId, chatId);
+    if (force) this.summaryForce.add(key);
+    if (this.summaryInFlight.has(key)) {
+      this.summaryQueued.set(key, (this.summaryQueued.get(key) ?? false) || force);
+      return;
+    }
+    const current = this.summaryTimers.get(key);
+    if (current) clearTimeout(current);
+    const timer = setTimeout(() => {
+      this.summaryTimers.delete(key);
+      const forceRun = this.summaryForce.has(key);
+      this.summaryForce.delete(key);
+      void this.runMatterSummary(accountId, chatId, forceRun);
+    }, delay);
+    timer.unref();
+    this.summaryTimers.set(key, timer);
+  }
+  private async runMatterSummary(accountId: string, chatId: string, force: boolean) {
+    const key = this.summaryKey(accountId, chatId);
+    if (this.summaryInFlight.has(key)) {
+      this.summaryQueued.set(key, (this.summaryQueued.get(key) ?? false) || force);
+      return;
+    }
+    if (!this.started || this.stopped || !this.allowsProcessing(accountId)) return;
+    this.summaryInFlight.add(key);
+    try {
+      await this.updateMatterSummary(accountId, chatId, force);
+    } catch {
+      /* updateMatterSummary records user-visible failures on the matter. */
+    } finally {
+      this.summaryInFlight.delete(key);
+      const queued = this.summaryQueued.get(key);
+      if (queued !== undefined) {
+        this.summaryQueued.delete(key);
+        if (this.started && !this.stopped) this.scheduleMatterSummary(accountId, chatId, 0, queued);
+      }
+    }
+  }
+  private rescheduleChangedMatter(accountId: string, chatId: string, revision: number) {
+    const latest = this.store.matterByChat(accountId, chatId);
+    if (latest && latest.summaryRevision !== revision && this.started && !this.stopped)
+      this.scheduleMatterSummary(accountId, chatId, 0);
+  }
+  // oxlint-disable-next-line complexity -- Incremental summaries coordinate context expansion, stale revisions and persisted failure states.
+  private async updateMatterSummary(accountId: string, chatId: string, force: boolean) {
+    const matter = this.store.matterByChat(accountId, chatId);
+    if (!matter) return;
+    const revision = matter.summaryRevision;
+    let bindingKey: string | undefined;
+    try {
+      const { account } = this.enabled(accountId);
+      const marked = await this.store.updateMatterSummary({
+        accountId,
+        chatId,
+        expectedRevision: revision,
+        patch: { summaryStatus: "updating", summaryError: null },
+      });
+      if (!marked) {
+        this.rescheduleChangedMatter(accountId, chatId, revision);
+        return;
+      }
+      const config = this.store.config(accountId);
+      const settings = this.store
+        .conversations(accountId)
+        .find((conversation) => conversation.chatId === chatId)?.settings;
+      const projectId = settings?.projectId ?? config.defaultProjectId;
+      if (!projectId) {
+        await this.store.updateMatterSummary({
+          accountId,
+          chatId,
+          expectedRevision: revision,
+          patch: {
+            summaryStatus: "unconfigured",
+            summaryError: "运行 AI 前请先选择可用的 Project。",
+          },
+        });
+        return;
+      }
+      const selection = effectiveWorkbenchModel(config, settings);
+      const summaryBindingKey = this.summaryBindingKey(accountId, chatId, projectId, selection);
+      bindingKey = summaryBindingKey;
+      const messages = this.store.matterMessages(accountId, chatId);
+      let before = MATTER_SUMMARY_SURROUNDING;
+      let after = MATTER_SUMMARY_SURROUNDING;
+      let context = selectMatterSummaryContext(messages, { before, after });
+      let pendingMessages = changedSummaryMessages(context.messages, matter, { force });
+      if (!force && !pendingMessages.length && matter.summary) {
+        await this.store.updateMatterSummary({
+          accountId,
+          chatId,
+          expectedRevision: revision,
+          patch: {
+            summaryStatus: "ready",
+            summaryError: null,
+            summarySourceMessageIds: context.sourceMessageIds,
+            summaryContextDigests: context.digests,
+            summaryUpdatedAt: matter.summaryUpdatedAt ?? new Date().toISOString(),
+          },
+        });
+        return;
+      }
+      const sentIds = new Set(pendingMessages.map((message) => message.messageId));
+      let parsed: ReturnType<typeof parseMatterSummaryModelOutput> | undefined;
+      for (let round = 0; round < MATTER_SUMMARY_MAX_CALLS; round++) {
+        const mustFinalize = round === MATTER_SUMMARY_MAX_CALLS - 1;
+        const response = await this.options.runAI({
+          accountId,
+          chatId,
+          projectId,
+          provider: selection.provider,
+          model: selection.model,
+          modelScenarioId: selection.modelScenarioId,
+          messageIds: context.sourceMessageIds,
+          prompt: buildMatterSummaryPrompt({
+            matter,
+            messages: pendingMessages,
+            context,
+            round,
+            mustFinalize,
+          }),
+          kind: "matter",
+          awaitResult: true,
+          messages: [],
+          agentId: this.store.binding(summaryBindingKey),
+          onAgent: async (agentId) => {
+            this.options.identity.runtime.requireConnection(accountId, account.version);
+            await this.store.bind(summaryBindingKey, agentId);
+          },
+        });
+        const output = response.summary?.trim();
+        if (!output) throw new LarkUserError("总结模型未返回结果。");
+        parsed = parseMatterSummaryModelOutput(output);
+        if (parsed.kind === "need_context" && !mustFinalize) {
+          const nextBefore = Math.max(
+            before,
+            Math.min(MATTER_SUMMARY_MAX_RADIUS, parsed.before ?? before),
+          );
+          const nextAfter = Math.max(
+            after,
+            Math.min(MATTER_SUMMARY_MAX_RADIUS, parsed.after ?? after),
+          );
+          if (nextBefore === before && nextAfter === after)
+            throw new Error("总结模型请求更多上下文，但已达到扩展上限。");
+          const expanded = selectMatterSummaryContext(messages, {
+            before: nextBefore,
+            after: nextAfter,
+          });
+          pendingMessages = expanded.messages.filter((message) => !sentIds.has(message.messageId));
+          if (!pendingMessages.length)
+            throw new Error("总结模型需要更多上下文，但没有新增可提供的消息。");
+          for (const message of pendingMessages) sentIds.add(message.messageId);
+          before = nextBefore;
+          after = nextAfter;
+          context = expanded;
+          continue;
+        }
+        if (parsed.kind === "need_context")
+          throw new Error("总结模型请求更多上下文，但已达到扩展上限。");
+        break;
+      }
+      if (!parsed || parsed.kind !== "final") throw new Error("总结模型未返回最终结果。");
+      const now = new Date().toISOString();
+      const subMatters = normalizeSubMatters(parsed.subMatters, matter, now);
+      const applied = await this.store.updateMatterSummary({
+        accountId,
+        chatId,
+        expectedRevision: revision,
+        patch: {
+          summary: parsed.summary,
+          summaryStatus: "ready",
+          summaryError: null,
+          summaryUpdatedAt: now,
+          summarySourceMessageIds: context.sourceMessageIds,
+          summaryContextDigests: context.digests,
+          subMatters,
+        },
+      });
+      if (!applied) this.rescheduleChangedMatter(accountId, chatId, revision);
+    } catch (error) {
+      const message = safePersonalError(error);
+      if (message.includes("飞书工作台已停用")) return;
+      if (bindingKey && /AI 会话已删除|AI 会话不可用/u.test(message))
+        await this.store.unbind(bindingKey).catch(() => undefined);
+      const status = /Project|模型配置|Provider/u.test(message) ? "unconfigured" : "error";
+      const applied = await this.store
+        .updateMatterSummary({
+          accountId,
+          chatId,
+          expectedRevision: revision,
+          patch: { summaryStatus: status, summaryError: message },
+        })
+        .catch(() => false);
+      if (!applied) this.rescheduleChangedMatter(accountId, chatId, revision);
+    }
   }
   allowsProcessing(accountId: string) {
     return this.store.config(accountId).enabled && !this.stopped;
@@ -251,7 +510,7 @@ export class LarkWorkbenchService {
   }
   async manage(requestId: string, input: LarkWorkbenchAction): Promise<LarkWorkbenchResponse> {
     const result = await this.manageResult(requestId, input);
-    if (input.op === "list" || input.op === "messages") {
+    if (input.op === "list" || input.op === "messages" || input.op === "matters") {
       const accounts = input.accountId
         ? [input.accountId]
         : this.options.identity.store
@@ -262,7 +521,11 @@ export class LarkWorkbenchService {
       for (const accountId of accounts) {
         const ownerId = this.options.identity.store.account(accountId)?.userId;
         const messages = (result.messages ?? []).filter((m) => m.accountId === accountId);
-        const pageChatIds = new Set(messages.map((m) => m.chatId));
+        const matters = (result.matters ?? []).filter((m) => m.accountId === accountId);
+        const pageChatIds = new Set([
+          ...messages.map((m) => m.chatId),
+          ...matters.map((m) => m.chatId),
+        ]);
         const conversations =
           input.op === "list"
             ? (result.conversations ?? [])
@@ -282,6 +545,10 @@ export class LarkWorkbenchService {
           ...messages.map((m) => m.senderId),
           ...counterpartIds,
         ];
+        for (const matter of matters) {
+          ids.push(...matter.senderIds);
+          if (matter.previewSenderId) ids.push(matter.previewSenderId);
+        }
         result.profiles.push(...(await this.profiles.resolve(accountId, ids)));
       }
     }
@@ -380,6 +647,7 @@ export class LarkWorkbenchService {
             );
         }
         result.configs = this.store.configs(action.accountId);
+        this.schedulePendingMatterSummaries(action.accountId);
         return result;
       }
       case "messages": {
@@ -389,11 +657,39 @@ export class LarkWorkbenchService {
         result.sync = this.store.syncStatus(action.accountId);
         return result;
       }
+      case "matters": {
+        if (!this.options.identity.store.account(action.accountId))
+          throw new LarkUserError("个人账号不存在。");
+        Object.assign(result, this.store.matters(action));
+        result.sync = this.store.syncStatus(action.accountId);
+        return result;
+      }
       case "complete": {
         if (!this.options.identity.store.account(action.accountId))
           throw new LarkUserError("个人账号不存在。");
         await this.store.complete(action.accountId, action.messageIds, action.completed);
         Object.assign(result, this.store.messages({ op: "messages", accountId: action.accountId }));
+        return result;
+      }
+      case "complete_matter": {
+        if (!this.options.identity.store.account(action.accountId))
+          throw new LarkUserError("个人账号不存在。");
+        await this.store.completeMatter(action.accountId, action.matterIds, action.completed);
+        Object.assign(result, this.store.matters({ op: "matters", accountId: action.accountId }));
+        return result;
+      }
+      case "refresh_matter": {
+        this.enabled(action.accountId);
+        const matter = this.store.matter(action.accountId, action.matterId);
+        if (!matter) throw new LarkUserError("事项不存在。");
+        await this.store.updateMatterSummary({
+          accountId: action.accountId,
+          chatId: matter.chatId,
+          patch: { summaryStatus: "pending", summaryError: null },
+        });
+        this.scheduleMatterSummary(action.accountId, matter.chatId, 0, true);
+        Object.assign(result, this.store.matters({ op: "matters", accountId: action.accountId }));
+        result.sync = this.store.syncStatus(action.accountId);
         return result;
       }
       case "sync":
@@ -418,6 +714,7 @@ export class LarkWorkbenchService {
           settings,
         });
         result.conversations = this.store.conversations(action.accountId);
+        this.scheduleMatterSummary(action.accountId, action.chatId, 0);
         return result;
       }
       case "ai": {
@@ -621,7 +918,14 @@ export class LarkWorkbenchService {
           batch.push(await this.prepareIngest(account.id, account.version, message, "history"));
         }
         if (!batch.length) return;
-        for (const stored of await this.store.ingestBatch(batch)) if (stored) messages.push(stored);
+        const chats = new Set<string>();
+        for (const stored of await this.store.ingestBatch(batch))
+          if (stored) {
+            messages.push(stored);
+            chats.add(stored.chatId);
+          }
+        if (this.started && !this.stopped)
+          for (const chatId of chats) this.scheduleMatterSummary(account.id, chatId);
       };
       if (action.chatId) {
         const page = action.threadId

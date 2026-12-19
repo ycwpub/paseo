@@ -610,6 +610,128 @@ test("超过 500 条的明确选择按协议限制分批完成和恢复", async 
   ]);
 });
 
+test("事项视图展示关联消息并按事项完成", async () => {
+  await page.viewport(1500, 950);
+  mount();
+  const first = {
+    ...message,
+    id: "source-one-id",
+    messageId: "source-one",
+    content: "第一条消息",
+    createTime: 1_760_000_000_000,
+  };
+  const second = {
+    ...message,
+    id: "source-two-id",
+    messageId: "source-two",
+    content: "第二条消息",
+    createTime: 1_760_000_100_000,
+  };
+  const onRefresh = vi.fn();
+  request.mockImplementation(async (action) => {
+    if (action.op === "messages" && action.messageIds)
+      return { requestId: "test", error: null, messages: [first, second] };
+    return { requestId: "test", error: null, agentId: "agent" };
+  });
+  flushSync(() =>
+    root?.render(
+      <WorkbenchInbox
+        serverId="host"
+        accountId="account"
+        config={{ accountId: "account", enabled: true }}
+        messages={[]}
+        matters={[
+          {
+            id: "matter-one",
+            accountId: "account",
+            accountVersion: 1,
+            chatId: "chat",
+            chatType: "group",
+            chatName: "项目群",
+            categories: ["meeting", "watched_group"],
+            messageIds: ["source-one", "source-two"],
+            messageCount: 2,
+            senderIds: ["person"],
+            preview: "第二条消息",
+            previewSenderId: "person",
+            previewSenderName: "小王",
+            firstMessageAt: first.createTime,
+            lastMessageAt: second.createTime,
+            completed: false,
+            completedAt: null,
+            summary: "确认报销资料",
+            summaryStatus: "ready",
+            summaryUpdatedAt: "2026-12-19T02:00:00.000Z",
+            summarySourceMessageIds: ["source-one", "source-two"],
+            summaryRevision: 1,
+            subMatters: [
+              {
+                id: "sub-one",
+                title: "跟进报销",
+                summary: "周五前提交发票",
+                status: "open",
+                messageIds: ["source-one"],
+                updatedAt: "2026-12-19T02:00:00.000Z",
+              },
+            ],
+          },
+        ]}
+        conversations={[
+          { accountId: "account", chatId: "chat", chatType: "group", name: "项目群" },
+        ]}
+        profiles={[{ accountId: "account", userId: "person", name: "小王" }]}
+        request={request}
+        onRefresh={onRefresh}
+        onOpenAgent={vi.fn()}
+      />,
+    ),
+  );
+  await expect
+    .element(page.getByTestId("workbench-matter-matter-one"))
+    .toHaveTextContent("2 条消息");
+  await expect
+    .element(page.getByTestId("workbench-matter-matter-one"))
+    .toHaveTextContent("1 个子事项");
+  await page.getByTestId("workbench-matter-matter-one").click();
+  expect(request).toHaveBeenCalledWith({
+    op: "messages",
+    accountId: "account",
+    filter: "messages",
+    messageIds: ["source-one", "source-two"],
+    limit: 500,
+  });
+  await expect.element(page.getByText("事项总结", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("确认报销资料", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("跟进报销 · 未完成", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByTestId("workbench-submatter-sub-one"))
+    .toHaveTextContent("周五前提交发票");
+  await page.getByRole("button", { name: "更新总结", exact: true }).click();
+  expect(request).toHaveBeenCalledWith({
+    op: "refresh_matter",
+    accountId: "account",
+    matterId: "matter-one",
+  });
+  await expect.poll(() => onRefresh.mock.calls.length).toBe(1);
+  await expect.element(page.getByText("事项关联消息", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByText("本事项由 2 条消息组成，已与事项一同保存在本机。", { exact: true }))
+    .toBeVisible();
+  await expect
+    .element(page.getByTestId("workbench-source-source-one-id"))
+    .toHaveTextContent("第一条消息");
+  await expect
+    .element(page.getByTestId("workbench-source-source-two-id"))
+    .toHaveTextContent("第二条消息");
+  await page.getByRole("button", { name: "标记事项已完成", exact: true }).click();
+  expect(request).toHaveBeenCalledWith({
+    op: "complete_matter",
+    accountId: "account",
+    matterIds: ["matter-one"],
+    completed: true,
+  });
+});
+
 test("历史事项导航仅列出已完成人工事项并可恢复", async () => {
   await page.viewport(1500, 950);
   mount();

@@ -61,6 +61,51 @@ export interface LarkWorkbenchMeeting {
   metadata?: Record<string, unknown>;
 }
 
+export type LarkWorkbenchSummaryStatus =
+  | "pending"
+  | "updating"
+  | "ready"
+  | "error"
+  | "unconfigured";
+
+export interface LarkWorkbenchSubMatter {
+  id: string;
+  title: string;
+  summary: string;
+  status: "open" | "done";
+  messageIds: string[];
+  updatedAt: string;
+}
+
+export interface LarkWorkbenchMatter {
+  id: string;
+  accountId: string;
+  accountVersion: number;
+  chatId: string;
+  chatType: "private" | "group";
+  chatName?: string;
+  categories: LarkWorkbenchCategory[];
+  messageIds: string[];
+  messageCount: number;
+  senderIds: string[];
+  preview: string;
+  previewSenderId?: string;
+  previewSenderName?: string;
+  firstMessageAt: number;
+  lastMessageAt: number;
+  completed: boolean;
+  completedAt?: string | null;
+  summary: string;
+  summaryStatus: LarkWorkbenchSummaryStatus;
+  summaryError?: string | null;
+  summaryUpdatedAt?: string | null;
+  summarySourceMessageIds: string[];
+  summaryContextDigests?: Record<string, string>;
+  summaryRevision: number;
+  sourceDigest?: string;
+  subMatters: LarkWorkbenchSubMatter[];
+}
+
 export interface LarkWorkbenchMessage {
   id: string;
   accountId: string;
@@ -139,11 +184,28 @@ export type LarkWorkbenchAction =
       filter?: LarkWorkbenchFilter;
       chatId?: string;
       threadId?: string;
+      messageIds?: string[];
       completed?: boolean;
       search?: string;
       cursor?: string;
       limit?: number;
     }
+  | {
+      op: "matters";
+      accountId: string;
+      filter?: LarkWorkbenchFilter;
+      completed?: boolean;
+      search?: string;
+      cursor?: string;
+      limit?: number;
+    }
+  | {
+      op: "complete_matter";
+      accountId: string;
+      matterIds: string[];
+      completed: boolean;
+    }
+  | { op: "refresh_matter"; accountId: string; matterId: string }
   | {
       op: "sync";
       accountId: string;
@@ -182,6 +244,7 @@ export interface LarkWorkbenchResponse {
   requestId: string;
   configs?: LarkWorkbenchConfig[];
   messages?: LarkWorkbenchMessage[];
+  matters?: LarkWorkbenchMatter[];
   counts?: LarkWorkbenchCounts;
   conversations?: LarkWorkbenchConversation[];
   profile?: LarkWorkbenchProfile;

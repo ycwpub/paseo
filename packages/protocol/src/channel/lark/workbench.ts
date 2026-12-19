@@ -4,9 +4,11 @@ import type {
   LarkWorkbenchConfig,
   LarkWorkbenchConversation,
   LarkWorkbenchConversationSettings,
+  LarkWorkbenchMatter,
   LarkWorkbenchMessage,
   LarkWorkbenchProfile,
   LarkWorkbenchResponse,
+  LarkWorkbenchSubMatter,
 } from "./workbench-types.js";
 
 const id = z.string().min(1);
@@ -117,6 +119,44 @@ export const LarkWorkbenchMessageSchema: z.ZodType<LarkWorkbenchMessage> = z.obj
     })
     .optional(),
 });
+export const LarkWorkbenchSubMatterSchema: z.ZodType<LarkWorkbenchSubMatter> = z.object({
+  id,
+  title: z.string(),
+  summary: z.string(),
+  status: z.enum(["open", "done"]),
+  messageIds: z.array(id),
+  updatedAt: z.string(),
+});
+export const LarkWorkbenchMatterSchema: z.ZodType<LarkWorkbenchMatter> = z.object({
+  id,
+  accountId: id,
+  accountVersion: z.number().int().positive(),
+  chatId: id,
+  chatType: z.enum(["private", "group"]),
+  chatName: z.string().optional(),
+  categories: z.array(category),
+  messageIds: z.array(id),
+  messageCount: z.number().int().nonnegative(),
+  senderIds: z.array(id),
+  preview: z.string(),
+  previewSenderId: id.optional(),
+  previewSenderName: z.string().optional(),
+  firstMessageAt: z.number(),
+  lastMessageAt: z.number(),
+  completed: z.boolean(),
+  completedAt: z.string().nullable().optional(),
+  summary: z.string().default(""),
+  summaryStatus: z
+    .enum(["pending", "updating", "ready", "error", "unconfigured"])
+    .default("pending"),
+  summaryError: z.string().nullable().optional(),
+  summaryUpdatedAt: z.string().nullable().optional(),
+  summarySourceMessageIds: z.array(id).default([]),
+  summaryContextDigests: z.record(z.string(), z.string()).optional(),
+  summaryRevision: z.number().int().nonnegative().default(0),
+  sourceDigest: z.string().optional(),
+  subMatters: z.array(LarkWorkbenchSubMatterSchema).default([]),
+});
 export const LarkWorkbenchActionSchema: z.ZodType<LarkWorkbenchAction> = z.discriminatedUnion(
   "op",
   [
@@ -133,9 +173,29 @@ export const LarkWorkbenchActionSchema: z.ZodType<LarkWorkbenchAction> = z.discr
       filter: filter.optional(),
       chatId: id.optional(),
       threadId: id.optional(),
+      messageIds: z.array(id).max(500).optional(),
       completed: z.boolean().optional(),
       search: z.string().max(1000).optional(),
       ...page,
+    }),
+    z.object({
+      op: z.literal("matters"),
+      accountId: id,
+      filter: filter.optional(),
+      completed: z.boolean().optional(),
+      search: z.string().max(1000).optional(),
+      ...page,
+    }),
+    z.object({
+      op: z.literal("complete_matter"),
+      accountId: id,
+      matterIds: z.array(id).min(1).max(500),
+      completed: z.boolean(),
+    }),
+    z.object({
+      op: z.literal("refresh_matter"),
+      accountId: id,
+      matterId: id,
     }),
     z.object({
       op: z.literal("sync"),
@@ -196,6 +256,7 @@ export const LarkWorkbenchResponsePayloadSchema: z.ZodType<LarkWorkbenchResponse
   error: z.string().nullable(),
   configs: z.array(LarkWorkbenchConfigSchema).optional(),
   messages: z.array(LarkWorkbenchMessageSchema).optional(),
+  matters: z.array(LarkWorkbenchMatterSchema).optional(),
   conversations: z.array(LarkWorkbenchConversationSchema).optional(),
   profile: LarkWorkbenchProfileSchema.optional(),
   profiles: z.array(LarkWorkbenchProfileSchema).optional(),

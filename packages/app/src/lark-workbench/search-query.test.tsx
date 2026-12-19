@@ -23,7 +23,7 @@ afterEach(() => {
 it("search queries reset pagination and ignore late results from the previous scope", async () => {
   let finish: ((response: LarkWorkbenchResponse) => void) | undefined;
   runtime.manage.mockImplementation(async (action: LarkWorkbenchAction) => {
-    if (action.op !== "messages") return { requestId: "test", error: null };
+    if (action.op !== "matters") return { requestId: "test", error: null };
     if (action.search === "slow")
       return new Promise<LarkWorkbenchResponse>((resolve) => {
         finish = resolve;
@@ -31,7 +31,7 @@ it("search queries reset pagination and ignore late results from the previous sc
     return {
       requestId: "test",
       error: null,
-      messages: [],
+      matters: [],
       hasMore: !action.search && !action.cursor,
       cursor: !action.search && !action.cursor ? "page-one" : null,
     };
@@ -53,7 +53,7 @@ it("search queries reset pagination and ignore late results from the previous sc
   act(() => view.result.current.loadMore());
   await waitFor(() =>
     expect(runtime.manage).toHaveBeenCalledWith(
-      expect.objectContaining({ op: "messages", cursor: "page-one" }),
+      expect.objectContaining({ op: "matters", cursor: "page-one" }),
       expect.anything(),
     ),
   );
@@ -63,7 +63,7 @@ it("search queries reset pagination and ignore late results from the previous sc
   await waitFor(() =>
     expect(runtime.manage).toHaveBeenCalledWith(
       expect.objectContaining({
-        op: "messages",
+        op: "matters",
         filter: "all",
         search: "new",
         completed: true,
@@ -74,11 +74,11 @@ it("search queries reset pagination and ignore late results from the previous sc
   );
   expect(
     runtime.manage.mock.calls.filter(
-      ([action]) => action.op === "messages" && action.search === "new",
+      ([action]) => action.op === "matters" && action.search === "new",
     ),
   ).toHaveLength(1);
   await act(async () => {
-    finish?.({ requestId: "old", error: null, messages: [], hasMore: true, cursor: "old-cursor" });
+    finish?.({ requestId: "old", error: null, matters: [], hasMore: true, cursor: "old-cursor" });
   });
   expect(view.result.current.hasMore).toBe(false);
   view.unmount();

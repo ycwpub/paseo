@@ -75,6 +75,60 @@ it("creates a real Project Agent and applies model changes on a same-scope linke
   expect(setAgentModel).toHaveBeenCalledWith("agent", "new", { expectedProvider: "claude" });
 });
 
+it("awaits JSON matter summaries from a dedicated summary Agent label", async () => {
+  const create = vi.fn(async () => ({ snapshot: { id: "summary-agent" } }));
+  const runAgent = vi.fn(async () => ({ finalText: '{"action":"final","summary":"总结"}' }));
+  const manager = {
+    runAgent,
+    appendTimelineItem: vi.fn(async () => ({})),
+  } as unknown as AgentManager;
+  const runner = workbenchAgentRunner({
+    manager,
+    storage: { get: async () => null } as unknown as AgentStorage,
+    logger: pino({ level: "silent" }),
+    getWorkspace: async () => ({ projectId: "project" }),
+    onError: vi.fn(),
+    createAgent: create as unknown as BoundCreateAgentCommand,
+    target: async () => ({
+      kind: "workspace",
+      provider: "claude",
+      cwd: "/project",
+      workspaceId: "workspace",
+    }),
+    resolve: (_target, initialPrompt, labels) =>
+      ({
+        provider: "claude",
+        cwd: "/project",
+        initialPrompt,
+        labels,
+      }) as LarkCommandNativeTarget,
+  });
+  const result = await runner({
+    accountId: "account",
+    chatId: "chat",
+    threadId: "",
+    projectId: "project",
+    messageIds: ["source"],
+    kind: "matter",
+    awaitResult: true,
+    prompt: "Return JSON",
+    messages: [],
+    onAgent: vi.fn(async () => {}),
+  });
+  expect(result).toEqual({
+    agentId: "summary-agent",
+    summary: '{"action":"final","summary":"总结"}',
+  });
+  expect(create).toHaveBeenCalledWith(
+    expect.objectContaining({
+      labels: expect.objectContaining({ "lark.workbenchKind": "matter-summary" }),
+      config: expect.objectContaining({
+        systemPrompt: expect.stringContaining("Return only the requested JSON"),
+      }),
+    }),
+  );
+});
+
 function storedRunner() {
   const record = {
     id: "persisted",

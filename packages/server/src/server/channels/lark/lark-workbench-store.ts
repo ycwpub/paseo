@@ -8,6 +8,7 @@ import type {
   LarkWorkbenchConfig,
   LarkWorkbenchConversation,
   LarkWorkbenchCounts,
+  LarkWorkbenchMatter,
   LarkWorkbenchMessage,
   LarkWorkbenchMeeting,
   LarkWorkbenchProfile,
@@ -17,16 +18,24 @@ import type {
 import {
   LarkWorkbenchConfigSchema,
   LarkWorkbenchConversationSchema,
+  LarkWorkbenchMatterSchema,
   LarkWorkbenchMessageSchema,
   LarkWorkbenchProfileSchema,
 } from "@getpaseo/protocol/channel/lark/workbench";
 import type { LarkIncomingMessage } from "./user-session/protocol/proto.js";
 import { writePrivateFileAtomic } from "../../private-files.js";
 import { evaluateWorkbenchGroupRules, workbenchSenderType } from "./lark-workbench-rules.js";
+import {
+  buildChatMatter,
+  rebuildMattersFromMessages,
+  syncMatterCompletion,
+} from "./lark-workbench-matters.js";
 
 interface Snapshot {
   configs: LarkWorkbenchConfig[];
   messages: LarkWorkbenchMessage[];
+  matters: LarkWorkbenchMatter[];
+  mattersVersion: number;
   conversations: LarkWorkbenchConversation[];
   sync: LarkWorkbenchSyncStatus[];
   receipts: Array<LarkWorkbenchSendReceipt & { text: string }>;
@@ -54,6 +63,8 @@ export function mergeWorkbenchProfileBasics(
 const empty = (): Snapshot => ({
   configs: [],
   messages: [],
+  matters: [],
+  mattersVersion: 2,
   conversations: [],
   sync: [],
   receipts: [],
@@ -141,14 +152,51 @@ function meeting(raw: Record<string, unknown>): LarkWorkbenchMeeting | undefined
 export class LarkWorkbenchStore {
   readonly filePath: string;
   private readonly messagesPath: string;
+  private readonly mattersPath: string;
   private state = empty();
   private tail: Promise<unknown> = Promise.resolve();
   constructor(home: string) {
     this.filePath = path.join(home, "channels", "lark-workbench.json");
     this.messagesPath = path.join(home, "channels", "lark-workbench-messages.ndjson");
+    this.mattersPath = path.join(home, "channels", "lark-workbench-matters.ndjson");
   }
   private messageKey(message: Pick<LarkWorkbenchMessage, "accountId" | "messageId">) {
     return `${message.accountId}\u0000${message.messageId}`;
+  }
+  private matterKey(matter: Pick<LarkWorkbenchMatter, "accountId" | "chatId">) {
+    return `${matter.accountId}\u0000${matter.chatId}`;
+  }
+  private async readMattersJournal(): Promise<LarkWorkbenchMatter[]> {
+    let text: string;
+    try {
+      text = await readFile(this.mattersPath, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+    const matters = new Map<string, LarkWorkbenchMatter>();
+    for (const line of text.split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        const matter = LarkWorkbenchMatterSchema.parse(JSON.parse(line));
+        const key = this.matterKey(matter);
+        matters.delete(key);
+        matters.set(key, matter);
+      } catch {
+        continue;
+      }
+    }
+    return [...matters.values()];
+  }
+  private async writeMattersJournal(matters: LarkWorkbenchMatter[]) {
+    await mkdir(path.dirname(this.mattersPath), { recursive: true, mode: 0o700 });
+    const lines = matters.map((matter) => JSON.stringify(matter)).join("\n");
+    await writePrivateFileAtomic(this.mattersPath, lines ? `${lines}\n` : "");
+  }
+  private async appendMatters(matters: LarkWorkbenchMatter[]) {
+    await mkdir(path.dirname(this.mattersPath), { recursive: true, mode: 0o700 });
+    const lines = matters.map((matter) => JSON.stringify(matter)).join("\n");
+    await appendFile(this.mattersPath, `${lines}\n`, { mode: 0o600 });
   }
   private async readJournal(): Promise<LarkWorkbenchMessage[]> {
     let text: string;
@@ -185,12 +233,15 @@ export class LarkWorkbenchStore {
   }
   async initialize() {
     let legacyMessages: LarkWorkbenchMessage[] = [];
+    let parsedMattersPresent = false;
     try {
       const value = JSON.parse(await readFile(this.filePath, "utf8"));
       const validated = z
         .object({
           configs: z.array(LarkWorkbenchConfigSchema),
           messages: z.array(LarkWorkbenchMessageSchema),
+          matters: z.array(LarkWorkbenchMatterSchema).optional(),
+          mattersVersion: z.number().int().optional(),
           conversations: z.array(LarkWorkbenchConversationSchema),
           profiles: z
             .array(
@@ -205,7 +256,15 @@ export class LarkWorkbenchStore {
             .default([]),
         })
         .parse(value);
-      this.state = { ...empty(), ...value, ...validated, messages: [] };
+      parsedMattersPresent = validated.matters !== undefined;
+      this.state = {
+        ...empty(),
+        ...value,
+        ...validated,
+        messages: [],
+        matters: validated.matters ?? [],
+        mattersVersion: validated.mattersVersion ?? 0,
+      };
       legacyMessages = validated.messages;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -235,9 +294,31 @@ export class LarkWorkbenchStore {
     } else {
       this.state.messages = journalMessages;
     }
+    let needsMatterMigration = false;
+    if (this.state.mattersVersion !== 2 || !parsedMattersPresent) {
+      if (this.state.mattersVersion !== 2 || this.state.messages.length > 0) {
+        needsMatterMigration = this.state.mattersVersion !== 2;
+        const rebuilt = rebuildMattersFromMessages(this.state.messages, this.state.matters);
+        this.state = { ...this.state, matters: rebuilt, mattersVersion: 2 };
+        await this.writeMattersJournal(rebuilt);
+      }
+    } else {
+      const journalMatters = await this.readMattersJournal();
+      if (journalMatters.length) {
+        const byChat = new Map(
+          this.state.matters.map((matter) => [this.matterKey(matter), matter]),
+        );
+        for (const matter of journalMatters) {
+          const key = this.matterKey(matter);
+          byChat.delete(key);
+          byChat.set(key, matter);
+        }
+        this.state = { ...this.state, matters: [...byChat.values()] };
+      }
+    }
     // Reset interrupted sends and stale sync state on startup.
     await this.apply((state) => {
-      let changed = false;
+      let changed = needsMatterMigration;
       state.sync = state.sync.map((status) => {
         if (status.state !== "syncing") return status;
         changed = true;
@@ -260,6 +341,7 @@ export class LarkWorkbenchStore {
       result: T;
       changed: boolean;
       messages?: LarkWorkbenchMessage[];
+      matters?: LarkWorkbenchMatter[];
     },
   ): Promise<T> {
     const task = this.tail.then(async () => {
@@ -268,16 +350,20 @@ export class LarkWorkbenchStore {
       // instead of mutating nested objects in place.
       const next = { ...this.state };
       // oxlint-disable-next-line promise/no-callback-in-promise -- This synchronous transaction callback runs inside the serialized write queue.
-      const { result, changed, messages } = fn(next);
+      const { result, changed, messages, matters } = fn(next);
       if (messages?.length) {
         // oxlint-disable-next-line promise/no-callback-in-promise -- appendFile returns a Promise; it is not a callback API.
         await this.appendMessages(messages);
+      }
+      if (matters?.length) {
+        // oxlint-disable-next-line promise/no-callback-in-promise -- appendFile returns a Promise; it is not a callback API.
+        await this.appendMatters(matters);
       }
       if (changed) {
         // oxlint-disable-next-line promise/no-callback-in-promise -- The atomic write returns a Promise; it is not a callback API.
         await this.persistMain(next);
       }
-      if (changed || messages?.length) this.state = next;
+      if (changed || messages?.length || matters?.length) this.state = next;
       return structuredClone(result);
     });
     this.tail = task.catch(() => undefined);
@@ -385,6 +471,7 @@ export class LarkWorkbenchStore {
         result: outcome.result,
         changed: outcome.changed,
         messages: outcome.message ? [outcome.message] : undefined,
+        matters: outcome.matter ? [outcome.matter] : undefined,
       };
     });
   }
@@ -394,6 +481,7 @@ export class LarkWorkbenchStore {
     return this.apply((state) => {
       let changed = false;
       const messages: LarkWorkbenchMessage[] = [];
+      const matters = new Map<string, LarkWorkbenchMatter>();
       const results: Array<LarkWorkbenchMessage | undefined> = [];
       for (const entry of entries) {
         if (entry.conversation)
@@ -405,9 +493,10 @@ export class LarkWorkbenchStore {
         const outcome = this.applyIngest(state, entry.input);
         changed = outcome.changed || changed;
         if (outcome.message) messages.push(outcome.message);
+        if (outcome.matter) matters.set(outcome.matter.id, outcome.matter);
         results.push(outcome.result);
       }
-      return { result: results, changed, messages };
+      return { result: results, changed, messages, matters: [...matters.values()] };
     });
   }
   // oxlint-disable-next-line complexity -- Preserve source fields, categories and manual completion in one atomic snapshot mutation.
@@ -418,6 +507,7 @@ export class LarkWorkbenchStore {
     result: LarkWorkbenchMessage | undefined;
     changed: boolean;
     message?: LarkWorkbenchMessage;
+    matter?: LarkWorkbenchMatter;
   } {
     const config = state.configs.find((c) => c.accountId === input.accountId);
     if (!config?.enabled) return { result: undefined, changed: false };
@@ -521,16 +611,37 @@ export class LarkWorkbenchStore {
       ];
       changed = true;
     }
-    return { result: value, changed, message: value };
+    const chatMessages = state.messages.filter(
+      (message) => message.accountId === input.accountId && message.chatId === value.chatId,
+    );
+    const existingMatter = state.matters.find(
+      (matter) => matter.accountId === input.accountId && matter.chatId === value.chatId,
+    );
+    const matter = buildChatMatter({
+      accountId: input.accountId,
+      chatId: value.chatId,
+      messages: chatMessages,
+      existing: existingMatter,
+      reopen: !old && !value.outbound,
+    });
+    let storedMatter: LarkWorkbenchMatter | undefined;
+    if (matter && (!existingMatter || !isSameStoredValue(existingMatter, matter))) {
+      state.matters = [...state.matters.filter((entry) => entry.id !== matter.id), matter];
+      storedMatter = matter;
+    }
+    return { result: value, changed, message: value, matter: storedMatter };
   }
-  messages(action: Extract<LarkWorkbenchAction, { op: "messages" }>) {
-    const all = this.state.messages.filter((m) => m.accountId === action.accountId);
+  private counts(accountId: string): LarkWorkbenchCounts {
     const counts: LarkWorkbenchCounts = {
       all: 0,
-      messages: all.length,
+      messages: this.state.messages.filter((m) => m.accountId === accountId).length,
       private: 0,
-      bot_private: all.filter(
-        (m) => !m.outbound && m.chatType === "private" && m.senderType === "bot",
+      bot_private: this.state.messages.filter(
+        (m) =>
+          m.accountId === accountId &&
+          !m.outbound &&
+          m.chatType === "private" &&
+          m.senderType === "bot",
       ).length,
       mention: 0,
       meeting: 0,
@@ -538,15 +649,21 @@ export class LarkWorkbenchStore {
       watched_user: 0,
       completed: 0,
     };
-    for (const m of all) {
-      if (m.completed) {
+    for (const matter of this.state.matters.filter((m) => m.accountId === accountId)) {
+      if (matter.completed) {
         counts.completed++;
         continue;
       }
-      if (m.categories.length) counts.all++;
-      for (const c of m.categories) counts[c]++;
+      if (matter.categories.length) counts.all++;
+      for (const category of matter.categories) counts[category]++;
     }
+    return counts;
+  }
+  messages(action: Extract<LarkWorkbenchAction, { op: "messages" }>) {
+    const all = this.state.messages.filter((m) => m.accountId === action.accountId);
+    const counts = this.counts(action.accountId);
     const filter = action.filter ?? "all";
+    const messageIds = action.messageIds ? new Set(action.messageIds) : undefined;
     const search = action.search?.trim().toLocaleLowerCase();
     const chats = new Map(
       this.state.conversations
@@ -588,6 +705,7 @@ export class LarkWorkbenchStore {
         (m) =>
           matchesCategory(m) &&
           matchesSearch(m) &&
+          (!messageIds || messageIds.has(m.messageId)) &&
           (!action.chatId || m.chatId === action.chatId) &&
           (!action.threadId ||
             m.threadId === action.threadId ||
@@ -606,22 +724,187 @@ export class LarkWorkbenchStore {
       cursor: hasMore ? messages.at(-1)!.id : null,
     });
   }
+  matter(accountId: string, matterId: string) {
+    return structuredClone(
+      this.state.matters.find((matter) => matter.accountId === accountId && matter.id === matterId),
+    );
+  }
+  matterByChat(accountId: string, chatId: string) {
+    return structuredClone(
+      this.state.matters.find(
+        (matter) => matter.accountId === accountId && matter.chatId === chatId,
+      ),
+    );
+  }
+  mattersAwaitingSummary(accountId?: string, includeFailures = false) {
+    const statuses = includeFailures
+      ? new Set(["pending", "updating", "error", "unconfigured"])
+      : new Set(["pending", "updating"]);
+    return structuredClone(
+      this.state.matters.filter(
+        (matter) =>
+          (!accountId || matter.accountId === accountId) && statuses.has(matter.summaryStatus),
+      ),
+    );
+  }
+  matterMessages(accountId: string, chatId: string) {
+    return structuredClone(
+      this.state.messages.filter(
+        (message) => message.accountId === accountId && message.chatId === chatId,
+      ),
+    );
+  }
+  async updateMatterSummary(input: {
+    accountId: string;
+    chatId: string;
+    expectedRevision?: number;
+    patch: Partial<
+      Pick<
+        LarkWorkbenchMatter,
+        | "summary"
+        | "summaryStatus"
+        | "summaryError"
+        | "summaryUpdatedAt"
+        | "summarySourceMessageIds"
+        | "summaryContextDigests"
+        | "subMatters"
+      >
+    >;
+  }): Promise<boolean> {
+    return this.apply((state) => {
+      const index = state.matters.findIndex(
+        (matter) => matter.accountId === input.accountId && matter.chatId === input.chatId,
+      );
+      if (index < 0) return { result: false, changed: false };
+      const current = state.matters[index]!;
+      if (
+        input.expectedRevision !== undefined &&
+        current.summaryRevision !== input.expectedRevision
+      )
+        return { result: false, changed: false };
+      const next = { ...current, ...input.patch };
+      if (isDeepStrictEqual(current, next)) return { result: true, changed: false };
+      state.matters = state.matters.map((matter, position) => (position === index ? next : matter));
+      return { result: true, changed: false, matters: [next] };
+    });
+  }
+  // oxlint-disable-next-line complexity -- Matter search spans linked source messages and cached identities.
+  matters(action: Extract<LarkWorkbenchAction, { op: "matters" }>) {
+    const filter = action.filter ?? "all";
+    const search = action.search?.trim().toLocaleLowerCase();
+    const messages = this.state.messages.filter((m) => m.accountId === action.accountId);
+    const messagesById = new Map(messages.map((m) => [m.messageId, m]));
+    const chats = new Map(
+      this.state.conversations
+        .filter((c) => c.accountId === action.accountId)
+        .map((c) => [c.chatId, c]),
+    );
+    const names = new Map(
+      this.state.profiles
+        .filter((p) => p.profile.accountId === action.accountId)
+        .map((p) => [JSON.stringify([p.accountVersion, p.profile.userId]), p.profile.name]),
+    );
+    const matchesSearch = (matter: LarkWorkbenchMatter) => {
+      if (!search) return true;
+      const chat = chats.get(matter.chatId);
+      const counterpart =
+        chat?.chatType === "private" && chat.counterpartId
+          ? names.get(JSON.stringify([matter.accountVersion, chat.counterpartId]))
+          : undefined;
+      const linked = matter.messageIds
+        .map((id) => messagesById.get(id))
+        .filter((message): message is LarkWorkbenchMessage => message !== undefined);
+      const terms = [
+        matter.preview,
+        matter.previewSenderName,
+        matter.chatName,
+        matter.summary,
+        chat?.name,
+        counterpart,
+        ...matter.senderIds.map((id) => names.get(JSON.stringify([matter.accountVersion, id]))),
+        ...linked.flatMap((message) => [
+          message.content,
+          message.senderName,
+          message.meeting?.title,
+        ]),
+      ];
+      for (const subMatter of matter.subMatters) terms.push(subMatter.title, subMatter.summary);
+      return terms.some((text) => text?.toLocaleLowerCase().includes(search));
+    };
+    const matchesCategory = (matter: LarkWorkbenchMatter) => {
+      if (filter === "all" || filter === "messages") return matter.categories.length > 0;
+      if (filter === "bot_private") return false;
+      return matter.categories.includes(filter);
+    };
+    const sorted = this.state.matters
+      .filter(
+        (matter) =>
+          matter.accountId === action.accountId &&
+          matchesCategory(matter) &&
+          matchesSearch(matter) &&
+          (action.completed === undefined || matter.completed === action.completed),
+      )
+      .sort((a, b) => b.lastMessageAt - a.lastMessageAt || b.id.localeCompare(a.id));
+    const offset = action.cursor ? sorted.findIndex((m) => m.id === action.cursor) + 1 : 0;
+    const page = sorted.slice(offset, offset + (action.limit ?? 100));
+    const hasMore = offset + page.length < sorted.length;
+    return structuredClone({
+      matters: page,
+      counts: this.counts(action.accountId),
+      hasMore,
+      cursor: hasMore ? page.at(-1)!.id : null,
+    });
+  }
   complete(accountId: string, messageIds: string[], completed: boolean) {
     const ids = new Set(messageIds);
     return this.apply((state) => {
       const messages: LarkWorkbenchMessage[] = [];
+      const completedAt = completed ? new Date().toISOString() : null;
       state.messages = state.messages.map((m) => {
         if (m.accountId !== accountId || (!ids.has(m.messageId) && !ids.has(m.id))) return m;
         if (m.completed === completed) return m;
-        const next = {
-          ...m,
-          completed,
-          completedAt: completed ? new Date().toISOString() : null,
-        };
+        const next = { ...m, completed, completedAt };
         messages.push(next);
         return next;
       });
-      return { result: undefined, changed: false, messages };
+      const matters = syncMatterCompletion(state.matters, state.messages);
+      const updatedMatters = matters.filter(
+        (matter, index) => !isDeepStrictEqual(matter, state.matters[index]),
+      );
+      if (updatedMatters.length) state.matters = matters;
+      return { result: undefined, changed: false, messages, matters: updatedMatters };
+    });
+  }
+  completeMatter(accountId: string, matterIds: string[], completed: boolean) {
+    const ids = new Set(matterIds);
+    return this.apply((state) => {
+      const targets = state.matters.filter(
+        (matter) => matter.accountId === accountId && ids.has(matter.id),
+      );
+      if (!targets.length) return { result: undefined, changed: false };
+      const messageIds = new Set(targets.flatMap((matter) => matter.messageIds));
+      const completedAt = completed ? new Date().toISOString() : null;
+      const updatedMatters: LarkWorkbenchMatter[] = [];
+      state.matters = state.matters.map((matter) => {
+        if (matter.accountId !== accountId || !ids.has(matter.id)) return matter;
+        if (matter.completed === completed) return matter;
+        const next = { ...matter, completed, completedAt };
+        updatedMatters.push(next);
+        return next;
+      });
+      const messages: LarkWorkbenchMessage[] = [];
+      state.messages = state.messages.map((message) => {
+        if (
+          message.accountId !== accountId ||
+          !messageIds.has(message.messageId) ||
+          message.completed === completed
+        )
+          return message;
+        const next = { ...message, completed, completedAt };
+        messages.push(next);
+        return next;
+      });
+      return { result: undefined, changed: false, messages, matters: updatedMatters };
     });
   }
   syncStatus(accountId: string) {
@@ -664,6 +947,15 @@ export class LarkWorkbenchStore {
     return this.apply((state) => {
       if (state.bindings[key] === agentId) return { result: undefined, changed: false };
       state.bindings = { ...state.bindings, [key]: agentId };
+      return { result: undefined, changed: true };
+    });
+  }
+  unbind(key: string) {
+    return this.apply((state) => {
+      if (!(key in state.bindings)) return { result: undefined, changed: false };
+      const bindings = { ...state.bindings };
+      delete bindings[key];
+      state.bindings = bindings;
       return { result: undefined, changed: true };
     });
   }

@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { LarkUserIdentityService } from "./user-session/service.js";
-import { LarkWorkbenchService } from "./lark-workbench-service.js";
+import { LarkWorkbenchService, type WorkbenchAIInput } from "./lark-workbench-service.js";
 import { LarkWorkbenchStore } from "./lark-workbench-store.js";
 import type { LarkProtocolClientLike } from "./user-session/protocol/client.js";
 import type { LarkIncomingMessage } from "./user-session/protocol/proto.js";
@@ -29,7 +29,12 @@ const message = (id: string): LarkIncomingMessage => ({
   atMe: false,
   raw: {},
 });
-async function setup() {
+async function setup(
+  options: {
+    debounceMs?: number;
+    runAI?: (input: WorkbenchAIInput) => Promise<{ agentId: string; summary?: string }>;
+  } = {},
+) {
   const home = await mkdtemp(path.join(os.tmpdir(), "workbench-service-"));
   const sendText = vi.fn<LarkProtocolClientLike["sendText"]>(async () => ({ messageId: "999" }));
   const client: LarkProtocolClientLike = {
@@ -80,11 +85,12 @@ async function setup() {
       webAppId: "1",
     },
   });
-  const runAI = vi.fn(async () => ({ agentId: "agent-1", summary: "summary" }));
+  const runAI = vi.fn(options.runAI ?? (async () => ({ agentId: "agent-1", summary: "summary" })));
   const service = new LarkWorkbenchService(home, {
     identity,
     runAI,
     bindConversation: async () => ({}),
+    matterSummaryDebounceMs: options.debounceMs ?? 15_000,
   });
   await service.initialize();
   await identity.start();
@@ -115,6 +121,217 @@ it("persists all visible realtime messages independently of substitute task admi
   });
   expect(result.error).toBeNull();
   expect(result.messages).toEqual([expect.objectContaining({ messageId: "105", outbound: true })]);
+});
+it("automatically filters observed messages into persisted matters for the workbench frontend", async () => {
+  const s = await setup();
+  await s.identity.runtime.receive(
+    s.account.id,
+    s.account.version,
+    { ...message("201"), fromId: "2", raw: { fromType: 1, senderName: "小王" } },
+    "realtime",
+  );
+  await s.identity.runtime.receive(
+    s.account.id,
+    s.account.version,
+    {
+      ...message("202"),
+      fromId: "2",
+      content: "请确认时间",
+      raw: { fromType: 1, senderName: "小王" },
+    },
+    "realtime",
+  );
+  const listed = await s.service.manage("matters", {
+    op: "matters",
+    accountId: s.account.id,
+  });
+  expect(listed.error).toBeNull();
+  expect(listed.matters).toEqual([
+    expect.objectContaining({
+      messageIds: ["201", "202"],
+      messageCount: 2,
+      categories: ["private"],
+      completed: false,
+    }),
+  ]);
+  expect(listed.counts).toMatchObject({ all: 1, messages: 2, private: 1 });
+  const matterId = listed.matters![0]!.id;
+  const completed = await s.service.manage("complete-matter", {
+    op: "complete_matter",
+    accountId: s.account.id,
+    matterIds: [matterId],
+    completed: true,
+  });
+  expect(completed.error).toBeNull();
+  expect(completed.matters?.find((matter) => matter.id === matterId)?.completed).toBe(true);
+  expect(completed.counts).toMatchObject({ all: 0, completed: 1 });
+  const history = await s.service.manage("history", {
+    op: "matters",
+    accountId: s.account.id,
+    completed: true,
+  });
+  expect(history.matters?.map((matter) => matter.id)).toEqual([matterId]);
+});
+it("automatically expands @ context and incrementally updates the chat matter summary and sub-matters", async () => {
+  let chatCalls = 0;
+  interface SummaryPrompt {
+    context: { radius: { before: number; after: number } };
+    changedMessages: Array<{ messageId: string }>;
+    previous: { summary?: string; subMatters?: Array<{ id?: string }> };
+  }
+  const prompts: SummaryPrompt[] = [];
+  const replies = [
+    JSON.stringify({ action: "need_context", contextRequest: { before: 5, after: 0 } }),
+    JSON.stringify({
+      action: "final",
+      summary: "已总结报销",
+      subMatters: [
+        { title: "跟进报销", summary: "需要提交发票", status: "open", messageIds: ["m4"] },
+      ],
+    }),
+    JSON.stringify({ action: "final", summary: "已总结报销并确认", subMatters: [] }),
+  ];
+  const s = await setup({
+    debounceMs: 5,
+    runAI: async (input) => {
+      if (input.chatId !== "20") return { agentId: "agent-other", summary: undefined };
+      const payload = JSON.parse(input.prompt) as SummaryPrompt;
+      prompts.push(payload);
+      const reply = replies[Math.min(chatCalls, replies.length - 1)]!;
+      chatCalls++;
+      if (chatCalls === 3) {
+        const previousId = payload.previous.subMatters?.[0]?.id;
+        return {
+          agentId: "agent-summary",
+          summary: JSON.stringify({
+            action: "final",
+            summary: "已总结报销并确认",
+            subMatters: [
+              {
+                id: previousId,
+                title: "跟进报销",
+                summary: "已确认提交发票",
+                status: "done",
+                messageIds: ["m4", "m8"],
+              },
+            ],
+          }),
+        };
+      }
+      return { agentId: "agent-summary", summary: reply };
+    },
+  });
+  s.service.start();
+  for (let index = 0; index < 8; index++) {
+    await s.identity.runtime.receive(
+      s.account.id,
+      s.account.version,
+      {
+        ...message(`m${index}`),
+        chatId: "20",
+        chatType: 2,
+        fromId: "2",
+        content: `上下文 ${index}`,
+        createTime: 1_760_000_000_000 + index * 1000,
+        atMe: index === 4,
+        atUserIds: index === 4 ? ["1"] : [],
+        raw: { type: 2, fromType: 1, senderName: "小王" },
+      },
+      "realtime",
+    );
+  }
+  const waitForMatter = async (
+    predicate: (matter: {
+      chatId: string;
+      summary: string;
+      summaryStatus: string;
+      subMatters: Array<{ id: string; status: string }>;
+    }) => boolean,
+  ) => {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const listed = await s.service.manage("matters", { op: "matters", accountId: s.account.id });
+      const matter = listed.matters?.find((entry) => entry.chatId === "20");
+      if (matter && predicate(matter)) return matter;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error("等待事项自动总结超时");
+  };
+  const ready = await waitForMatter((matter) => matter.summaryStatus === "ready");
+  expect(chatCalls).toBe(2);
+  expect(ready.summary).toBe("已总结报销");
+  expect(ready.subMatters).toHaveLength(1);
+  expect(prompts[0]!.context.radius).toEqual({ before: 3, after: 3 });
+  expect(prompts[1]!.context.radius).toEqual({ before: 5, after: 3 });
+  expect(prompts[1]!.changedMessages.map((entry) => entry.messageId)).toContain("m0");
+  await s.identity.runtime.receive(
+    s.account.id,
+    s.account.version,
+    {
+      ...message("m8"),
+      chatId: "20",
+      chatType: 2,
+      fromId: "2",
+      content: "@我 发票已提交",
+      createTime: 1_760_000_000_000 + 8000,
+      atMe: true,
+      atUserIds: ["1"],
+      raw: { type: 2, fromType: 1, senderName: "小王" },
+    },
+    "realtime",
+  );
+  const updated = await waitForMatter((matter) => matter.summary === "已总结报销并确认");
+  expect(updated.subMatters).toHaveLength(1);
+  expect(updated.subMatters[0]!.id).toBe(ready.subMatters[0]!.id);
+  expect(updated.subMatters[0]!.status).toBe("done");
+  expect(chatCalls).toBe(3);
+  expect(prompts[2]!.changedMessages.map((entry) => entry.messageId)).toEqual(["m8"]);
+  expect(prompts[2]!.previous.summary).toBe("已总结报销");
+});
+it("marks matters unconfigured without a Project and retries after configuration", async () => {
+  const s = await setup({
+    debounceMs: 5,
+    runAI: async () => ({
+      agentId: "agent-summary",
+      summary: JSON.stringify({ action: "final", summary: "配置后的总结", subMatters: [] }),
+    }),
+  });
+  await s.service.manage("r", {
+    op: "configure",
+    accountId: s.account.id,
+    config: { defaultProjectId: null },
+  });
+  s.service.start();
+  await s.identity.runtime.receive(
+    s.account.id,
+    s.account.version,
+    { ...message("301"), fromId: "2", raw: { fromType: 1, senderName: "小王" } },
+    "realtime",
+  );
+  const listed = await (async () => {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const result = await s.service.manage("matters", { op: "matters", accountId: s.account.id });
+      const matter = result.matters?.find((entry) => entry.chatId === "10");
+      if (matter?.summaryStatus === "unconfigured") return matter;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error("等待未配置状态超时");
+  })();
+  expect(listed.summaryError).toContain("Project");
+  await s.service.manage("r", {
+    op: "configure",
+    accountId: s.account.id,
+    config: { defaultProjectId: "project-a" },
+  });
+  const ready = await (async () => {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const result = await s.service.manage("matters", { op: "matters", accountId: s.account.id });
+      const matter = result.matters?.find((entry) => entry.chatId === "10");
+      if (matter?.summaryStatus === "ready") return matter;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error("等待配置后自动总结超时");
+  })();
+  expect(ready.summary).toBe("配置后的总结");
 });
 it("enriches original sender metadata and exposes unavailable membership rather than guessing", async () => {
   const s = await setup();

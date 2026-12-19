@@ -1,6 +1,10 @@
 import { z } from "zod";
 import type {
   LarkWorkbenchAction,
+  LarkWorkbenchAssistantBrief,
+  LarkWorkbenchAssistantDigest,
+  LarkWorkbenchAssistantDigestItem,
+  LarkWorkbenchAssistantStatus,
   LarkWorkbenchConfig,
   LarkWorkbenchConversation,
   LarkWorkbenchConversationSettings,
@@ -58,6 +62,8 @@ const configFields = {
     })
     .optional(),
   autoCompleteEmptyMeetings: z.boolean().optional(),
+  assistantEnabled: z.boolean().optional(),
+  assistantId: optionalId,
 };
 export const LarkWorkbenchConfigSchema: z.ZodType<LarkWorkbenchConfig> = z.object({
   accountId: id,
@@ -216,6 +222,43 @@ export const LarkWorkbenchMatterSchema: z.ZodType<LarkWorkbenchMatter> = z.objec
   subMatters: z.array(LarkWorkbenchSubMatterSchema).default([]),
   settings: LarkWorkbenchMatterSettingsSchema.optional(),
 });
+export const LarkWorkbenchAssistantDigestItemSchema: z.ZodType<LarkWorkbenchAssistantDigestItem> =
+  z.object({
+    id,
+    title: z.string(),
+    detail: z.string(),
+    sourceMessageIds: z.array(id).max(200),
+    sourceMatterIds: z.array(id).max(200),
+    chatId: id.optional(),
+    chatName: z.string().optional(),
+    suggestedAction: z.string().optional(),
+  });
+export const LarkWorkbenchAssistantDigestSchema: z.ZodType<LarkWorkbenchAssistantDigest> = z.object(
+  {
+    accountId: id,
+    generatedAt: z.string().min(1),
+    summary: z.string(),
+    items: z.array(LarkWorkbenchAssistantDigestItemSchema).max(100),
+    sourceMessageCount: z.number().int().nonnegative(),
+    truncated: z.boolean(),
+  },
+);
+export const LarkWorkbenchAssistantStatusSchema: z.ZodType<LarkWorkbenchAssistantStatus> = z.object(
+  {
+    enabled: z.boolean(),
+    assistantId: id.optional(),
+    agentId: id.optional(),
+    digest: LarkWorkbenchAssistantDigestSchema.optional(),
+  },
+);
+export const LarkWorkbenchAssistantBriefSchema: z.ZodType<LarkWorkbenchAssistantBrief> = z.object({
+  status: z.enum(["used", "skipped", "error"]),
+  summary: z.string().optional(),
+  relatedMessageIds: z.array(id).max(200).optional(),
+  relatedMatterIds: z.array(id).max(200).optional(),
+  notes: z.string().optional(),
+  error: z.string().optional(),
+});
 export const LarkWorkbenchActionSchema: z.ZodType<LarkWorkbenchAction> = z.discriminatedUnion(
   "op",
   [
@@ -350,6 +393,12 @@ export const LarkWorkbenchActionSchema: z.ZodType<LarkWorkbenchAction> = z.discr
       matterId: id,
       settings: LarkWorkbenchMatterSettingsSchema,
     }),
+    z.object({
+      op: z.literal("assistant"),
+      accountId: id,
+      action: z.enum(["status", "chat", "organize"]),
+      prompt: z.string().max(64000).optional(),
+    }),
   ],
 );
 export const LarkWorkbenchRequestSchema = z.object({
@@ -438,6 +487,7 @@ export const LarkWorkbenchResponsePayloadSchema: z.ZodType<LarkWorkbenchResponse
       clientRequestId: id,
       status: z.enum(["running", "ready", "error"]).optional(),
       error: z.string().nullable().optional(),
+      assistantBrief: LarkWorkbenchAssistantBriefSchema.optional(),
     })
     .optional(),
   receipt: z
@@ -466,6 +516,9 @@ export const LarkWorkbenchResponsePayloadSchema: z.ZodType<LarkWorkbenchResponse
       }),
     )
     .optional(),
+  assistantStatus: LarkWorkbenchAssistantStatusSchema.optional(),
+  assistantDigest: LarkWorkbenchAssistantDigestSchema.optional(),
+  assistantBrief: LarkWorkbenchAssistantBriefSchema.optional(),
 });
 export const LarkWorkbenchResponseSchema = z.object({
   type: z.literal("channel.lark.workbench.manage.response"),

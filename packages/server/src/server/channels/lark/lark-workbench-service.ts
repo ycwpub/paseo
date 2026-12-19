@@ -3,13 +3,18 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type {
   LarkWorkbenchAction,
+  LarkWorkbenchAssistantBrief,
+  LarkWorkbenchAssistantStatus,
+  LarkWorkbenchConfig,
   LarkWorkbenchConversation,
   LarkWorkbenchConversationSettings,
   LarkWorkbenchHandoff,
+  LarkWorkbenchMatter,
   LarkWorkbenchMessage,
   LarkWorkbenchResponse,
   LarkWorkbenchSendReceipt,
   LarkWorkbenchSourceScope,
+  LarkWorkbenchSubMatter,
 } from "@getpaseo/protocol/channel/lark/workbench-types";
 import { LarkWorkbenchActionSchema } from "@getpaseo/protocol/channel/lark/workbench";
 import type { LarkUserIdentityService } from "./user-session/service.js";
@@ -32,6 +37,16 @@ import {
   MATTER_SUMMARY_SURROUNDING,
   selectMatterSummaryContext,
 } from "./lark-workbench-matters.js";
+import {
+  ASSISTANT_MAX_RELATED_MESSAGES,
+  LARK_WORKBENCH_ASSISTANT_NAME,
+  buildAssistantChatPrompt,
+  buildAssistantContext,
+  buildAssistantEnrichPrompt,
+  buildAssistantOrganizePrompt,
+  parseAssistantEnrichOutput,
+  parseAssistantOrganizeOutput,
+} from "./lark-workbench-assistant.js";
 
 export interface WorkbenchAIInput extends LarkWorkbenchSourceScope {
   projectId: string;
@@ -39,8 +54,11 @@ export interface WorkbenchAIInput extends LarkWorkbenchSourceScope {
   model?: string | null;
   modelScenarioId?: string | null;
   prompt: string;
-  kind: "summary" | "reply" | "matter" | "handle";
+  kind: "summary" | "reply" | "matter" | "handle" | "assistant";
   messages: LarkWorkbenchMessage[];
+  contextMessages?: LarkWorkbenchMessage[];
+  assistantId?: string;
+  assistantName?: string;
   awaitResult?: boolean;
   agentId?: string;
   onAgent: (agentId: string) => Promise<void>;
@@ -122,6 +140,7 @@ export class LarkWorkbenchService {
   private readonly warming = new Map<string, Promise<void>>();
   private readonly warmed = new Map<string, number>();
   private readonly warmRevision = new Map<string, number>();
+  private readonly assistantQueues = new Map<string, Promise<void>>();
   private readonly membership = new Map<
     string,
     { expires: number; result: { memberIds: string[]; memberCount: number; complete: boolean } }
@@ -142,6 +161,9 @@ export class LarkWorkbenchService {
         chatIds: string[];
         agentIds: string[];
       }) => Promise<void> | void;
+      assistant?: {
+        ensure: (existingId: string | null | undefined) => Promise<{ id: string; name?: string }>;
+      };
       matterSummaryDebounceMs?: number;
       logger?: Pick<import("pino").Logger, "warn">;
     },
@@ -756,7 +778,12 @@ export class LarkWorkbenchService {
           .accounts.filter((a) => !action.accountId || a.id === action.accountId);
         result.configs = accounts.map((a) => this.store.config(a.id));
         result.conversations = this.store.conversations(action.accountId);
-        if (action.accountId) result.sync = this.store.syncStatus(action.accountId);
+        if (action.accountId) {
+          result.sync = this.store.syncStatus(action.accountId);
+          const status = this.assistantStatus(action.accountId);
+          result.assistantStatus = status;
+          if (status.digest) result.assistantDigest = status.digest;
+        }
         return result;
       }
       case "configure": {
@@ -765,8 +792,28 @@ export class LarkWorkbenchService {
         if (action.config.enabled)
           this.options.identity.runtime.requireConnection(action.accountId);
         const previousConfig = this.store.config(action.accountId);
+        let assistantPatch: Partial<LarkWorkbenchConfig> = {};
+        const nextAssistantEnabled =
+          action.config.assistantEnabled ?? previousConfig.assistantEnabled === true;
+        const requestedAssistantId =
+          action.config.assistantId !== undefined
+            ? action.config.assistantId
+            : previousConfig.assistantId;
+        if (nextAssistantEnabled && this.options.assistant) {
+          const needsEnsure =
+            action.config.assistantEnabled === true ||
+            action.config.assistantId !== undefined ||
+            !previousConfig.assistantId ||
+            previousConfig.assistantEnabled !== true;
+          if (needsEnsure) {
+            const assistant = await this.options.assistant.ensure(requestedAssistantId ?? null);
+            if (assistant.id !== requestedAssistantId)
+              assistantPatch = { assistantId: assistant.id };
+          }
+        }
         await this.store.configure({
           ...action.config,
+          ...assistantPatch,
           accountId: action.accountId,
         });
         const nextConfig = this.store.config(action.accountId);
@@ -1089,6 +1136,8 @@ export class LarkWorkbenchService {
         result.sync = this.store.syncStatus(action.accountId);
         return result;
       }
+      case "assistant":
+        return this.assistantAction(requestId, action);
     }
   }
   // oxlint-disable-next-line complexity -- Position resolution, thread routing and transient display filtering belong to one read-only browse path.
@@ -1291,6 +1340,272 @@ export class LarkWorkbenchService {
       ...(job.receipt ? { receipt: job.receipt } : {}),
     };
   }
+  private assistantBindingKey(
+    accountId: string,
+    routing: {
+      projectId?: string | null;
+      provider?: string | null;
+      model?: string | null;
+      modelScenarioId?: string | null;
+    },
+  ) {
+    return JSON.stringify([
+      "lark-workbench-assistant",
+      accountId,
+      routing.projectId ?? null,
+      routing.provider ?? null,
+      routing.model ?? null,
+      routing.modelScenarioId ?? null,
+    ]);
+  }
+  private assistantStatus(accountId: string): LarkWorkbenchAssistantStatus {
+    const config = this.store.config(accountId);
+    const routing = effectiveWorkbenchRouting({ config, task: "ai" });
+    const agentId = routing.projectId
+      ? this.store.binding(this.assistantBindingKey(accountId, routing))
+      : undefined;
+    const digest = this.store.assistantDigest(accountId);
+    return {
+      enabled: config.assistantEnabled === true,
+      ...(config.assistantId ? { assistantId: config.assistantId } : {}),
+      ...(agentId ? { agentId } : {}),
+      ...(digest ? { digest } : {}),
+    };
+  }
+  private runAssistantSerial<T>(accountId: string, operation: () => Promise<T>): Promise<T> {
+    const previous = this.assistantQueues.get(accountId) ?? Promise.resolve();
+    const next = previous.catch(() => undefined).then(operation);
+    const tail = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.assistantQueues.set(accountId, tail);
+    void tail.then(() => {
+      if (this.assistantQueues.get(accountId) === tail) this.assistantQueues.delete(accountId);
+      return undefined;
+    });
+    return next;
+  }
+  private async runAssistant(input: {
+    accountId: string;
+    accountVersion: number;
+    config: LarkWorkbenchConfig;
+    assistantId: string;
+    prompt: string;
+    messages: LarkWorkbenchMessage[];
+  }): Promise<{ agentId: string; summary?: string }> {
+    const routing = effectiveWorkbenchRouting({ config: input.config, task: "ai" });
+    const projectId = routing.projectId;
+    if (!projectId) throw new LarkUserError("运行 AI 助理前请先选择可用的 Project。");
+    const key = this.assistantBindingKey(input.accountId, { ...routing, projectId });
+    const chatId = `assistant:${input.accountId}`;
+    return this.runAssistantSerial(input.accountId, async () => {
+      const result = await this.options.runAI({
+        accountId: input.accountId,
+        chatId,
+        projectId,
+        provider: routing.provider,
+        model: routing.model,
+        modelScenarioId: routing.modelScenarioId,
+        kind: "assistant",
+        messages: input.messages,
+        awaitResult: true,
+        agentId: this.store.binding(key),
+        assistantId: input.assistantId,
+        assistantName: LARK_WORKBENCH_ASSISTANT_NAME,
+        prompt: input.prompt,
+        messageIds: input.messages.map((message) => message.messageId),
+        onAgent: async (agentId) => {
+          this.options.identity.runtime.requireConnection(input.accountId, input.accountVersion);
+          await this.store.bind(key, agentId);
+        },
+      });
+      this.options.identity.runtime.requireConnection(input.accountId, input.accountVersion);
+      await this.store.bind(key, result.agentId);
+      return result;
+    });
+  }
+  private async assistantAction(
+    requestId: string,
+    action: Extract<LarkWorkbenchAction, { op: "assistant" }>,
+  ): Promise<LarkWorkbenchResponse> {
+    if (!this.options.identity.store.account(action.accountId))
+      throw new LarkUserError("个人账号不存在。");
+    if (action.action === "status") {
+      const status = this.assistantStatus(action.accountId);
+      return {
+        requestId,
+        error: null,
+        assistantStatus: status,
+        ...(status.digest ? { assistantDigest: status.digest } : {}),
+      };
+    }
+    const { account } = this.enabled(action.accountId);
+    const config = this.store.config(action.accountId);
+    if (config.assistantEnabled !== true)
+      throw new LarkUserError("请先在飞书工作台设置中开启 AI 助理。");
+    if (!config.assistantId) throw new LarkUserError("飞书助理尚未初始化，请重新保存工作台设置。");
+    if (!this.options.assistant) throw new LarkUserError("当前主机暂不支持飞书助理，请升级主机。");
+    const routing = effectiveWorkbenchRouting({ config, task: "ai" });
+    if (!routing.projectId) throw new LarkUserError("运行 AI 助理前请先选择可用的 Project。");
+    const messages = this.store.assistantMessages(action.accountId);
+    const matters = this.store.assistantMatters(action.accountId);
+    if (action.action === "organize") {
+      const context = buildAssistantContext({
+        accountId: action.accountId,
+        messages,
+        matters,
+      });
+      const generatedAt = new Date().toISOString();
+      const ai = await this.runAssistant({
+        accountId: action.accountId,
+        accountVersion: account.version,
+        config,
+        assistantId: config.assistantId,
+        prompt: buildAssistantOrganizePrompt(context.context),
+        messages: context.includedMessages,
+      });
+      const digest = parseAssistantOrganizeOutput(
+        ai.summary ?? "",
+        {
+          messageIds: context.knownMessageIds,
+          matterIds: context.knownMatterIds,
+          chatIds: context.knownChatIds,
+        },
+        {
+          accountId: action.accountId,
+          generatedAt,
+          sourceMessageCount: context.sourceMessageCount,
+          truncated: context.truncated,
+        },
+      );
+      await this.store.saveAssistantDigest(digest);
+      const status = this.assistantStatus(action.accountId);
+      return {
+        requestId,
+        error: null,
+        agentId: ai.agentId,
+        assistantDigest: digest,
+        assistantStatus: status,
+      };
+    }
+    const question =
+      action.prompt?.trim() || "请基于当前飞书消息和事项，总结我现在需要关注的事项和建议的下一步。";
+    const context = buildAssistantContext({
+      accountId: action.accountId,
+      messages,
+      matters,
+    });
+    const ai = await this.runAssistant({
+      accountId: action.accountId,
+      accountVersion: account.version,
+      config,
+      assistantId: config.assistantId,
+      prompt: buildAssistantChatPrompt(question, context.context),
+      messages: context.includedMessages,
+    });
+    const sourceScope: LarkWorkbenchSourceScope = {
+      accountId: action.accountId,
+      chatId: `assistant:${action.accountId}`,
+      messageIds: context.includedMessages.map((message) => message.messageId),
+    };
+    return {
+      requestId,
+      error: null,
+      agentId: ai.agentId,
+      summary: ai.summary ?? "",
+      sourceScope,
+      assistantStatus: this.assistantStatus(action.accountId),
+    };
+  }
+  private async enrichMatterContext(input: {
+    accountId: string;
+    accountVersion: number;
+    config: LarkWorkbenchConfig;
+    matter: LarkWorkbenchMatter;
+    subMatters: readonly LarkWorkbenchSubMatter[];
+    instruction?: string;
+  }): Promise<{ brief: LarkWorkbenchAssistantBrief; relatedMessages: LarkWorkbenchMessage[] }> {
+    if (!input.config.assistantId)
+      return {
+        brief: { status: "error", error: "飞书助理尚未初始化，请重新保存工作台设置。" },
+        relatedMessages: [],
+      };
+    if (!this.options.assistant)
+      return {
+        brief: { status: "error", error: "当前主机暂不支持飞书助理，请升级主机。" },
+        relatedMessages: [],
+      };
+    try {
+      const allMessages = this.store.assistantMessages(input.accountId);
+      const allMatters = this.store.assistantMatters(input.accountId);
+      const targetIds = new Set(input.matter.messageIds);
+      const matterMessages = allMessages
+        .filter((message) => targetIds.has(message.messageId) && !message.deleted)
+        .sort(
+          (left, right) => left.createTime - right.createTime || left.id.localeCompare(right.id),
+        )
+        .slice(-80);
+      const participantIds = new Set([
+        ...input.matter.senderIds,
+        ...matterMessages.map((message) => message.senderId),
+      ]);
+      const relatedPool = allMessages
+        .filter(
+          (message) =>
+            !message.deleted &&
+            !targetIds.has(message.messageId) &&
+            (message.chatId === input.matter.chatId || participantIds.has(message.senderId)),
+        )
+        .sort(
+          (left, right) => right.createTime - left.createTime || right.id.localeCompare(left.id),
+        )
+        .slice(0, 40);
+      const otherMatters = allMatters.filter(
+        (matter) => matter.id !== input.matter.id && !matter.completed,
+      );
+      const { prompt, knownMessageIds, knownMatterIds } = buildAssistantEnrichPrompt({
+        accountId: input.accountId,
+        matter: input.matter,
+        subMatters: input.subMatters,
+        matterMessages,
+        relatedMessages: relatedPool,
+        otherMatters,
+        instruction: input.instruction,
+      });
+      const ai = await this.runAssistant({
+        accountId: input.accountId,
+        accountVersion: input.accountVersion,
+        config: input.config,
+        assistantId: input.config.assistantId,
+        prompt,
+        messages: [...matterMessages, ...relatedPool],
+      });
+      const brief = parseAssistantEnrichOutput(ai.summary ?? "", {
+        messageIds: knownMessageIds,
+        matterIds: knownMatterIds,
+      });
+      const relatedIds = new Set(brief.relatedMessageIds ?? []);
+      const relatedMessages = allMessages
+        .filter((message) => !message.deleted && relatedIds.has(message.messageId))
+        .sort(
+          (left, right) => left.createTime - right.createTime || left.id.localeCompare(right.id),
+        )
+        .slice(-ASSISTANT_MAX_RELATED_MESSAGES);
+      return { brief, relatedMessages };
+    } catch (error) {
+      return {
+        brief: {
+          status: "error",
+          error:
+            error instanceof Error
+              ? error.message.slice(0, 1000)
+              : "AI 助理补充上下文失败，请直接执行。",
+        },
+        relatedMessages: [],
+      };
+    }
+  }
   // oxlint-disable-next-line complexity -- Matter handling builds source scope, routes the Agent and either drafts or delivers the result.
   private async handleMatter(
     requestId: string,
@@ -1346,6 +1661,35 @@ export class LarkWorkbenchService {
       model,
       modelScenarioId,
     ]);
+    let assistantBrief: LarkWorkbenchAssistantBrief | undefined;
+    let contextMessages: LarkWorkbenchMessage[] | undefined;
+    if (config.assistantEnabled === true) {
+      const enriched = await this.enrichMatterContext({
+        accountId: action.accountId,
+        accountVersion: account.version,
+        config,
+        matter,
+        subMatters,
+        instruction: action.prompt?.trim(),
+      });
+      assistantBrief = enriched.brief;
+      if (assistantBrief.status === "used") {
+        const scopeIds = new Set(messages.map((message) => message.messageId));
+        const related = enriched.relatedMessages.filter(
+          (message) => !scopeIds.has(message.messageId),
+        );
+        if (related.length) contextMessages = related;
+      }
+    }
+    const assistantContext =
+      assistantBrief?.status === "used"
+        ? {
+            summary: assistantBrief.summary,
+            relatedMessageIds: assistantBrief.relatedMessageIds,
+            relatedMatterIds: assistantBrief.relatedMatterIds,
+            notes: assistantBrief.notes,
+          }
+        : undefined;
     const prompt = JSON.stringify({
       task: "你是当前飞书用户的 AI 助手。请根据事项总结、子事项和源消息处理该事项，并输出一段可以直接发送给会话用户的简体中文结果。只输出要发送的正文，不要解释分析过程，不要编造未确认的信息。",
       matter: {
@@ -1361,6 +1705,7 @@ export class LarkWorkbenchService {
         })),
       },
       instruction: action.prompt?.trim() || undefined,
+      ...(assistantContext ? { assistantContext } : {}),
     });
     let agentReady: ((value: { agentId: string } | { error: unknown }) => void) | undefined;
     const ready = action.detach
@@ -1376,6 +1721,7 @@ export class LarkWorkbenchService {
       modelScenarioId,
       kind: "handle",
       messages,
+      ...(contextMessages ? { contextMessages } : {}),
       awaitResult: true,
       agentId: this.store.binding(key),
       prompt,
@@ -1403,6 +1749,7 @@ export class LarkWorkbenchService {
         sendMode: action.sendMode,
         clientRequestId: `workbench-handoff-${matter.id}-${generation}`,
         status: "running",
+        ...(assistantBrief ? { assistantBrief } : {}),
       };
       const update = (next: LarkWorkbenchHandoff, receipt?: LarkWorkbenchSendReceipt) => {
         if (this.handoffs.get(handoffKey)?.generation === generation)
@@ -1452,6 +1799,7 @@ export class LarkWorkbenchService {
         agentId: first.agentId,
         sourceScope: scope,
         handoff,
+        ...(assistantBrief ? { assistantBrief } : {}),
       };
     }
     const ai = await run;
@@ -1467,6 +1815,7 @@ export class LarkWorkbenchService {
       text,
       sendMode: action.sendMode,
       clientRequestId: `workbench-handoff-${matter.id}-${randomUUID()}`,
+      ...(assistantBrief ? { assistantBrief } : {}),
     };
     if (action.sendMode === "review")
       return {
@@ -1476,6 +1825,7 @@ export class LarkWorkbenchService {
         summary: text,
         sourceScope: scope,
         handoff,
+        ...(assistantBrief ? { assistantBrief } : {}),
       };
     const delivered = await this.send(requestId, {
       op: "send",
@@ -1494,6 +1844,7 @@ export class LarkWorkbenchService {
       handoff,
       receipt: delivered.receipt,
       sync: delivered.sync,
+      ...(assistantBrief ? { assistantBrief } : {}),
     };
   }
   // oxlint-disable-next-line complexity -- Sending joins text, @ mentions and images under one idempotent receipt.

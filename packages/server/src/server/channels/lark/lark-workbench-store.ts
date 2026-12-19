@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type {
   LarkWorkbenchAction,
+  LarkWorkbenchAssistantDigest,
   LarkWorkbenchConfig,
   LarkWorkbenchConversation,
   LarkWorkbenchCounts,
@@ -18,6 +19,7 @@ import type {
   LarkWorkbenchSyncStatus,
 } from "@getpaseo/protocol/channel/lark/workbench-types";
 import {
+  LarkWorkbenchAssistantDigestSchema,
   LarkWorkbenchConfigSchema,
   LarkWorkbenchConversationSchema,
   LarkWorkbenchMatterSchema,
@@ -62,6 +64,7 @@ interface Snapshot {
   bindings: Record<string, string>;
   profiles: StoredWorkbenchProfile[];
   meetingStates: Record<string, StoredMeetingState>;
+  assistantDigests: Record<string, LarkWorkbenchAssistantDigest>;
 }
 export interface StoredWorkbenchProfile {
   profile: LarkWorkbenchProfile;
@@ -92,6 +95,7 @@ const empty = (): Snapshot => ({
   bindings: {},
   profiles: [],
   meetingStates: {},
+  assistantDigests: {},
 });
 const millis = (n: number) => (n > 0 && n < 1e12 ? n * 1000 : n);
 // Stored messages keep only the source metadata the workbench reads. Rich-text/card payloads
@@ -285,6 +289,7 @@ export class LarkWorkbenchStore {
               }),
             )
             .default({}),
+          assistantDigests: z.record(z.string(), LarkWorkbenchAssistantDigestSchema).default({}),
         })
         .parse(value);
       parsedMattersPresent = validated.matters !== undefined;
@@ -612,7 +617,13 @@ export class LarkWorkbenchStore {
         categories.push("watched_user");
     }
     const botPrivate = m.chatType === 1 && senderType === "bot";
-    if (!outbound && !old && categories.length === 0 && !botPrivate)
+    if (
+      !outbound &&
+      !old &&
+      categories.length === 0 &&
+      !botPrivate &&
+      config.assistantEnabled !== true
+    )
       return { result: undefined, changed: false };
     const images = personalCommandResources(m)
       .filter((resource) => resource.type === "image")
@@ -908,6 +919,37 @@ export class LarkWorkbenchStore {
           (message.outbound || message.categories.length > 0),
       ),
     );
+  }
+  assistantMessages(accountId: string) {
+    const config = this.accountConfig(accountId);
+    const chats = this.accountChats(accountId);
+    return structuredClone(
+      this.state.messages.filter(
+        (message) =>
+          message.accountId === accountId && !isBlockedWorkbenchMessage(config, chats, message),
+      ),
+    );
+  }
+  assistantMatters(accountId: string) {
+    const config = this.accountConfig(accountId);
+    const chats = this.accountChats(accountId);
+    return structuredClone(
+      this.state.matters.filter(
+        (matter) =>
+          matter.accountId === accountId && !isBlockedWorkbenchMatter(config, chats, matter),
+      ),
+    );
+  }
+  assistantDigest(accountId: string): LarkWorkbenchAssistantDigest | undefined {
+    return structuredClone(this.state.assistantDigests[accountId]);
+  }
+  saveAssistantDigest(value: LarkWorkbenchAssistantDigest) {
+    return this.apply((state) => {
+      const old = state.assistantDigests[value.accountId];
+      if (old && isSameStoredValue(old, value)) return { result: undefined, changed: false };
+      state.assistantDigests = { ...state.assistantDigests, [value.accountId]: value };
+      return { result: undefined, changed: true };
+    });
   }
   async updateMatterSummary(input: {
     accountId: string;

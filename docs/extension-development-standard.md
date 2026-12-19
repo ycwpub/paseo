@@ -1,5 +1,12 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-20 lark-workbench-personal-assistant
+
+飞书工作台新增个人专有 AI 助理：账号设置新增 `assistantEnabled`/`assistantId`，开启时读取或创建专用「飞书助理」Assistant（开启记忆）并保存 ID；开启后工作台保留忽略/拉黑规则之外的未命中规则消息供助理整理，不建立事项且不改变事项与总结规则。协议新增 `assistant` 动作（`status`/`chat`/`organize`）、助理摘要/状态响应字段与 `handoff.assistantBrief`；服务端新增只读上下文构建、整理/对话/委派前上下文增强与严格 ID 过滤，同账号助理调用串行，增强失败降级继续执行，`handle_matter` 成功时把 `assistantContext` 与跨会话相关消息注入执行提示词；工作台新增「AI 助理」导航与面板、设置开关及事项处理记录展示助理摘要。
+
+Owned：`packages/protocol/src/channel/lark/{workbench-types.ts,workbench.ts,workbench.test.ts}`、`packages/server/src/server/channels/lark/{lark-workbench-assistant.ts,lark-workbench-assistant.test.ts,lark-workbench-store.ts,lark-workbench-store.test.ts,lark-workbench-agent.ts,lark-workbench-agent.test.ts,lark-workbench-service.ts,lark-workbench-service.test.ts,lark-channel-service.ts}`、`packages/app/src/lark-workbench/{assistant.tsx,inbox.tsx,local-state.ts,model.ts,model.test.ts,screen.tsx,settings.tsx,use-workbench.ts}`；文档 `docs/lark-workbench.md`。
+验证：protocol workbench 28 项、server 工作台助理/存储/Agent/服务定向 83 项、app 工作台 model 7 项通过；protocol/client/server/app typecheck、改动文件 oxlint（0 warning / 0 error）与 oxfmt 检查通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-19 lark-workbench-handoff-followup-session
 
 飞书工作台委派 AI 处理事项后，通过「发送 AI 指令」追问或确认沿用处理事项的 Agent 会话：客户端发送 `ai` 动作时携带事项处理记录的 `agentId` 与该处理会话的 `threadId`，服务端复用同一 Agent 继续运行，不再新建回复会话；AI 面板提示已继续在事项处理会话中运行，避免重复展示同一会话输出。补充 wire schema、runner 标签兼容、service 透传与 Chromium 交互测试；文档 `docs/lark-workbench.md`。

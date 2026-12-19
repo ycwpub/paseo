@@ -215,6 +215,8 @@ function AccountWorkbench({ serverId, config }: { serverId: string; config: Lark
         counts={workbench.counts}
         sync={workbench.sync}
         tasks={workbench.tasks}
+        assistantStatus={workbench.assistantStatus}
+        assistantDigest={workbench.assistantDigest}
         request={workbench.request}
         onRefresh={workbench.refresh}
         onConfigureConversation={setConversation}

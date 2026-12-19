@@ -241,6 +241,8 @@ export function useWorkbench(
     sync: list.data?.sync,
     counts: viewCounts,
     tasks: list.data?.tasks ?? [],
+    assistantStatus: list.data?.assistantStatus,
+    assistantDigest: list.data?.assistantDigest ?? list.data?.assistantStatus?.digest,
     messages: messageView ? (messages.data?.messages ?? []) : [],
     followedMessages: messageView ? (messages.data?.followedMessages ?? []) : [],
     matters: messageView || meetingView ? undefined : (matters.data?.matters ?? []),

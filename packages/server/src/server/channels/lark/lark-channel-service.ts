@@ -6,6 +6,10 @@ import type { TaskLockCoordinator, TaskLockLease } from "../../task-lock/coordin
 import { LarkWorkbenchService, type WorkbenchAIInput } from "./lark-workbench-service.js";
 import { workbenchAgentRunner } from "./lark-workbench-agent.js";
 import {
+  LARK_WORKBENCH_ASSISTANT_NAME,
+  LARK_WORKBENCH_ASSISTANT_PROMPT,
+} from "./lark-workbench-assistant.js";
+import {
   bindWorkbenchConversation,
   disableWorkbenchConversation,
 } from "./lark-workbench-bindings.js";
@@ -1235,6 +1239,23 @@ export class LarkChannelService {
             },
           ];
         });
+      },
+      assistant: {
+        ensure: async (existingId) => {
+          if (existingId) {
+            const existing = this.assistantStore.get(existingId);
+            if (existing) return { id: existing.id, name: existing.name };
+          }
+          const created = await this.assistantStore.create({
+            name: LARK_WORKBENCH_ASSISTANT_NAME,
+            description:
+              "飞书工作台个人专有助理：只读整理飞书消息与事项，并在指派 AI 处理事项前补充上下文。",
+            prompt: LARK_WORKBENCH_ASSISTANT_PROMPT,
+            memoryEnabled: true,
+            memory: "",
+          });
+          return { id: created.id, name: created.name };
+        },
       },
       clearMatterUnread: async ({ accountId, chatIds, agentIds }) => {
         if (!chatIds.length) return;
@@ -10548,7 +10569,10 @@ export class LarkChannelService {
   }
 
   private async workbenchTarget(
-    input: Pick<WorkbenchAIInput, "projectId" | "provider" | "model" | "modelScenarioId">,
+    input: Pick<
+      WorkbenchAIInput,
+      "projectId" | "provider" | "model" | "modelScenarioId" | "assistantId"
+    >,
   ): Promise<StoredLarkChannelConfig["target"]> {
     const project = await this.host.getCommandProject?.(input.projectId);
     if (!project || project.archivedAt)
@@ -10591,7 +10615,17 @@ export class LarkChannelService {
       thinkingOptionId: target.thinkingOptionId ?? undefined,
     });
     if (validation.length) throw new LarkUserError("工作台模型配置无效。");
-    return target;
+    return this.workbenchAssistantTarget(target, input.assistantId);
+  }
+
+  private workbenchAssistantTarget(
+    target: Extract<StoredLarkChannelConfig["target"], { kind: "workspace" }>,
+    assistantId: string | undefined,
+  ): StoredLarkChannelConfig["target"] {
+    if (!assistantId) return target;
+    const assistant = this.assistantStore.get(assistantId);
+    if (!assistant) throw new LarkUserError("飞书助理已删除或不可用。");
+    return { ...target, kind: "assistant", assistantId: assistant.id };
   }
 
   private resolveWorkspaceTarget(

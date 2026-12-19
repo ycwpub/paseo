@@ -9,7 +9,7 @@ import type {
   LarkWorkbenchConversation,
 } from "@getpaseo/protocol/channel/lark/workbench-types";
 
-export type WorkbenchView = LarkWorkbenchFilter | "history" | "board" | "contacts";
+export type WorkbenchView = LarkWorkbenchFilter | "history" | "board" | "contacts" | "assistant";
 export type WorkbenchMessageQuery = Pick<
   Extract<LarkWorkbenchAction, { op: "messages" }>,
   "filter" | "completed" | "search"
@@ -17,6 +17,7 @@ export type WorkbenchMessageQuery = Pick<
 
 export const navigationItems = [
   { id: "all", label: "全部事项" },
+  { id: "assistant", label: "AI 助理" },
   { id: "board", label: "事项看板" },
   { id: "contacts", label: "联系人" },
   { id: "history", label: "历史事项" },

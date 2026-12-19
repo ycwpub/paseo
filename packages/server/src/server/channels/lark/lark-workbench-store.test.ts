@@ -909,4 +909,69 @@ describe("private Lark workbench inbox persistence", () => {
     await reopened.initialize();
     expect(reopened.matter("account-a", matter.id)?.settings).toEqual(updated.settings);
   });
+  it("retains unmatched messages only while the assistant is enabled without changing matter rules", async () => {
+    const { store } = await setup();
+    const unmatched = (messageId: string, chatId: string) =>
+      message({
+        messageId,
+        chatId,
+        fromId: "203",
+        atMe: false,
+        atUserIds: [],
+        raw: { type: 2, fromType: 1 },
+      });
+    await ingest(store, unmatched("401", "102"));
+    const listMessages = () =>
+      store.messages({ op: "messages", accountId: "account-a", filter: "messages" }).messages;
+    expect(listMessages()).toHaveLength(0);
+
+    await store.configure({ accountId: "account-a", assistantEnabled: true });
+    await ingest(store, unmatched("401", "102"));
+    expect(listMessages().map((entry) => entry.messageId)).toEqual(["401"]);
+    expect(listMessages()[0]!.categories).toEqual([]);
+    expect(store.matterByChat("account-a", "102")).toBeUndefined();
+    expect(store.matters({ op: "matters", accountId: "account-a" }).matters).toHaveLength(0);
+
+    await store.configure({ accountId: "account-a", ignoredChatIds: ["103"] });
+    await ingest(store, unmatched("402", "103"));
+    await store.configure({ accountId: "account-a", blockedChatIds: ["104"] });
+    await ingest(store, unmatched("403", "104"));
+    expect(listMessages().map((entry) => entry.messageId)).toEqual(["401"]);
+
+    await store.configure({
+      accountId: "account-a",
+      assistantEnabled: false,
+      ignoredChatIds: [],
+      blockedChatIds: [],
+    });
+    await ingest(store, unmatched("404", "105"));
+    expect(listMessages().map((entry) => entry.messageId)).toEqual(["401"]);
+  });
+  it("persists assistant digests across restart", async () => {
+    const { home, store } = await setup();
+    const digest = {
+      accountId: "account-a",
+      generatedAt: "2026-12-20T00:00:00.000Z",
+      summary: "需要回复小王",
+      items: [
+        {
+          id: "assistant-item-1",
+          title: "确认发布",
+          detail: "回复小王",
+          sourceMessageIds: ["300"],
+          sourceMatterIds: [],
+        },
+      ],
+      sourceMessageCount: 1,
+      truncated: false,
+    };
+    await store.saveAssistantDigest(digest);
+    expect(store.assistantDigest("account-a")).toEqual(digest);
+    const reopened = new LarkWorkbenchStore(home);
+    await reopened.initialize();
+    expect(reopened.assistantDigest("account-a")).toEqual(digest);
+    const updated = { ...digest, summary: "新整理结果", generatedAt: "2026-12-20T01:00:00.000Z" };
+    await reopened.saveAssistantDigest(updated);
+    expect(reopened.assistantDigest("account-a")).toEqual(updated);
+  });
 });

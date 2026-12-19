@@ -29,6 +29,8 @@ export interface LarkWorkbenchConfig {
   watchedGroupRule?: { userIds: string[]; maxMemberCount: number | null };
   mentionAllRule?: { senderIds: string[]; maxMemberCount: number | null };
   autoCompleteEmptyMeetings?: boolean;
+  assistantEnabled?: boolean;
+  assistantId?: string | null;
 }
 
 export interface LarkWorkbenchConversationSettings {
@@ -245,6 +247,42 @@ export interface LarkWorkbenchSendReceipt {
   error?: string | null;
 }
 
+export interface LarkWorkbenchAssistantDigestItem {
+  id: string;
+  title: string;
+  detail: string;
+  sourceMessageIds: string[];
+  sourceMatterIds: string[];
+  chatId?: string;
+  chatName?: string;
+  suggestedAction?: string;
+}
+
+export interface LarkWorkbenchAssistantDigest {
+  accountId: string;
+  generatedAt: string;
+  summary: string;
+  items: LarkWorkbenchAssistantDigestItem[];
+  sourceMessageCount: number;
+  truncated: boolean;
+}
+
+export interface LarkWorkbenchAssistantStatus {
+  enabled: boolean;
+  assistantId?: string;
+  agentId?: string;
+  digest?: LarkWorkbenchAssistantDigest;
+}
+
+export interface LarkWorkbenchAssistantBrief {
+  status: "used" | "skipped" | "error";
+  summary?: string;
+  relatedMessageIds?: string[];
+  relatedMatterIds?: string[];
+  notes?: string;
+  error?: string;
+}
+
 export interface LarkWorkbenchHandoff {
   matterId: string;
   chatId: string;
@@ -255,6 +293,7 @@ export interface LarkWorkbenchHandoff {
   clientRequestId: string;
   status?: "running" | "ready" | "error";
   error?: string | null;
+  assistantBrief?: LarkWorkbenchAssistantBrief;
 }
 
 export type LarkWorkbenchAction =
@@ -369,6 +408,12 @@ export type LarkWorkbenchAction =
       accountId: string;
       matterId: string;
       settings: LarkWorkbenchMatterSettings;
+    }
+  | {
+      op: "assistant";
+      accountId: string;
+      action: "status" | "chat" | "organize";
+      prompt?: string;
     };
 
 export interface LarkWorkbenchResponse {
@@ -394,6 +439,9 @@ export interface LarkWorkbenchResponse {
   handoff?: LarkWorkbenchHandoff;
   receipt?: LarkWorkbenchSendReceipt;
   tasks?: LarkWorkbenchTask[];
+  assistantStatus?: LarkWorkbenchAssistantStatus;
+  assistantDigest?: LarkWorkbenchAssistantDigest;
+  assistantBrief?: LarkWorkbenchAssistantBrief;
   error: string | null;
 }
 

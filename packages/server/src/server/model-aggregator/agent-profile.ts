@@ -4,6 +4,7 @@ import path from "node:path";
 import type {
   AggregatorAgent,
   AggregatorAgentProfileResult,
+  AggregatorModelConflict,
   AggregatorModelEntry,
 } from "@getpaseo/protocol/model-aggregator";
 import { writePrivateFileAtomic } from "../private-files.js";
@@ -166,10 +167,31 @@ export function buildCodexCatalog(models: AggregatorModelEntry[]) {
   };
 }
 
-export async function fetchAggregatorModels(
+export interface AggregatorModelCatalog {
+  models: AggregatorModelEntry[];
+  conflicts: AggregatorModelConflict[];
+}
+
+function parseModelConflicts(raw: unknown): AggregatorModelConflict[] {
+  if (!Array.isArray(raw)) return [];
+  const conflicts: AggregatorModelConflict[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const model = (entry as { model?: unknown }).model;
+    const rawTargets = (entry as { targetIds?: unknown }).targetIds;
+    if (typeof model !== "string" || !model || !Array.isArray(rawTargets)) continue;
+    const targetIds = rawTargets.filter(
+      (id): id is string => typeof id === "string" && id.length > 0,
+    );
+    if (targetIds.length > 0) conflicts.push({ model, targetIds });
+  }
+  return conflicts;
+}
+
+export async function fetchAggregatorModelCatalog(
   endpoint: AggregatorEndpoint,
   fetchImpl: typeof fetch = fetch,
-): Promise<AggregatorModelEntry[]> {
+): Promise<AggregatorModelCatalog> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 4000);
   timer.unref?.();
@@ -178,18 +200,28 @@ export async function fetchAggregatorModels(
       signal: controller.signal,
     });
     if (!response.ok) throw new Error(`聚合代理模型列表返回 HTTP ${response.status}`);
-    const json = (await response.json()) as { data?: unknown };
+    const json = (await response.json()) as { data?: unknown; conflicts?: unknown };
     if (!Array.isArray(json.data)) throw new Error("聚合代理模型列表格式无效");
-    return json.data.filter(
-      (entry): entry is AggregatorModelEntry =>
-        Boolean(entry) &&
-        typeof entry === "object" &&
-        typeof (entry as { id?: unknown }).id === "string" &&
-        (entry as { id: string }).id.length > 0,
-    );
+    return {
+      models: json.data.filter(
+        (entry): entry is AggregatorModelEntry =>
+          Boolean(entry) &&
+          typeof entry === "object" &&
+          typeof (entry as { id?: unknown }).id === "string" &&
+          (entry as { id: string }).id.length > 0,
+      ),
+      conflicts: parseModelConflicts(json.conflicts),
+    };
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function fetchAggregatorModels(
+  endpoint: AggregatorEndpoint,
+  fetchImpl: typeof fetch = fetch,
+): Promise<AggregatorModelEntry[]> {
+  return (await fetchAggregatorModelCatalog(endpoint, fetchImpl)).models;
 }
 
 async function readJsonObject(file: string): Promise<Record<string, unknown>> {

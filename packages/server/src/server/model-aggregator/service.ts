@@ -35,7 +35,12 @@ import {
   readCodexStatus,
   writeCodexAggregatorConfig,
 } from "./codex-profile.js";
-import { buildCodexCatalog, fetchAggregatorModels, writeAgentProfile } from "./agent-profile.js";
+import {
+  buildCodexCatalog,
+  fetchAggregatorModelCatalog,
+  fetchAggregatorModels,
+  writeAgentProfile,
+} from "./agent-profile.js";
 import { importApiProvidersIntoAggregator } from "./import-api-providers.js";
 import { AGGREGATOR_RUNNER_SOURCE } from "./runner-source.js";
 import { writePrivateFileAtomic } from "../private-files.js";
@@ -200,8 +205,11 @@ export class ModelAggregatorService {
       }
       case "listModels": {
         const config = await this.requireConfig();
-        const models = await fetchAggregatorModels({ host: config.host, port: config.port });
-        return this.status({ models });
+        const catalog = await fetchAggregatorModelCatalog({
+          host: config.host,
+          port: config.port,
+        });
+        return this.status({ models: catalog.models, modelConflicts: catalog.conflicts });
       }
       case "importApiProviders": {
         const config = await this.requireConfig();
@@ -338,6 +346,7 @@ export class ModelAggregatorService {
       codex?: ModelAggregatorStatus["codex"];
       importPreview?: ModelAggregatorStatus["importPreview"];
       models?: AggregatorModelEntry[];
+      modelConflicts?: ModelAggregatorStatus["modelConflicts"];
       agentProfile?: AggregatorAgentProfileResult;
       apiImport?: AggregatorApiImport;
     } = {},
@@ -387,6 +396,7 @@ export class ModelAggregatorService {
       targetTest: extra.targetTest,
       importPreview: extra.importPreview,
       models: extra.models,
+      modelConflicts: extra.modelConflicts,
       agentProfile: extra.agentProfile,
       apiImport: extra.apiImport,
       checks: this.buildChecks({

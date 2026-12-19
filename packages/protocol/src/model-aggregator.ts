@@ -239,6 +239,12 @@ export const AggregatorModelEntrySchema = z
   .passthrough();
 export type AggregatorModelEntry = z.infer<typeof AggregatorModelEntrySchema>;
 
+export const AggregatorModelConflictSchema = z.object({
+  model: z.string().min(1),
+  targetIds: z.array(z.string().min(1)).min(1),
+});
+export type AggregatorModelConflict = z.infer<typeof AggregatorModelConflictSchema>;
+
 export const AggregatorApiImportSchema = z.object({
   targetCount: z.number().int().nonnegative(),
   routeCount: z.number().int().nonnegative(),
@@ -280,6 +286,7 @@ export const ModelAggregatorStatusSchema = z.object({
   codex: AggregatorCodexStatusSchema.optional(),
   importPreview: AggregatorImportPreviewSchema.optional(),
   models: z.array(AggregatorModelEntrySchema).optional(),
+  modelConflicts: z.array(AggregatorModelConflictSchema).optional(),
   agentProfile: AggregatorAgentProfileResultSchema.optional(),
   apiImport: AggregatorApiImportSchema.optional(),
 });

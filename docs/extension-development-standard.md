@@ -1,5 +1,11 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 model-aggregator-prefix
+
+聚合代理模型前缀改为按每个下游目标配置，用于区分多个下游的同名模型：保存与表单校验拒绝重复非空前缀及跨目标对外模型名冲突；`/v1/models` 按目标顺序稳定合并并返回 `conflicts`，服务与界面展示重名提示。移除 Paseo 模型源接入处误用的单标签前缀输入，并删除与 Agent 接入重复的 Codex 接入卡片（服务端 `writeCodexProfile` 仅保留兼容旧客户端）。
+
+Owned：`packages/protocol/src/model-aggregator.ts`、`packages/server/src/server/model-aggregator/`（`routing.ts`、`aggregator-runner.mjs`、`runner-source.ts`、`agent-profile.ts`、`service.ts` 及定向测试）、`packages/app/src/provider-settings/internal/model-aggregator-form.ts`、`model-aggregator-panel.tsx` 及定向测试；文档 `docs/product-extensions/model-aggregator.md`。验证：聚合定向单测与 runner 端到端 59 项、配置页 Chromium 浏览器 5 项通过；protocol/server/app typecheck、oxlint、oxfmt 通过。未重启共享 6767 daemon。
+
 ## 2026-12-19 lark-workbench-layout
 
 飞书工作台布局收窄：主导航「新建工作区」行在 `/lark-workbench` 提供折叠按钮，折叠后工作台工具栏提供

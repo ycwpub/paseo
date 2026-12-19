@@ -53,8 +53,20 @@ function useAggregatorHost(serverId: string, active: boolean) {
     if (!client || !active) return;
     try {
       const payload = await client.requestModelAggregator({ type: "status" });
-      if (payload.result) {
-        setStatus(payload.result);
+      const result = payload.result;
+      if (result) {
+        setStatus((previous) => {
+          if (!previous) return result;
+          if (result.models !== undefined || result.modelConflicts !== undefined) return result;
+          if (previous.models === undefined && previous.modelConflicts === undefined) return result;
+          return {
+            ...result,
+            ...(previous.models !== undefined ? { models: previous.models } : {}),
+            ...(previous.modelConflicts !== undefined
+              ? { modelConflicts: previous.modelConflicts }
+              : {}),
+          };
+        });
         setLoadError(null);
       } else {
         setLoadError(payload.error ?? "读取聚合状态失败。");
@@ -402,12 +414,16 @@ function TargetRow({ target, index, busy, styles, onPatch, onTest, onDelete }: T
         testID={`agg-target-models-${index}`}
       />
       <TextField
-        label="模型统一前缀（可空）"
+        label="模型前缀（可空，用于区分多个下游的同名模型）"
         value={target.modelPrefix}
         onChangeText={handleModelPrefix}
-        placeholder="如 ark/"
+        placeholder="如 ark/ 或 ferry/"
         testID={`agg-target-prefix-${index}`}
       />
+      <Text style={styles.hint}>
+        只作用于当前下游源：对外模型 ID = 模型前缀 +
+        重命名后的模型名，转发时自动去掉前缀。多个下游存在同名模型时请配置不同前缀。
+      </Text>
       <TextField
         label="模型重命名（可空，每行 upstream=exposed）"
         value={target.renamesText}
@@ -1111,45 +1127,17 @@ function RouteTestCard({ model, result, busy, onModelChange, onTest }: RouteTest
   );
 }
 
-interface CodexCardProps {
-  busy: boolean;
-  port: string;
-  host: string;
-  onWrite: () => void;
-  onWriteDefault: () => void;
-}
-
-function CodexCard({ busy, port, host, onWrite, onWriteDefault }: CodexCardProps) {
-  const styles = useAggregatorStyles();
-  return (
-    <SettingsCard>
-      <Text style={styles.cardTitle}>Codex 接入</Text>
-      <Text style={styles.hint}>
-        写入 ~/.codex/config.toml 的 [model_providers.aggregator]，指向 http://{host}:{port}
-        /v1；会先备份，保留其他 provider。
-      </Text>
-      <View style={styles.spacer} />
-      <View style={styles.row}>
-        <Button size="sm" variant="outline" loading={busy} onPress={onWrite}>
-          写入配置
-        </Button>
-        <Button size="sm" variant="default" loading={busy} onPress={onWriteDefault}>
-          写入并设为默认
-        </Button>
-      </View>
-    </SettingsCard>
-  );
-}
-
 interface ModelsCardProps {
   models: ModelAggregatorStatus["models"];
+  conflicts: ModelAggregatorStatus["modelConflicts"];
   busy: boolean;
   onRefresh: () => void;
 }
 
-function ModelsCard({ models, busy, onRefresh }: ModelsCardProps) {
+function ModelsCard({ models, conflicts, busy, onRefresh }: ModelsCardProps) {
   const styles = useAggregatorStyles();
   const list = models ?? [];
+  const conflictList = conflicts ?? [];
   return (
     <SettingsCard>
       <View style={styles.row}>
@@ -1160,8 +1148,21 @@ function ModelsCard({ models, busy, onRefresh }: ModelsCardProps) {
         </Button>
       </View>
       <Text style={styles.hint}>
-        调用聚合代理 /v1/models，汇总各下游模型并按前缀/重命名规则输出。
+        调用聚合代理 /v1/models，汇总各下游模型并按每个下游源的模型前缀/重命名规则输出。
       </Text>
+      {conflictList.length > 0 ? (
+        <View testID="aggregator-model-conflicts">
+          {conflictList.slice(0, 6).map((conflict) => (
+            <Text key={conflict.model} style={styles.issue}>
+              • 模型「{conflict.model}」同时来自目标 {conflict.targetIds.join("、")}
+              ，请为这些下游源配置不同的模型前缀。
+            </Text>
+          ))}
+          {conflictList.length > 6 ? (
+            <Text style={styles.issue}>另有 {conflictList.length - 6} 个重名模型。</Text>
+          ) : null}
+        </View>
+      ) : null}
       {list.length > 0 ? (
         <View style={styles.checksWrap}>
           {list.slice(0, 60).map((model) => (
@@ -1219,7 +1220,8 @@ function AgentCard({ busy, models, result, onWrite }: AgentCardProps) {
       <Text style={styles.cardTitle}>Agent 接入（Codex / Claude / TRAE CLI / OpenCode）</Text>
       <Text style={styles.hint}>
         「独立配置」生成 profile 目录与 start.command
-        启动脚本，不改原配置；「替换原配置」先备份再写入，可指定配置文件路径。
+        启动脚本，不改原配置；「替换原配置」先备份再写入，可指定配置文件路径。Codex 的
+        ~/.codex/config.toml 写入与设为默认也在这里完成。
       </Text>
       <View style={styles.spacer} />
       <View style={styles.field}>
@@ -1278,31 +1280,20 @@ interface PaseoSourceCardProps {
   host: string;
   port: string;
   busy: boolean;
-  onAttach: (labelPrefix: string) => void;
+  onAttach: () => void;
 }
 
 function PaseoSourceCard({ host, port, busy, onAttach }: PaseoSourceCardProps) {
   const styles = useAggregatorStyles();
-  const [labelPrefix, setLabelPrefix] = useState("");
-  const handleLabelPrefix = useCallback((v: string) => setLabelPrefix(v), []);
-  const attach = useCallback(() => onAttach(labelPrefix), [onAttach, labelPrefix]);
   return (
     <SettingsCard>
       <Text style={styles.cardTitle}>Paseo 模型源接入</Text>
       <Text style={styles.hint}>
         将 Paseo 各 Agent 的模型源指向 http://{host}:{port}
-        /v1/models，定期拉取缓存到本地；可用模型标签做二次重命名。
+        /v1/models，定期拉取缓存到本地。不同下游源的模型前缀在上方「转发目标」中分别配置，用于避免模型名冲突。
       </Text>
-      <View style={styles.spacer} />
-      <TextField
-        label="模型源标签前缀（可空）"
-        value={labelPrefix}
-        onChangeText={handleLabelPrefix}
-        placeholder="如 agg/"
-        testID="aggregator-source-prefix"
-      />
       <View style={styles.row}>
-        <Button size="sm" variant="outline" loading={busy} onPress={attach}>
+        <Button size="sm" variant="outline" loading={busy} onPress={onAttach}>
           接入 Paseo 模型源（Codex / Claude / TRAE / OpenCode）
         </Button>
       </View>
@@ -1502,24 +1493,16 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
     }
   }, [host]);
 
-  const handleCodex = useCallback(
-    async (makeDefault: boolean) => {
-      const response = await host.act({ type: "writeCodexProfile", makeDefault }, "codex");
-      if (response.ok) {
-        setFeedback({ tone: "success", text: "已写入 Codex 配置。" });
-      } else {
-        setFeedback({ tone: "error", text: response.error ?? "写入 Codex 配置失败。" });
-      }
-    },
-    [host],
-  );
-
   const handleListModels = useCallback(async () => {
     const response = await host.act({ type: "listModels" }, "listModels");
     if (response.ok) {
+      const conflicts = response.status?.modelConflicts ?? [];
       setFeedback({
-        tone: "success",
-        text: `已拉取聚合模型列表（${response.status?.models?.length ?? 0} 个）。`,
+        tone: conflicts.length > 0 ? "error" : "success",
+        text:
+          conflicts.length > 0
+            ? `已拉取聚合模型列表（${response.status?.models?.length ?? 0} 个），但检测到 ${conflicts.length} 个重名模型；请为下游目标配置不同的模型前缀。`
+            : `已拉取聚合模型列表（${response.status?.models?.length ?? 0} 个）。`,
       });
     } else {
       setFeedback({ tone: "error", text: response.error ?? "拉取模型列表失败。" });
@@ -1576,41 +1559,37 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
     [host],
   );
 
-  const handleAttachSource = useCallback(
-    async (labelPrefix: string) => {
-      if (!form) return;
-      const url = `http://${form.host.trim() || "127.0.0.1"}:${form.port.trim() || "8791"}/v1/models`;
-      const providers = ["codex", "claude", "traecli", "opencode"];
-      const patchProviders: Record<string, { modelSources: ModelSourceConfig[] }> = {};
-      for (const provider of providers) {
-        const existing = daemonConfig.config?.providers?.[provider]?.modelSources ?? [];
-        const source: ModelSourceConfig = {
-          id: "aggregator",
-          enabled: true,
-          url,
-          format: "openai",
-          refreshIntervalMinutes: 60,
-          ...(labelPrefix.trim() ? { labelPrefix: labelPrefix.trim() } : {}),
-        };
-        patchProviders[provider] = {
-          modelSources: [...existing.filter((item) => item.id !== "aggregator"), source],
-        };
-      }
-      try {
-        await daemonConfig.patchConfig({ providers: patchProviders });
-        setFeedback({
-          tone: "success",
-          text: `已将 Paseo 各 Agent 模型源指向 ${url}，每 60 分钟同步一次。`,
-        });
-      } catch (error) {
-        setFeedback({
-          tone: "error",
-          text: error instanceof Error ? error.message : "更新 Paseo 模型源失败。",
-        });
-      }
-    },
-    [form, daemonConfig],
-  );
+  const handleAttachSource = useCallback(async () => {
+    if (!form) return;
+    const url = `http://${form.host.trim() || "127.0.0.1"}:${form.port.trim() || "8791"}/v1/models`;
+    const providers = ["codex", "claude", "traecli", "opencode"];
+    const patchProviders: Record<string, { modelSources: ModelSourceConfig[] }> = {};
+    for (const provider of providers) {
+      const existing = daemonConfig.config?.providers?.[provider]?.modelSources ?? [];
+      const source: ModelSourceConfig = {
+        id: "aggregator",
+        enabled: true,
+        url,
+        format: "openai",
+        refreshIntervalMinutes: 60,
+      };
+      patchProviders[provider] = {
+        modelSources: [...existing.filter((item) => item.id !== "aggregator"), source],
+      };
+    }
+    try {
+      await daemonConfig.patchConfig({ providers: patchProviders });
+      setFeedback({
+        tone: "success",
+        text: `已将 Paseo 各 Agent 模型源指向 ${url}，每 60 分钟同步一次。`,
+      });
+    } catch (error) {
+      setFeedback({
+        tone: "error",
+        text: error instanceof Error ? error.message : "更新 Paseo 模型源失败。",
+      });
+    }
+  }, [form, daemonConfig]);
 
   const handleTestRoute = useCallback(async () => {
     const model = testModel.trim();
@@ -1665,8 +1644,6 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
   const handleInstall = useCallback(() => void handleLifecycle("install"), [handleLifecycle]);
   const handleStop = useCallback(() => void handleLifecycle("stop"), [handleLifecycle]);
   const handleRestart = useCallback(() => void handleLifecycle("restart"), [handleLifecycle]);
-  const handleCodexPlain = useCallback(() => void handleCodex(false), [handleCodex]);
-  const handleCodexDefault = useCallback(() => void handleCodex(true), [handleCodex]);
   const handleListModelsPress = useCallback(() => void handleListModels(), [handleListModels]);
   const handleImportApiPress = useCallback(
     () => void handleImportApiProviders(),
@@ -1677,10 +1654,7 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
       void handleWriteAgentProfile(agent, mode, configPath, model),
     [handleWriteAgentProfile],
   );
-  const handleAttach = useCallback(
-    (labelPrefix: string) => void handleAttachSource(labelPrefix),
-    [handleAttachSource],
-  );
+  const handleAttach = useCallback(() => void handleAttachSource(), [handleAttachSource]);
 
   if (!enabled) return null;
 
@@ -1733,15 +1707,9 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
             onModelChange={handleTestModelChange}
             onTest={handleTestRoute}
           />
-          <CodexCard
-            busy={host.busyKey === "codex"}
-            port={form.port}
-            host={form.host}
-            onWrite={handleCodexPlain}
-            onWriteDefault={handleCodexDefault}
-          />
           <ModelsCard
             models={host.status?.models}
+            conflicts={host.status?.modelConflicts}
             busy={host.busyKey === "listModels"}
             onRefresh={handleListModelsPress}
           />

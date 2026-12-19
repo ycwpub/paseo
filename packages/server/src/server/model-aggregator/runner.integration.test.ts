@@ -128,6 +128,13 @@ describe("aggregator runner (end-to-end)", () => {
           models: ["static-only"],
           modelMapping: { prefix: "team/", renames: { "ep-abc": "renamed" } },
         },
+        {
+          id: "duplicate",
+          name: "Duplicate",
+          baseUrl: `http://127.0.0.1:${ark.port}/api/v3`,
+          auth: { type: "bearer", secret: "ark-secret" },
+          models: ["team/renamed"],
+        },
       ],
       routes: [
         {
@@ -341,5 +348,7 @@ describe("aggregator runner (end-to-end)", () => {
     expect(json.data.map((m: { id?: string }) => m.id)).toContain("team/static-only");
     const mapped = json.data.find((m: { id?: string }) => m.id === "team/renamed");
     expect(mapped).toMatchObject({ target_id: "mapped", upstream_id: "ep-abc" });
+    expect(json.data.filter((m: { id?: string }) => m.id === "team/renamed")).toHaveLength(1);
+    expect(json.conflicts).toEqual([{ model: "team/renamed", targetIds: ["mapped", "duplicate"] }]);
   });
 });

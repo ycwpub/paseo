@@ -43,8 +43,6 @@ export interface AggregatorAgentCardProps {
   models: ModelAggregatorStatus["models"];
   result: ModelAggregatorStatus["agentProfile"];
   busy: boolean;
-  /** Prefer models exposed by a specific target, e.g. on a target detail page. */
-  preferredTargetId?: string;
   onWrite: (
     agent: AggregatorAgent,
     mode: "profile" | "replace",
@@ -54,13 +52,7 @@ export interface AggregatorAgentCardProps {
 }
 
 // oxlint-disable-next-line complexity -- The card coordinates agent selection, profile mode, model suggestions, advanced path, and result rendering.
-export function AggregatorAgentCard({
-  models,
-  result,
-  busy,
-  preferredTargetId,
-  onWrite,
-}: AggregatorAgentCardProps) {
+export function AggregatorAgentCard({ models, result, busy, onWrite }: AggregatorAgentCardProps) {
   const styles = useAggregatorStyles();
   const [agent, setAgent] = useState<AggregatorAgent>("codex");
   const [mode, setMode] = useState<"profile" | "replace">("profile");
@@ -69,18 +61,9 @@ export function AggregatorAgentCard({
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   const selected = AGENT_OPTIONS.find((option) => option.id === agent) ?? AGENT_OPTIONS[0]!;
-  const modelEntries = useMemo(() => {
-    const list = models ?? [];
-    if (!preferredTargetId) return list;
-    const preferred = list.filter((item) => {
-      const raw = item as { target_id?: string; targetId?: string };
-      return (raw.targetId ?? raw.target_id) === preferredTargetId;
-    });
-    return preferred.length > 0 ? preferred : list;
-  }, [models, preferredTargetId]);
   const uniqueModels = useMemo(
-    () => [...new Set(modelEntries.map((entry) => entry.id))].slice(0, 12),
-    [modelEntries],
+    () => [...new Set((models ?? []).map((entry) => entry.id))].slice(0, 12),
+    [models],
   );
   const pickCodex = useCallback(() => setAgent("codex"), []);
   const pickClaude = useCallback(() => setAgent("claude"), []);
@@ -102,7 +85,7 @@ export function AggregatorAgentCard({
     <SettingsCard>
       <Text style={styles.cardTitle}>Agent 接入</Text>
       <Text style={styles.hint}>
-        选择要接入聚合代理的 Agent。推荐使用独立配置，不会修改现有客户端；替换原配置前会自动备份。
+        接入整个透明聚合代理（指向聚合入口并使用全部下游模型，不绑定单个转发目标）。推荐使用独立配置，不会修改现有客户端；替换原配置前会自动备份。
       </Text>
       <View style={styles.spacer} />
       <View style={styles.row}>

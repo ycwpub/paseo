@@ -198,11 +198,7 @@ function resolveSourceTargetUrl(target, wireApi, search) {
 }
 
 function resolveForwardTargetUrl(target, conversion, upstreamPathname, incomingUrl) {
-  const upstreamWireApi =
-    (conversion && conversion.to) ||
-    target.wireApi ||
-    inferProtocolFromPath(upstreamPathname || incomingUrl.pathname) ||
-    "responses";
+  const upstreamWireApi = (conversion && conversion.to) || target.wireApi || "responses";
   return (
     resolveSourceTargetUrl(target, upstreamWireApi, incomingUrl.search) ||
     buildUpstreamUrl(target.baseUrl, upstreamPathname || incomingUrl.pathname, incomingUrl.search)
@@ -3661,10 +3657,8 @@ async function dispatchForward(req, res, snap) {
 
   const pathname = new URL(req.url || "/", "http://aggregator.local").pathname;
   const inboundProtocol = inferProtocolFromPath(pathname);
-  const targetWireApi = resolved.target.wireApi;
-  const needsConversion = Boolean(
-    inboundProtocol && targetWireApi && targetWireApi !== inboundProtocol,
-  );
+  const targetWireApi = resolved.target.wireApi || "responses";
+  const needsConversion = Boolean(inboundProtocol && targetWireApi !== inboundProtocol);
   let upstreamPathname;
   let conversion;
   if (needsConversion) {

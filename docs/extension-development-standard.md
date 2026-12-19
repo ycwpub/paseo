@@ -1,5 +1,11 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 model-aggregator-agent-protocol
+
+Agent 接入不再绑定单个下游转发目标：目标三级页面移除 Agent 接入卡片，聚合代理整体配置页保留唯一入口，模型建议合并全部下游模型，生成配置统一指向聚合代理入口与 `/v1/models`。聚合代理始终对上游提供 Responses、Chat Completions、Messages 三种协议：移除目标页面「透明透传」选项，目标 `wireApi` 必填并选择下游原生协议，历史缺失值在表单、运行器快照与运行时统一归一化为 `responses`，入站协议不同时始终走内置转换；运行器 URL 解析不再按入站协议透传。
+
+Owned：`packages/protocol/src/model-aggregator.ts`、`packages/server/src/server/model-aggregator/`（`store.ts`、`aggregator-runner.mjs`、`runner-source.ts` 及定向测试）、`packages/app/src/provider-settings/internal/model-aggregator-{form,agent-card,panel,target-page}.ts(x)` 及定向测试；文档 `docs/product-extensions/model-aggregator.md`、`model-gateway.md`。验证：聚合定向单测与 runner 端到端通过；protocol/server/app typecheck、oxlint、oxfmt 通过。未重启共享 6767 daemon。
+
 ## 2026-12-19 lark-workbench-optimization
 
 飞书工作台优化：切换分类和导航时保留上一份消息与事项数据，避免列表闪烁；事项列表卡片压缩为两行高度（会话与时间、最新消息预览）。消息过滤前移到接收与补拉阶段，支持配置不关注的群聊和忽略的机器人，只有私聊人类、@我、满足条件的 @全体、会议、关注群/关注人及本人出站消息进入本地缓存、事项与 AI 上下文，其他群消息直接丢弃且不落缓存。发送消息支持 @用户、文字与图片（含纯图片），原始和关联消息支持图片展示与链接外部打开。事项总结宽松解析模型输出变体并区分可读错误与泛化异常；同步按会话拆分超时、保留进度并合并同范围并发请求。Project 设置新增任务完成静默（`project.quietCompletion`），开启后完成、失败与权限提醒不抖动、不显示感叹号并清除已有提醒。

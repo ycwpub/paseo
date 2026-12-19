@@ -17,8 +17,10 @@ import {
   type ModelAggregatorStatus,
 } from "@getpaseo/protocol/model-aggregator";
 import {
+  AGGREGATOR_DEFAULT_WIRE_API,
   hasLegacyArkWireVersionPath,
   normalizeAggregatorBaseUrl,
+  type AggregatorWireApi,
 } from "@getpaseo/protocol/model-aggregator-endpoint";
 
 export interface AggregatorTargetModelDraft {
@@ -37,7 +39,7 @@ export interface AggregatorTargetDraft {
   name: string;
   sourceType: AggregatorSourceType;
   baseUrl: string;
-  wireApi: "" | "responses" | "chat_completions" | "messages";
+  wireApi: AggregatorWireApi;
   authKind: "none" | "bearer" | "header";
   headerName: string;
   valuePrefix: string;
@@ -140,7 +142,7 @@ export function createEmptyTarget(
       sourceType === "ark"
         ? "https://ark-cn-beijing.bytedance.net/api"
         : "http://127.0.0.1:8790/v1",
-    wireApi: "responses",
+    wireApi: AGGREGATOR_DEFAULT_WIRE_API,
     authKind: "bearer",
     headerName: "",
     valuePrefix: "Bearer ",
@@ -433,7 +435,7 @@ export function targetFromDraft(draft: AggregatorTargetDraft): AggregatorTarget 
     name: draft.name.trim() || draft.id,
     sourceType: draft.sourceType,
     baseUrl,
-    ...(draft.wireApi ? { wireApi: draft.wireApi } : {}),
+    wireApi: draft.wireApi || AGGREGATOR_DEFAULT_WIRE_API,
     auth,
     ...(draft.modelsUrl.trim() ? { modelsUrl: draft.modelsUrl.trim() } : {}),
     ...(models.length > 0 ? { models } : {}),
@@ -699,7 +701,7 @@ function targetDraftFromConfig(
     name: pub.name,
     sourceType,
     baseUrl,
-    wireApi: pub.wireApi ?? "responses",
+    wireApi: pub.wireApi ?? AGGREGATOR_DEFAULT_WIRE_API,
     authKind: auth.type,
     headerName: auth.type === "header" ? auth.headerName : "",
     valuePrefix: auth.type === "header" ? (auth.valuePrefix ?? "") : "Bearer ",

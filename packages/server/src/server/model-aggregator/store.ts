@@ -11,6 +11,7 @@ import type {
 } from "@getpaseo/protocol/model-coordination";
 import { effectiveRoutes, targetModelEntries } from "./routing.js";
 import { aggregatorPaths } from "./paths.js";
+import { AGGREGATOR_DEFAULT_WIRE_API } from "@getpaseo/protocol/model-aggregator-endpoint";
 
 export type SecretMap = Record<string, string>;
 
@@ -122,7 +123,7 @@ export function buildRuntimeSnapshot(
         name: target.name,
         ...(target.sourceType ? { sourceType: target.sourceType } : {}),
         baseUrl: target.baseUrl,
-        ...(target.wireApi ? { wireApi: target.wireApi } : {}),
+        wireApi: target.wireApi ?? AGGREGATOR_DEFAULT_WIRE_API,
         ...(target.modelsUrl ? { modelsUrl: target.modelsUrl } : {}),
         ...(runtimeModels.models.length ? { models: runtimeModels.models } : {}),
         ...(runtimeModels.modelConfigs ? { modelConfigs: runtimeModels.modelConfigs } : {}),

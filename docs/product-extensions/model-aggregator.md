@@ -3,10 +3,10 @@
 Paseo 内置透明模型聚合代理，在“Agent 与模型”主页面展示多个聚合来源与“配置”入口，
 配置表单位于二级页面。每个转发目标是一个独立的三级页面（
 `/settings/hosts/:serverId/model-aggregator/:targetId`），用于集中配置该下游源的基本信息、
-匹配条件、模型列表、每模型额度/并发/推理级别以及 Agent 接入。
-代理运行时是与 daemon 分离的零依赖 Node 服务，默认保持同协议 HTTP 转发，
-也可按目标声明的上游协议（`wireApi`：Responses、Chat Completions、Messages）
-在代理内置完成三种协议之间的请求与响应/SSE 互转；不自动切换模型、重放任务或
+匹配条件、模型列表、每模型额度/并发/推理级别；Agent 接入只在聚合代理整体配置页生成，不绑定单个下游。
+代理运行时是与 daemon 分离的零依赖 Node 服务，对上游始终提供 Responses、Chat Completions、
+Messages 三种协议；每个目标声明的 `wireApi` 表示下游原生支持的协议（缺省按 `responses`），
+入站协议不同时在代理内置完成请求与响应/SSE 互转；不自动切换模型、重放任务或
 重试已开始返回的流。独立 LiteLLM 协议转换代理保留用于旧配置兼容。
 关闭或卸载 Paseo 后，已安装的代理与 Codex 配置继续可用。
 
@@ -71,7 +71,8 @@ session/thread/conversation ID、`prompt_cache_key`、`previous_response_id` 等
 保留查询参数；禁止目标指回代理本身导致转发循环。SSE 使用流式转发与
 背压，客户端断开时取消上游请求。上游状态码、错误体与 usage 字段保留。
 
-Agent 接入统一支持 Codex、Claude Code、TRAE CLI 与 OpenCode：选择 Agent 与接入方式
+Agent 接入位于聚合代理整体配置页（不绑定单个转发目标，所有条目统一指向聚合代理入口并可使用全部下游模型），
+支持 Codex、Claude Code、TRAE CLI 与 OpenCode：选择 Agent 与接入方式
 （独立配置推荐 / 替换原配置自动备份），可直接点选已拉取的聚合模型或手动输入模型 ID，
 高级选项可指定配置文件路径。独立配置生成 profile 目录与 `start.command` 启动脚本；
 替换前生成带时间戳备份并保留其他 provider/字段。Codex 配置同时生成
@@ -115,8 +116,9 @@ Ferry 源与方舟源都可在目标三级页面中为每个模型单独设置�
 `LockManager`，指向远端协调服务时使用 `/__paseo/locks/acquire|renew|release`，并在
 任务进行期间按 TTL 三分之一自动续租。
 
-模型协议转换在聚合代理运行器内完成：每个转发目标可设置 `wireApi` 为
-`responses`、`chat_completions` 或 `messages`，未设置时按入站协议原样透传。
+模型协议转换在聚合代理运行器内完成：聚合代理始终对上游提供 Responses、Chat Completions
+与 Messages 三种协议，每个转发目标声明下游原生协议 `wireApi`（`responses`、
+`chat_completions` 或 `messages`，历史配置缺省按 `responses` 归一化），界面不提供透明透传选项。
 入站协议与目标协议不同时，运行器转换 JSON 请求体中的消息、系统提示、工具调用、
 图像、token/温度等字段，并把上游 JSON 或 SSE 响应转换回入站协议格式；请求路径
 按上述 Ferry / 方舟协议后缀映射统一改写。

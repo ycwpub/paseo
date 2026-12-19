@@ -238,6 +238,35 @@ describe("aggregator form model", () => {
     expect(moveDraft([1, 2, 3], 2, 1)).toEqual([1, 2, 3]);
   });
 
+  it("always saves a downstream wireApi and treats legacy targets without one as responses", () => {
+    const form = validForm();
+    form.targets[0]!.wireApi = "chat_completions";
+    const { config } = buildSavePayload(form);
+    expect(config.targets[0]!.wireApi).toBe("chat_completions");
+
+    const legacy = {
+      config: {
+        version: 1,
+        name: "agg",
+        host: "127.0.0.1",
+        port: 8791,
+        autostart: true,
+        maxBodyBytes: 1024,
+        targets: [
+          {
+            id: "legacy",
+            name: "Legacy",
+            baseUrl: "https://ark.example/api",
+            auth: { type: "none" },
+          },
+        ],
+        routes: [],
+      },
+      targets: [],
+    } as unknown as ModelAggregatorStatus;
+    expect(formFromStatus(legacy).targets[0]!.wireApi).toBe("responses");
+  });
+
   it("round-trips a sanitized status, migrates legacy routes into target matches and normalizes ark base", () => {
     const status = {
       config: {

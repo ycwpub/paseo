@@ -196,7 +196,31 @@ export function ensureManagedProjectStorageRoot(
   );
 }
 
-async function ensureProjectStorageRoot(paseoHome: string, projectId: string): Promise<string> {
+// Every workspace descriptor ensures its Project root before reading it, so one
+// `fetch_workspaces_request` for a Project with hundreds of workspaces would walk the
+// legacy merge tree hundreds of times. The root layout only needs to be reconciled once
+// per process; removals below invalidate the entry, and workspace creation still mkdirs.
+const ensuredProjectStorageRoots = new Map<string, Promise<string>>();
+
+function ensureProjectStorageRoot(paseoHome: string, projectId: string): Promise<string> {
+  const cacheKey = resolveManagedProjectPath(paseoHome, projectId);
+  const cached = ensuredProjectStorageRoots.get(cacheKey);
+  if (cached) return cached;
+  const pending = ensureProjectStorageRootOnce(paseoHome, projectId);
+  ensuredProjectStorageRoots.set(cacheKey, pending);
+  void (async () => {
+    try {
+      await pending;
+    } catch {
+      if (ensuredProjectStorageRoots.get(cacheKey) === pending) {
+        ensuredProjectStorageRoots.delete(cacheKey);
+      }
+    }
+  })();
+  return pending;
+}
+
+async function ensureProjectStorageRootOnce(paseoHome: string, projectId: string): Promise<string> {
   const projectStorageRoot = await ensureProjectPath(paseoHome, projectId);
   const legacyProjectStorageRoot = resolveLegacyManagedProjectStorageRoot(paseoHome, projectId);
   if (await projectPathExists(legacyProjectStorageRoot)) {
@@ -249,13 +273,13 @@ export function ensureManagedWorkspacePath(
     await ensureProjectStorageRoot(paseoHome, projectId);
     const workspacePath = resolveManagedWorkspacePath(paseoHome, projectId, workspaceId);
     const legacyPath = resolveLegacyManagedWorkspacePath(paseoHome, workspaceId);
-    await mkdir(path.dirname(workspacePath), { recursive: true });
-
-    if ((await projectPathExists(legacyPath)) && !(await projectPathExists(workspacePath))) {
+    const legacyExists = await projectPathExists(legacyPath);
+    if (legacyExists && !(await projectPathExists(workspacePath))) {
+      await mkdir(path.dirname(workspacePath), { recursive: true });
       await rename(legacyPath, workspacePath);
     } else {
       await mkdir(workspacePath, { recursive: true });
-      if (await projectPathExists(legacyPath)) {
+      if (legacyExists) {
         await cp(legacyPath, workspacePath, {
           recursive: true,
           force: false,
@@ -272,6 +296,7 @@ export async function removeManagedProjectStorage(
   paseoHome: string,
   projectId: string,
 ): Promise<void> {
+  ensuredProjectStorageRoots.delete(resolveManagedProjectPath(paseoHome, projectId));
   await Promise.all([
     rm(resolveManagedProjectPath(paseoHome, projectId), { recursive: true, force: true }),
     rm(resolveLegacyManagedProjectPath(paseoHome, projectId), { recursive: true, force: true }),

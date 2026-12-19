@@ -259,6 +259,20 @@ describe("project storage paths", () => {
     expect(existsSync(legacyPath)).toBe(false);
   });
 
+  it("recreates the managed storage layout after removal even though ensure is cached", async () => {
+    const paseoHome = makeRoot();
+    const projectId = "prj_cache_invalidate";
+    const root = await ensureManagedProjectStorageRoot(paseoHome, projectId);
+    expect(existsSync(path.join(root, "knowledge"))).toBe(true);
+
+    await removeManagedProjectStorage(paseoHome, projectId);
+    expect(existsSync(root)).toBe(false);
+
+    const recreated = await ensureManagedProjectStorageRoot(paseoHome, projectId);
+    expect(recreated).toBe(root);
+    expect(existsSync(path.join(recreated, "knowledge"))).toBe(true);
+  });
+
   it("removes only the requested Project and Workspace managed storage", async () => {
     const paseoHome = makeRoot();
     const projectPath = resolveManagedProjectPath(paseoHome, "prj_remove");

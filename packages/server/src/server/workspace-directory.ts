@@ -224,6 +224,10 @@ export class WorkspaceDirectory {
    * Server-private; never crosses the wire.
    */
   private readonly bucketHistoryByWorkspaceId = new Map<string, WorkspaceBucketHistoryEntry>();
+  private readonly inFlightDescriptorBuilds = new Map<
+    string,
+    Promise<Map<string, WorkspaceDescriptorPayload>>
+  >();
 
   private readonly pager = new SortablePager<
     WorkspaceDescriptorPayload,
@@ -292,6 +296,43 @@ export class WorkspaceDirectory {
     if (includedWorkspaces.length === 0) {
       return new Map();
     }
+    // A reconnect storm retries the same listing while the first build is still running.
+    // Share the in-flight build so retries do not multiply descriptor, config and git work.
+    const buildKey = `${includeGitData ? "git" : "base"}|${includedWorkspaces
+      .map((workspace) => workspace.workspaceId)
+      .sort()
+      .join(",")}`;
+    const inFlight = this.inFlightDescriptorBuilds.get(buildKey);
+    if (inFlight) {
+      return inFlight;
+    }
+    const pending = this.buildDescriptorsForRecordsUnshared({
+      activeRecords,
+      persistedProjects,
+      includeGitData,
+      requestedIds,
+    });
+    this.inFlightDescriptorBuilds.set(buildKey, pending);
+    void pending
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.inFlightDescriptorBuilds.get(buildKey) === pending) {
+          this.inFlightDescriptorBuilds.delete(buildKey);
+        }
+      });
+    return pending;
+  }
+
+  private async buildDescriptorsForRecordsUnshared(options: {
+    activeRecords: PersistedWorkspaceRecord[];
+    persistedProjects: PersistedProjectRecord[];
+    includeGitData: boolean;
+    requestedIds: Set<string> | undefined;
+  }): Promise<Map<string, WorkspaceDescriptorPayload>> {
+    const { activeRecords, persistedProjects, includeGitData, requestedIds } = options;
+    const includedWorkspaces = activeRecords.filter(
+      (workspace) => !requestedIds || requestedIds.has(workspace.workspaceId),
+    );
 
     const [agents, lastUserMessageTimes, providerSubagentActivity, terminalContributions] =
       await Promise.all([

@@ -160,7 +160,7 @@ export function ModelCoordinationPanel({ serverId }: PanelProps) {
     [client],
   );
 
-  if (!connected) return null;
+  if (!connected && status === null) return null;
 
   const patch = (value: Partial<CoordinationFormState>) =>
     setForm((current) => ({ ...(current ?? formFromStatus(status)), ...value }));

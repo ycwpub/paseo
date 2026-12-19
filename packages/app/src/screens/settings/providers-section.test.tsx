@@ -7,7 +7,9 @@ import { ProviderList } from "@/provider-settings/internal/provider-list";
 import { createMutableDaemonConfig } from "@/test-utils/mutable-daemon-config";
 
 const state = vi.hoisted(() => ({
-  entries: [] as ProviderSnapshotEntry[],
+  entries: [] as ProviderSnapshotEntry[] | undefined,
+  connected: true,
+  connectionStatus: "online" as "online" | "offline" | "connecting" | "error" | "idle",
   patchConfig: vi.fn(async () => undefined),
   open: vi.fn(),
 }));
@@ -71,7 +73,10 @@ vi.mock("@/hooks/use-daemon-config", () => ({
     patchConfig: state.patchConfig,
   }),
 }));
-vi.mock("@/runtime/host-runtime", () => ({ useHostRuntimeIsConnected: () => true }));
+vi.mock("@/runtime/host-runtime", () => ({
+  useHostRuntimeIsConnected: () => state.connected,
+  useHostRuntimeConnectionStatus: () => state.connectionStatus,
+}));
 vi.mock("@/runtime/host-features", () => ({ useHostFeature: () => false }));
 
 function entry(provider: string, enabled = true): ProviderSnapshotEntry {
@@ -89,6 +94,8 @@ function entry(provider: string, enabled = true): ProviderSnapshotEntry {
 
 beforeEach(() => {
   state.entries = [entry("claude"), entry("codex", false)];
+  state.connected = true;
+  state.connectionStatus = "online";
   state.patchConfig.mockClear();
   state.open.mockClear();
 });
@@ -112,4 +119,32 @@ test("canonical provider switch writes config without opening the diagnostic she
     }),
   );
   expect(state.open).not.toHaveBeenCalled();
+});
+
+test("keeps showing cached providers while the host is reconnecting", () => {
+  state.connected = false;
+  state.connectionStatus = "connecting";
+  render(<ProviderList serverId="host" onOpenProvider={state.open} />);
+  expect(screen.getByText("Claude")).toBeTruthy();
+  expect(screen.getByText("Codex")).toBeTruthy();
+  expect(screen.getByText("settings.providers.addProvider")).toBeTruthy();
+  expect(screen.queryByText("settings.providers.unavailable")).toBeNull();
+});
+
+test("shows a loading list while the host connects before any snapshot", () => {
+  state.entries = undefined;
+  state.connected = false;
+  state.connectionStatus = "connecting";
+  render(<ProviderList serverId="host" onOpenProvider={state.open} />);
+  expect(screen.getByTestId("providers-skeleton")).toBeTruthy();
+  expect(screen.queryByText("settings.providers.unavailable")).toBeNull();
+});
+
+test("shows the unavailable notice once an offline host has no cached snapshot", () => {
+  state.entries = undefined;
+  state.connected = false;
+  state.connectionStatus = "offline";
+  render(<ProviderList serverId="host" onOpenProvider={state.open} />);
+  expect(screen.getByText("settings.providers.unavailable")).toBeTruthy();
+  expect(screen.queryByTestId("providers-skeleton")).toBeNull();
 });

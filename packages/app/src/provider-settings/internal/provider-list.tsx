@@ -8,7 +8,7 @@ import { SettingsAddRow, SettingsCard, SettingsSection } from "@/components/sett
 import { Button } from "@/components/ui/button";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
-import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useHostRuntimeConnectionStatus, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { settingsStyles } from "@/styles/settings";
 import { buildProviderDefinitions } from "@/utils/provider-definitions";
 import { AddProviderSheet } from "./add-provider-sheet";
@@ -30,8 +30,13 @@ export interface ProviderListProps {
 /** The host's providers, each saying how it is, and the way to add one. */
 export function ProviderList({ serverId, onOpenProvider, sheetFrame }: ProviderListProps) {
   const { t } = useTranslation();
-  const isConnected = useHostRuntimeIsConnected(serverId) && serverId.length > 0;
+  const hasServer = serverId.length > 0;
+  const isConnected = useHostRuntimeIsConnected(serverId) && hasServer;
+  const connectionStatus = useHostRuntimeConnectionStatus(serverId);
+  const waitingForHost = hasServer && !isConnected && connectionStatus === "connecting";
   const { entries, isLoading } = useProvidersSnapshot(serverId);
+  const hasSnapshot = entries !== undefined;
+  const canManage = hasServer && (isConnected || hasSnapshot);
   const { setEnabled, togglingProviderId } = useProviderConfigActions(serverId);
   const definitions = useMemo(() => buildProviderDefinitions(entries), [entries]);
   const [adding, setAdding] = useState(false);
@@ -47,7 +52,7 @@ export function ProviderList({ serverId, onOpenProvider, sheetFrame }: ProviderL
 
   const addButton = useMemo(
     () =>
-      isConnected ? (
+      canManage ? (
         <Button
           variant="ghost"
           leftIcon={Plus}
@@ -58,13 +63,13 @@ export function ProviderList({ serverId, onOpenProvider, sheetFrame }: ProviderL
           {t("settings.providers.list.add")}
         </Button>
       ) : null,
-    [isConnected, openAdd, t],
+    [canManage, openAdd, t],
   );
 
   let body: React.ReactNode;
-  if (!isConnected) {
+  if (!hasServer || (!isConnected && !hasSnapshot && !waitingForHost)) {
     body = <ProviderNotice message={t("settings.providers.unavailable")} />;
-  } else if (isLoading) {
+  } else if (!hasSnapshot && (isConnected ? isLoading : true)) {
     body = <ProviderRowsSkeleton />;
   } else {
     body = (
@@ -84,11 +89,13 @@ export function ProviderList({ serverId, onOpenProvider, sheetFrame }: ProviderL
             />
           );
         })}
-        <SettingsAddRow
-          label={t("settings.providers.addProvider")}
-          onPress={openAdd}
-          testID="provider-list-add-row"
-        />
+        {canManage ? (
+          <SettingsAddRow
+            label={t("settings.providers.addProvider")}
+            onPress={openAdd}
+            testID="provider-list-add-row"
+          />
+        ) : null}
       </SettingsCard>
     );
   }
@@ -102,7 +109,7 @@ export function ProviderList({ serverId, onOpenProvider, sheetFrame }: ProviderL
       >
         {body}
       </SettingsSection>
-      {isConnected ? (
+      {canManage ? (
         <AddProviderSheet
           serverId={serverId}
           visible={adding}

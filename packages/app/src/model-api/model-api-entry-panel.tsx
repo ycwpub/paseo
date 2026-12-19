@@ -44,7 +44,7 @@ export function ModelApiEntryPanel({ serverId }: { serverId: string }) {
     router.push(buildSettingsHostSectionRoute(serverId, "model-api"));
   }, [serverId]);
 
-  if (!supported || !connected) return null;
+  if (!supported || (!connected && enabled === null)) return null;
   const status = statusLabel(enabled, error);
   return (
     <SettingsSection title="对外提供模型能力" testID="model-api-entry-panel">

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { AddProviderSheet } from "./add-provider-sheet";
 import { ArkProviderList as ProviderList } from "./ark-provider-list";
@@ -79,6 +79,7 @@ vi.mock("@/hooks/use-daemon-config", () => ({
 vi.mock("./model-management-capability", () => ({ useModelManagementCapability: () => true }));
 vi.mock("@/runtime/host-runtime", () => ({
   useHostRuntimeIsConnected: () => true,
+  useHostRuntimeConnectionStatus: () => "online",
   useHostRuntimeClient: () => null,
 }));
 vi.mock("@/components/provider-installation", () => ({ useProviderInstallation: () => ({}) }));
@@ -145,21 +146,11 @@ vi.mock("./ark-provider-sheet", () => ({
 afterEach(cleanup);
 const noop = () => {};
 
-it("opens Ark from provider add and returns to the existing custom catalog", () => {
+it("does not offer creating a new model provider from the add agent sheet", () => {
   render(<AddProviderSheet serverId="remote" visible onClose={noop} onAdded={noop} />);
-  fireEvent.click(screen.getByTestId("provider-catalog-add-ark"));
-  expect(screen.getByTestId("ark-editor")).toBeTruthy();
+  expect(screen.queryByTestId("provider-catalog-add-ark")).toBeNull();
   expect(screen.getByTestId("add-provider-sheet")).toBeTruthy();
-  fireEvent.click(screen.getByText("Back to catalog"));
   expect(screen.getByText("Custom catalog provider")).toBeTruthy();
-});
-
-it("routes a saved managed provider through the existing added-provider flow", () => {
-  const onAdded = vi.fn();
-  render(<AddProviderSheet serverId="remote" visible onClose={noop} onAdded={onAdded} />);
-  fireEvent.click(screen.getByTestId("provider-catalog-add-ark"));
-  fireEvent.click(screen.getByText("Save Ark"));
-  expect(onAdded).toHaveBeenCalledWith("managed-provider");
 });
 
 it("shows Ark settings alongside existing custom providers", () => {

@@ -13,6 +13,7 @@ import {
   type AggregatorModelListQuery,
 } from "@getpaseo/protocol/model-aggregator-endpoint";
 import { writePrivateFileAtomic } from "../private-files.js";
+import { buildCodexModelCatalog } from "../agent/providers/codex/model-catalog.js";
 import {
   expandHomePath,
   renderProviderBlock,
@@ -112,64 +113,27 @@ function displayNameFor(model: AggregatorModelEntry): string {
 }
 
 export function buildCodexCatalog(models: AggregatorModelEntry[]) {
-  const instructions =
-    "You are a coding agent. Follow the user's instructions and use the available tools to complete the task accurately.";
-  return {
-    models: models.map((model, index) => {
+  return buildCodexModelCatalog(
+    models.map((model) => {
       const raw = model as Record<string, unknown>;
-      const contextWindow = modelContextWindow(model);
-      const efforts = modelEfforts(model);
-      const defaultEffort = efforts.includes("high")
-        ? "high"
-        : (efforts[efforts.length - 1] ?? "medium");
-      const inputModalities = Array.isArray(raw.input_modalities)
-        ? raw.input_modalities.filter((entry): entry is string => typeof entry === "string")
-        : ["text", "image"];
       return {
-        slug: model.id,
-        display_name: displayNameFor(model),
-        description:
-          typeof raw.description === "string" && raw.description
-            ? raw.description
-            : "Aggregated model via Paseo transparent model aggregator",
-        default_reasoning_level: defaultEffort,
-        supported_reasoning_levels: efforts.map((effort) => ({ effort, description: effort })),
-        shell_type: "unified_exec",
-        visibility: "list",
-        supported_in_api: true,
-        priority: -index,
-        additional_speed_tiers: [],
-        service_tiers: [],
-        availability_nux: null,
-        upgrade: null,
-        base_instructions: instructions,
-        supports_reasoning_summaries: true,
-        supports_parallel_tool_calls: true,
-        model_messages: { instructions_template: instructions },
-        include_skills_usage_instructions: false,
-        include_plugin_usage_instructions: false,
-        include_apps_usage_instructions: true,
-        default_reasoning_summary: "auto",
-        support_verbosity: false,
-        default_verbosity: null,
-        apply_patch_tool_type: null,
-        web_search_tool_type: "text",
-        truncation_policy: { mode: "tokens", limit: 10000 },
-        supports_image_detail_original: false,
-        context_window: contextWindow,
-        max_context_window: contextWindow,
-        effective_context_window_percent: 95,
-        experimental_supported_tools: [],
-        input_modalities: inputModalities.length ? inputModalities : ["text"],
-        supports_search_tool: false,
-        supports_experimental_context: false,
-        use_responses_lite: false,
-        supports_reasoning_effort_updates: efforts.length > 0,
-        node_repl_auto_review_required: false,
-        node_repl_disabled: true,
+        id: model.id,
+        label: displayNameFor(model),
+        ...(typeof raw.description === "string" && raw.description
+          ? { description: raw.description }
+          : {}),
+        contextWindowMaxTokens: modelContextWindow(model),
+        thinkingOptions: modelEfforts(model).map((effort) => ({ id: effort })),
+        ...(Array.isArray(raw.input_modalities)
+          ? {
+              inputModalities: raw.input_modalities.filter(
+                (entry): entry is string => typeof entry === "string",
+              ),
+            }
+          : {}),
       };
     }),
-  };
+  );
 }
 
 export interface AggregatorModelCatalog {

@@ -252,7 +252,7 @@ export class ModelAggregatorService {
     nodePathOverride?: string,
   ): Promise<ModelAggregatorStatus> {
     if (!PLATFORM_SUPPORTED) {
-      throw new Error("透明聚合代理目前仅支持 macOS 与 Linux。");
+      throw new Error("模型聚合代理目前仅支持 macOS 与 Linux。");
     }
     const existingConfig = await loadAggregatorConfig(this.directory);
     const config = validateAggregatorConfig(

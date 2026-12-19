@@ -5,6 +5,7 @@ import { SettingsCard } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { Switch } from "@/components/ui/switch";
+import { copyToClipboard } from "@/utils/copy-to-clipboard";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import {
   MODEL_COORDINATION_DEFAULT_LOCK_WAIT_MS,
@@ -19,14 +20,6 @@ interface PanelProps {
   serverId: string;
 }
 
-interface RemoteHostDraft {
-  id: string;
-  name: string;
-  url: string;
-  secret: string;
-  secretConfigured: boolean;
-}
-
 interface CoordinationFormState {
   enabled: boolean;
   host: string;
@@ -34,7 +27,10 @@ interface CoordinationFormState {
   nodePath: string;
   autostart: boolean;
   coordinatorUrl: string;
-  remoteHosts: RemoteHostDraft[];
+  remoteSecret: string;
+  remoteHostId: string;
+  remoteHostUrl: string;
+  remoteSecretConfigured: boolean;
   fallbackLocal: boolean;
   tpmWaitMs: string;
   lockWaitMs: string;
@@ -47,17 +43,88 @@ const defaultFormState = (): CoordinationFormState => ({
   nodePath: "",
   autostart: true,
   coordinatorUrl: "",
-  remoteHosts: [],
+  remoteSecret: "",
+  remoteHostId: "",
+  remoteHostUrl: "",
+  remoteSecretConfigured: false,
   fallbackLocal: true,
   tpmWaitMs: String(MODEL_COORDINATION_DEFAULT_TPM_WAIT_MS),
   lockWaitMs: String(MODEL_COORDINATION_DEFAULT_LOCK_WAIT_MS),
 });
+
+function normalizeCoordinatorUrlInput(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  return /^[a-z][a-z0-9+.-]*:\/\//iu.test(trimmed) ? trimmed : `http://${trimmed}`;
+}
+
+function isLoopbackCoordinatorHost(hostname: string): boolean {
+  const value = hostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/gu, "");
+  return value === "localhost" || value === "127.0.0.1" || value === "::1";
+}
+
+function isRemoteCoordinatorUrl(normalized: string): boolean {
+  if (!normalized) return false;
+  try {
+    return !isLoopbackCoordinatorHost(new URL(normalized).hostname);
+  } catch {
+    return false;
+  }
+}
+
+function isValidCoordinatorUrl(normalized: string): boolean {
+  if (!normalized) return true;
+  try {
+    const parsed = new URL(normalized);
+    return (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      Boolean(parsed.hostname) &&
+      !parsed.username &&
+      !parsed.password
+    );
+  } catch {
+    return false;
+  }
+}
+
+function derivedRemoteHostId(normalized: string): string {
+  try {
+    const parsed = new URL(normalized);
+    const port = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
+    const slug = `${parsed.hostname}-${port}`
+      .replace(/[^a-zA-Z0-9]+/gu, "-")
+      .replace(/^-+|-+$/gu, "")
+      .slice(0, 100);
+    return `remote-${slug || "host"}`;
+  } catch {
+    return "remote-host";
+  }
+}
+
+function remoteHostForForm(form: CoordinationFormState): { id: string; url: string } | null {
+  const normalized = normalizeCoordinatorUrlInput(form.coordinatorUrl);
+  if (!isRemoteCoordinatorUrl(normalized)) return null;
+  const id =
+    form.remoteHostId && form.remoteHostUrl === normalized
+      ? form.remoteHostId
+      : derivedRemoteHostId(normalized);
+  return { id, url: normalized };
+}
 
 function formFromStatus(status: ModelCoordinationStatus | null): CoordinationFormState {
   const base = defaultFormState();
   const config = status?.config;
   if (!config) return base;
   const configured = new Set(status?.remoteSecretHostIds ?? []);
+  const normalizedUrl = normalizeCoordinatorUrlInput(config.coordinatorUrl ?? "");
+  const existingHost = normalizedUrl
+    ? (config.remoteHosts ?? []).find(
+        (host) => normalizeCoordinatorUrlInput(host.url) === normalizedUrl,
+      )
+    : undefined;
   return {
     enabled: config.enabled,
     host: config.host,
@@ -65,13 +132,10 @@ function formFromStatus(status: ModelCoordinationStatus | null): CoordinationFor
     nodePath: config.nodePath ?? "",
     autostart: config.autostart,
     coordinatorUrl: config.coordinatorUrl ?? "",
-    remoteHosts: (config.remoteHosts ?? []).map((host) => ({
-      id: host.id,
-      name: host.name ?? "",
-      url: host.url,
-      secret: "",
-      secretConfigured: configured.has(host.id),
-    })),
+    remoteSecret: "",
+    remoteHostId: existingHost?.id ?? "",
+    remoteHostUrl: existingHost ? normalizedUrl : "",
+    remoteSecretConfigured: Boolean(existingHost && configured.has(existingHost.id)),
     fallbackLocal: config.fallbackLocal,
     tpmWaitMs: String(config.tpmWaitMs),
     lockWaitMs: String(config.lockWaitMs),
@@ -82,6 +146,8 @@ function buildConfig(form: CoordinationFormState): ModelCoordinationConfig {
   const port = Number.parseInt(form.port, 10);
   const tpmWaitMs = Number.parseInt(form.tpmWaitMs, 10);
   const lockWaitMs = Number.parseInt(form.lockWaitMs, 10);
+  const normalizedUrl = normalizeCoordinatorUrlInput(form.coordinatorUrl);
+  const remoteHost = remoteHostForForm(form);
   return {
     version: 1,
     enabled: form.enabled,
@@ -89,15 +155,8 @@ function buildConfig(form: CoordinationFormState): ModelCoordinationConfig {
     port: Number.isFinite(port) ? port : MODEL_COORDINATION_DEFAULT_PORT,
     ...(form.nodePath.trim() ? { nodePath: form.nodePath.trim() } : {}),
     autostart: form.autostart,
-    ...(form.coordinatorUrl.trim() ? { coordinatorUrl: form.coordinatorUrl.trim() } : {}),
-    remoteHosts: form.remoteHosts
-      .filter((host) => host.id.trim() && host.url.trim())
-      .map((host) => {
-        const id = host.id.trim();
-        const url = host.url.trim();
-        const name = host.name.trim();
-        return name ? { id, name, url } : { id, url };
-      }),
+    ...(normalizedUrl ? { coordinatorUrl: normalizedUrl } : {}),
+    remoteHosts: remoteHost ? [remoteHost] : [],
     fallbackLocal: form.fallbackLocal,
     tpmWaitMs: Number.isFinite(tpmWaitMs) ? tpmWaitMs : MODEL_COORDINATION_DEFAULT_TPM_WAIT_MS,
     lockWaitMs: Number.isFinite(lockWaitMs) ? lockWaitMs : MODEL_COORDINATION_DEFAULT_LOCK_WAIT_MS,
@@ -105,16 +164,10 @@ function buildConfig(form: CoordinationFormState): ModelCoordinationConfig {
 }
 
 function remoteSecretsFrom(form: CoordinationFormState): Record<string, string> | undefined {
-  const entries = form.remoteHosts
-    .filter((host) => host.id.trim() && host.secret.trim())
-    .map((host) => [host.id.trim(), host.secret.trim()] as const);
-  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
-}
-
-let remoteHostCounter = 0;
-function newRemoteHostId(): string {
-  remoteHostCounter += 1;
-  return `host-${Date.now().toString(36)}-${remoteHostCounter}`;
+  const remoteHost = remoteHostForForm(form);
+  const secret = form.remoteSecret.trim();
+  if (!remoteHost || !secret) return undefined;
+  return { [remoteHost.id]: secret };
 }
 
 const styles = {
@@ -132,13 +185,6 @@ const styles = {
   mono: { fontSize: 11, fontFamily: "ui-monospace, Menlo, monospace" },
   error: { fontSize: 12, color: "#d33" },
   ok: { fontSize: 12, color: "#1a7f37" },
-  hostBlock: {
-    borderWidth: 1,
-    borderColor: "rgba(128,128,128,0.25)",
-    borderRadius: 8,
-    padding: 10,
-    gap: 8,
-  },
 };
 
 function coordinationStateLabel(status: ModelCoordinationStatus | null): string {
@@ -156,7 +202,6 @@ export function ModelCoordinationPanel({ serverId }: PanelProps) {
   const [busy, setBusy] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [showLogs, setShowLogs] = useState(false);
 
   const refresh = useCallback(async () => {
     if (!client || !connected) return;
@@ -204,69 +249,62 @@ export function ModelCoordinationPanel({ serverId }: PanelProps) {
     [client],
   );
 
+  const copyLocalSecret = useCallback(async () => {
+    if (!client || !connected) return;
+    setBusy("copySecret");
+    setFeedback(null);
+    setError(null);
+    try {
+      const payload = await client.requestModelCoordination({ type: "localSecret" });
+      if (payload.error) throw new Error(payload.error);
+      const secret = payload.result?.localSecret;
+      if (!secret) throw new Error("读取本机协调密钥失败。");
+      await copyToClipboard(secret);
+      setFeedback("已复制本机协调密钥，可粘贴到其他主机的「其他主机密钥」字段。");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(null);
+    }
+  }, [client, connected]);
+
   if (!connected && status === null) return null;
 
   const patch = (value: Partial<CoordinationFormState>) =>
     setForm((current) => ({ ...(current ?? formFromStatus(status)), ...value }));
-
-  const patchRemoteHost = (index: number, value: Partial<RemoteHostDraft>) =>
-    setForm((current) => {
-      const base = current ?? formFromStatus(status);
-      const remoteHosts = base.remoteHosts.map((host, hostIndex) =>
-        hostIndex === index ? { ...host, ...value } : host,
-      );
-      return { ...base, remoteHosts };
-    });
-
-  const addRemoteHost = () =>
-    setForm((current) => {
-      const base = current ?? formFromStatus(status);
-      return {
-        ...base,
-        remoteHosts: [
-          ...base.remoteHosts,
-          {
-            id: newRemoteHostId(),
-            name: "",
-            url: "",
-            secret: "",
-            secretConfigured: false,
-          },
-        ],
-      };
-    });
-
-  const removeRemoteHost = (index: number) =>
-    setForm((current) => {
-      const base = current ?? formFromStatus(status);
-      return {
-        ...base,
-        remoteHosts: base.remoteHosts.filter((_, hostIndex) => hostIndex !== index),
-      };
-    });
+  const handleCoordinatorUrl = (value: string) =>
+    setForm((current) => ({
+      ...(current ?? formFromStatus(status)),
+      coordinatorUrl: value,
+      remoteSecret: "",
+    }));
 
   const current = form ?? formFromStatus(status);
-  const config = () => buildConfig(current);
-  const remoteSecrets = () => remoteSecretsFrom(current);
+  const normalizedCoordinatorUrl = normalizeCoordinatorUrlInput(current.coordinatorUrl);
+  const remoteHost = remoteHostForForm(current);
+  const remoteSecretSaved = Boolean(
+    remoteHost && current.remoteSecretConfigured && current.remoteHostUrl === remoteHost.url,
+  );
 
-  const save = () =>
-    void act({ type: "save", config: config(), remoteSecrets: remoteSecrets() }, "save");
-  const install = () =>
-    void act(
+  const save = async () => {
+    if (!isValidCoordinatorUrl(normalizedCoordinatorUrl)) {
+      setFeedback(null);
+      setError("协调服务地址格式无效，请填写其他主机的 IP:端口 或 http(s) 地址。");
+      return;
+    }
+    if (remoteHost && !remoteSecretSaved && !current.remoteSecret.trim()) {
+      setFeedback(null);
+      setError("协调服务地址指向其他主机时，必须填写从对方主机复制的协调密钥。");
+      return;
+    }
+    await act(
       {
-        type: "install",
-        config: config(),
-        remoteSecrets: remoteSecrets(),
-        nodePath: current.nodePath.trim() || undefined,
+        type: "save",
+        config: buildConfig(current),
+        remoteSecrets: remoteSecretsFrom(current),
       },
-      "install",
+      "save",
     );
-  const start = () => void act({ type: "start" }, "start");
-  const stop = () => void act({ type: "stop" }, "stop");
-  const restart = () => void act({ type: "restart" }, "restart");
-  const logs = () => {
-    setShowLogs((value) => !value);
-    void act({ type: "logs", lines: 200 }, "logs");
   };
   const handleTpmWait = (value: string) => patch({ tpmWaitMs: value.replace(/[^0-9]/g, "") });
   const handleLockWait = (value: string) => patch({ lockWaitMs: value.replace(/[^0-9]/g, "") });
@@ -274,7 +312,7 @@ export function ModelCoordinationPanel({ serverId }: PanelProps) {
 
   return (
     <SettingsCard>
-      <View style={styles.card}>
+      <View style={styles.card} testID="model-coordination-panel">
         <View style={styles.row}>
           <Text style={styles.title}>统一模型协调服务</Text>
           <View style={styles.grow} />
@@ -283,18 +321,31 @@ export function ModelCoordinationPanel({ serverId }: PanelProps) {
           </Text>
         </View>
         <Text style={styles.hint}>
-          协调服务已整合进模型聚合透明代理，由聚合代理进程统一提供模型 TPM 令牌桶与任务并发锁。
-          本机共享密钥由 Paseo
-          自动生成，无需手动配置；请求本机时直接使用本机密钥，指向其他主机时使用下方为该主机保存的密钥。
+          协调服务由模型聚合代理进程统一提供模型 TPM 令牌桶与任务并发锁。本机共享密钥由 Paseo
+          自动生成；需要其他主机共用协调服务时，先在对方主机点击「复制本机密钥」，回到本机直接在协调服务地址填写对方
+          IP:端口，并粘贴密钥。
         </Text>
-        <Text
-          style={status?.secretConfigured ? styles.ok : styles.hint}
-          testID="coordination-secret-status"
-        >
-          {status?.secretConfigured
-            ? "本机协调密钥已由 Paseo 自动生成（不回显）。"
-            : "保存配置或启动聚合代理时，Paseo 会自动生成本机协调密钥。"}
-        </Text>
+        <View style={styles.row}>
+          <Text
+            style={status?.secretConfigured ? styles.ok : styles.hint}
+            testID="coordination-secret-status"
+          >
+            {status?.secretConfigured
+              ? "本机协调密钥已由 Paseo 自动生成（不回显）。"
+              : "保存配置或启动模型聚合代理时，Paseo 会自动生成本机协调密钥。"}
+          </Text>
+          <View style={styles.grow} />
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy !== null}
+            loading={busy === "copySecret"}
+            onPress={() => void copyLocalSecret()}
+            testID="coordination-copy-local-secret"
+          >
+            复制本机密钥
+          </Button>
+        </View>
         {status?.directory ? (
           <Text style={styles.mono} selectable>
             {status.directory}
@@ -302,7 +353,7 @@ export function ModelCoordinationPanel({ serverId }: PanelProps) {
         ) : null}
 
         <Text style={styles.hint}>
-          关闭后 daemon 与聚合代理不再调用协调服务，直接使用本机限流。
+          关闭后 daemon 与模型聚合代理不再调用协调服务，直接使用本机限流。
         </Text>
         <View style={styles.row}>
           <Text>启用协调服务</Text>
@@ -341,84 +392,41 @@ export function ModelCoordinationPanel({ serverId }: PanelProps) {
           </View>
         </View>
 
-        <Field label="协调服务地址（客户端指向，留空使用本机聚合代理地址）">
+        <Field label="协调服务地址（留空使用本机；其他主机直接填 IP:端口）">
           <FormTextInput
             value={current.coordinatorUrl}
-            onChangeText={(value) => patch({ coordinatorUrl: value })}
-            placeholder="http://127.0.0.1:8792"
+            onChangeText={handleCoordinatorUrl}
+            placeholder="例如 10.0.0.2:8792 或 http://10.0.0.2:8792"
             autoCapitalize="none"
             autoCorrect={false}
             testID="coordination-url"
           />
         </Field>
-
-        <View style={styles.row}>
-          <Text style={styles.title}>其他主机</Text>
-          <View style={styles.grow} />
-          <Button
-            size="sm"
-            variant="outline"
-            onPress={addRemoteHost}
-            testID="coordination-add-host"
-          >
-            添加主机
-          </Button>
-        </View>
-        <Text style={styles.hint}>
-          为每台其他 Paseo
-          主机保存协调服务地址和对应密钥；地址需与上方“协调服务地址”一致才会被使用。
-        </Text>
-        {current.remoteHosts.map((host, index) => (
-          <View key={host.id} style={styles.hostBlock} testID={`coordination-remote-host-${index}`}>
-            <View style={styles.row}>
-              <Text style={styles.mono}>{host.id}</Text>
-              <View style={styles.grow} />
-              <Button
-                size="sm"
-                variant="outline"
-                onPress={() => removeRemoteHost(index)}
-                testID={`coordination-remove-host-${index}`}
-              >
-                移除
-              </Button>
-            </View>
-            <Field label="主机名称（可选）">
-              <FormTextInput
-                value={host.name}
-                onChangeText={(value) => patchRemoteHost(index, { name: value })}
-                placeholder="例如：开发机 B"
-                autoCapitalize="none"
-                autoCorrect={false}
-                testID={`coordination-host-name-${index}`}
-              />
-            </Field>
-            <Field label="协调服务地址">
-              <FormTextInput
-                value={host.url}
-                onChangeText={(value) => patchRemoteHost(index, { url: value })}
-                placeholder="http://10.0.0.2:8792"
-                autoCapitalize="none"
-                autoCorrect={false}
-                testID={`coordination-host-url-${index}`}
-              />
-            </Field>
+        {remoteHost ? (
+          <>
+            <Text style={styles.hint} testID="coordination-remote-hint">
+              当前指向其他主机 {remoteHost.url}，必须使用该主机自动生成的协调密钥。
+            </Text>
             <Field
               label={
-                host.secretConfigured
-                  ? "主机密钥（已保存，写入后不回显；留空保留）"
-                  : "主机密钥（写入后不回显）"
+                remoteSecretSaved
+                  ? "其他主机密钥（已保存，留空保留）"
+                  : "其他主机密钥（必填，从对方主机复制后粘贴）"
               }
             >
               <FormTextInput
-                value={host.secret}
-                onChangeText={(value) => patchRemoteHost(index, { secret: value })}
+                value={current.remoteSecret}
+                onChangeText={(value) => patch({ remoteSecret: value })}
+                placeholder="粘贴对方主机复制的协调密钥"
                 autoCapitalize="none"
                 autoCorrect={false}
-                testID={`coordination-host-secret-${index}`}
+                secureTextEntry
+                revealable
+                testID="coordination-remote-secret"
               />
             </Field>
-          </View>
-        ))}
+          </>
+        ) : null}
 
         <View style={styles.row}>
           <View style={styles.flex1}>
@@ -446,58 +454,12 @@ export function ModelCoordinationPanel({ serverId }: PanelProps) {
         <View style={styles.row}>
           <Button
             size="sm"
-            onPress={save}
+            onPress={() => void save()}
             disabled={busy !== null}
             loading={busy === "save"}
             testID="coordination-save"
           >
             保存配置
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            onPress={install}
-            disabled={busy !== null}
-            loading={busy === "install"}
-            testID="coordination-install"
-          >
-            保存并清理旧版独立服务
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            onPress={start}
-            disabled={busy !== null}
-            testID="coordination-start"
-          >
-            启动聚合代理
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            onPress={stop}
-            disabled={busy !== null}
-            testID="coordination-stop"
-          >
-            停止聚合代理
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            onPress={restart}
-            disabled={busy !== null}
-            testID="coordination-restart"
-          >
-            重启聚合代理
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            onPress={logs}
-            disabled={busy !== null}
-            testID="coordination-logs"
-          >
-            {showLogs ? "隐藏日志" : "查看日志"}
           </Button>
         </View>
 
@@ -511,11 +473,6 @@ export function ModelCoordinationPanel({ serverId }: PanelProps) {
               </Text>
             ))}
           </View>
-        ) : null}
-        {showLogs && status?.logs ? (
-          <Text style={styles.mono} selectable>
-            {status.logs}
-          </Text>
         ) : null}
       </View>
     </SettingsCard>

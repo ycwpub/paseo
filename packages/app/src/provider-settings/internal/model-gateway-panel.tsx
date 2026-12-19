@@ -1,12 +1,9 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import { router } from "expo-router";
 import { Text, View } from "react-native";
-import { SettingsSection, SettingsCard, SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
-import { buildModelGatewaySettingsRoute } from "@/utils/host-feature-routes";
 import type {
   ModelGatewayAction,
   ModelGatewayDiagnosticCheck,
@@ -110,42 +107,6 @@ function useGatewayController(serverId: string) {
   }, [canManage, form, request]);
   return { form, state, canInstall, diagnostics };
 }
-function overviewStatus(supported: boolean, state: ModelGatewayFormState): string {
-  if (!supported) return "当前主机需要升级才能管理模型协议转换代理。";
-  if (state.status) {
-    return `${stages[state.status.stage]} · ${state.status.running ? "运行中" : "已停止"}`;
-  }
-  return state.error ?? "读取状态…";
-}
-
-export function ModelGatewayPanel({ serverId }: { serverId: string }) {
-  return <GatewayPanel key={serverId} serverId={serverId} />;
-}
-function GatewayPanel({ serverId }: { serverId: string }) {
-  const supported = useHostFeature(serverId, "modelGateway");
-  const connected = useHostRuntimeIsConnected(serverId);
-  const { state } = useGatewayController(serverId);
-  const open = useCallback(() => {
-    router.push(buildModelGatewaySettingsRoute(serverId));
-  }, [serverId]);
-  if (!connected && state.status === null) return null;
-  const status = overviewStatus(supported, state);
-  return (
-    <SettingsSection title="模型协议转换代理" testID="model-gateway-panel">
-      <SettingsCard>
-        <SettingsRow
-          label="独立 LiteLLM 模型协议转换代理"
-          hint="转换不同模型协议；关闭或卸载 Paseo 后仍可运行。"
-        >
-          <Button variant="outline" onPress={open}>
-            管理代理
-          </Button>
-        </SettingsRow>
-        <Text testID="model-gateway-overview-status">状态：{status}</Text>
-      </SettingsCard>
-    </SettingsSection>
-  );
-}
 export function ModelGatewayManagement({ serverId }: { serverId: string }) {
   const supported = useHostFeature(serverId, "modelGateway");
   const connected = useHostRuntimeIsConnected(serverId);
@@ -169,8 +130,8 @@ export function ModelGatewayManagement({ serverId }: { serverId: string }) {
       <GatewayStatus state={state.status} error={state.error} />
       <GatewayChecks checks={state.checks} />
       <Text>
-        模型协议转换已整合进模型聚合透明代理：新配置请在聚合代理的转发目标中选择上游协议。
-        此处保留独立 LiteLLM 安装与旧配置兼容；本机安装支持 macOS 与 Linux，优先复用本机 Python 与
+        模型协议转换已整合进模型聚合代理：新配置请在聚合代理的转发目标中选择上游协议。 此处保留独立
+        LiteLLM 安装与旧配置兼容；本机安装支持 macOS 与 Linux，优先复用本机 Python 与
         LiteLLM，不满足最低版本时才下载对应版本，登录后自动启动。
       </Text>
       <GatewayInstall form={form} state={state} canInstall={canInstall} diagnostics={diagnostics} />

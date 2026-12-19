@@ -162,6 +162,56 @@ describe("ModelCoordinationService", () => {
     }
   });
 
+  it("reveals the local secret only on an explicit copy request", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "model-coordination-home-"));
+    try {
+      const service = new ModelCoordinationService(home);
+      const localSecret = await service.ensureLocalSecret();
+      const regularStatus = await service.manage({ type: "status" });
+      expect(regularStatus.localSecret).toBeUndefined();
+      const revealed = await service.manage({ type: "localSecret" });
+      expect(revealed.localSecret).toBe(localSecret);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("requires a pasted remote secret when the coordinator address points at another host", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "model-coordination-home-"));
+    try {
+      const service = new ModelCoordinationService(home);
+      const baseConfig = {
+        version: 1 as const,
+        enabled: true,
+        host: "127.0.0.1",
+        port: MODEL_COORDINATION_DEFAULT_PORT,
+        autostart: true,
+        coordinatorUrl: "http://10.0.0.2:8792",
+        remoteHosts: [{ id: "remote-10-0-0-2-8792", url: "http://10.0.0.2:8792" }],
+        fallbackLocal: true,
+        tpmWaitMs: 30_000,
+        lockWaitMs: 0,
+      };
+      await expect(service.manage({ type: "save", config: baseConfig })).rejects.toThrow(
+        "必须填写从对方主机复制的协调密钥",
+      );
+      await service.manage({
+        type: "save",
+        config: baseConfig,
+        remoteSecrets: { "remote-10-0-0-2-8792": "remote-secret-b" },
+      });
+      await expect(service.manage({ type: "save", config: baseConfig })).resolves.toMatchObject({
+        remoteSecretHostIds: ["remote-10-0-0-2-8792"],
+      });
+      expect(await service.clientSettings()).toMatchObject({
+        url: "http://10.0.0.2:8792",
+        secret: "remote-secret-b",
+      });
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it("keeps the shared secret key stable", () => {
     expect(MODEL_COORDINATION_SECRET_KEY).toBe("model-coordination");
   });

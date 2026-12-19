@@ -25,6 +25,8 @@ import {
 } from "./model-aggregator-host";
 import { ChoiceButton, StatusBadge, TextField } from "./model-aggregator-controls";
 import { AggregatorAgentCard } from "./model-aggregator-agent-card";
+import { ModelCoordinationPanel } from "./model-coordination-panel";
+import { ModelGatewayManagement } from "./model-gateway-panel";
 import { buildModelAggregatorTargetSettingsRoute } from "@/utils/host-feature-routes";
 
 function matchTypeLabel(matchType: AggregatorTargetDraft["matchType"]): string {
@@ -120,6 +122,7 @@ function TargetSummaryCardRow({
 
 export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
   const enabled = useHostFeature(serverId, "modelAggregator");
+  const gatewayEnabled = useHostFeature(serverId, "modelGateway");
   const host = useAggregatorHost(serverId, enabled);
   const daemonConfig = useDaemonConfig(serverId);
   const styles = useAggregatorStyles();
@@ -351,7 +354,7 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
       <View style={styles.grow}>
         <SettingsCard>
           <View style={styles.row}>
-            <Text style={styles.cardTitle}>模型聚合透明代理</Text>
+            <Text style={styles.cardTitle}>模型聚合代理</Text>
             <StatusBadge ok={running} okText="运行中" badText="未运行" styles={styles} />
             <StatusBadge ok={installed} okText="已安装服务" badText="未安装" styles={styles} />
             {running ? (
@@ -601,75 +604,13 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
                   />
                 </View>
               </View>
-              <View style={styles.field}>
-                <Text style={styles.label}>共享额度协调</Text>
-                <View style={styles.row}>
-                  <ChoiceButton
-                    active={form.quotaCoordinatorMode === "local"}
-                    onPress={() => patch({ quotaCoordinatorMode: "local" })}
-                  >
-                    仅本地
-                  </ChoiceButton>
-                  <ChoiceButton
-                    active={form.quotaCoordinatorMode === "client"}
-                    onPress={() => patch({ quotaCoordinatorMode: "client" })}
-                  >
-                    连接共享协调端
-                  </ChoiceButton>
-                  <ChoiceButton
-                    active={form.quotaCoordinatorMode === "host"}
-                    onPress={() => patch({ quotaCoordinatorMode: "host" })}
-                  >
-                    开放共享端
-                  </ChoiceButton>
-                </View>
-              </View>
-              {form.quotaCoordinatorMode === "client" ? (
-                <TextField
-                  label="共享协调端地址"
-                  value={form.quotaCoordinatorUrl}
-                  onChangeText={(value) => patch({ quotaCoordinatorUrl: value })}
-                  placeholder="http://10.0.0.2:8792"
-                />
-              ) : null}
-              {form.quotaCoordinatorMode === "host" ? (
-                <View style={styles.row}>
-                  <View style={styles.flex1}>
-                    <TextField
-                      label="共享协调端监听地址"
-                      value={form.quotaCoordinatorServeHost}
-                      onChangeText={(value) => patch({ quotaCoordinatorServeHost: value })}
-                    />
-                  </View>
-                  <View style={styles.flex1}>
-                    <TextField
-                      label="共享协调端端口"
-                      value={form.quotaCoordinatorServePort}
-                      onChangeText={(value) =>
-                        patch({ quotaCoordinatorServePort: value.replace(/[^0-9]/g, "") })
-                      }
-                      keyboardType="numeric"
-                      testID="aggregator-quota-serve-port"
-                    />
-                  </View>
-                </View>
-              ) : null}
-              {form.quotaCoordinatorMode !== "local" ? (
-                <TextField
-                  label={
-                    form.quotaCoordinatorSecretConfigured ? "共享密钥（留空保持不变）" : "共享密钥"
-                  }
-                  value={form.quotaCoordinatorSecretInput}
-                  onChangeText={(value) => patch({ quotaCoordinatorSecretInput: value })}
-                  secure
-                  testID="aggregator-quota-coordinator-secret"
-                />
-              ) : null}
               <Text style={styles.hint}>
                 每个模型可在目标三级页面中单独设置每分钟 token
-                数、任务并发度和推理级别；这里配置全局额度策略与兜底。
+                数、任务并发度和推理级别；这里配置全局额度策略与兜底。共享协调服务在下方「统一模型协调服务」中配置。
               </Text>
             </SettingsCard>
+
+            <ModelCoordinationPanel serverId={serverId} />
 
             <SettingsCard>
               <Text style={styles.cardTitle}>路由测试</Text>
@@ -761,7 +702,7 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
           </>
         ) : (
           <SettingsCard>
-            <Text style={styles.hint}>{host.loadError ?? "正在读取模型聚合透明代理状态…"}</Text>
+            <Text style={styles.hint}>{host.loadError ?? "正在读取模型聚合代理状态…"}</Text>
           </SettingsCard>
         )}
 
@@ -772,6 +713,17 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
             busy={host.busyKey === "agentProfile"}
             onWrite={handleWriteAgentProfile}
           />
+        ) : null}
+        {gatewayEnabled ? (
+          <SettingsCard>
+            <Text style={styles.cardTitle}>协议转换（旧版 LiteLLM 兼容）</Text>
+            <Text style={styles.hint}>
+              新配置建议直接在转发目标中选择上游 Wire
+              API，由模型聚合代理内置完成协议转换；这里保留旧版独立 LiteLLM
+              代理的安装、启停、日志与诊断兼容入口。
+            </Text>
+            <ModelGatewayManagement serverId={serverId} />
+          </SettingsCard>
         ) : null}
         <View style={styles.spacer} />
       </View>

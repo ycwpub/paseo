@@ -703,7 +703,7 @@ const services = new Map<string, ModelGatewayService>();
 export function getModelGatewayService(key: string) {
   let service = services.get(key);
   if (!service) {
-    service = new ModelGatewayService();
+    service = new ModelGatewayService({ userHome: key });
     services.set(key, service);
   }
   return service;

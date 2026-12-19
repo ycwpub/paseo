@@ -44,7 +44,7 @@ function serviceCheck(
   running: boolean,
   installed: boolean,
 ): { status: "pass" | "warn" | "fail"; message: string } {
-  if (running) return { status: "pass", message: "由模型聚合透明代理提供" };
+  if (running) return { status: "pass", message: "由模型聚合代理提供" };
   if (installed) return { status: "warn", message: "聚合代理已安装但未运行" };
   return { status: "fail", message: "聚合代理未安装" };
 }
@@ -77,6 +77,27 @@ function isSelfUrl(url: string, config: ModelCoordinationConfig, aggregatorPort?
   } catch {
     return false;
   }
+}
+
+function remoteCoordinatorUrl(config: ModelCoordinationConfig): string | undefined {
+  const raw = config.coordinatorUrl?.trim();
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    if (isLoopbackHostName(parsed.hostname)) return undefined;
+    return normalizeUrl(raw);
+  } catch {
+    return undefined;
+  }
+}
+
+function localSecretField(
+  include: boolean | undefined,
+  secrets: CoordinationSecretMap,
+): { localSecret?: string } {
+  if (!include) return {};
+  const secret = secrets[MODEL_COORDINATION_SECRET_KEY];
+  return secret ? { localSecret: secret } : {};
 }
 
 export class ModelCoordinationService {
@@ -119,6 +140,8 @@ export class ModelCoordinationService {
     switch (action.type) {
       case "status":
         return this.status();
+      case "localSecret":
+        return this.status({ includeLocalSecret: true });
       case "save":
         return this.save(action.config, action.remoteSecrets);
       case "install":
@@ -154,7 +177,11 @@ export class ModelCoordinationService {
     }
     const aggregatorPort = await this.aggregatorPort();
     const configuredUrl = config.coordinatorUrl ? normalizeUrl(config.coordinatorUrl) : undefined;
-    if (!configuredUrl || isSelfUrl(configuredUrl, config, aggregatorPort)) {
+    if (
+      !configuredUrl ||
+      !remoteCoordinatorUrl(config) ||
+      isSelfUrl(configuredUrl, config, aggregatorPort)
+    ) {
       return {
         config,
         url: `http://${connectHost(config.host)}:${config.port}`,
@@ -199,6 +226,19 @@ export class ModelCoordinationService {
     return config;
   }
 
+  private assertRemoteCoordinatorSecret(
+    config: ModelCoordinationConfig,
+    secrets: CoordinationSecretMap,
+  ): void {
+    const remoteUrl = remoteCoordinatorUrl(config);
+    if (!remoteUrl) return;
+    const host = config.remoteHosts.find((item) => normalizeUrl(item.url) === remoteUrl);
+    const secret = host ? secrets[remoteCoordinationSecretKey(host.id)] : undefined;
+    if (!secret?.trim()) {
+      throw new Error("协调服务地址指向其他主机时，必须填写从对方主机复制的协调密钥。");
+    }
+  }
+
   private async save(
     rawConfig: unknown,
     incomingRemoteSecrets?: Record<string, string>,
@@ -207,6 +247,7 @@ export class ModelCoordinationService {
     const existingSecrets = await loadCoordinationSecrets(this.directory).catch(() => ({}));
     const merged = mergeCoordinationSecrets(existingSecrets, incomingRemoteSecrets);
     const ensured = ensureCoordinationSecret(merged);
+    this.assertRemoteCoordinatorSecret(config, ensured.secrets);
     saveCoordinationSecrets(this.directory, ensured.secrets);
     saveCoordinationConfig(this.directory, config);
     return this.status();
@@ -221,6 +262,7 @@ export class ModelCoordinationService {
     const existingSecrets = await loadCoordinationSecrets(this.directory).catch(() => ({}));
     const merged = mergeCoordinationSecrets(existingSecrets, incomingRemoteSecrets);
     const ensured = ensureCoordinationSecret(merged);
+    this.assertRemoteCoordinatorSecret(config, ensured.secrets);
     saveCoordinationSecrets(this.directory, ensured.secrets);
     saveCoordinationConfig(this.directory, config);
     // Coordination now lives inside the built-in aggregator process; remove any
@@ -241,7 +283,9 @@ export class ModelCoordinationService {
     return { storedConfig, config, secrets, aggregatorStatus };
   }
 
-  async status(extra: { logsLines?: number } = {}): Promise<ModelCoordinationStatus> {
+  async status(
+    extra: { logsLines?: number; includeLocalSecret?: boolean } = {},
+  ): Promise<ModelCoordinationStatus> {
     const { storedConfig, config, secrets, aggregatorStatus } = await this.loadStatusContext(extra);
     const installed = aggregatorStatus?.installed === true || storedConfig !== undefined;
     const running = aggregatorStatus?.running === true;
@@ -262,6 +306,7 @@ export class ModelCoordinationService {
       nodePath: config.nodePath ?? aggregatorStatus?.nodePath,
       config,
       secretConfigured: Boolean(secrets[MODEL_COORDINATION_SECRET_KEY]),
+      ...localSecretField(extra.includeLocalSecret, secrets),
       remoteSecretHostIds: config.remoteHosts
         .filter((host) => Boolean(secrets[remoteCoordinationSecretKey(host.id)]))
         .map((host) => host.id),

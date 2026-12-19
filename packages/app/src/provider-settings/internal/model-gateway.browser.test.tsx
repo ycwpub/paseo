@@ -5,10 +5,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { ArkConnectionSchema } from "@getpaseo/protocol/ark-models";
-import {
-  ModelGatewayManagement,
-  ModelGatewayPanel as ModelGatewayOverview,
-} from "./model-gateway-panel";
+import { ModelGatewayManagement } from "./model-gateway-panel";
 
 function ModelGatewayPanel({ serverId }: { serverId: string }) {
   const [open, setOpen] = useState(false);
@@ -692,22 +689,6 @@ it("shows registered model details and refreshes them from the host snapshot", a
     { timeout: 5000 },
   );
 });
-it("overview shows only gateway status and exposes management entry", async () => {
-  fixture.request.mockResolvedValue({
-    result: { ...absent, stage: "ready", port: 4500, running: true },
-    error: null,
-  });
-  mount(<ModelGatewayOverview serverId="test" />);
-  await waitFor(() => expect(screen.getByTestId("model-gateway-panel")).toBeTruthy());
-  await waitFor(() =>
-    expect(screen.getByTestId("model-gateway-overview-status").textContent).toContain(
-      "安装完成 · 运行中",
-    ),
-  );
-  expect(screen.getByRole("button", { name: "管理代理" })).toBeTruthy();
-  expect(screen.queryByTestId("model-gateway-port")).toBeNull();
-});
-
 it.each([
   { name: "absent", result: absent, text: "已接入模型：尚未安装" },
   {

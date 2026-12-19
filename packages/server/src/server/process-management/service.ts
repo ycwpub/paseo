@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { gatewayProcessAction, gatewayProcessSnapshot } from "../model-gateway/process.js";
+import { aggregatorProcessAction, aggregatorProcessSnapshot } from "../model-aggregator/process.js";
 import { SystemProcesses } from "./system-processes.js";
 import { isAbsolute, join } from "node:path";
 import { promises as fs } from "node:fs";
@@ -138,6 +139,11 @@ export class ProcessManagementService {
       const result = await this.manage({ type: "list" });
       return { ...result, ...gatewayResult };
     }
+    const aggregatorResult = await aggregatorProcessAction(this.home, action);
+    if (aggregatorResult) {
+      const result = await this.manage({ type: "list" });
+      return { ...result, ...aggregatorResult };
+    }
     if (action.type === "system-list" || action.type === "system-kill") {
       return {
         processes: [],
@@ -164,6 +170,7 @@ export class ProcessManagementService {
       (await this.store.listIds()).map((id) => this.snapshot(id)),
     );
     processes.push(...(await gatewayProcessSnapshot(this.home)));
+    processes.push(...(await aggregatorProcessSnapshot(this.home)));
     const result: ProcessManagementResult = {
       processes,
       capabilities: {

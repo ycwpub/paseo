@@ -63,6 +63,22 @@ export function buildSettingsHostSectionRoute(serverId: string, section: HostSec
   return `/settings/hosts/${encodeSegment(normalized)}/${section}` as const;
 }
 
+export function buildModelGatewaySettingsRoute(serverId: string) {
+  const normalized = trimNonEmpty(serverId);
+  if (!normalized) {
+    throw new Error("buildModelGatewaySettingsRoute requires a non-empty serverId");
+  }
+  return `/settings/hosts/${encodeSegment(normalized)}/model-gateway` as const;
+}
+
+export function buildModelAggregatorSettingsRoute(serverId: string) {
+  const normalized = trimNonEmpty(serverId);
+  if (!normalized) {
+    throw new Error("buildModelAggregatorSettingsRoute requires a non-empty serverId");
+  }
+  return `/settings/hosts/${encodeSegment(normalized)}/model-aggregator` as const;
+}
+
 export const HOST_RESOURCE_SYNC_PAGES = [
   "memory",
   "knowledge",

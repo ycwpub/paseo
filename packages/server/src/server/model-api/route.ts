@@ -30,10 +30,15 @@ export type NativeInfer = (
 ) => Promise<string>;
 
 export interface ModelApiRouteInput {
-  config: ModelApiConfig;
+  /** 静态配置或按请求读取的当前配置；缺失或 enabled=false 时拒绝新调用。 */
+  config: ModelApiConfig | (() => ModelApiConfig | undefined);
   service: ModelInvocationService;
   nativeInfer: NativeInfer;
   logger: Pick<Logger, "warn">;
+}
+
+function readRouteConfig(input: ModelApiRouteInput): ModelApiConfig | undefined {
+  return typeof input.config === "function" ? input.config() : input.config;
 }
 
 export interface ModelApiStatusRouteInput {
@@ -206,20 +211,25 @@ async function handleChatCompletion(
     response.status(403).json({ error: "model API 只允许本机访问" });
     return;
   }
+  const config = readRouteConfig(input);
+  if (!config?.enabled) {
+    response.status(503).json({ error: "model API 未开启" });
+    return;
+  }
 
   // 2. bounded body + 协议解析；超限或非法 JSON/zod → 400。
   let parsed: ChatCompletionRequest;
   let raw: string;
   try {
-    raw = await readRequestBody(request, input.config.maxBodyBytes);
-    parsed = parseChatCompletionRequestBody(input.config, raw);
+    raw = await readRequestBody(request, config.maxBodyBytes);
+    parsed = parseChatCompletionRequestBody(config, raw);
   } catch {
     response.status(400).json({ error: "invalid request body" });
     return;
   }
 
   // 3. 鉴权：token + Origin + model 授权；拒绝时不执行模型调用。
-  const decision = authorizeLoopbackRequest(input.config, {
+  const decision = authorizeLoopbackRequest(config, {
     authorization: headerValue(request.headers.authorization),
     origin: headerValue(request.headers.origin),
     model: parsed.model,
@@ -230,11 +240,12 @@ async function handleChatCompletion(
   }
 
   // 4. 幂等 id + start；重复 start 走 reconcile，不因失败改 id。
-  const id = computeInvocationId(input.config.clientToken, raw);
+  const id = computeInvocationId(config.clientToken, raw);
   const startOutcome = input.service.start({
     id,
     model: decision.model,
-    deadlineMs: input.config.defaultDeadlineMs,
+    deadlineMs: config.defaultDeadlineMs,
+    maxConcurrency: config.maxConcurrency,
   });
   if (!startOutcome.ok) {
     if (startOutcome.reason === "duplicate-id") {

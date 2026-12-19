@@ -171,16 +171,22 @@ import { mountAgentShareRoutes } from "./agent-share/agent-share-routes.js";
 import { createConfiguredAgentHooksLaunchContext } from "./agent-hooks/configured-agent-hooks.js";
 import { createAgentInvocationAccounting } from "./usage/agent-invocation-accounting.js";
 import { registerUsageLedger } from "./usage/usage-runtime.js";
-import type { ModelApiConfig } from "./model-api/config.js";
+import type { ProviderRuntimeSettings } from "./agent/provider-launch-config.js";
 import {
   createModelApiRoute,
   createModelApiStatusRoute,
   MODEL_API_CHAT_COMPLETIONS_PATH,
   type NativeInfer,
 } from "./model-api/route.js";
-import { createModelInvocationService, type ModelInvocationService } from "./model-api/service.js";
+import { createModelInvocationService } from "./model-api/service.js";
+import { ModelApiManager } from "./model-api/manager.js";
 import { registerModelApiRuntime } from "./model-api/model-api-runtime.js";
 import { createConfiguredNativeInfer } from "./model-api/native-infer.js";
+import {
+  MODEL_API_DEFAULT_DEADLINE_MS,
+  MODEL_API_MAX_CONCURRENCY_LIMIT,
+  MODEL_API_MAX_DEADLINE_MS_LIMIT,
+} from "@getpaseo/protocol/model-api/model-api-messages";
 import { createLarkVoicePreparation } from "./channels/lark/lark-voice-summary-preparation.js";
 import { registerExecutionProfileRuntime } from "./host-execution/execution-profile-runtime.js";
 import { loadExecutionProfileConfig } from "./host-execution/execution-profile-persistence.js";
@@ -686,7 +692,6 @@ export interface PaseoDaemonConfig {
     standaloneListen?: string | null;
     publicBaseUrl?: string | null;
   };
-  modelApi?: ModelApiConfig;
   appBaseUrl?: string;
   auth?: DaemonAuthConfig;
   openai?: PaseoOpenAIConfig;
@@ -1190,7 +1195,6 @@ async function assemblePaseoDaemon({
   let unregisterModelApiRuntime: (() => void) | undefined;
   let unregisterExecutionProfileRuntime: (() => void) | undefined;
   let unregisterExternalSessionRuntime: (() => void) | undefined;
-  let modelApiService: ModelInvocationService | null = null;
   let larkUserOAuthService: LarkUserOAuthService | null = null;
   const daemonRuntimeConfig: DaemonRuntimeConfig = {
     getListenStatus: (localEndpoint) => listeners.refreshStatus(localEndpoint),
@@ -1540,32 +1544,42 @@ async function assemblePaseoDaemon({
   );
 
   // B17 loopback 模型 API：自身 client token + Origin loopback 鉴权，不经过 daemon bearer
-  // auth，因此挂载在 bearer 中间件之前。Host 未提供 model-api 配置（token/grants 缺失）时
-  // 按「未提供即不启用」跳过注册。独立零工具推理复用 Host 已解析的 provider command/env，
-  // 不复用业务会话或工具；无独立零工具规格时明确拒绝。
-  if (config.modelApi) {
-    const modelApi = config.modelApi;
-    modelApiService = createModelInvocationService({
-      maxConcurrency: modelApi.maxConcurrency,
-      defaultDeadlineMs: modelApi.defaultDeadlineMs,
-    });
-    const modelApiNativeInfer: NativeInfer = await createConfiguredNativeInfer(
-      modelApi.provider,
-      config.agentProviderSettings?.claude,
-      { executionProfile: loadExecutionProfileConfig(config.paseoHome), logger },
-    );
-    app.post(
-      MODEL_API_CHAT_COMPLETIONS_PATH,
-      createModelApiRoute({
-        config: config.modelApi,
-        service: modelApiService,
-        nativeInfer: modelApiNativeInfer,
+  // auth，因此挂载在 bearer 中间件之前。配置由页面持久化在宿主私有存储中，按请求动态生效；
+  // 未开启时 route 仍挂载但拒绝新调用，状态/取消接口继续可查询历史调用。
+  const modelApiService = createModelInvocationService({
+    maxConcurrency: MODEL_API_MAX_CONCURRENCY_LIMIT,
+    defaultDeadlineMs: MODEL_API_DEFAULT_DEADLINE_MS,
+    maxDeadlineMs: MODEL_API_MAX_DEADLINE_MS_LIMIT,
+  });
+  const modelApiRuntimeSettings = (provider: string) =>
+    (
+      config.agentProviderSettings as
+        | Record<string, ProviderRuntimeSettings | undefined>
+        | undefined
+    )?.[provider];
+  const modelApiManager = new ModelApiManager({
+    paseoHome: config.paseoHome,
+    service: modelApiService,
+    resolveRuntimeSettings: modelApiRuntimeSettings,
+    createInfer: (provider, settings) =>
+      createConfiguredNativeInfer(provider, settings, {
+        executionProfile: loadExecutionProfileConfig(config.paseoHome),
         logger,
       }),
-    );
-    app.get("/api/model/:id", createModelApiStatusRoute({ service: modelApiService }));
-    app.post("/api/model/:id/cancel", createModelApiStatusRoute({ service: modelApiService }));
-  }
+  });
+  const modelApiNativeInfer: NativeInfer = (request, model, signal) =>
+    modelApiManager.infer(request, model, signal);
+  app.post(
+    MODEL_API_CHAT_COMPLETIONS_PATH,
+    createModelApiRoute({
+      config: () => modelApiManager.getConfig(),
+      service: modelApiService,
+      nativeInfer: modelApiNativeInfer,
+      logger,
+    }),
+  );
+  app.get("/api/model/:id", createModelApiStatusRoute({ service: modelApiService }));
+  app.post("/api/model/:id/cancel", createModelApiStatusRoute({ service: modelApiService }));
 
   // Serve the bundled browser web UI when enabled. Mounted after service-proxy
   // classification and host/CORS handling, but before daemon bearer auth, so
@@ -4365,13 +4379,7 @@ async function assemblePaseoDaemon({
               personaParity,
             );
             unregisterUsageLedger = registerUsageLedger(wsServer, invocationUsage.ledger);
-            if (config.modelApi && modelApiService) {
-              unregisterModelApiRuntime = registerModelApiRuntime(wsServer, {
-                config: config.modelApi,
-                service: modelApiService,
-                runtimeSettings: config.agentProviderSettings?.claude,
-              });
-            }
+            unregisterModelApiRuntime = registerModelApiRuntime(wsServer, modelApiManager);
             unregisterExecutionProfileRuntime = registerExecutionProfileRuntime(wsServer, {
               paseoHome: config.paseoHome,
             });

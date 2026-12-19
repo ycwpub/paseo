@@ -10,6 +10,8 @@ export const FEATURE_INBOUND_PERMISSION = {
   "model_gateway.manage.request": "daemon.manage",
   "model_aggregator.manage.request": "daemon.manage",
   "model_coordination.manage.request": "daemon.manage",
+  "modelApi.config.get.request": "daemon.read",
+  "modelApi.config.save.request": "daemon.manage",
   "channel.lark.command.list.request": "daemon.read",
   "channel.lark.command.create.request": "daemon.manage",
   "channel.lark.command.update.request": "daemon.manage",

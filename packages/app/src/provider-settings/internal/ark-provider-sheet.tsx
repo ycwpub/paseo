@@ -2,7 +2,13 @@ import { useCallback, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { ARK_WIRE_APIS, type ArkConnection, type WireApi } from "@getpaseo/protocol/ark-models";
+import {
+  ARK_PROVIDER_TYPES,
+  ARK_WIRE_APIS,
+  type ArkConnection,
+  type ArkProviderType,
+  type WireApi,
+} from "@getpaseo/protocol/ark-models";
 import { ArkEditorFrame, type ArkEditorPresentation } from "./ark-editor-frame";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
@@ -65,6 +71,23 @@ function ArkProviderEditor({
     [connection, frame?.returns, handleClose, t],
   );
 
+  const typeOptions = useMemo(
+    () =>
+      ARK_PROVIDER_TYPES.map((value) => ({
+        id: value,
+        value,
+        label: t(`arkConnections.providerTypes.${value}`),
+      })),
+    [t],
+  );
+  const typeDisplay = useMemo(
+    () => ({ label: t(`arkConnections.providerTypes.${values.providerType}`) }),
+    [t, values.providerType],
+  );
+  const changeProviderType = useCallback(
+    (value: ArkProviderType) => change("providerType", value),
+    [change],
+  );
   const options = useMemo(
     () => ARK_WIRE_APIS.map((value) => ({ id: value, value, label: value })),
     [],
@@ -119,6 +142,21 @@ function ArkProviderEditor({
             invalid={Boolean(fieldErrors.providerName)}
             accessibilityLabel={t("arkConnections.fields.providerName")}
             testID="ark-providerName"
+          />
+        </Field>
+        <Field label={t("arkConnections.fields.providerType")}>
+          <SelectField
+            value={values.providerType}
+            selectedDisplay={typeDisplay}
+            options={typeOptions}
+            disabled={busy === "save"}
+            onChange={changeProviderType}
+            title={t("arkConnections.fields.providerType")}
+            label={t("arkConnections.fields.providerType")}
+            placeholder={t("arkConnections.fields.providerType")}
+            emptyText={t("common.empty.noResults")}
+            field={false}
+            testID="ark-providerType"
           />
         </Field>
         {(["api_key", "base_url"] as const).map((field) => (

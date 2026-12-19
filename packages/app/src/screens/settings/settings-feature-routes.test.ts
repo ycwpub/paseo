@@ -68,6 +68,15 @@ describe("settings feature routes", () => {
     expect(getSettingsViewServerId({ kind: "section", section: "general" })).toBeNull();
   });
 
+  it.each(["model-gateway", "model-aggregator", "model-api"] as const)(
+    "keeps %s under Agent 与模型 with its host",
+    (kind) => {
+      const view = { kind, serverId: "host" } as const;
+      expect(getSettingsViewServerId(view)).toBe("host");
+      expect(getHostSectionAfterHostSwitch(view)).toBe("providers");
+    },
+  );
+
   it("keeps Assistant memory under the Assistant host section", () => {
     expect(
       getHostSectionAfterHostSwitch({

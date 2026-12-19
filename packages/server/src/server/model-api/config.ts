@@ -1,4 +1,13 @@
 import { z } from "zod";
+import {
+  MODEL_API_DEFAULT_DEADLINE_MS,
+  MODEL_API_DEFAULT_MAX_BODY_BYTES,
+  MODEL_API_DEFAULT_MAX_CONCURRENCY,
+  MODEL_API_DEFAULT_PROVIDER,
+  MODEL_API_MAX_BODY_BYTES_LIMIT,
+  MODEL_API_MAX_CONCURRENCY_LIMIT,
+  MODEL_API_MAX_DEADLINE_MS_LIMIT,
+} from "@getpaseo/protocol/model-api/model-api-messages";
 
 /**
  * B17 loopback 模型 API —— 配置。
@@ -15,28 +24,36 @@ export interface ModelGrant {
 }
 
 export interface ModelApiConfig {
+  enabled: boolean;
   clientToken: string;
   grants: ModelGrant[];
   maxBodyBytes: number;
   maxConcurrency: number;
   defaultDeadlineMs: number;
-  /** native command-runner provider id，默认 "mir"。 */
+  /** native command-runner provider id。 */
   provider: string;
 }
 
 export const ModelGrantSchema = z.object({
-  alias: z.string().min(1),
-  model: z.string().min(1),
+  alias: z.string().trim().min(1),
+  model: z.string().trim().min(1),
 });
 
 export const ModelApiConfigSchema = z.object({
+  enabled: z.boolean().default(true),
   clientToken: z.string().min(1),
-  grants: z.array(ModelGrantSchema),
-  maxBodyBytes: z.number().int().positive(),
-  maxConcurrency: z.number().int().positive(),
-  defaultDeadlineMs: z.number().int().positive(),
-  provider: z.string().min(1).default("mir"),
+  grants: z.array(ModelGrantSchema).min(1),
+  maxBodyBytes: z.number().int().positive().max(MODEL_API_MAX_BODY_BYTES_LIMIT),
+  maxConcurrency: z.number().int().positive().max(MODEL_API_MAX_CONCURRENCY_LIMIT),
+  defaultDeadlineMs: z.number().int().positive().max(MODEL_API_MAX_DEADLINE_MS_LIMIT),
+  provider: z.string().min(1).default(MODEL_API_DEFAULT_PROVIDER),
 });
+
+export const DEFAULT_MODEL_API_LIMITS = {
+  maxBodyBytes: MODEL_API_DEFAULT_MAX_BODY_BYTES,
+  maxConcurrency: MODEL_API_DEFAULT_MAX_CONCURRENCY,
+  defaultDeadlineMs: MODEL_API_DEFAULT_DEADLINE_MS,
+} as const;
 
 /** 解析已授权别名 → 真实模型；未授权别名返回 null。 */
 export function resolveGrantedModel(config: ModelApiConfig, requestedAlias: string): string | null {

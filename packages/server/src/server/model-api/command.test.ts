@@ -1,9 +1,19 @@
-import { describe, expect, it } from "vitest";
-import { runLocalModelApiStatus, resolveModelApiStatusFromEnv } from "./command.js";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { runLocalModelApiStatus, resolveModelApiStatusFromHome } from "./command.js";
 import type { ModelApiConfig } from "./config.js";
+import { modelApiConfigPath } from "./store.js";
+
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
 
 function makeConfig(overrides: Partial<ModelApiConfig> = {}): ModelApiConfig {
   return {
+    enabled: true,
     clientToken: "secret-token-123",
     grants: [
       { alias: "default", model: "anthropic/claude-sonnet-4-20250514" },
@@ -12,7 +22,7 @@ function makeConfig(overrides: Partial<ModelApiConfig> = {}): ModelApiConfig {
     maxBodyBytes: 1_000_000,
     maxConcurrency: 4,
     defaultDeadlineMs: 300_000,
-    provider: "mir",
+    provider: "claude",
     ...overrides,
   };
 }
@@ -23,7 +33,7 @@ describe("runLocalModelApiStatus", () => {
     expect(view.providerSupported).toBe(true);
   });
 
-  it.each(["mir", "mojo", "dsh", "codex"])("未证明零工具的 %s 不伪称 B17 支持", (provider) => {
+  it.each(["mir", "mojo", "dsh"])("未证明零工具的 %s 不伪称 B17 支持", (provider) => {
     expect(runLocalModelApiStatus(makeConfig({ provider })).providerSupported).toBe(false);
   });
 
@@ -51,37 +61,43 @@ describe("runLocalModelApiStatus", () => {
   });
 });
 
-describe("resolveModelApiStatusFromEnv", () => {
-  it("未提供（缺少 PASEO_MODEL_API_* 配置）返回 null", () => {
-    expect(resolveModelApiStatusFromEnv({})).toBeNull();
+describe("resolveModelApiStatusFromHome", () => {
+  it("未配置时返回 enabled=false 与 null 视图", () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), "paseo-model-api-status-"));
+    roots.push(home);
+    expect(resolveModelApiStatusFromHome(home)).toEqual({ enabled: false, view: null });
   });
 
-  it("仅提供 token 但缺 grants 时返回 null", () => {
-    expect(
-      resolveModelApiStatusFromEnv({
-        PASEO_MODEL_API_CLIENT_TOKEN: "secret",
+  it("从持久化配置文件读取脱敏状态", () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), "paseo-model-api-status-"));
+    roots.push(home);
+    const configPath = modelApiConfigPath(home);
+    mkdirSync(path.dirname(configPath), { recursive: true });
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        ...makeConfig({ provider: "claude" }),
       }),
-    ).toBeNull();
-  });
-
-  it("提供完整配置返回脱敏视图", () => {
-    const view = resolveModelApiStatusFromEnv({
-      PASEO_MODEL_API_CLIENT_TOKEN: "secret",
-      PASEO_MODEL_API_GRANTS:
-        "default=anthropic/claude-sonnet-4-20250514,fast=anthropic/claude-haiku-4-20250514",
-      PASEO_MODEL_API_PROVIDER: "mojo",
-    });
-    expect(view).not.toBeNull();
-    expect(view).toMatchObject({
-      provider: "mojo",
-      providerSupported: false,
+    );
+    const result = resolveModelApiStatusFromHome(home);
+    expect(result.enabled).toBe(true);
+    expect(result.view).toMatchObject({
+      provider: "claude",
+      providerSupported: true,
       grantAliases: ["default", "fast"],
       clientTokenSet: true,
     });
-    // 脱敏：视图对象不应包含 clientToken 明文与 grant.model。
-    const serialized = JSON.stringify(view);
-    expect(serialized).not.toContain("secret");
+    const serialized = JSON.stringify(result);
+    expect(serialized).not.toContain("secret-token-123");
     expect(serialized).not.toContain("anthropic/claude-sonnet-4-20250514");
-    expect(serialized).not.toContain("anthropic/claude-haiku-4-20250514");
+  });
+
+  it("配置为关闭时 enabled=false", () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), "paseo-model-api-status-"));
+    roots.push(home);
+    const configPath = modelApiConfigPath(home);
+    mkdirSync(path.dirname(configPath), { recursive: true });
+    writeFileSync(configPath, JSON.stringify(makeConfig({ enabled: false })));
+    expect(resolveModelApiStatusFromHome(home).enabled).toBe(false);
   });
 });

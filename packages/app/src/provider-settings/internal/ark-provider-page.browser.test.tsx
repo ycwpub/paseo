@@ -77,6 +77,7 @@ vi.mock("@/runtime/host-runtime", () => ({
 
 const connection: ArkConnection = {
   id: "ark-stable",
+  providerType: "ark",
   providerName: "团队 API",
   endpoint: "model-a",
   api_key: "TEAM_KEY",

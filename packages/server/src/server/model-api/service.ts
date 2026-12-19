@@ -23,6 +23,8 @@ export interface StartInvocationRequest {
   id: string;
   model: string;
   deadlineMs?: number;
+  /** 按请求生效的并发上限，缺省使用服务创建时的 maxConcurrency。 */
+  maxConcurrency?: number;
 }
 
 export type StartRejectReason =
@@ -88,7 +90,8 @@ export function createModelInvocationService(
     if (invocations.has(request.id)) {
       return { ok: false, reason: "duplicate-id" };
     }
-    if (runningCount() >= maxConcurrency) {
+    const concurrencyLimit = request.maxConcurrency ?? maxConcurrency;
+    if (runningCount() >= concurrencyLimit) {
       return { ok: false, reason: "concurrency-limit" };
     }
     if (invocations.size >= maxInvocations) {

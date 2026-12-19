@@ -136,6 +136,7 @@ function openModelSheet(connection: ArkConnection, modelId?: string) {
 const catalogHeader = { title: "Provider catalog" };
 const providerConnection: ArkConnection = {
   id: "ark-stable",
+  providerType: "ark",
   endpoint: "ep-browser",
   api_key: "PASEO_ARK_BROWSER_KEY",
   base_url: "http://localhost:18884/v3",

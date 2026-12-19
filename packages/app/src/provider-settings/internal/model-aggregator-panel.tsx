@@ -1182,7 +1182,7 @@ function SaveCard({ issues, busySave, busyInstall, onSave, onSaveInstall }: Save
   );
 }
 
-export function ModelAggregatorPanel({ serverId }: PanelProps) {
+export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
   const enabled = useHostFeature(serverId, "modelAggregator");
   const host = useAggregatorHost(serverId, enabled);
   const styles = useAggregatorStyles();
@@ -1421,7 +1421,7 @@ export function ModelAggregatorPanel({ serverId }: PanelProps) {
   const logs = host.status?.logs ?? "";
 
   return (
-    <SettingsSection title="透明聚合" testID="model-aggregator-panel">
+    <SettingsSection title="模型聚合透明代理" testID="model-aggregator-settings-page">
       <OverviewCard
         status={host.status}
         loadError={host.loadError}

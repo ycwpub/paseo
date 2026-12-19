@@ -1,6 +1,7 @@
 # 内置透明模型聚合代理
 
-Paseo 内置透明模型聚合代理，在提供方页面的“模型代理”旁提供“透明聚合”入口。
+Paseo 内置透明模型聚合代理，在“Agent 与模型”主页面展示多个聚合来源与“配置”入口，
+配置表单位于二级页面。
 代理运行时是与 daemon 分离的零依赖 Node 服务，只做同协议 HTTP 转发
 （Responses、Chat Completions、Messages），不做协议转换，也不自动切换模型、
 重放任务或重试已开始返回的流；跨协议转换仍由独立 LiteLLM 网关承担。
@@ -82,9 +83,9 @@ Linux 未开启 linger 时提示登录前不保证启动；其他平台明确提
   配置与密钥存储 `store.ts`、独立运行器 `aggregator-runner.mjs`、OS 服务
   `autostart.ts`、Codex 接入 `codex-profile.ts`、旧代理导入 `import-existing.ts`、
   路径与 Node 运行时探测 `paths.ts` / `node-runtime.ts`，以及会话薄接线 `session.ts`。
-- App 面板位于 `packages/app/src/provider-settings/internal/model-aggregator-panel.tsx`
-  与 `model-aggregator-form.ts`，挂载在现有提供方列表的“模型代理”旁；旧主机无
-  `modelAggregator` 能力时不渲染、不发起状态查询。
+- App 主页面概览位于 `model-aggregator-overview.tsx`，二级配置页位于
+  `model-aggregator-panel.tsx` 与 `model-aggregator-form.ts`，挂载在现有“Agent 与模型”
+  列表；旧主机无 `modelAggregator` 能力时不渲染、不发起状态查询。
 - 共享 session、websocket、client 与权限表仅作薄接线。
 - 严格项目网络模式继续拒绝共享本地代理，避免绕过项目网络边界。
 

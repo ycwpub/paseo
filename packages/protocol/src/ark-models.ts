@@ -1,6 +1,8 @@
 import { z } from "zod";
 
 export const ARK_AGENTS = ["codex", "claude", "traecli", "opencode"] as const;
+export const ARK_PROVIDER_TYPES = ["ark"] as const;
+export const ARK_DEFAULT_PROVIDER_TYPE = "ark";
 export const ARK_WIRE_APIS = ["responses", "chat_completions", "messages"] as const;
 export const ARK_DEFAULT_BASE_URL = "https://ark-cn-beijing.bytedance.net/api";
 export const ARK_DEFAULT_WIRE_API = "responses";
@@ -11,6 +13,8 @@ export const ARK_MODEL_TOKENS_PER_MINUTE_MAX = 100_000_000;
 export const ARK_MODEL_MAX_CONCURRENCY_MAX = 10_000;
 
 export const ArkAgentSchema = z.enum(ARK_AGENTS);
+export const ArkProviderTypeSchema = z.enum(ARK_PROVIDER_TYPES);
+export type ArkProviderType = z.infer<typeof ArkProviderTypeSchema>;
 export const WireApiSchema = z.enum(ARK_WIRE_APIS);
 export const ArkConnectionIdSchema = z
   .string()
@@ -93,6 +97,8 @@ export const ArkLegacyAliasesSchema = z.object({
 
 export const ArkConnectionInputSchema = z.object({
   id: ArkConnectionIdSchema.optional(),
+  /** 内置 API 提供方类型；旧连接缺省归为方舟。 */
+  providerType: ArkProviderTypeSchema.default(ARK_DEFAULT_PROVIDER_TYPE),
   // Default-model projection for legacy consumers; empty providers project an empty string.
   endpoint: z.string().regex(/^\S*$/).default(""),
   // This is a reference, never the credential value.
@@ -145,6 +151,7 @@ export const ArkConnectionsPatchSchema = z
   .record(
     ArkConnectionIdSchema,
     ArkConnectionSchema.partial().extend({
+      providerType: ArkProviderTypeSchema.optional(),
       endpoint: z.string().regex(/^\S*$/).optional(),
       base_url: ArkBaseUrlSchema.optional(),
       wire_api: WireApiSchema.optional(),

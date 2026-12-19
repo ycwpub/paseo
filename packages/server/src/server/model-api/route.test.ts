@@ -6,12 +6,13 @@ import { createModelApiRoute, createModelApiStatusRoute, type NativeInfer } from
 import { createModelInvocationService, type ModelInvocationService } from "./service.js";
 
 const config: ModelApiConfig = {
+  enabled: true,
   clientToken: "secret-token",
   grants: [{ alias: "gpt-4", model: "gpt-4-real" }],
   maxBodyBytes: 10_000,
   maxConcurrency: 2,
   defaultDeadlineMs: 10_000,
-  provider: "mir",
+  provider: "claude",
 };
 
 const VALID_BODY = JSON.stringify({
@@ -145,6 +146,31 @@ const validChatRequest = () =>
   });
 
 describe("model API chat completions route", () => {
+  it("配置关闭时返回 503，配置读取函数动态切换后立即生效", async () => {
+    let current: ModelApiConfig | undefined = { ...config, enabled: false };
+    const nativeInfer = createNativeInfer("hello");
+    const service = createService();
+    const route = createModelApiRoute({
+      config: () => current,
+      service,
+      nativeInfer,
+      logger: { warn: vi.fn() },
+    });
+    const disabledResponse = createResponseHarness();
+    route(validChatRequest(), disabledResponse.response, vi.fn());
+    await vi.waitFor(() => expect(disabledResponse.response.json).toHaveBeenCalledTimes(1));
+    expect(disabledResponse.getStatusCode()).toBe(503);
+    expect(disabledResponse.getBody()).toEqual({ error: "model API 未开启" });
+    expect(nativeInfer).not.toHaveBeenCalled();
+
+    current = { ...config, enabled: true };
+    const enabledResponse = createResponseHarness();
+    route(validChatRequest(), enabledResponse.response, vi.fn());
+    await vi.waitFor(() => expect(enabledResponse.response.json).toHaveBeenCalledTimes(1));
+    expect(enabledResponse.getStatusCode()).toBe(200);
+    expect(nativeInfer).toHaveBeenCalledTimes(1);
+  });
+
   it("输出校验跨过 deadline 时 complete 的 null 不能渲染成 200", async () => {
     let nowCalls = 0;
     const startTime = Date.now();

@@ -56,6 +56,9 @@ export type SettingsView =
       initialScope: Scope;
     }
   | { kind: "model-scenario"; serverId: string; scenarioId?: string }
+  | { kind: "model-gateway"; serverId: string }
+  | { kind: "model-aggregator"; serverId: string }
+  | { kind: "model-api"; serverId: string }
   | { kind: "memory-page"; serverId: string; page: HostMemorySettingsPage }
   | { kind: "resource-sync"; serverId: string; page: HostResourceSyncPage }
   | {
@@ -124,7 +127,12 @@ export function returnFromSettings(view: SettingsView): void {
 }
 
 function returnFromFeatureSettings(view: Exclude<SettingsView, CoreSettingsView>) {
-  if (view.kind === "model-scenario") {
+  if (
+    view.kind === "model-scenario" ||
+    view.kind === "model-gateway" ||
+    view.kind === "model-aggregator" ||
+    view.kind === "model-api"
+  ) {
     router.dismissTo(buildSettingsHostSectionRoute(view.serverId, "providers"));
     return;
   }

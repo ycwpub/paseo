@@ -25,6 +25,7 @@ export {
 } from "./host-execution/execution-profile-command.js";
 export {
   runLocalModelApiStatus,
-  resolveModelApiStatusFromEnv,
+  resolveModelApiStatusFromHome,
+  modelApiConfigPath,
   type ModelApiStatusView,
 } from "./model-api/command.js";

@@ -299,7 +299,6 @@ const HOST_SECTION_ITEMS: HostSectionItem[] = [
     icon: MessageCircle,
   },
   { id: "usage", labelKey: "settings.hostSections.usage", icon: Gauge },
-  { id: "model-api", labelKey: "settings.hostSections.modelApi", icon: Cpu },
   {
     id: "system-processes",
     labelKey: "settings.hostSections.systemProcesses",
@@ -1419,6 +1418,15 @@ interface SettingsDetailHeaderCallbacks {
   backFromDetail: () => void;
 }
 
+const SIMPLE_HOST_DETAIL_HEADERS: Partial<
+  Record<SettingsView["kind"], Pick<SettingsDetailHeader, "title" | "Icon">>
+> = {
+  project: { title: "项目设置", Icon: FolderGit2 },
+  "model-gateway": { title: "模型协议转换代理", Icon: Network },
+  "model-aggregator": { title: "模型聚合透明代理", Icon: Boxes },
+  "model-api": { title: "对外提供模型能力", Icon: Cpu },
+};
+
 function resolveSettingsDetailHeader(input: {
   view: SettingsView;
   channelDetailNavigation: LarkChannelDetailNavigation | null;
@@ -1459,9 +1467,8 @@ function resolveSettingsDetailHeader(input: {
       onBack: callbacks.backFromDetail,
     };
   }
-  if (view.kind === "project") {
-    return { title: "项目设置", Icon: FolderGit2, onBack: callbacks.backFromDetail };
-  }
+  const simpleHeader = SIMPLE_HOST_DETAIL_HEADERS[view.kind];
+  if (simpleHeader) return { ...simpleHeader, onBack: callbacks.backFromDetail };
   if (view.kind === "memory") {
     return {
       title: view.memoryId
@@ -1833,6 +1840,9 @@ function SettingsScreenContent({
       view.kind === "cli-login-profile" ||
       view.kind === "process-editor" ||
       view.kind === "model-scenario" ||
+      view.kind === "model-gateway" ||
+      view.kind === "model-aggregator" ||
+      view.kind === "model-api" ||
       view.kind === "usage-budget"
     ) {
       returnFromSettings(view);

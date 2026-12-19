@@ -4,7 +4,8 @@
  *
  * This file is intentionally dependency-free and self-contained so it can be
  * installed into a private directory and keep running independently of Paseo.
- * It is a protocol-preserving reverse proxy: no request/response conversion.
+ * It is a protocol-preserving reverse proxy; cross-protocol requests are
+ * delegated to an on-demand installed LiteLLM child process on this same port.
  *
  * Configuration is a private runtime snapshot (runtime.json, mode 0600):
  * {
@@ -20,8 +21,10 @@
 
 import http from "node:http";
 import https from "node:https";
-import { createHash, timingSafeEqual } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { access, chmod, readFile, stat, writeFile } from "node:fs/promises";
+import { createServer as createNetServer } from "node:net";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
@@ -243,6 +246,7 @@ function buildUpstreamUrl(baseUrl, incomingPathname, search) {
 
 let currentSnapshot = null;
 let snapshotMtimeMs = 0;
+let snapshotRevision = 0;
 
 async function loadSnapshot(force = false) {
   try {
@@ -255,6 +259,7 @@ async function loadSnapshot(force = false) {
     }
     currentSnapshot = parsed;
     snapshotMtimeMs = info.mtimeMs;
+    snapshotRevision += 1;
     return currentSnapshot;
   } catch (error) {
     if (!currentSnapshot) throw error;
@@ -1798,8 +1803,16 @@ async function handleQuotaCoordinatorRequest(req, res) {
   sendJson(res, 404, { error: { message: "not found" } });
 }
 
-/* oxlint-disable complexity, no-nested-ternary -- Protocol conversion mirrors Requests, Chat Completions and Messages without external runtime dependencies. */
 /* --------------------------- protocol conversion -------------------------- */
+
+const CONVERSION_CONFIG_FILE = path.join(path.dirname(RUNTIME_FILE), "conversion-litellm.json");
+
+class ConversionRuntimeError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "ConversionRuntimeError";
+  }
+}
 
 function inferProtocolFromPath(pathname) {
   if (pathname === "/messages" || pathname.endsWith("/messages")) return "messages";
@@ -1809,1260 +1822,380 @@ function inferProtocolFromPath(pathname) {
   return undefined;
 }
 
-function protocolPath(wireApi) {
-  if (wireApi === "messages") return "/messages";
-  if (wireApi === "responses") return "/responses";
-  return "/chat/completions";
+function inboundProtocolPath(wireApi) {
+  if (wireApi === "messages") return "/v1/messages";
+  if (wireApi === "responses") return "/v1/responses";
+  return "/v1/chat/completions";
 }
 
-function contentText(content) {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .map((part) => {
-      if (typeof part === "string") return part;
-      if (!part || typeof part !== "object") return "";
-      if (typeof part.text === "string") return part.text;
-      return "";
-    })
-    .filter(Boolean)
-    .join("\n");
+function protocolApiBase(target, wireApi) {
+  let base = String(target?.baseUrl || "").replace(/\/+$/u, "");
+  const sourceType = target?.sourceType;
+  if (sourceType === "ark") {
+    const url = new URL(base);
+    let pathname = url.pathname.replace(/\/+$/u, "");
+    if (pathname.endsWith("/v3")) pathname = pathname.slice(0, -3);
+    else if (pathname.endsWith("/compatible/v1"))
+      pathname = pathname.slice(0, -"/compatible/v1".length);
+    pathname += wireApi === "messages" ? "/compatible/v1" : "/v3";
+    url.pathname = pathname || "/";
+    url.search = "";
+    url.hash = "";
+    base = url.toString().replace(/\/+$/u, "");
+  }
+  if (wireApi === "messages") base = base.replace(/\/v1\/?$/u, "");
+  return base;
 }
 
-function contentImages(content) {
-  if (!Array.isArray(content)) return [];
-  const images = [];
-  for (const part of content) {
-    if (!part || typeof part !== "object") continue;
-    if (part.type === "image_url") {
-      const url = typeof part.image_url === "string" ? part.image_url : part.image_url?.url;
-      if (typeof url === "string" && url) images.push(url);
-    } else if (part.type === "input_image") {
-      const url = typeof part.image_url === "string" ? part.image_url : part.image_url?.url;
-      if (typeof url === "string" && url) images.push(url);
-    } else if (part.type === "image" && part.source) {
-      if (typeof part.source.url === "string") images.push(part.source.url);
-      else if (typeof part.source.data === "string") {
-        const media = part.source.media_type || "image/png";
-        images.push(`data:${media};base64,${part.source.data}`);
-      }
+function conversionTargetEntries(snapshot) {
+  const entries = [];
+  for (const target of snapshot.targets || []) {
+    const wires = targetWireApis(target);
+    const wire = wires[0] || "responses";
+    for (const upstream of target.models || []) {
+      if (typeof upstream !== "string" || !upstream) continue;
+      entries.push({
+        exposedModel: mapUpstreamModelId(target, upstream),
+        upstreamModel: upstream,
+        wire,
+        targetId: target.id,
+      });
     }
   }
-  return images;
-}
-
-function normalizeToolChoice(choice) {
-  if (choice === undefined || choice === null) return undefined;
-  if (typeof choice === "string") return choice;
-  if (typeof choice !== "object") return undefined;
-  if (choice.type === "auto") return "auto";
-  if (choice.type === "any" || choice.type === "required") return "required";
-  if (choice.type === "none") return "none";
-  if (choice.type === "function") return { name: choice.function?.name ?? choice.name };
-  if (choice.type === "tool" && typeof choice.name === "string") return { name: choice.name };
-  if (typeof choice.name === "string") return { name: choice.name };
-  return undefined;
-}
-
-function parseChatCanonical(json) {
-  const canonical = { system: "", messages: [], tools: [], stream: json.stream === true };
-  const systemParts = [];
-  for (const message of Array.isArray(json.messages) ? json.messages : []) {
-    if (!message || typeof message !== "object") continue;
-    if (message.role === "system" || message.role === "developer") {
-      const text = contentText(message.content);
-      if (text) systemParts.push(text);
-      continue;
-    }
-    if (message.role === "tool") {
-      canonical.messages.push({
-        role: "tool",
-        content: contentText(message.content),
-        toolCallId: message.tool_call_id,
-      });
-      continue;
-    }
-    if (message.role === "assistant") {
-      const toolCalls = [];
-      for (const call of Array.isArray(message.tool_calls) ? message.tool_calls : []) {
-        if (!call || typeof call !== "object") continue;
-        toolCalls.push({
-          id: call.id || `call_${toolCalls.length}`,
-          name: call.function?.name || call.name || "",
-          arguments:
-            typeof call.function?.arguments === "string"
-              ? call.function.arguments
-              : JSON.stringify(call.function?.arguments ?? call.arguments ?? {}),
-        });
-      }
-      canonical.messages.push({
-        role: "assistant",
-        content: contentText(message.content),
-        ...(toolCalls.length ? { toolCalls } : {}),
-      });
-      continue;
-    }
-    canonical.messages.push({
-      role: "user",
-      content: contentText(message.content),
-      images: contentImages(message.content),
+  for (const route of effectiveRoutes(snapshot)) {
+    if (route.match !== "exact" || !route.modelOverride || !route.pattern) continue;
+    const target = (snapshot.targets || []).find((item) => item.id === route.targetId);
+    if (!target || !isTargetEnabled(target)) continue;
+    entries.push({
+      exposedModel: route.pattern,
+      upstreamModel: route.modelOverride,
+      wire: targetWireApis(target)[0] || "responses",
+      targetId: target.id,
     });
   }
-  canonical.system = systemParts.join("\n\n");
-  for (const tool of Array.isArray(json.tools) ? json.tools : []) {
-    if (!tool || typeof tool !== "object") continue;
-    const fn = tool.function ?? tool;
-    if (typeof fn.name !== "string" || !fn.name) continue;
-    canonical.tools.push({
-      name: fn.name,
-      description: typeof fn.description === "string" ? fn.description : undefined,
-      parameters: fn.parameters ?? { type: "object", properties: {} },
-    });
-  }
-  canonical.toolChoice = normalizeToolChoice(json.tool_choice);
-  canonical.maxTokens =
-    typeof json.max_tokens === "number"
-      ? json.max_tokens
-      : typeof json.max_completion_tokens === "number"
-        ? json.max_completion_tokens
-        : undefined;
-  if (typeof json.temperature === "number") canonical.temperature = json.temperature;
-  if (typeof json.top_p === "number") canonical.topP = json.top_p;
-  if (typeof json.stop === "string") canonical.stop = [json.stop];
-  else if (Array.isArray(json.stop))
-    canonical.stop = json.stop.filter((s) => typeof s === "string");
-  return canonical;
+  return entries;
 }
 
-function parseMessagesCanonical(json) {
-  const canonical = { system: "", messages: [], tools: [], stream: json.stream === true };
-  if (typeof json.system === "string") canonical.system = json.system;
-  else if (Array.isArray(json.system)) canonical.system = contentText(json.system);
-  for (const message of Array.isArray(json.messages) ? json.messages : []) {
-    if (!message || typeof message !== "object") continue;
-    const blocks =
-      typeof message.content === "string"
-        ? [{ type: "text", text: message.content }]
-        : Array.isArray(message.content)
-          ? message.content
-          : [];
-    if (message.role === "assistant") {
-      const toolCalls = [];
-      let text = "";
-      for (const block of blocks) {
-        if (!block || typeof block !== "object") continue;
-        if (block.type === "text" || typeof block.text === "string") text += block.text || "";
-        if (block.type === "tool_use") {
-          toolCalls.push({
-            id: block.id || `call_${toolCalls.length}`,
-            name: block.name || "",
-            arguments:
-              typeof block.input === "string" ? block.input : JSON.stringify(block.input ?? {}),
-          });
-        }
-      }
-      canonical.messages.push({
-        role: "assistant",
-        content: text,
-        ...(toolCalls.length ? { toolCalls } : {}),
-      });
-      continue;
-    }
-    const userText = [];
-    const images = [];
-    const toolResults = [];
-    for (const block of blocks) {
-      if (!block || typeof block !== "object") continue;
-      if (block.type === "tool_result") {
-        toolResults.push({
-          role: "tool",
-          content: contentText(block.content),
-          toolCallId: block.tool_use_id,
-        });
-        continue;
-      }
-      if (block.type === "text" || typeof block.text === "string") userText.push(block.text || "");
-      else if (block.type === "image" && block.source) {
-        if (typeof block.source.url === "string") images.push(block.source.url);
-        else if (typeof block.source.data === "string") {
-          images.push(`data:${block.source.media_type || "image/png"};base64,${block.source.data}`);
-        }
-      }
-    }
-    if (userText.length || images.length) {
-      canonical.messages.push({ role: "user", content: userText.join("\n"), images });
-    }
-    canonical.messages.push(...toolResults);
-  }
-  for (const tool of Array.isArray(json.tools) ? json.tools : []) {
-    if (!tool || typeof tool !== "object" || typeof tool.name !== "string" || !tool.name) continue;
-    canonical.tools.push({
-      name: tool.name,
-      description: typeof tool.description === "string" ? tool.description : undefined,
-      parameters: tool.input_schema ?? { type: "object", properties: {} },
-    });
-  }
-  canonical.toolChoice = normalizeToolChoice(json.tool_choice);
-  if (typeof json.max_tokens === "number") canonical.maxTokens = json.max_tokens;
-  if (typeof json.temperature === "number") canonical.temperature = json.temperature;
-  if (typeof json.top_p === "number") canonical.topP = json.top_p;
-  if (Array.isArray(json.stop_sequences))
-    canonical.stop = json.stop_sequences.filter((s) => typeof s === "string");
-  return canonical;
-}
+let conversionDynamicEntries = new Map();
+let activeConversionChild = null;
+let conversionSpawnPromise = null;
+let snapshotRevisionSeen = 0;
+const conversionChildren = new Set();
 
-function parseResponsesCanonical(json) {
-  const canonical = { system: "", messages: [], tools: [], stream: json.stream === true };
-  const systemParts = [];
-  if (typeof json.instructions === "string" && json.instructions)
-    systemParts.push(json.instructions);
-  const items =
-    typeof json.input === "string"
-      ? [{ role: "user", content: json.input }]
-      : Array.isArray(json.input)
-        ? json.input
-        : [];
-  for (const item of items) {
-    if (!item || typeof item !== "object") continue;
-    if (item.type === "function_call") {
-      const last = canonical.messages[canonical.messages.length - 1];
-      const call = {
-        id: item.call_id || item.id || `call_${Math.random().toString(36).slice(2, 8)}`,
-        name: item.name || "",
-        arguments:
-          typeof item.arguments === "string"
-            ? item.arguments
-            : JSON.stringify(item.arguments ?? {}),
-      };
-      if (last && last.role === "assistant") {
-        last.toolCalls = [...(last.toolCalls || []), call];
-      } else {
-        canonical.messages.push({ role: "assistant", content: "", toolCalls: [call] });
-      }
-      continue;
-    }
-    if (item.type === "function_call_output") {
-      canonical.messages.push({
-        role: "tool",
-        content: typeof item.output === "string" ? item.output : contentText(item.output),
-        toolCallId: item.call_id,
-      });
-      continue;
-    }
-    const role = item.role || (item.type === "message" ? item.role : undefined);
-    if (role === "system" || role === "developer") {
-      const text = contentText(item.content);
-      if (text) systemParts.push(text);
-      continue;
-    }
-    if (role === "assistant") {
-      const toolCalls = Array.isArray(item.tool_calls)
-        ? item.tool_calls.map((call, index) => ({
-            id: call.id || `call_${index}`,
-            name: call.function?.name || call.name || "",
-            arguments:
-              typeof call.function?.arguments === "string"
-                ? call.function.arguments
-                : JSON.stringify(call.function?.arguments ?? {}),
-          }))
-        : [];
-      canonical.messages.push({
-        role: "assistant",
-        content: contentText(item.content),
-        ...(toolCalls.length ? { toolCalls } : {}),
-      });
-      continue;
-    }
-    canonical.messages.push({
-      role: "user",
-      content: contentText(item.content),
-      images: contentImages(item.content),
-    });
-  }
-  canonical.system = systemParts.join("\n\n");
-  for (const tool of Array.isArray(json.tools) ? json.tools : []) {
-    if (!tool || typeof tool !== "object") continue;
-    const fn = tool.function ?? tool;
-    if (typeof fn.name !== "string" || !fn.name) continue;
-    canonical.tools.push({
-      name: fn.name,
-      description: typeof fn.description === "string" ? fn.description : undefined,
-      parameters: fn.parameters ?? { type: "object", properties: {} },
-    });
-  }
-  canonical.toolChoice = normalizeToolChoice(json.tool_choice);
-  if (typeof json.max_output_tokens === "number") canonical.maxTokens = json.max_output_tokens;
-  if (typeof json.temperature === "number") canonical.temperature = json.temperature;
-  if (typeof json.top_p === "number") canonical.topP = json.top_p;
-  return canonical;
-}
-
-function parseCanonicalRequest(protocol, json) {
-  if (protocol === "messages") return parseMessagesCanonical(json);
-  if (protocol === "responses") return parseResponsesCanonical(json);
-  return parseChatCanonical(json);
-}
-
-function buildChatRequestBody(canonical, model) {
-  const messages = [];
-  if (canonical.system) messages.push({ role: "system", content: canonical.system });
-  for (const message of canonical.messages) {
-    if (message.role === "tool") {
-      messages.push({
-        role: "tool",
-        tool_call_id: message.toolCallId,
-        content: message.content || "",
-      });
-      continue;
-    }
-    if (message.role === "assistant") {
-      messages.push({
-        role: "assistant",
-        content: message.content || null,
-        ...(message.toolCalls?.length
-          ? {
-              tool_calls: message.toolCalls.map((call) => ({
-                id: call.id,
-                type: "function",
-                function: { name: call.name, arguments: call.arguments },
-              })),
-            }
-          : {}),
-      });
-      continue;
-    }
-    if (message.images?.length) {
-      messages.push({
-        role: "user",
-        content: [
-          ...(message.content ? [{ type: "text", text: message.content }] : []),
-          ...message.images.map((url) => ({ type: "image_url", image_url: { url } })),
-        ],
-      });
-    } else {
-      messages.push({ role: "user", content: message.content || "" });
-    }
-  }
-  const body = {
-    model,
-    messages,
-    ...(canonical.stream ? { stream: true } : {}),
-    ...(canonical.maxTokens !== undefined ? { max_tokens: canonical.maxTokens } : {}),
-    ...(canonical.temperature !== undefined ? { temperature: canonical.temperature } : {}),
-    ...(canonical.topP !== undefined ? { top_p: canonical.topP } : {}),
-    ...(canonical.stop?.length ? { stop: canonical.stop } : {}),
-  };
-  if (canonical.tools?.length) {
-    body.tools = canonical.tools.map((tool) => ({
-      type: "function",
-      function: {
-        name: tool.name,
-        ...(tool.description ? { description: tool.description } : {}),
-        parameters: tool.parameters ?? { type: "object", properties: {} },
-      },
-    }));
-  }
-  if (canonical.toolChoice !== undefined) {
-    if (typeof canonical.toolChoice === "string") body.tool_choice = canonical.toolChoice;
-    else body.tool_choice = { type: "function", function: { name: canonical.toolChoice.name } };
-  }
-  return body;
-}
-
-function buildMessagesRequestBody(canonical, model) {
-  const messages = [];
-  const pushMessage = (role, blocks) => {
-    if (!blocks.length) return;
-    const last = messages[messages.length - 1];
-    if (last && last.role === role) last.content.push(...blocks);
-    else messages.push({ role, content: blocks });
-  };
-  for (const message of canonical.messages) {
-    if (message.role === "tool") {
-      pushMessage("user", [
-        {
-          type: "tool_result",
-          tool_use_id: message.toolCallId,
-          content: [{ type: "text", text: message.content || "" }],
-        },
-      ]);
-      continue;
-    }
-    if (message.role === "assistant") {
-      const blocks = [];
-      if (message.content) blocks.push({ type: "text", text: message.content });
-      for (const call of message.toolCalls || []) {
-        let input = {};
-        try {
-          input = JSON.parse(call.arguments || "{}");
-        } catch {
-          input = {};
-        }
-        blocks.push({ type: "tool_use", id: call.id, name: call.name, input });
-      }
-      pushMessage("assistant", blocks);
-      continue;
-    }
-    const blocks = [];
-    if (message.content) blocks.push({ type: "text", text: message.content });
-    for (const url of message.images || []) {
-      const match = /^data:([^;]+);base64,(.*)$/s.exec(url);
-      blocks.push(
-        match
-          ? {
-              type: "image",
-              source: { type: "base64", media_type: match[1], data: match[2] },
-            }
-          : { type: "image", source: { type: "url", url } },
-      );
-    }
-    pushMessage("user", blocks);
-  }
-  const body = {
-    model,
-    messages,
-    max_tokens: canonical.maxTokens ?? 4096,
-    ...(canonical.system ? { system: canonical.system } : {}),
-    ...(canonical.stream ? { stream: true } : {}),
-    ...(canonical.temperature !== undefined ? { temperature: canonical.temperature } : {}),
-    ...(canonical.topP !== undefined ? { top_p: canonical.topP } : {}),
-    ...(canonical.stop?.length ? { stop_sequences: canonical.stop } : {}),
-  };
-  if (canonical.tools?.length) {
-    body.tools = canonical.tools.map((tool) => ({
-      name: tool.name,
-      ...(tool.description ? { description: tool.description } : {}),
-      input_schema: tool.parameters ?? { type: "object", properties: {} },
-    }));
-  }
-  if (canonical.toolChoice !== undefined) {
-    if (canonical.toolChoice === "auto") body.tool_choice = { type: "auto" };
-    else if (canonical.toolChoice === "required") body.tool_choice = { type: "any" };
-    else if (canonical.toolChoice === "none") body.tool_choice = { type: "none" };
-    else body.tool_choice = { type: "tool", name: canonical.toolChoice.name };
-  }
-  return body;
-}
-
-function buildResponsesRequestBody(canonical, model) {
-  const input = [];
-  for (const message of canonical.messages) {
-    if (message.role === "tool") {
-      input.push({
-        type: "function_call_output",
-        call_id: message.toolCallId,
-        output: message.content || "",
-      });
-      continue;
-    }
-    if (message.role === "assistant") {
-      if (message.content) {
-        input.push({
-          role: "assistant",
-          content: [{ type: "output_text", text: message.content }],
-        });
-      }
-      for (const call of message.toolCalls || []) {
-        input.push({
-          type: "function_call",
-          call_id: call.id,
-          name: call.name,
-          arguments: call.arguments || "{}",
-        });
-      }
-      continue;
-    }
-    const content = [];
-    if (message.content) content.push({ type: "input_text", text: message.content });
-    for (const url of message.images || []) {
-      content.push({ type: "input_image", image_url: url });
-    }
-    input.push({ role: "user", content: content.length ? content : "" });
-  }
-  const body = {
-    model,
-    input,
-    ...(canonical.system ? { instructions: canonical.system } : {}),
-    ...(canonical.stream ? { stream: true } : {}),
-    ...(canonical.maxTokens !== undefined ? { max_output_tokens: canonical.maxTokens } : {}),
-    ...(canonical.temperature !== undefined ? { temperature: canonical.temperature } : {}),
-    ...(canonical.topP !== undefined ? { top_p: canonical.topP } : {}),
-  };
-  if (canonical.tools?.length) {
-    body.tools = canonical.tools.map((tool) => ({
-      type: "function",
-      name: tool.name,
-      ...(tool.description ? { description: tool.description } : {}),
-      parameters: tool.parameters ?? { type: "object", properties: {} },
-    }));
-  }
-  if (canonical.toolChoice !== undefined) {
-    body.tool_choice =
-      typeof canonical.toolChoice === "string"
-        ? canonical.toolChoice
-        : { type: "function", name: canonical.toolChoice.name };
-  }
-  return body;
-}
-
-function buildUpstreamRequestBody(protocol, canonical, model) {
-  if (protocol === "messages") return buildMessagesRequestBody(canonical, model);
-  if (protocol === "responses") return buildResponsesRequestBody(canonical, model);
-  return buildChatRequestBody(canonical, model);
-}
-
-function usageFromRaw(usage) {
-  if (!usage || typeof usage !== "object") return undefined;
-  const input =
-    Number(usage.input_tokens || 0) +
-    Number(usage.cache_creation_input_tokens || 0) +
-    Number(usage.cache_read_input_tokens || 0) +
-    Number(usage.prompt_tokens || 0);
-  const output = Number(usage.output_tokens || 0) + Number(usage.completion_tokens || 0);
-  const total = Number(usage.total_tokens || 0) || input + output;
-  if (!input && !output && !total) return undefined;
-  return { input, output, total };
-}
-
-function normalizeFinishReason(reason) {
-  if (!reason || typeof reason !== "string") return undefined;
-  if (reason === "end_turn" || reason === "stop" || reason === "stop_sequence") return "stop";
-  if (reason === "max_tokens" || reason === "length") return "length";
-  if (reason === "tool_use" || reason === "tool_calls" || reason === "function_call")
-    return "tool_calls";
-  if (reason === "content_filter") return "content_filter";
-  return reason;
-}
-
-function parseResponseCanonical(protocol, json) {
-  const result = {
-    id: json?.id,
-    model: json?.model,
-    text: "",
-    toolCalls: [],
-    finishReason: undefined,
-    usage: undefined,
-  };
-  if (protocol === "messages") {
-    for (const block of Array.isArray(json?.content) ? json.content : []) {
-      if (block?.type === "text") result.text += block.text || "";
-      else if (block?.type === "tool_use") {
-        result.toolCalls.push({
-          id: block.id || `call_${result.toolCalls.length}`,
-          name: block.name || "",
-          arguments: JSON.stringify(block.input ?? {}),
-        });
-      }
-    }
-    result.finishReason = normalizeFinishReason(json?.stop_reason);
-    result.usage = usageFromRaw(json?.usage);
-    return result;
-  }
-  if (protocol === "responses") {
-    for (const item of Array.isArray(json?.output) ? json.output : []) {
-      if (item?.type === "message") {
-        result.text += contentText(item.content);
-      } else if (item?.type === "function_call") {
-        result.toolCalls.push({
-          id: item.call_id || item.id || `call_${result.toolCalls.length}`,
-          name: item.name || "",
-          arguments:
-            typeof item.arguments === "string"
-              ? item.arguments
-              : JSON.stringify(item.arguments ?? {}),
-        });
-      }
-    }
-    result.finishReason =
-      json?.status === "incomplete" ? "length" : result.toolCalls.length ? "tool_calls" : "stop";
-    result.usage = usageFromRaw(json?.usage);
-    return result;
-  }
-  const choice = json?.choices?.[0];
-  const message = choice?.message;
-  if (message) {
-    result.text = contentText(message.content);
-    for (const call of Array.isArray(message.tool_calls) ? message.tool_calls : []) {
-      result.toolCalls.push({
-        id: call.id || `call_${result.toolCalls.length}`,
-        name: call.function?.name || call.name || "",
-        arguments:
-          typeof call.function?.arguments === "string"
-            ? call.function.arguments
-            : JSON.stringify(call.function?.arguments ?? {}),
-      });
-    }
-  }
-  result.finishReason =
-    normalizeFinishReason(choice?.finish_reason) ||
-    (result.toolCalls.length ? "tool_calls" : "stop");
-  result.usage = usageFromRaw(json?.usage);
-  return result;
-}
-
-function finishReasonFor(protocol, finishReason) {
-  if (protocol === "messages") {
-    if (finishReason === "length") return "max_tokens";
-    if (finishReason === "tool_calls") return "tool_use";
-    if (finishReason === "stop") return "end_turn";
-    return finishReason || "end_turn";
-  }
-  if (
-    finishReason === "tool_calls" ||
-    finishReason === "length" ||
-    finishReason === "content_filter"
-  )
-    return finishReason;
-  return "stop";
-}
-
-function buildResponseJson(protocol, result, model, fallbackId) {
-  const id = result.id || fallbackId;
-  const usage = result.usage;
-  if (protocol === "messages") {
-    const content = [];
-    if (result.text) content.push({ type: "text", text: result.text });
-    for (const call of result.toolCalls) {
-      let input = {};
-      try {
-        input = JSON.parse(call.arguments || "{}");
-      } catch {
-        input = {};
-      }
-      content.push({ type: "tool_use", id: call.id, name: call.name, input });
-    }
-    return {
-      id: id || `msg_${Date.now().toString(36)}`,
-      type: "message",
-      role: "assistant",
-      model,
-      content,
-      stop_reason: finishReasonFor("messages", result.finishReason),
-      stop_sequence: null,
-      usage: { input_tokens: usage?.input || 0, output_tokens: usage?.output || 0 },
-    };
-  }
-  if (protocol === "responses") {
-    const output = [];
-    if (result.text || result.toolCalls.length === 0) {
-      output.push({
-        type: "message",
-        id: `msg_${id || Date.now().toString(36)}`,
-        role: "assistant",
-        status: "completed",
-        content: [{ type: "output_text", text: result.text, annotations: [] }],
-      });
-    }
-    for (const call of result.toolCalls) {
-      output.push({
-        type: "function_call",
-        id: `fc_${call.id}`,
-        call_id: call.id,
-        name: call.name,
-        arguments: call.arguments,
-        status: "completed",
-      });
-    }
-    return {
-      id: id || `resp_${Date.now().toString(36)}`,
-      object: "response",
-      created_at: Math.floor(Date.now() / 1000),
-      status: result.finishReason === "length" ? "incomplete" : "completed",
-      model,
-      output,
-      usage: {
-        input_tokens: usage?.input || 0,
-        output_tokens: usage?.output || 0,
-        total_tokens: usage?.total || (usage?.input || 0) + (usage?.output || 0),
-      },
-    };
-  }
-  const message = { role: "assistant", content: result.text || "" };
-  if (result.toolCalls.length) {
-    message.tool_calls = result.toolCalls.map((call, index) => ({
-      index,
-      id: call.id,
-      type: "function",
-      function: { name: call.name, arguments: call.arguments },
-    }));
-  }
-  return {
-    id: id || `chatcmpl_${Date.now().toString(36)}`,
-    object: "chat.completion",
-    created: Math.floor(Date.now() / 1000),
-    model,
-    choices: [
-      {
-        index: 0,
-        message,
-        finish_reason: finishReasonFor("chat_completions", result.finishReason),
-      },
-    ],
-    usage: {
-      prompt_tokens: usage?.input || 0,
-      completion_tokens: usage?.output || 0,
-      total_tokens: usage?.total || (usage?.input || 0) + (usage?.output || 0),
-    },
-  };
-}
-
-function createSseReader(onEvent) {
-  let buffer = "";
-  const flushEvent = (raw) => {
-    let eventName = "";
-    const dataLines = [];
-    for (const line of raw.split(/\r?\n/)) {
-      if (line.startsWith("event:")) eventName = line.slice(6).trim();
-      else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
-    }
-    if (dataLines.length || eventName) onEvent(eventName, dataLines.join("\n"));
-  };
-  return {
-    push(chunk) {
-      buffer += chunk;
-      for (;;) {
-        const match = /\r?\n\r?\n/.exec(buffer);
-        if (!match) break;
-        const raw = buffer.slice(0, match.index);
-        buffer = buffer.slice(match.index + match[0].length);
-        flushEvent(raw);
-      }
-    },
-    finish() {
-      if (buffer.trim()) {
-        const raw = buffer;
-        buffer = "";
-        flushEvent(raw);
-      }
-    },
-  };
-}
-
-function createDownstreamStreamWriter(res, protocol, meta) {
-  const id =
-    meta.id ||
-    `${protocol === "messages" ? "msg" : protocol === "responses" ? "resp" : "chatcmpl"}_${Date.now().toString(36)}`;
-  const created = Math.floor(Date.now() / 1000);
-  let started = false;
-  let finished = false;
-  let text = "";
-  let textBlockStarted = false;
-  const toolBlocks = [];
-  const toolByIndex = new Map();
-  let nextBlockIndex = 0;
-  let usage = { input: 0, output: 0, total: 0 };
-  let finishReason = "stop";
-
-  const writeEvent = (event, data) => {
-    if (res.writableEnded || res.destroyed) return;
-    if (event) res.write(`event: ${event}\n`);
-    res.write(`data: ${JSON.stringify(data)}\n\n`);
-  };
-  const start = () => {
-    if (started) return;
-    started = true;
-    if (protocol === "chat_completions") {
-      writeEvent(null, {
-        id,
-        object: "chat.completion.chunk",
-        created,
-        model: meta.model,
-        choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }],
-      });
-    } else if (protocol === "messages") {
-      writeEvent("message_start", {
-        type: "message_start",
-        message: {
-          id,
-          type: "message",
-          role: "assistant",
-          model: meta.model,
-          content: [],
-          stop_reason: null,
-          usage: { input_tokens: 0, output_tokens: 0 },
-        },
-      });
-    } else {
-      writeEvent("response.created", {
-        type: "response.created",
-        response: {
-          id,
-          object: "response",
-          created_at: created,
-          status: "in_progress",
-          model: meta.model,
-          output: [],
-        },
-      });
-    }
-  };
-  const ensureTextBlock = () => {
-    if (textBlockStarted) return;
-    textBlockStarted = true;
-    if (protocol === "messages") {
-      writeEvent("content_block_start", {
-        type: "content_block_start",
-        index: nextBlockIndex,
-        content_block: { type: "text", text: "" },
-      });
-      nextBlockIndex += 1;
-    } else if (protocol === "responses") {
-      writeEvent("response.output_item.added", {
-        type: "response.output_item.added",
-        output_index: 0,
-        item: {
-          type: "message",
-          id: `msg_${id}`,
-          role: "assistant",
-          status: "in_progress",
-          content: [],
-        },
-      });
-      writeEvent("response.content_part.added", {
-        type: "response.content_part.added",
-        item_id: `msg_${id}`,
-        output_index: 0,
-        content_index: 0,
-        part: { type: "output_text", text: "" },
-      });
-    }
-  };
-  return {
-    push(events) {
-      for (const event of events) {
-        if (event.type === "usage" && event.usage) {
-          usage = {
-            input: event.usage.input || usage.input,
-            output: event.usage.output || usage.output,
-            total: event.usage.total || (event.usage.input || 0) + (event.usage.output || 0),
-          };
-          continue;
-        }
-        if (event.type === "finish") {
-          finishReason = normalizeFinishReason(event.reason) || "stop";
-          continue;
-        }
-        if (event.type === "done") continue;
-        start();
-        if (event.type === "text_delta" && event.text) {
-          text += event.text;
-          if (protocol === "chat_completions") {
-            writeEvent(null, {
-              id,
-              object: "chat.completion.chunk",
-              created,
-              model: meta.model,
-              choices: [{ index: 0, delta: { content: event.text }, finish_reason: null }],
-            });
-          } else if (protocol === "messages") {
-            ensureTextBlock();
-            writeEvent("content_block_delta", {
-              type: "content_block_delta",
-              index: 0,
-              delta: { type: "text_delta", text: event.text },
-            });
-          } else {
-            ensureTextBlock();
-            writeEvent("response.output_text.delta", {
-              type: "response.output_text.delta",
-              item_id: `msg_${id}`,
-              output_index: 0,
-              content_index: 0,
-              delta: event.text,
-            });
-          }
-          continue;
-        }
-        if (event.type === "tool_call_start") {
-          let state = toolByIndex.get(event.index);
-          if (!state) {
-            state = {
-              index: event.index,
-              id: event.id || `call_${event.index}`,
-              name: event.name || "",
-              arguments: "",
-              blockIndex: undefined,
-            };
-            toolByIndex.set(event.index, state);
-            toolBlocks.push(state);
-          }
-          if (protocol === "chat_completions") {
-            writeEvent(null, {
-              id,
-              object: "chat.completion.chunk",
-              created,
-              model: meta.model,
-              choices: [
-                {
-                  index: 0,
-                  delta: {
-                    tool_calls: [
-                      {
-                        index: event.index,
-                        id: state.id,
-                        type: "function",
-                        function: { name: state.name, arguments: "" },
-                      },
-                    ],
-                  },
-                  finish_reason: null,
-                },
-              ],
-            });
-          } else if (protocol === "messages") {
-            state.blockIndex = nextBlockIndex;
-            nextBlockIndex += 1;
-            writeEvent("content_block_start", {
-              type: "content_block_start",
-              index: state.blockIndex,
-              content_block: { type: "tool_use", id: state.id, name: state.name, input: {} },
-            });
-          } else {
-            state.outputIndex = toolBlocks.length - 1;
-            writeEvent("response.output_item.added", {
-              type: "response.output_item.added",
-              output_index: state.outputIndex,
-              item: {
-                type: "function_call",
-                id: `fc_${state.id}`,
-                call_id: state.id,
-                name: state.name,
-                arguments: "",
-                status: "in_progress",
-              },
-            });
-          }
-          continue;
-        }
-        if (event.type === "tool_call_delta") {
-          const state = toolByIndex.get(event.index);
-          if (!state) continue;
-          state.arguments += event.arguments || "";
-          if (protocol === "chat_completions") {
-            writeEvent(null, {
-              id,
-              object: "chat.completion.chunk",
-              created,
-              model: meta.model,
-              choices: [
-                {
-                  index: 0,
-                  delta: {
-                    tool_calls: [
-                      { index: event.index, function: { arguments: event.arguments || "" } },
-                    ],
-                  },
-                  finish_reason: null,
-                },
-              ],
-            });
-          } else if (protocol === "messages") {
-            writeEvent("content_block_delta", {
-              type: "content_block_delta",
-              index: state.blockIndex,
-              delta: { type: "input_json_delta", partial_json: event.arguments || "" },
-            });
-          } else {
-            writeEvent("response.function_call_arguments.delta", {
-              type: "response.function_call_arguments.delta",
-              item_id: `fc_${state.id}`,
-              output_index: state.outputIndex,
-              delta: event.arguments || "",
-            });
-          }
-          continue;
-        }
-        if (event.type === "error") {
-          writeEvent("error", {
-            type: "error",
-            error: { type: "api_error", message: event.message || "upstream error" },
-          });
-        }
-      }
-    },
-    end() {
-      if (finished) return;
-      finished = true;
-      start();
-      if (protocol === "chat_completions") {
-        writeEvent(null, {
-          id,
-          object: "chat.completion.chunk",
-          created,
-          model: meta.model,
-          choices: [
-            {
-              index: 0,
-              delta: {},
-              finish_reason: finishReasonFor("chat_completions", finishReason),
-            },
-          ],
-          usage: {
-            prompt_tokens: usage.input,
-            completion_tokens: usage.output,
-            total_tokens: usage.total || usage.input + usage.output,
-          },
-        });
-        if (!res.writableEnded && !res.destroyed) res.write("data: [DONE]\n\n");
-      } else if (protocol === "messages") {
-        if (textBlockStarted)
-          writeEvent("content_block_stop", { type: "content_block_stop", index: 0 });
-        for (const state of toolBlocks) {
-          if (state.blockIndex !== undefined) {
-            writeEvent("content_block_stop", {
-              type: "content_block_stop",
-              index: state.blockIndex,
-            });
-          }
-        }
-        writeEvent("message_delta", {
-          type: "message_delta",
-          delta: { stop_reason: finishReasonFor("messages", finishReason), stop_sequence: null },
-          usage: { output_tokens: usage.output },
-        });
-        writeEvent("message_stop", { type: "message_stop" });
-      } else {
-        const output = [];
-        if (textBlockStarted) {
-          output.push({
-            type: "message",
-            id: `msg_${id}`,
-            role: "assistant",
-            status: "completed",
-            content: [{ type: "output_text", text, annotations: [] }],
-          });
-          writeEvent("response.output_text.done", {
-            type: "response.output_text.done",
-            item_id: `msg_${id}`,
-            output_index: 0,
-            content_index: 0,
-            text,
-          });
-          writeEvent("response.content_part.done", {
-            type: "response.content_part.done",
-            item_id: `msg_${id}`,
-            output_index: 0,
-            content_index: 0,
-            part: { type: "output_text", text, annotations: [] },
-          });
-          writeEvent("response.output_item.done", {
-            type: "response.output_item.done",
-            output_index: 0,
-            item: output[0],
-          });
-        }
-        for (const state of toolBlocks) {
-          output.push({
-            type: "function_call",
-            id: `fc_${state.id}`,
-            call_id: state.id,
-            name: state.name,
-            arguments: state.arguments,
-            status: "completed",
-          });
-          writeEvent("response.function_call_arguments.done", {
-            type: "response.function_call_arguments.done",
-            item_id: `fc_${state.id}`,
-            output_index: state.outputIndex,
-            arguments: state.arguments,
-          });
-          writeEvent("response.output_item.done", {
-            type: "response.output_item.done",
-            output_index: state.outputIndex,
-            item: output[state.outputIndex] || {
-              type: "function_call",
-              id: `fc_${state.id}`,
-              call_id: state.id,
-              name: state.name,
-              arguments: state.arguments,
-              status: "completed",
-            },
-          });
-        }
-        const response = {
-          id,
-          object: "response",
-          created_at: created,
-          status: finishReason === "length" ? "incomplete" : "completed",
-          model: meta.model,
-          output,
-          usage: {
-            input_tokens: usage.input,
-            output_tokens: usage.output,
-            total_tokens: usage.total || usage.input + usage.output,
-          },
-        };
-        writeEvent("response.completed", { type: "response.completed", response });
-      }
-      if (!res.writableEnded && !res.destroyed) res.end();
-    },
-  };
-}
-
-function createUpstreamEventParser(protocol, emit) {
-  let currentToolIndex = -1;
-  const toolMap = new Map();
-  const handleJson = (json) => {
-    if (!json || typeof json !== "object") return;
-    if (json.type === "error" || json.error) {
-      emit({ type: "error", message: json.error?.message || json.message || "upstream error" });
-      return;
-    }
-    if (protocol === "messages") {
-      if (json.type === "message_start") {
-        const usage = usageFromRaw(json.message?.usage);
-        if (usage) emit({ type: "usage", usage });
-        return;
-      }
-      if (json.type === "content_block_start") {
-        const block = json.content_block || {};
-        if (block.type === "tool_use") {
-          currentToolIndex += 1;
-          toolMap.set(json.index, currentToolIndex);
-          emit({
-            type: "tool_call_start",
-            index: currentToolIndex,
-            id: block.id,
-            name: block.name,
-          });
-        }
-        return;
-      }
-      if (json.type === "content_block_delta") {
-        if (json.delta?.type === "text_delta" && json.delta.text) {
-          emit({ type: "text_delta", text: json.delta.text });
-        } else if (json.delta?.type === "input_json_delta") {
-          const toolIndex = toolMap.get(json.index);
-          if (toolIndex !== undefined)
-            emit({
-              type: "tool_call_delta",
-              index: toolIndex,
-              arguments: json.delta.partial_json || "",
-            });
-        }
-        return;
-      }
-      if (json.type === "message_delta") {
-        const usage = usageFromRaw(json.usage);
-        if (usage) emit({ type: "usage", usage });
-        if (json.delta?.stop_reason) emit({ type: "finish", reason: json.delta.stop_reason });
-        return;
-      }
-      if (json.type === "message_stop") {
-        emit({ type: "done" });
-      }
-      return;
-    }
-    if (protocol === "responses") {
-      if (json.type === "response.output_item.added" && json.item?.type === "function_call") {
-        const index = json.output_index ?? 0;
-        currentToolIndex += 1;
-        toolMap.set(index, currentToolIndex);
-        emit({
-          type: "tool_call_start",
-          index: currentToolIndex,
-          id: json.item.call_id || json.item.id,
-          name: json.item.name,
-        });
-        return;
-      }
-      if (json.type === "response.output_text.delta") {
-        if (json.delta) emit({ type: "text_delta", text: json.delta });
-        return;
-      }
-      if (json.type === "response.function_call_arguments.delta") {
-        const toolIndex = toolMap.get(json.output_index ?? 0);
-        if (toolIndex !== undefined)
-          emit({ type: "tool_call_delta", index: toolIndex, arguments: json.delta || "" });
-        return;
-      }
-      if (
-        json.type === "response.completed" ||
-        json.type === "response.incomplete" ||
-        json.type === "response.failed"
-      ) {
-        const usage = usageFromRaw(json.response?.usage);
-        if (usage) emit({ type: "usage", usage });
-        const status = json.response?.status;
-        emit({ type: "finish", reason: status === "incomplete" ? "length" : "stop" });
-        emit({ type: "done" });
-        return;
-      }
-      if (json.type === "response.created") return;
-      return;
-    }
-    const choice = json.choices?.[0];
-    if (choice?.delta) {
-      if (choice.delta.content) emit({ type: "text_delta", text: choice.delta.content });
-      for (const call of Array.isArray(choice.delta.tool_calls) ? choice.delta.tool_calls : []) {
-        const index = call.index ?? 0;
-        if (!toolMap.has(index)) {
-          currentToolIndex += 1;
-          toolMap.set(index, currentToolIndex);
-          emit({
-            type: "tool_call_start",
-            index: currentToolIndex,
-            id: call.id || `call_${currentToolIndex}`,
-            name: call.function?.name || call.name || "",
-          });
-        }
-        if (call.function?.arguments) {
-          emit({
-            type: "tool_call_delta",
-            index: toolMap.get(index),
-            arguments: call.function.arguments,
-          });
-        }
-      }
-      if (choice.finish_reason) emit({ type: "finish", reason: choice.finish_reason });
-    }
-    const usage = usageFromRaw(json.usage);
-    if (usage) emit({ type: "usage", usage });
-  };
-
-  if (protocol === "chat_completions") {
-    const reader = createSseReader((_event, data) => {
-      if (!data || data === "[DONE]") return;
-      try {
-        handleJson(JSON.parse(data));
-      } catch {
-        /* ignore malformed frame */
-      }
-    });
-    return { push: (chunk) => reader.push(chunk), finish: () => reader.finish() };
-  }
-  if (protocol === "messages") {
-    const reader = createSseReader((_event, data) => {
-      if (!data) return;
-      try {
-        handleJson(JSON.parse(data));
-      } catch {
-        /* ignore malformed frame */
-      }
-    });
-    return { push: (chunk) => reader.push(chunk), finish: () => reader.finish() };
-  }
-  const reader = createSseReader((_event, data) => {
-    if (!data) return;
-    try {
-      handleJson(JSON.parse(data));
-    } catch {
-      /* ignore malformed frame */
-    }
+function conversionSignature(runtime) {
+  const dynamic = [...conversionDynamicEntries.values()]
+    .map((entry) => ({
+      exposedModel: entry.exposedModel,
+      upstreamModel: entry.upstreamModel,
+      wire: entry.wire,
+      targetId: entry.targetId,
+    }))
+    .sort((a, b) =>
+      `${a.exposedModel}\u0000${a.targetId}`.localeCompare(`${b.exposedModel}\u0000${b.targetId}`),
+    );
+  return JSON.stringify({
+    revision: snapshotRevision,
+    interpreter: runtime.interpreter,
+    litellm: runtime.litellm,
+    dynamic,
   });
-  return { push: (chunk) => reader.push(chunk), finish: () => reader.finish() };
 }
 
-function buildConvertedUpstreamBody(inboundProtocol, targetWireApi, json, upstreamModel) {
-  const canonical = parseCanonicalRequest(inboundProtocol, json);
-  const body = buildUpstreamRequestBody(targetWireApi, canonical, upstreamModel);
-  if (targetWireApi === "responses" && canonical.stream) {
-    body.stream = true;
+function buildConversionConfig(snapshot) {
+  const entries = new Map();
+  for (const entry of conversionTargetEntries(snapshot)) {
+    if (!entry.exposedModel) continue;
+    entries.set(entry.exposedModel, entry);
   }
-  return body;
+  for (const entry of conversionDynamicEntries.values()) entries.set(entry.exposedModel, entry);
+  const env = {};
+  const modelList = [];
+  let index = 0;
+  for (const entry of entries.values()) {
+    if (!entry.exposedModel) continue;
+    const target = (snapshot.targets || []).find((item) => item.id === entry.targetId);
+    if (!target) continue;
+    const wire = entry.wire || "responses";
+    const secret = resolveAuthSecret(target.auth) || "unused";
+    const keyName = `AGGREGATOR_CONV_KEY_${index}`;
+    env[keyName] = secret;
+    const auth = target.auth || { type: "none" };
+    const litellmParams = {
+      model: `${wire === "messages" ? "anthropic/" : "openai/"}${entry.upstreamModel}`,
+      api_base: protocolApiBase(target, wire),
+      api_key: `os.environ/${keyName}`,
+      ...(wire === "chat_completions" ? { use_chat_completions_api: true } : {}),
+      ...(auth.type === "header" && auth.headerName
+        ? { extra_headers: { [auth.headerName]: `${auth.valuePrefix || ""}${secret}` } }
+        : {}),
+    };
+    modelList.push({
+      model_name: entry.exposedModel,
+      litellm_params: litellmParams,
+      model_info: { mode: wire === "responses" ? "responses" : "chat" },
+    });
+    index += 1;
+  }
+  return {
+    env,
+    config: {
+      model_list: modelList,
+      general_settings: { master_key: "os.environ/AGGREGATOR_CONVERSION_TOKEN" },
+      litellm_settings: {
+        drop_params: false,
+        set_verbose: false,
+        turn_off_message_logging: true,
+      },
+    },
+  };
 }
 
-/* oxlint-enable complexity, no-nested-ternary */
+async function conversionRuntimeFor(snapshot) {
+  const configured = snapshot?.conversionRuntime;
+  const interpreter = configured?.interpreter || process.env.AGGREGATOR_LITELLM_PYTHON || "";
+  const litellm = configured?.litellm || process.env.AGGREGATOR_LITELLM_PATH || "";
+  if (!interpreter || !litellm) {
+    throw new ConversionRuntimeError(
+      "协议转换运行环境未安装：请在模型聚合代理配置页检查并安装 Python、venv 与 LiteLLM。",
+    );
+  }
+  const interpreterExists = await access(interpreter).then(
+    () => true,
+    () => false,
+  );
+  if (!interpreterExists) {
+    throw new ConversionRuntimeError(
+      `协议转换 Python 解释器不存在（${interpreter}）：请在模型聚合代理配置页检查并安装运行环境。`,
+    );
+  }
+  const packageExists = await access(path.join(litellm, "litellm")).then(
+    () => true,
+    () => false,
+  );
+  if (!packageExists) {
+    throw new ConversionRuntimeError(
+      `协议转换 LiteLLM 包不存在（${litellm}）：请在模型聚合代理配置页检查并安装运行环境。`,
+    );
+  }
+  return { interpreter, litellm };
+}
+
+function freeLoopbackPort() {
+  return new Promise((resolve, reject) => {
+    const server = createNetServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+function redactLine(line, secrets) {
+  let text = line;
+  for (const value of secrets) {
+    if (typeof value === "string" && value) text = text.split(value).join("[redacted]");
+  }
+  return text;
+}
+
+function retireConversionChild(record) {
+  if (!record || record.retiring) return;
+  record.retiring = true;
+  if (record.active === 0) {
+    record.child.kill("SIGTERM");
+    return;
+  }
+  record.retireTimer = setTimeout(() => record.child.kill("SIGTERM"), 60_000);
+  record.retireTimer.unref?.();
+}
+
+function releaseConversionChild(record) {
+  if (!record) return;
+  record.active = Math.max(0, record.active - 1);
+  if (record.retiring && record.active === 0) {
+    clearTimeout(record.retireTimer);
+    record.child.kill("SIGTERM");
+  }
+}
+
+async function spawnConversionChild(runtime, snapshot, signature) {
+  const { env: configEnv, config } = buildConversionConfig(snapshot);
+  await writeFile(CONVERSION_CONFIG_FILE, JSON.stringify(config, null, 2), { mode: 0o600 });
+  await chmod(CONVERSION_CONFIG_FILE, 0o600).catch(() => undefined);
+  const token = `sk-paseo-conv-${randomBytes(18).toString("hex")}`;
+  const port = await freeLoopbackPort();
+  if (!port) throw new ConversionRuntimeError("无法为 LiteLLM 分配本地回环端口。");
+  const secrets = [token, ...Object.values(configEnv)];
+  const childEnv = {
+    ...process.env,
+    PYTHONPATH: runtime.litellm,
+    LITELLM_LOCAL_MODEL_COST_MAP: "True",
+    LITELLM_LOG: "ERROR",
+    AGGREGATOR_CONVERSION_TOKEN: token,
+    ...configEnv,
+  };
+  let stderrTail = "";
+  const child = spawn(
+    runtime.interpreter,
+    [
+      "-c",
+      "from litellm.proxy.proxy_cli import run_server; run_server()",
+      "--config",
+      CONVERSION_CONFIG_FILE,
+      "--host",
+      "127.0.0.1",
+      "--port",
+      String(port),
+    ],
+    { env: childEnv, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  const record = {
+    child,
+    port,
+    token,
+    signature,
+    active: 0,
+    retiring: false,
+    exited: false,
+    stderrTail: () => stderrTail,
+  };
+  const consume = (stream, label) => {
+    let buffer = "";
+    stream.on("data", (chunk) => {
+      buffer += chunk.toString("utf8");
+      let newline = buffer.indexOf("\n");
+      while (newline >= 0) {
+        const raw = buffer.slice(0, newline).replace(/\r$/u, "");
+        buffer = buffer.slice(newline + 1);
+        if (raw.trim()) {
+          const text = redactLine(raw, secrets);
+          if (label === "stderr") {
+            stderrTail = (stderrTail + "\n" + text).slice(-4000);
+          }
+          log({
+            level: "info",
+            msg: "conversion runtime",
+            stream: label,
+            line: text.slice(0, 2000),
+          });
+        }
+        newline = buffer.indexOf("\n");
+      }
+      if (buffer.length > 100_000) buffer = buffer.slice(-4000);
+    });
+    stream.on("error", () => undefined);
+  };
+  consume(child.stdout, "stdout");
+  consume(child.stderr, "stderr");
+  child.on("error", (error) => {
+    stderrTail = (stderrTail + "\n" + String(error?.message || error)).slice(-4000);
+    log({
+      level: "error",
+      msg: "conversion runtime spawn error",
+      error: String(error?.message || error),
+    });
+  });
+  conversionChildren.add(record);
+  child.on("exit", (code, signal) => {
+    record.exited = true;
+    conversionChildren.delete(record);
+    if (activeConversionChild === record) activeConversionChild = null;
+    log({ level: "warn", msg: "conversion runtime exited", code, signal });
+  });
+  const timeoutMs = Number(process.env.AGGREGATOR_CONVERSION_READY_TIMEOUT_MS || 30_000);
+  const deadline = Date.now() + timeoutMs;
+  let healthy = false;
+  for (;;) {
+    if (record.exited) break;
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/health/liveliness`, {
+        headers: { authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(1500),
+      });
+      if (response.ok) {
+        healthy = true;
+        break;
+      }
+    } catch {
+      /* LiteLLM is still importing. */
+    }
+    if (Date.now() > deadline) break;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  if (!healthy) {
+    child.kill("SIGTERM");
+    const detail = redactLine(stderrTail().trim(), secrets).slice(-1200);
+    throw new ConversionRuntimeError(
+      `LiteLLM 协议转换服务启动失败${detail ? `：${detail}` : "，请检查运行环境安装状态与聚合代理日志。"}`,
+    );
+  }
+  const previous = activeConversionChild;
+  activeConversionChild = record;
+  if (previous && previous !== record) retireConversionChild(previous);
+  log({
+    level: "info",
+    msg: "conversion runtime ready",
+    port,
+    models: config.model_list.length,
+  });
+  return record;
+}
+
+async function ensureConversionBackend(snapshot, spec) {
+  if (snapshotRevisionSeen !== snapshotRevision) {
+    snapshotRevisionSeen = snapshotRevision;
+    conversionDynamicEntries = new Map();
+  }
+  const runtime = await conversionRuntimeFor(snapshot);
+  const dynamicKey = `${spec.target.id}\u0000${spec.wire}\u0000${spec.exposedModel}`;
+  const existing = conversionDynamicEntries.get(dynamicKey);
+  if (
+    !existing ||
+    existing.upstreamModel !== spec.upstreamModel ||
+    existing.wire !== spec.wire ||
+    existing.targetId !== spec.target.id
+  ) {
+    conversionDynamicEntries.set(dynamicKey, {
+      exposedModel: spec.exposedModel,
+      upstreamModel: spec.upstreamModel,
+      wire: spec.wire,
+      targetId: spec.target.id,
+    });
+  }
+  const signature = conversionSignature(runtime);
+  if (
+    activeConversionChild &&
+    !activeConversionChild.exited &&
+    activeConversionChild.signature === signature
+  ) {
+    activeConversionChild.active += 1;
+    return activeConversionChild;
+  }
+  while (true) {
+    const pending = conversionSpawnPromise;
+    if (!pending) break;
+    await pending.catch(() => undefined);
+    if (
+      activeConversionChild &&
+      !activeConversionChild.exited &&
+      activeConversionChild.signature === signature
+    ) {
+      activeConversionChild.active += 1;
+      return activeConversionChild;
+    }
+  }
+  conversionSpawnPromise = spawnConversionChild(runtime, snapshot, signature);
+  try {
+    const record = await conversionSpawnPromise;
+    record.active += 1;
+    return record;
+  } finally {
+    conversionSpawnPromise = null;
+  }
+}
+
 /* ------------------------------- forwarding ------------------------------ */
 
 function readBody(req, maxBytes) {
@@ -3130,6 +2263,7 @@ function hasClientCredential(headers) {
   return typeof apiKey === "string" && apiKey.trim().length > 0;
 }
 
+// oxlint-disable-next-line complexity -- Forwarding coordinates conversion child leases, quota, concurrency and pass-through streaming.
 function forward({
   req,
   res,
@@ -3145,12 +2279,11 @@ function forward({
   conversion,
 }) {
   const incomingUrl = new URL(req.url, "http://aggregator.local");
-  const targetUrl = resolveForwardTargetUrl(
-    resolved.target,
-    conversion ? conversion.to : inboundWireApi,
-    incomingUrl,
-    upstreamPathname,
-  );
+  const targetUrl = conversion
+    ? new URL(
+        `http://127.0.0.1:${conversion.backend.port}${inboundProtocolPath(conversion.from)}${incomingUrl.search}`,
+      )
+    : resolveForwardTargetUrl(resolved.target, inboundWireApi, incomingUrl, upstreamPathname);
 
   const headers = {};
   for (const [key, value] of Object.entries(req.headers)) {
@@ -3160,7 +2293,17 @@ function forward({
   }
 
   let payload = body;
-  if (resolved.modelChanged && body.length) {
+  if (conversion) {
+    try {
+      const json = JSON.parse(body.toString("utf8"));
+      if (json && typeof json === "object" && !json.model && conversion.exposedModel) {
+        json.model = conversion.exposedModel;
+        payload = Buffer.from(JSON.stringify(json), "utf8");
+      }
+    } catch {
+      /* validated before; keep bytes unchanged */
+    }
+  } else if (resolved.modelChanged && body.length) {
     try {
       const json = JSON.parse(body.toString("utf8"));
       if (json && typeof json === "object") {
@@ -3175,15 +2318,26 @@ function forward({
   if (conversion) {
     headers["content-type"] = "application/json";
     delete headers["accept-encoding"];
-    if (conversion.to === "messages" && !headers["anthropic-version"]) {
+    delete headers.authorization;
+    delete headers["x-api-key"];
+    headers.authorization = `Bearer ${conversion.backend.token}`;
+    headers["x-api-key"] = conversion.backend.token;
+    if (conversion.from === "messages" && !headers["anthropic-version"]) {
       headers["anthropic-version"] = "2023-06-01";
     }
+  } else {
+    stripSyntheticCredentials(headers);
+    if (!hasClientCredential(headers)) applyAuth(headers, resolved.target);
   }
-  stripSyntheticCredentials(headers);
-  if (!hasClientCredential(headers)) applyAuth(headers, resolved.target);
 
   let quotaSettled = false;
   let concurrencyReleased = false;
+  let conversionReleased = false;
+  const releaseConversion = () => {
+    if (!conversion?.backend || conversionReleased) return;
+    conversionReleased = true;
+    releaseConversionChild(conversion.backend);
+  };
   const releaseConcurrency = (reason) => {
     if (!concurrencyLease || concurrencyReleased) return;
     concurrencyReleased = true;
@@ -3264,6 +2418,7 @@ function forward({
           }
         }
         releaseConcurrency("finished");
+        releaseConversion();
         log({
           level: "info",
           msg: "forward",
@@ -3285,132 +2440,23 @@ function forward({
         if (okStatus) settleQuotaConservative("upstream_stream_error");
         else releaseQuota("upstream_stream_error");
         releaseConcurrency("upstream_stream_error");
+        releaseConversion();
       });
       upstreamRes.on("close", () => {
         if (upstreamCompleted) return;
         if (okStatus) settleQuotaConservative("upstream_stream_closed");
         else releaseQuota("upstream_stream_closed");
         releaseConcurrency("upstream_stream_closed");
+        releaseConversion();
       });
 
-      if (!conversion) {
-        if (collector) upstreamRes.on("data", (chunk) => collector.feed(chunk));
-        upstreamRes.on("end", () => {
-          upstreamCompleted = true;
-          finishQuota();
-        });
-        res.writeHead(statusCode, outHeaders);
-        upstreamRes.pipe(res);
-        return;
-      }
-      if (!okStatus) {
-        res.writeHead(statusCode, outHeaders);
-        upstreamRes.pipe(res);
-        upstreamRes.on("end", () => {
-          upstreamCompleted = true;
-          finishQuota();
-        });
-        return;
-      }
-
-      const requestedStream = conversion.requestedStream === true;
-      if (isSse || requestedStream) {
-        const streamHeaders = { ...outHeaders };
-        delete streamHeaders["content-length"];
-        streamHeaders["content-type"] = "text/event-stream; charset=utf-8";
-        streamHeaders["cache-control"] = "no-cache, no-transform";
-        res.writeHead(statusCode, streamHeaders);
-        const writer = createDownstreamStreamWriter(res, conversion.from, {
-          id: conversion.requestId,
-          model: conversion.requestedModel || resolved.upstreamModel,
-        });
-        let parsedAny = false;
-        if (isSse) {
-          const parser = createUpstreamEventParser(conversion.to, (event) => {
-            writer.push([event]);
-          });
-          upstreamRes.on("data", (chunk) => {
-            if (collector) collector.feed(chunk);
-            parser.push(chunk.toString("utf8"));
-          });
-          upstreamRes.on("end", () => {
-            upstreamCompleted = true;
-            parser.finish();
-            writer.end();
-            finishQuota();
-          });
-        } else {
-          const chunks = [];
-          upstreamRes.on("data", (chunk) => {
-            if (collector) collector.feed(chunk);
-            chunks.push(chunk);
-          });
-          upstreamRes.on("end", () => {
-            upstreamCompleted = true;
-            try {
-              const json = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-              const canonical = parseResponseCanonical(conversion.to, json);
-              const events = [];
-              if (canonical.usage) events.push({ type: "usage", usage: canonical.usage });
-              if (canonical.text) events.push({ type: "text_delta", text: canonical.text });
-              canonical.toolCalls.forEach((call, index) => {
-                events.push({ type: "tool_call_start", index, id: call.id, name: call.name });
-                if (call.arguments)
-                  events.push({ type: "tool_call_delta", index, arguments: call.arguments });
-              });
-              events.push({ type: "finish", reason: canonical.finishReason || "stop" });
-              events.push({ type: "done" });
-              writer.push(events);
-              parsedAny = true;
-            } catch {
-              writer.push([{ type: "error", message: "invalid upstream response" }]);
-            }
-            void parsedAny;
-            writer.end();
-            finishQuota();
-          });
-        }
-        return;
-      }
-
-      // Non-streaming JSON response conversion.
-      const chunks = [];
-      upstreamRes.on("data", (chunk) => {
-        if (collector) collector.feed(chunk);
-        chunks.push(chunk);
-      });
+      if (collector) upstreamRes.on("data", (chunk) => collector.feed(chunk));
       upstreamRes.on("end", () => {
         upstreamCompleted = true;
-        let json;
-        try {
-          json = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-        } catch {
-          res.writeHead(502, { "content-type": "application/json" });
-          res.end(JSON.stringify({ error: { message: "invalid upstream JSON response" } }));
-          finishQuota();
-          return;
-        }
-        if (json && json.error) {
-          res.writeHead(statusCode, { "content-type": "application/json" });
-          res.end(JSON.stringify(json));
-          finishQuota();
-          return;
-        }
-        const canonical = parseResponseCanonical(conversion.to, json);
-        const downstream = buildResponseJson(
-          conversion.from,
-          canonical,
-          conversion.requestedModel || json.model || resolved.upstreamModel,
-          json.id,
-        );
-        const responseText = JSON.stringify(downstream);
-        res.writeHead(200, {
-          "content-type": "application/json; charset=utf-8",
-          "content-length": String(Buffer.byteLength(responseText)),
-        });
-        res.end(responseText);
         finishQuota();
       });
+      res.writeHead(statusCode, outHeaders);
+      upstreamRes.pipe(res);
     },
   );
 
@@ -3424,6 +2470,7 @@ function forward({
     if (res.headersSent) settleQuotaConservative("upstream_request_error");
     else releaseQuota("upstream_request_error");
     releaseConcurrency("upstream_request_error");
+    releaseConversion();
     if (!res.headersSent) {
       sendJson(res, 502, {
         error: {
@@ -3440,6 +2487,7 @@ function forward({
   req.on("close", () => {
     if (!res.writableEnded) {
       releaseConcurrency("client_closed");
+      releaseConversion();
       upstreamReq.destroy();
     }
   });
@@ -3719,8 +2767,8 @@ async function dispatchForward(req, res, snap) {
   const needsConversion = Boolean(
     inboundProtocol && targetWireApi && targetWireApi !== inboundProtocol,
   );
-  let upstreamPathname;
-  let conversion;
+  const upstreamPathname = undefined;
+  let conversionRequest;
   if (needsConversion) {
     let originalJson;
     try {
@@ -3734,42 +2782,19 @@ async function dispatchForward(req, res, snap) {
       });
       return;
     }
-    const upstreamModel =
-      resolved.upstreamModel || (typeof originalJson.model === "string" ? originalJson.model : "");
-    let converted;
-    try {
-      converted = buildConvertedUpstreamBody(
-        inboundProtocol,
-        targetWireApi,
-        originalJson,
-        upstreamModel,
-      );
-    } catch (error) {
-      sendJson(res, 400, {
-        error: {
-          type: "aggregator_conversion_error",
-          message: `协议转换失败：${error?.message || error}`,
-        },
-      });
-      return;
-    }
-    body = Buffer.from(JSON.stringify(converted), "utf8");
-    upstreamPathname = protocolPath(targetWireApi);
-    conversion = {
+    const requestedModel =
+      typeof originalJson.model === "string" && originalJson.model.trim()
+        ? originalJson.model.trim()
+        : "";
+    const exposedModel = requestedModel || resolved.upstreamModel || "__default__";
+    const upstreamModel = resolved.upstreamModel || requestedModel || exposedModel;
+    conversionRequest = {
       from: inboundProtocol,
       to: targetWireApi,
-      requestedModel:
-        typeof originalJson.model === "string" ? originalJson.model : resolved.upstreamModel,
-      requestedStream: originalJson.stream === true,
-      requestId: converted.id,
+      requestedModel: requestedModel || exposedModel,
+      exposedModel,
+      upstreamModel,
     };
-    log({
-      level: "info",
-      msg: "protocol conversion",
-      target: resolved.target.id,
-      from: inboundProtocol,
-      to: targetWireApi,
-    });
   }
 
   const quota = resolveQuota(snap, resolved, body, model);
@@ -3887,7 +2912,37 @@ async function dispatchForward(req, res, snap) {
     });
   }
 
+  let conversionBackend;
   try {
+    let conversion;
+    if (conversionRequest) {
+      try {
+        conversionBackend = await ensureConversionBackend(snap, {
+          target: resolved.target,
+          wire: conversionRequest.to,
+          exposedModel: conversionRequest.exposedModel,
+          upstreamModel: conversionRequest.upstreamModel,
+        });
+      } catch (error) {
+        if (concurrencyLease) void lockGate.release(concurrencyLease);
+        if (lease) void quotaGate.release(lease);
+        sendJson(res, 503, {
+          error: {
+            type: "aggregator_conversion_unavailable",
+            message: error instanceof Error ? error.message : String(error),
+          },
+        });
+        return;
+      }
+      conversion = { ...conversionRequest, backend: conversionBackend };
+      log({
+        level: "info",
+        msg: "protocol conversion",
+        target: resolved.target.id,
+        from: conversion.from,
+        to: conversion.to,
+      });
+    }
     forward({
       req,
       res,
@@ -3903,6 +2958,7 @@ async function dispatchForward(req, res, snap) {
       conversion,
     });
   } catch (error) {
+    if (conversionBackend) releaseConversionChild(conversionBackend);
     if (concurrencyLease) void lockGate.release(concurrencyLease);
     if (lease) void quotaGate.release(lease);
     sendDispatchError(res, error);
@@ -3970,6 +3026,10 @@ for (const signal of ["SIGTERM", "SIGINT"]) {
   process.on(signal, () => {
     quotaLedger.close();
     lockManager.close();
+    for (const record of conversionChildren) {
+      clearTimeout(record.retireTimer);
+      record.child.kill("SIGTERM");
+    }
     server.close(() => process.exit(0));
   });
 }

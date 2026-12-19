@@ -96,6 +96,8 @@ export function useAggregatorHost(serverId: string, active = true) {
   return { status, loadError, busyKey, act, refresh };
 }
 
+export type AggregatorHostController = ReturnType<typeof useAggregatorHost>;
+
 export function paletteFor(dark: boolean) {
   return {
     dark,

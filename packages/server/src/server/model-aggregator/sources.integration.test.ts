@@ -285,7 +285,7 @@ describe("aggregator runner source types (end-to-end)", () => {
     });
   });
 
-  it("converts protocols outside a target's supported array to its first native wire API", async () => {
+  it("requires an installed conversion runtime for protocols outside a target's supported array", async () => {
     const before = captured.length;
     const response = await fetch(`${baseUrl}/v1/messages`, {
       method: "POST",
@@ -296,15 +296,14 @@ describe("aggregator runner source types (end-to-end)", () => {
         messages: [{ role: "user", content: "hi" }],
       }),
     });
-    expect(response.status).toBe(200);
-    const json = (await response.json()) as { type?: string; role?: string };
-    expect(json).toMatchObject({ type: "message", role: "assistant" });
-    const forwarded = captured.slice(before);
-    expect(forwarded).toHaveLength(1);
-    expect(forwarded[0]?.url).toBe("/api/v3/chat/completions");
-    const upstreamBody = JSON.parse(forwarded[0]!.body) as Record<string, unknown>;
-    expect(upstreamBody.model).toBe("ep-chat");
-    expect(upstreamBody.messages).toEqual([{ role: "user", content: "hi" }]);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({
+      error: {
+        type: "aggregator_conversion_unavailable",
+        message: expect.stringContaining("Python"),
+      },
+    });
+    expect(captured.slice(before)).toHaveLength(0);
   });
 
   it("applies unified ferry / ark / custom wire API suffix mappings and strips model prefix", async () => {

@@ -1,5 +1,12 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 model-aggregator-litellm-conversion
+
+协议转换仍与模型聚合代理共用监听端口，但不再内置 Node 转换或内置 Python/venv/LiteLLM：聚合代理协议层新增 `conversionRuntime` 状态与 `inspectConversionRuntime` / `installConversionRuntime` 动作，服务端新增 `ConversionRuntimeManager` 复用旧版模型网关安装目录、`installation-plan` 与 `installer`，按需检测本机 Python、venv、LiteLLM（已有环境复用、缺失时确认后下载安装），并将运行环境写入聚合运行快照。独立运行器移除 Node 协议转换实现，遇到跨协议请求时在同一端口内按需启动 LiteLLM 子进程，生成只含 `os.environ/` 引用的 `model_list` 配置并透明转发请求与 SSE，保持原有额度/并发与 usage 结算；未安装运行环境时返回 503 `aggregator_conversion_unavailable` 指引。聚合配置页恢复 Python/venv/LiteLLM 路径检查与确认安装面板，并移除“协议转换（内置）”说明。
+
+Owned：`packages/protocol/src/model-aggregator.ts`、`packages/server/src/server/model-aggregator/{conversion-runtime.ts,service.ts,store.ts,aggregator-runner.mjs,runner-source.ts,runner.integration.test.ts,sources.integration.test.ts,conversion-runtime.test.ts}`、`packages/app/src/provider-settings/internal/{model-conversion-runtime-panel.tsx,model-aggregator-host.ts,model-aggregator-panel.tsx,model-aggregator-panel.browser.test.tsx}`、`docs/product-extensions/{model-aggregator.md,model-gateway.md}`。
+验证：聚合代理/运行器/转换运行环境/模型网关定向测试、聚合面板 Chromium 浏览器定向测试、protocol/server typecheck、改动文件 oxlint 与 oxfmt 通过。未重启共享 6767 daemon。
+
 ## 2026-12-19 model-aggregator-control-conversion
 
 统一模型协调服务与模型聚合代理共用同一监听端口，通过 `/model/control` 路径提供健康检查

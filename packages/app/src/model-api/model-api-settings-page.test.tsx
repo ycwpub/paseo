@@ -1,8 +1,10 @@
 /**
  * @vitest-environment jsdom
  */
+/* eslint-disable react-perf/jsx-no-new-function-as-prop -- Test-only DOM event adapter for SelectField. */
 import React from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ModelApiSettingsPage } from "./model-api-settings-page";
 
@@ -42,7 +44,47 @@ const mock = vi.hoisted(() => ({
   connected: true,
 }));
 
+const providers = vi.hoisted(() => ({
+  entries: [] as ProviderSnapshotEntry[],
+  isLoading: false,
+}));
+
 vi.mock("./use-model-api", () => ({ useModelApi: () => mock.state }));
+vi.mock("@/hooks/use-providers-snapshot", () => ({
+  useProvidersSnapshot: () => ({ entries: providers.entries, isLoading: providers.isLoading }),
+}));
+vi.mock("@/components/ui/select-field", () => ({
+  SelectField: ({
+    label,
+    value,
+    options,
+    onChange,
+    disabled,
+    testID,
+  }: {
+    label: string;
+    value: string | null;
+    options: { id: string; value: string; label: string }[];
+    onChange: (value: string) => void;
+    disabled?: boolean;
+    testID?: string;
+  }) => (
+    <select
+      aria-label={label}
+      data-testid={testID}
+      value={value ?? ""}
+      disabled={disabled}
+      onChange={(event) => onChange(event.target.value)}
+    >
+      <option value="">请选择</option>
+      {options.map((option) => (
+        <option key={option.id} value={option.value}>
+          {option.label}
+        </option>
+      ))}
+    </select>
+  ),
+}));
 vi.mock("@/runtime/host-features", () => ({
   useHostFeature: () => mock.supported,
   useHostFeatureAvailability: () => mock.supported,
@@ -89,7 +131,26 @@ afterEach(() => {
   mock.state.config = null;
   mock.state.configReady = true;
   mock.state.saveConfig.mockResolvedValue({ config: null, error: null });
+  providers.entries = [];
+  providers.isLoading = false;
 });
+
+const claudeProvider: ProviderSnapshotEntry = {
+  provider: "claude",
+  status: "ready",
+  enabled: true,
+  models: [
+    { provider: "claude", id: "claude-sonnet-4-5", label: "Claude Sonnet 4.5" },
+    { provider: "claude", id: "claude-opus-4-1", label: "Claude Opus 4.1" },
+  ],
+};
+
+const codexProvider: ProviderSnapshotEntry = {
+  provider: "codex",
+  status: "ready",
+  enabled: true,
+  models: [{ provider: "codex", id: "gpt-5-codex", label: "GPT-5 Codex" }],
+};
 
 describe("ModelApiSettingsPage", () => {
   it("展示完整配置并支持一键开启", async () => {
@@ -136,6 +197,63 @@ describe("ModelApiSettingsPage", () => {
       ),
     );
     expect(mock.state.saveConfig).not.toHaveBeenCalled();
+  });
+
+  it("本机 Agent 模型 ID 从当前 Agent 的模型列表下拉选择", async () => {
+    mock.state.config = baseConfig;
+    providers.entries = [claudeProvider, codexProvider];
+    render(<ModelApiSettingsPage serverId="host" />);
+    const modelSelect = (await screen.findByTestId("model-api-grant-model-0")) as HTMLSelectElement;
+    await waitFor(() => expect(modelSelect.value).toBe("claude-sonnet-4-5"));
+    expect(screen.getByRole("option", { name: "Claude Opus 4.1" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: "GPT-5 Codex" })).toBeNull();
+  });
+
+  it("模型变化时默认别名跟随模型 ID，自定义别名保持不变", async () => {
+    mock.state.config = {
+      ...baseConfig,
+      grants: [{ alias: "claude-sonnet-4-5", model: "claude-sonnet-4-5" }],
+    };
+    providers.entries = [claudeProvider];
+    render(<ModelApiSettingsPage serverId="host" />);
+    const alias = screen.getByTestId("model-api-grant-alias-0") as HTMLInputElement;
+    const modelSelect = (await screen.findByTestId("model-api-grant-model-0")) as HTMLSelectElement;
+    await waitFor(() => expect(alias.value).toBe("claude-sonnet-4-5"));
+    fireEvent.change(modelSelect, { target: { value: "claude-opus-4-1" } });
+    expect(alias.value).toBe("claude-opus-4-1");
+    fireEvent.change(alias, { target: { value: "chat" } });
+    fireEvent.change(modelSelect, { target: { value: "claude-sonnet-4-5" } });
+    expect(alias.value).toBe("chat");
+  });
+
+  it("新增 Agent 别名时默认与所选模型同名", async () => {
+    mock.state.config = baseConfig;
+    providers.entries = [claudeProvider];
+    render(<ModelApiSettingsPage serverId="host" />);
+    await waitFor(() =>
+      expect((screen.getByTestId("model-api-grant-alias-0") as HTMLInputElement).value).toBe(
+        "default",
+      ),
+    );
+    fireEvent.click(screen.getByTestId("model-api-grant-add"));
+    const alias = screen.getByTestId("model-api-grant-alias-1") as HTMLInputElement;
+    const modelSelect = (await screen.findByTestId("model-api-grant-model-1")) as HTMLSelectElement;
+    expect(alias.value).toBe("");
+    fireEvent.change(modelSelect, { target: { value: "claude-opus-4-1" } });
+    expect(alias.value).toBe("claude-opus-4-1");
+  });
+
+  it("已保存模型不在模型列表时仍保留显示", async () => {
+    mock.state.config = {
+      ...baseConfig,
+      provider: "codex",
+      grants: [{ alias: "chat", model: "ferry deepseek" }],
+    };
+    providers.entries = [codexProvider];
+    render(<ModelApiSettingsPage serverId="host" />);
+    const modelSelect = (await screen.findByTestId("model-api-grant-model-0")) as HTMLSelectElement;
+    await waitFor(() => expect(modelSelect.value).toBe("ferry deepseek"));
+    expect(screen.getByRole("option", { name: "ferry deepseek" })).toBeTruthy();
   });
 
   it("主机不支持时提示升级", () => {

@@ -1,5 +1,12 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 model-api-model-dropdown
+
+对外提供 Agent 能力配置页的「本机 Agent 模型 ID」改为下拉列表，选项来自当前 Provider 的 Agent 模型快照（仅可选模型），已保存但不在列表中的模型保留为当前配置选项；选择模型时「Agent 别名」若为空或仍与旧模型 ID 同名则自动同步为新模型 ID，自定义别名保持不变。
+
+Owned：`packages/app/src/model-api/model-api-settings-page.tsx`、`model-api-settings-page.test.tsx`。
+验证：model API 配置页 7 项单测通过；app typecheck、改动文件 oxlint 与 oxfmt 通过。未提交、未合并，未重启共享 6767 daemon。
+
 ## 2026-12-19 model-aggregator-wire-apis-agent
 
 聚合代理下游目标改为用 `wireApis` 数组声明支持的 Wire API 协议（Responses / Chat Completions / Messages，新目标默认三种；历史单值 `wireApi` 兼容读取并镜像首项，均缺失时按 `responses` 归一化）。`GET /v1/models` 支持 `wire_api` 与 `agent` 查询参数：`wire_api` 在目标数组内才返回该下游模型，未传时返回全部启用下游模型，非法协议返回 400「协议不支持」，`agent` 校验为 `codex|claude|traecli|opencode` 并透传给 Ferry 模型列表作为 `User-Agent`。推理转发改为直接透传请求与响应/SSE，入站协议不在目标数组内返回 HTTP 400 `aggregator_unsupported_protocol`，移除内置协议转换。Paseo 内部模型列表调用、Agent profile 与模型源同步 URL 携带 `agent` 及对应 `wire_api`，界面模型列表预览保持不过滤。

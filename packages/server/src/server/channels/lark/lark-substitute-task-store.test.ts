@@ -495,6 +495,67 @@ describe("LarkSubstituteTaskStore", () => {
     ).toHaveLength(1);
   });
 
+  it("refreshes only the snapshot target and keeps the pinned identity", async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), "paseo-sub-target-"));
+    const store = await LarkSubstituteTaskStore.open(home);
+    const now = "2026-09-07T06:00:00.000Z";
+    const identity = {
+      read: { type: "bot" as const, botId: "bot_1" },
+      reply: { type: "bot" as const, botId: "bot_1" },
+      configUpdatedAt: now,
+    };
+    const snapshot = {
+      id: "mode_1",
+      name: "旧名称",
+      botId: "bot_1",
+      enabled: true,
+      readIdentity: identity.read,
+      replyIdentity: identity.reply,
+      disclosure: {},
+      customPrompt: "旧提示词",
+      target: {
+        kind: "workspace" as const,
+        provider: "old-provider",
+        model: "old-model",
+        cwd: "/old",
+        workspaceId: null,
+      },
+      createdAt: now,
+      updatedAt: now,
+    };
+    const task = await store.enqueue({ ...input, identity, configurationSnapshot: snapshot }, now);
+    const target = {
+      kind: "workspace" as const,
+      provider: "new-provider",
+      model: "new-model",
+      cwd: "/new",
+      workspaceId: null,
+    };
+    const modeUpdatedAt = "2026-09-07T06:04:00.000Z";
+    const refreshed = await store.refreshConfigurationTarget(
+      task.id,
+      { target, updatedAt: modeUpdatedAt },
+      "2026-09-07T06:05:00.000Z",
+    );
+    expect(refreshed?.identity).toEqual(identity);
+    expect(refreshed?.configurationSnapshot).toMatchObject({
+      name: "旧名称",
+      customPrompt: "旧提示词",
+      target,
+    });
+    expect(refreshed?.configurationSnapshot?.updatedAt).toBe(modeUpdatedAt);
+    expect(refreshed?.updatedAt).toBe("2026-09-07T06:05:00.000Z");
+    expect(
+      (await LarkSubstituteTaskStore.open(home)).get(task.id)?.configurationSnapshot?.target,
+    ).toEqual(target);
+    expect(
+      await store.refreshConfigurationTarget(task.id, { target, updatedAt: modeUpdatedAt }, now),
+    ).not.toBeNull();
+    expect(
+      await store.refreshConfigurationTarget("missing", { target, updatedAt: modeUpdatedAt }, now),
+    ).toBeNull();
+  });
+
   it("notifies task change listeners on lifecycle, hide and removal transitions", async () => {
     const store = await createStore();
     const events: Array<{ taskId: string; status: string | null; hidden: boolean }> = [];

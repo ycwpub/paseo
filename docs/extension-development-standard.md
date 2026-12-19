@@ -1,5 +1,12 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-19 lark-substitute-refresh-target
+
+飞书替身身份任务（读取/回答身份固定的任务）在执行和重试前，会用当前替身模式刷新任务配置快照中的 `target`（Provider、模型、工作目录、模型场景与候选模型），保留创建时固定的任务身份及其他快照配置；任务列表快照同步更新模式 `updatedAt`。模式切换 Provider 或模型后，已失败/暂停任务重试与延迟待执行任务不再继续使用旧快照中的 Provider 而报 `Provider ... is not configured`。存储层新增 `refreshConfigurationTarget`，目标未变化时不写入。
+
+Owned：`packages/server/src/server/channels/lark/{lark-channel-service.ts,lark-substitute-task-store.ts,lark-substitute-task-store.test.ts,lark-task-identity-service.test.ts}`。
+验证：替身任务存储与任务身份服务定向测试 73 项、飞书替身重试定向测试 5 项通过；server typecheck、改动文件 oxlint 与 oxfmt 通过。未重启共享 6767 daemon。
+
 ## 2026-12-19 model-aggregator-ark-model-name
 
 转发目标详情页方舟源模型的「模型名」改为根据接入点自动获取：新增聚合操作

@@ -715,6 +715,177 @@ it("keeps same-bot automatic substitute replies on the existing transport after 
   );
 });
 
+it("retries a pinned task with the current mode target and keeps the pinned identity", async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "lark-retry-target-"));
+  try {
+    const tasks = await LarkSubstituteTaskStore.open(home);
+    const now = new Date().toISOString();
+    const bot = { type: "bot" as const, botId: "bot" };
+    const identity = { read: bot, reply: bot, configUpdatedAt: now };
+    const stale = LarkSubstituteModeSchema.parse({
+      id: "mode",
+      name: "mode",
+      enabled: true,
+      botId: "bot",
+      readIdentity: bot,
+      replyIdentity: bot,
+      disclosure: {},
+      target: {
+        kind: "workspace",
+        provider: "old-provider",
+        model: "old-model",
+        cwd: "/old",
+        workspaceId: null,
+      },
+      createdAt: now,
+      updatedAt: now,
+    });
+    const current = LarkSubstituteModeSchema.parse({
+      ...stale,
+      target: {
+        kind: "workspace",
+        provider: "new-provider",
+        model: "new-model",
+        cwd: "/new",
+        workspaceId: null,
+      },
+      updatedAt: new Date(Date.now() + 1_000).toISOString(),
+    });
+    const task = await tasks.enqueue(
+      {
+        modeId: "mode",
+        modeName: "mode",
+        botId: "bot",
+        source: "group_listener",
+        chatId: "oc_chat",
+        chatName: null,
+        messageId: "om_retry",
+        senderOpenId: "ou_user",
+        senderName: null,
+        content: "question",
+        scheduledAt: null,
+        identity,
+        configurationSnapshot: stale,
+      },
+      now,
+    );
+    await tasks.markCompleted(task.id, "failed", now, "provider error", "processing");
+    const retryPinnedIdentitySubstitute = vi.fn().mockResolvedValue(undefined);
+    const service: IdentityServiceHarness = Object.assign(
+      Object.create(LarkChannelService.prototype),
+      {
+        logger: pino({ level: "silent" }),
+        substituteTaskStore: tasks,
+        substituteModeStore: { get: () => current },
+        retryPinnedIdentitySubstitute,
+      },
+    );
+    expect(await service.retrySubstituteTasks([task.id])).toEqual([task.id]);
+    await vi.waitFor(() => expect(retryPinnedIdentitySubstitute).toHaveBeenCalledTimes(1));
+    const [retried] = retryPinnedIdentitySubstitute.mock.calls[0]!;
+    expect(retried.identity).toEqual(identity);
+    expect(retried.configurationSnapshot?.target).toEqual(current.target);
+    expect(tasks.get(task.id)).toMatchObject({
+      status: "pending",
+      identity,
+      configurationSnapshot: { target: current.target },
+    });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it("refreshes a pending pinned task's target and matched mode before execution", async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "lark-execute-target-"));
+  try {
+    const tasks = await LarkSubstituteTaskStore.open(home);
+    const now = new Date().toISOString();
+    const bot = { type: "bot" as const, botId: "original" };
+    const identity = { read: bot, reply: bot, configUpdatedAt: now };
+    const stale = LarkSubstituteModeSchema.parse({
+      id: "mode",
+      name: "mode",
+      enabled: true,
+      botId: "original",
+      readIdentity: bot,
+      replyIdentity: bot,
+      disclosure: {},
+      target: {
+        kind: "workspace",
+        provider: "old-provider",
+        model: "old-model",
+        cwd: "/old",
+        workspaceId: null,
+      },
+      createdAt: now,
+      updatedAt: now,
+    });
+    const current = LarkSubstituteModeSchema.parse({
+      ...stale,
+      target: {
+        kind: "workspace",
+        provider: "new-provider",
+        model: "new-model",
+        cwd: "/new",
+        workspaceId: null,
+      },
+      updatedAt: new Date(Date.now() + 1_000).toISOString(),
+    });
+    const task = await tasks.enqueue(
+      {
+        modeId: "mode",
+        modeName: "mode",
+        botId: "original",
+        source: "group_listener",
+        chatId: "oc_chat",
+        chatName: null,
+        messageId: "om_source",
+        senderOpenId: "ou_user",
+        senderName: null,
+        content: "question",
+        scheduledAt: null,
+        identity,
+        configurationSnapshot: stale,
+      },
+      now,
+    );
+    const event = {
+      chatId: "oc_chat",
+      messageId: "om_source",
+      text: "question",
+      chatType: "group",
+    };
+    const handleIncomingEvent = vi.fn();
+    const service: IdentityServiceHarness = Object.assign(
+      Object.create(LarkChannelService.prototype),
+      {
+        logger: pino({ level: "silent" }),
+        substituteTaskStore: tasks,
+        substituteModeStore: { get: () => current },
+        claimPersonalTaskTopic: vi.fn().mockResolvedValue(true),
+        requireTaskIdentity: vi.fn(),
+        handleIncomingEvent,
+        identityReadBot: () => ({ id: "original", config: {} }),
+      },
+    );
+    await service.executeIdentitySubstitute(task, event, { mode: stale });
+    expect(handleIncomingEvent).toHaveBeenCalledWith(
+      "original",
+      event,
+      expect.objectContaining({
+        substituteTaskId: task.id,
+        matchedSubstituteMode: { mode: current },
+      }),
+    );
+    expect(tasks.get(task.id)).toMatchObject({
+      identity,
+      configurationSnapshot: { target: current.target },
+    });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 it.each(
   ([undefined, "direct", "quote", "thread"] as const).flatMap((replyMode) => [
     { replyMode, threadId: null, rootId: "om_quote" },

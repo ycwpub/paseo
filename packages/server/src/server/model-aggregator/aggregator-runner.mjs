@@ -28,8 +28,14 @@ import { createServer as createNetServer } from "node:net";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const RUNNER_FILE = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(RUNNER_FILE);
 const RUNTIME_FILE = process.env.AGGREGATOR_RUNTIME || path.join(__dirname, "runtime.json");
+// Hash of the running script so Paseo can detect a service still running an
+// older runner or reading another directory's runtime snapshot.
+const RUNNER_HASH = await readFile(RUNNER_FILE)
+  .then((source) => createHash("sha256").update(source).digest("hex"))
+  .catch(() => undefined);
 
 const HOP_BY_HOP = new Set([
   "connection",
@@ -3018,7 +3024,13 @@ const server = http.createServer(async (req, res) => {
   const pathname = url.pathname;
 
   if (isHealthRequest(req, pathname)) {
-    sendJson(res, 200, { ok: true, service: "paseo-model-aggregator", port: snap.port });
+    sendJson(res, 200, {
+      ok: true,
+      service: "paseo-model-aggregator",
+      port: snap.port,
+      ...(RUNNER_HASH ? { runnerHash: RUNNER_HASH } : {}),
+      runtimePath: RUNTIME_FILE,
+    });
     return;
   }
 

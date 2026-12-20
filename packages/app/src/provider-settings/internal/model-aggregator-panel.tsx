@@ -1,5 +1,5 @@
 /* oxlint-disable complexity, react-perf/jsx-no-new-function-as-prop -- Aggregator overview coordinates host status, target summaries, shared coordination settings, route testing and Agent access. */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ScrollView, Text, View } from "react-native";
 import { router } from "expo-router";
 import { SettingsCard } from "@/components/settings";
@@ -32,6 +32,7 @@ import {
   useAggregatorStyles,
   type ActionFeedback,
 } from "./model-aggregator-host";
+import { shouldRefreshAggregatorModels } from "./model-aggregator-catalog";
 import { ChoiceButton, SourceTypeBadge, StatusBadge, TextField } from "./model-aggregator-controls";
 import { AggregatorAgentCard } from "./model-aggregator-agent-card";
 import { ModelCoordinationPanel } from "./model-coordination-panel";
@@ -264,6 +265,29 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
   useEffect(() => {
     if (host.status && !form) setForm(formFromStatus(host.status));
   }, [host.status, form]);
+
+  const catalogSignature = useMemo(() => {
+    const targets = host.status?.config?.targets;
+    return targets ? JSON.stringify(targets) : null;
+  }, [host.status?.config?.targets]);
+  const catalogSignatureRef = useRef<string | null>(null);
+  const hostAct = host.act;
+  const hostHealthy = host.status?.health === true;
+
+  useEffect(() => {
+    if (
+      !shouldRefreshAggregatorModels(
+        enabled,
+        hostHealthy,
+        catalogSignature,
+        catalogSignatureRef.current,
+      )
+    ) {
+      return;
+    }
+    catalogSignatureRef.current = catalogSignature;
+    void hostAct({ type: "listModels" }, "listModels");
+  }, [catalogSignature, enabled, hostAct, hostHealthy]);
 
   const patch = useCallback((patchValue: Partial<AggregatorFormState>) => {
     setForm((current) => (current ? { ...current, ...patchValue } : current));

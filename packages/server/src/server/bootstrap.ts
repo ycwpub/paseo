@@ -1127,7 +1127,18 @@ async function assemblePaseoDaemon({
   void modelAggregatorService.refreshRuntime().catch((error) => {
     logger.warn({ err: error }, "Failed to initialize model aggregator runtime extras");
   });
-  modelAggregatorService.startCodexCatalogSync();
+  void (async () => {
+    try {
+      const result = await modelAggregatorService.healStaleRunner();
+      if (result.restarted) {
+        logger.info({ state: result.state }, "Restarted stale model aggregator runner");
+      }
+    } catch (error) {
+      logger.warn({ err: error }, "Failed to reconcile model aggregator runner");
+    } finally {
+      modelAggregatorService.startCodexCatalogSync();
+    }
+  })();
 
   const serverId = getOrCreateServerId(config.paseoHome, { logger });
   const daemonKeyPair = await loadOrCreateDaemonKeyPair(config.paseoHome, logger);
@@ -1899,6 +1910,13 @@ async function assemblePaseoDaemon({
     },
   });
   const providerSnapshotManager = agentProviderRuntime.snapshotManager;
+  modelAggregatorService.setModelCatalogChangedHandler(() => {
+    const modelSources = providerSnapshotManager.getModelSourceService();
+    if (!modelSources) return;
+    void modelSources.sync().catch((error) => {
+      logger.warn({ err: error }, "Failed to resync model sources after aggregator change");
+    });
+  });
   daemonConfigStore.onFieldChange("catalogRefreshTimeoutMs", (value) => {
     providerSnapshotManager.setRefreshTimeoutMs(typeof value === "number" ? value : undefined);
   });

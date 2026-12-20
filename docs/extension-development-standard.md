@@ -1,5 +1,12 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-20 model-aggregator-refresh-stale-runner
+
+聚合代理修改模型展示名/模型名/优先级后自动更新运行态与缓存：运行器 `/healthz` 增加 `runnerHash` 与 `runtimePath`，服务端状态检查识别旧版运行器或旧数据目录快照（如旧 Paseo home 迁移遗留进程）并告警；保存配置或 daemon 启动时检测到不一致且已安装服务时，自动重写当前运行器、修正服务单元并重启聚合服务，当前运行器继续按 `runtime.json` mtime 热加载；保存后刷新 Codex 模型目录并触发 Paseo 模型源重新同步；聚合模型列表在页面打开或目标配置变化时自动重新拉取 `/v1/models`，无需手动点击「拉取列表」。未设置模型优先级时继承来源优先级（例如方舟来源优先级 200）在运行当前版本运行器后显示一致。
+
+Owned：`packages/server/src/server/model-aggregator/{aggregator-runner.mjs,runner-source.ts,service.ts,service.test.ts,runner.integration.test.ts}`、`packages/server/src/server/bootstrap.ts`、`packages/app/src/provider-settings/internal/model-aggregator-{panel.tsx,panel.browser.test.tsx}`；文档 `docs/product-extensions/model-aggregator.md`。
+验证：全仓 typecheck、server 聚合服务/运行器源/运行器与来源集成定向 37 项（13+1+19+4）、App 模型目录刷新与表单单测 24 项（1+23）、聚合面板 Chromium 浏览器测试 23 项（`npx vitest run --config vitest.model-aggregator.config.ts --project browser src/provider-settings/internal/model-aggregator-panel.browser.test.tsx`）、改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-20 lark-workbench-personal-assistant
 
 飞书工作台新增个人专有 AI 助理：账号设置新增 `assistantEnabled`/`assistantId`，开启时读取或创建专用「飞书助理」Assistant（开启记忆）并保存 ID；开启后工作台保留忽略/拉黑规则之外的未命中规则消息供助理整理，不建立事项且不改变事项与总结规则。协议新增 `assistant` 动作（`status`/`chat`/`organize`）、助理摘要/状态响应字段与 `handoff.assistantBrief`；服务端新增只读上下文构建、整理/对话/委派前上下文增强与严格 ID 过滤，同账号助理调用串行，增强失败降级继续执行，`handle_matter` 成功时把 `assistantContext` 与跨会话相关消息注入执行提示词；工作台新增「AI 助理」导航与面板、设置开关及事项处理记录展示助理摘要。

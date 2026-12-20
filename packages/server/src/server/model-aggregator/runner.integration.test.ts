@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { once } from "node:events";
+import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -236,10 +237,20 @@ describe("aggregator runner (end-to-end)", () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  it("healthz reports ok", async () => {
+  it("healthz reports ok with runner identity", async () => {
     const res = await fetch(`${baseUrl}/healthz`);
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ ok: true, service: "paseo-model-aggregator" });
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      ok: true,
+      service: "paseo-model-aggregator",
+      runtimePath: path.join(dir, "runtime.json"),
+    });
+    expect(body.runnerHash).toBe(
+      createHash("sha256")
+        .update(await readFile(RUNNER))
+        .digest("hex"),
+    );
   });
 
   it("routes ferry prefix to the ferry base path with target auth and unchanged body", async () => {

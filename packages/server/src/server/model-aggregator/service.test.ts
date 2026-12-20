@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { ModelAggregatorService } from "./service.js";
+import { classifyAggregatorRunnerHealth, ModelAggregatorService } from "./service.js";
+import { AGGREGATOR_RUNNER_SOURCE } from "./runner-source.js";
 import type { AggregatorConfig } from "@getpaseo/protocol/model-aggregator";
 
 const SECRET = "sk-test-secret-1234567890";
@@ -254,6 +256,75 @@ describe("ModelAggregatorService (isolated home)", () => {
         auth: { type: "bearer", secretRef: "missing-key" },
       }),
     ).rejects.toThrow("未找到认证密钥");
+  });
+
+  it("classifies runner health from reported hash and runtime path", () => {
+    const expected = { runnerHash: "new", runtimePath: "/tmp/current/runtime.json" };
+    expect(classifyAggregatorRunnerHealth(expected, { ok: false })).toBe("unreachable");
+    expect(classifyAggregatorRunnerHealth(expected, { ok: true })).toBe("stale-runner");
+    expect(
+      classifyAggregatorRunnerHealth(expected, {
+        ok: true,
+        runnerHash: "old",
+        runtimePath: "/tmp/current/runtime.json",
+      }),
+    ).toBe("stale-runner");
+    expect(
+      classifyAggregatorRunnerHealth(expected, {
+        ok: true,
+        runnerHash: "new",
+        runtimePath: "/tmp/legacy/runtime.json",
+      }),
+    ).toBe("stale-runtime");
+    expect(
+      classifyAggregatorRunnerHealth(expected, {
+        ok: true,
+        runnerHash: "new",
+        runtimePath: "/tmp/current/runtime.json",
+      }),
+    ).toBe("current");
+  });
+
+  it("warns in status checks when a healthy port is served by a stale runner or runtime", async () => {
+    await service.manage({
+      type: "save",
+      config: makeConfig(),
+      secrets: { "t1-key": SECRET },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({ ok: true, service: "paseo-model-aggregator", port: 39173 }),
+      ),
+    );
+    const stale = await service.manage({ type: "status" });
+    expect(stale.health).toBe(true);
+    expect(stale.checks).toContainEqual(expect.objectContaining({ id: "runner", status: "warn" }));
+
+    const runnerHash = createHash("sha256").update(AGGREGATOR_RUNNER_SOURCE).digest("hex");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({
+          ok: true,
+          service: "paseo-model-aggregator",
+          port: 39173,
+          runnerHash,
+          runtimePath: path.join(dir, "runtime.json"),
+        }),
+      ),
+    );
+    const current = await service.manage({ type: "status" });
+    expect(current.checks).toContainEqual(
+      expect.objectContaining({ id: "runner", status: "pass" }),
+    );
+  });
+
+  it("notifies catalog consumers after saving config", async () => {
+    const handler = vi.fn();
+    service.setModelCatalogChangedHandler(handler);
+    await service.manage({ type: "save", config: makeConfig(), secrets: { "t1-key": SECRET } });
+    expect(handler).toHaveBeenCalledTimes(1);
   });
 
   it("writes an aggregator provider into an isolated CODEX config and backs it up", async () => {

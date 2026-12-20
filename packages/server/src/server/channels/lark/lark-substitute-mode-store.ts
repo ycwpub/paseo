@@ -108,6 +108,38 @@ export class LarkSubstituteModeStore {
     });
   }
 
+  async reload(): Promise<void> {
+    return await this.operations.run(async () => {
+      if (await pathExists(this.filePath)) {
+        await ensurePrivateFileAsync(this.filePath);
+        const stored = StoredLarkSubstituteModePayloadSchema.parse(
+          JSON.parse(await readFile(this.filePath, "utf8")) as unknown,
+        );
+        const migrated = LarkSubstituteModeStorePayloadSchema.parse({
+          version: LARK_SUBSTITUTE_MODE_STORE_VERSION,
+          migratedLegacyBotIds: stored.migratedLegacyBotIds,
+          migratedPersonalModeIds: stored.migratedPersonalModeIds,
+          modes: stored.modes.map((mode) => migrateStoredMode(mode, stored.version)),
+        });
+        this.payload = migrated;
+        if (
+          stored.version !== LARK_SUBSTITUTE_MODE_STORE_VERSION ||
+          JSON.stringify(stored.modes) !== JSON.stringify(migrated.modes)
+        ) {
+          await this.persist(migrated);
+        }
+      } else {
+        this.payload = {
+          version: LARK_SUBSTITUTE_MODE_STORE_VERSION,
+          migratedLegacyBotIds: [],
+          migratedPersonalModeIds: [],
+          modes: [],
+        };
+      }
+      this.loaded = true;
+    });
+  }
+
   private readonly operations = new StoreOperations();
   static async open(paseoHome: string): Promise<LarkSubstituteModeStore> {
     const store = new LarkSubstituteModeStore(paseoHome);
@@ -378,26 +410,7 @@ export class LarkSubstituteModeStore {
       );
   }
   private async load(): Promise<void> {
-    if (await pathExists(this.filePath)) {
-      await ensurePrivateFileAsync(this.filePath);
-      const stored = StoredLarkSubstituteModePayloadSchema.parse(
-        JSON.parse(await readFile(this.filePath, "utf8")) as unknown,
-      );
-      const migrated = LarkSubstituteModeStorePayloadSchema.parse({
-        version: LARK_SUBSTITUTE_MODE_STORE_VERSION,
-        migratedLegacyBotIds: stored.migratedLegacyBotIds,
-        migratedPersonalModeIds: stored.migratedPersonalModeIds,
-        modes: stored.modes.map((mode) => migrateStoredMode(mode, stored.version)),
-      });
-      this.payload = migrated;
-      if (
-        stored.version !== LARK_SUBSTITUTE_MODE_STORE_VERSION ||
-        JSON.stringify(stored.modes) !== JSON.stringify(migrated.modes)
-      ) {
-        await this.persist(migrated);
-      }
-    }
-    this.loaded = true;
+    await this.reload();
   }
 
   private async persist(payload: LarkSubstituteModeStorePayload): Promise<void> {

@@ -94,6 +94,7 @@ export const FEATURE_INBOUND_PERMISSION = {
   "channel.lark.reminder.set_enabled.request": "daemon.manage",
   "channel.lark.reminder.delete.request": "daemon.manage",
   "channel.lark.substitute.list.request": "daemon.read",
+  "channel.lark.substitute.refresh.request": "daemon.manage",
   "channel.lark.substitute.create.request": "daemon.manage",
   "channel.lark.substitute.update.request": "daemon.manage",
   "channel.lark.substitute.set_enabled.request": "daemon.manage",

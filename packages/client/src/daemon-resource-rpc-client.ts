@@ -1452,6 +1452,14 @@ export class DaemonResourceRpcClient {
     });
   }
 
+  refreshLarkSubstituteModes(requestId?: string) {
+    return this.request({
+      requestId,
+      message: { type: "channel.lark.substitute.refresh.request" },
+      responseType: "channel.lark.substitute.refresh.response",
+    });
+  }
+
   createLarkSubstituteMode(options: CreateLarkSubstituteModeOptions) {
     const { requestId, ...mode } = options;
     return this.request({

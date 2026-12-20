@@ -315,6 +315,7 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
       const lark = (await import("./commands/lark/history.js")).createLarkHistoryCommand();
       lark.addCommand((await import("./commands/lark/dispatch.js")).createLarkDispatchCommand());
       lark.addCommand((await import("./commands/lark/lane.js")).createLarkLaneCommand());
+      lark.addCommand((await import("./commands/lark/refresh.js")).createLarkRefreshCommand());
       return lark;
     },
   },

@@ -389,24 +389,31 @@ test("keeps the native result when delivery fails", async () => {
     agentId: "agent-1",
   });
 });
-test("queue admission deadlines persist cancellation rather than leaving pending records", async () => {
+test("long-running queued commands have no fixed 30-minute admission deadline", async () => {
   const gate = deferred<{ agentId: string; text: string }>();
   const h = await fixture(async () => gate.promise);
   vi.useFakeTimers();
   try {
-    const first = h.runtime.execute(h.config, event("deadline-first"));
+    const first = h.runtime.execute(h.config, event("long-first"));
     await vi.waitFor(() => expect(h.calls).toHaveLength(1));
-    const second = h.runtime.execute(h.config, event("deadline-pending"));
+    const second = h.runtime.execute(h.config, event("long-pending"));
     await vi.waitFor(() => expect(h.store.listExecutions()).toHaveLength(2));
     await vi.advanceTimersByTimeAsync(30 * 60 * 1000 + 1);
-    await Promise.all([first, second]);
-    expect(h.store.listExecutions().map((entry) => entry.status)).toEqual([
-      "cancelled",
-      "cancelled",
-    ]);
+    expect(
+      h.store
+        .listExecutions()
+        .map((entry) => entry.status)
+        .sort(),
+    ).toEqual(["pending", "running"]);
     expect(h.reply).not.toHaveBeenCalled();
+    gate.resolve({ agentId: "agent-1", text: "done" });
+    await Promise.all([first, second]);
+    expect(h.reply).toHaveBeenCalledTimes(2);
+    expect(h.store.listExecutions().map((entry) => entry.status)).toEqual([
+      "completed",
+      "completed",
+    ]);
   } finally {
-    gate.resolve({ agentId: "agent-1", text: "late" });
     vi.useRealTimers();
   }
 });

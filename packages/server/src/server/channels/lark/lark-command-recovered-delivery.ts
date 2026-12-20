@@ -8,11 +8,7 @@ import type {
 import type { AgentStorage, StoredAgentRecord } from "../../agent/agent-storage.js";
 import type { LarkCommandRuntime } from "./lark-command-runtime.js";
 import { commandIdentityKey } from "./lark-command-config.js";
-import {
-  COMMAND_EXECUTION_TIMEOUT_MS,
-  COMMAND_RECOVERY_EXPIRED,
-  commandRecoveryPending,
-} from "./lark-command-recovery-state.js";
+import { commandRecoveryPending } from "./lark-command-recovery-state.js";
 
 type PromptRow = Pick<AgentTimelineRow, "turnId" | "rejected"> & {
   item: Extract<AgentTimelineRow["item"], { type: "user_message" }>;
@@ -82,7 +78,6 @@ export function commandRecoveredTurn(
 }
 
 export class LarkCommandRecoveredDelivery {
-  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   constructor(
     private readonly host: {
       runtime: LarkCommandRuntime;
@@ -93,15 +88,7 @@ export class LarkCommandRecoveredDelivery {
 
   async start(): Promise<void> {
     for (const execution of this.host.runtime.store.listExecutions())
-      if (commandRecoveryPending(execution)) {
-        this.scheduleExpiry(execution);
-        await this.reconcile(execution.id);
-      }
-  }
-
-  stop(): void {
-    for (const timer of this.timers.values()) clearTimeout(timer);
-    this.timers.clear();
+      if (commandRecoveryPending(execution)) await this.reconcile(execution.id);
   }
 
   async handle(event: AgentManagerEvent): Promise<void> {
@@ -113,52 +100,14 @@ export class LarkCommandRecoveredDelivery {
       completedTurnId = event.event.turnId;
     } else return;
     for (const execution of this.host.runtime.store.listExecutions())
-      if (execution.agentId === agentId && commandRecoveryPending(execution)) {
-        this.scheduleExpiry(execution);
+      if (execution.agentId === agentId && commandRecoveryPending(execution))
         await this.reconcile(execution.id, completedTurnId);
-      }
-  }
-
-  private scheduleExpiry(execution: LarkCommandExecution, retryDelayMs?: number): void {
-    if (this.timers.has(execution.id)) return;
-    const startedAt = Date.parse(execution.startedAt ?? execution.createdAt);
-    const deadline =
-      (Number.isFinite(startedAt) ? startedAt : Date.now()) + COMMAND_EXECUTION_TIMEOUT_MS;
-    const timer = setTimeout(
-      () => {
-        this.timers.delete(execution.id);
-        const current = this.host.runtime.store.getExecution(execution.id);
-        if (!current || !commandRecoveryPending(current)) return;
-        const live = current.agentId ? this.host.manager.getAgent(current.agentId) : null;
-        if (live && ["running", "initializing"].includes(live.lifecycle)) {
-          this.scheduleExpiry(current, 30_000);
-          return;
-        }
-        void this.host.runtime
-          .expireRecoveredExecution(execution.id, COMMAND_RECOVERY_EXPIRED)
-          .catch(() => {});
-      },
-      retryDelayMs ?? Math.max(0, deadline - Date.now()),
-    );
-    timer.unref?.();
-    this.timers.set(execution.id, timer);
-  }
-
-  private clearExpiry(executionId: string): void {
-    const timer = this.timers.get(executionId);
-    if (timer) clearTimeout(timer);
-    this.timers.delete(executionId);
   }
 
   private async reconcile(executionId: string, completedTurnId?: string): Promise<void> {
-    try {
-      await this.host.runtime.recoverExecution(executionId, (execution) =>
-        this.answer(execution, completedTurnId),
-      );
-    } finally {
-      const current = this.host.runtime.store.getExecution(executionId);
-      if (!current || !commandRecoveryPending(current)) this.clearExpiry(executionId);
-    }
+    await this.host.runtime.recoverExecution(executionId, (execution) =>
+      this.answer(execution, completedTurnId),
+    );
   }
 
   private async answer(execution: LarkCommandExecution, completedTurnId?: string) {

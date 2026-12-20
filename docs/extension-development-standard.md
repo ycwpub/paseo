@@ -1,5 +1,12 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-20 lark-command-no-fixed-timeout
+
+飞书指令 AI 执行不再由 Paseo 施加固定 30 分钟墙钟超时：`PromptAdmission` 支持无超时构造（不创建计时器，仍保留显式 cancel），指令执行准入改为无期限，长任务由 Agent 生命周期与暂停/删除/停止控制；服务重启后续跑结果观察不再按原执行开始时间超时失败并回传失败消息，而是等待原 Agent 完成或显式取消。保留续跑结果回传的 60 秒投递期限；移除 `COMMAND_EXECUTION_TIMEOUT_MS`、`COMMAND_RECOVERY_EXPIRED` 与 `expireRecoveredExecution`。
+
+Owned：`packages/server/src/server/agent/prompt-admission.ts`、`packages/server/src/server/channels/lark/{lark-channel-service.ts,lark-command-recovered-delivery.ts,lark-command-recovered-delivery.test.ts,lark-command-recovery-state.ts,lark-command-runtime.ts,lark-command-runtime.test.ts}`。
+验证：飞书指令运行时、重启恢复、身份回传与 Bash 运行时定向测试 96 项通过；`npm run typecheck:server`、改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。
+
 ## 2026-12-20 composer-model-scenarios
 
 普通会话模型选择器新增「模型场景」选择：新建会话与运行中的会话在现有模型选择器置顶区域展示当前 Host 配置中的模型场景行，选择时按候选优先级解析场景主候选，应用 Provider、模型、智能等级以及速度（codex 写入 `service_tier`，其他 Provider 写入 `fast_mode`）和计划模式（`plan_mode`）参数快照。场景行复用 Agent Profiles 的模型选择器入口与应用链路：草稿应用表单与 Provider 选项，运行中会话同 Provider 直接应用配置，支持 Provider 切换的会话走暂存切换；选择场景不改变默认 Profile 记忆。模型场景按 `server_info.features.modelScenarios` 门控，主候选 Provider 不在当前会话可选 Provider 范围时隐藏；置顶分组标题和搜索提示随 Profile/模型场景组合动态显示，模型行关联 Profile 时排除场景行以免误显示 Profile 编辑操作。本次仅应用当前解析结果快照，不持久化场景绑定，也不启用场景候选故障转移。
@@ -9,7 +16,7 @@ Owned：`packages/app/src/model-scenarios/{model-scenario-picker-model.ts,compos
 
 ## 2026-12-20 lark-command-restart-recovery
 
-飞书指令在服务两次重启后未回传回答：Workbench 自动续跑原按轮次开始时间判断恢复时间窗，长任务运行超过默认 15 分钟后被标为 `stale`；默认恢复链上限 1 次使续跑轮次再遇重启时被标为 `max_attempts`；飞书指令执行长期停在“服务重启，等待原 Agent 续跑结果”，既无超时也无失败回执。现在原生恢复候选记录本轮的最近活动时间（`lastActivityAt`），恢复审计与守卫按最近活动判断过期并记录真实中断时间；旧默认恢复配置在首次审计时升级为最多 2 次续跑（显式 `configure` 的配置不迁移）；飞书指令等待续跑超过 30 分钟执行超时且 Agent 未在运行（`running`/`initializing` 时顺延检查）时转为 `failed` 并回传“指令执行失败：服务重启后等待续跑结果超时，请重新发送指令”，渠道停止时清理计时器。新增协议字段 `lastActivityAt` 为可选字段，兼容旧恢复账本。
+飞书指令在服务两次重启后未回传回答：Workbench 自动续跑原按轮次开始时间判断恢复时间窗，长任务运行超过默认 15 分钟后被标为 `stale`；默认恢复链上限 1 次使续跑轮次再遇重启时被标为 `max_attempts`；飞书指令执行长期停在“服务重启，等待原 Agent 续跑结果”，既无超时也无失败回执。现在原生恢复候选记录本轮的最近活动时间（`lastActivityAt`），恢复审计与守卫按最近活动判断过期并记录真实中断时间；旧默认恢复配置在首次审计时升级为最多 2 次续跑（显式 `configure` 的配置不迁移）；飞书指令等待续跑曾按 30 分钟执行超时且 Agent 未在运行（`running`/`initializing` 时顺延检查）转为 `failed` 并回传失败消息；该固定超时已在 `2026-12-20 lark-command-no-fixed-timeout` 中移除。新增协议字段 `lastActivityAt` 为可选字段，兼容旧恢复账本。
 
 Owned：`packages/plugin/src/server/native.ts`、`packages/server/src/server/channels/lark/{lark-channel-service.ts,lark-command-recovered-delivery.ts,lark-command-recovered-delivery.test.ts,lark-command-recovery-state.ts,lark-command-runtime.ts}`、`packages/server/src/server/channels/lark/agent-dock/{native-recovery.ts,native-recovery.test.ts}`、`plugins/agent-dock-workbench/{shared/recovery.ts,server/recovery/service.ts,server/recovery/recovery.test.ts}`。
 验证：飞书指令恢复与 Workbench 恢复定向测试 69 项（含新增超时失败回执、按最近活动恢复、旧默认配置迁移与最近活动候选）通过；`@getpaseo/plugin` 构建、`@getpaseo/server` typecheck、恢复与原生验证 tsconfig 检查通过；全仓 typecheck 仅剩既有 `plugin-examples/markdown-panel` 缺少 `@codemirror/lang-markdown` 依赖报错；改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。

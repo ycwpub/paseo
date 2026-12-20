@@ -26,11 +26,15 @@ export async function awaitAdmission<T>(
 /** One absolute deadline, shared by queue serialization, preparation, steer and startup. */
 export class PromptAdmission {
   private readonly controller = new AbortController();
-  private timer: ReturnType<typeof setTimeout>;
+  private timer?: ReturnType<typeof setTimeout>;
   private deadline: number;
   readonly signal = this.controller.signal;
 
-  constructor(timeoutMs: number, message = "Agent dispatch admission deadline exceeded") {
+  constructor(timeoutMs?: number | null, message = "Agent dispatch admission deadline exceeded") {
+    if (timeoutMs == null) {
+      this.deadline = Number.POSITIVE_INFINITY;
+      return;
+    }
     this.deadline = Date.now() + timeoutMs;
     this.timer = setTimeout(() => this.abort(new Error(message)), timeoutMs);
   }
@@ -54,7 +58,7 @@ export class PromptAdmission {
     const deadline = Date.now() + timeoutMs;
     if (deadline >= this.deadline) return;
     this.deadline = deadline;
-    clearTimeout(this.timer);
+    if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => this.abort(new Error(message)), timeoutMs);
   }
 
@@ -64,6 +68,6 @@ export class PromptAdmission {
   }
 
   dispose(): void {
-    clearTimeout(this.timer);
+    if (this.timer) clearTimeout(this.timer);
   }
 }

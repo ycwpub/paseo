@@ -1,5 +1,5 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-new-object-as-prop -- Host and account controls bind current selections. */
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { ScrollView, Text, View } from "react-native";
 import { PanelLeftOpen } from "lucide-react-native";
 import type {
@@ -163,25 +163,7 @@ function AccountWorkbench({ serverId, config }: { serverId: string; config: Lark
   const workbench = useWorkbench(serverId, config.accountId, query);
   const identity = useLarkUserIdentity(serverId, useHostFeature(serverId, "larkUserIdentity"));
   const [conversation, setConversation] = useState<LarkWorkbenchConversation | null>(null);
-  const [syncError, setSyncError] = useState<string | null>(null);
   const styles = useWorkbenchStyles();
-  const { supported, connected, request } = workbench;
-  useEffect(() => {
-    if (!supported || !connected) return;
-    let active = true;
-    void request({ op: "sync", accountId: config.accountId })
-      .then(() => {
-        if (active) setSyncError(null);
-        return null;
-      })
-      .catch((reason) => {
-        if (active) setSyncError(workbenchErrorText(reason));
-        return null;
-      });
-    return () => {
-      active = false;
-    };
-  }, [config.accountId, connected, supported, request]);
   if (conversation)
     return (
       <ConversationEditor
@@ -194,9 +176,9 @@ function AccountWorkbench({ serverId, config }: { serverId: string; config: Lark
     );
   return (
     <View style={styles.root}>
-      {syncError || workbench.error ? (
+      {workbench.error ? (
         <Text accessibilityRole="alert" style={styles.error}>
-          {syncError ?? workbenchErrorText(workbench.error)}
+          {workbenchErrorText(workbench.error)}
         </Text>
       ) : null}
       <WorkbenchInbox

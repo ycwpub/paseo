@@ -616,15 +616,6 @@ export class LarkWorkbenchStore {
       if (config.watchedUserIds?.includes(m.fromId) && !categories.includes("watched_user"))
         categories.push("watched_user");
     }
-    const botPrivate = m.chatType === 1 && senderType === "bot";
-    if (
-      !outbound &&
-      !old &&
-      categories.length === 0 &&
-      !botPrivate &&
-      config.assistantEnabled !== true
-    )
-      return { result: undefined, changed: false };
     const images = personalCommandResources(m)
       .filter((resource) => resource.type === "image")
       .map((resource) =>

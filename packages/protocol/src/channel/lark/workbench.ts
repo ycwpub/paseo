@@ -42,6 +42,9 @@ const configFields = {
   summaryModel: optionalId,
   summaryModelScenarioId: optionalId,
   watchedChatIds: z.array(id).max(1000).optional(),
+  contactChatIds: z.array(id).max(1000).optional(),
+  contactUserIds: z.array(id).max(1000).optional(),
+  contactBotIds: z.array(id).max(1000).optional(),
   watchedUserIds: z.array(id).max(1000).optional(),
   watchedBotIds: z.array(id).max(1000).optional(),
   blockedChatIds: z.array(id).max(1000).optional(),
@@ -248,6 +251,8 @@ export const LarkWorkbenchAssistantStatusSchema: z.ZodType<LarkWorkbenchAssistan
     enabled: z.boolean(),
     assistantId: id.optional(),
     agentId: id.optional(),
+    organizing: z.boolean().optional(),
+    organizeError: z.string().nullable().optional(),
     digest: LarkWorkbenchAssistantDigestSchema.optional(),
   },
 );

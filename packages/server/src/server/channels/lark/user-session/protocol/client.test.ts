@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { crc32 } from "node:zlib";
 import protobuf from "protobufjs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { LarkAvatarCredentials } from "../types.js";
 import { LarkProtocolClient } from "./client.js";
 import {
@@ -23,6 +23,32 @@ import {
 const protoRoot = protobuf.parse(readFileSync(new URL("./lark.proto", import.meta.url), "utf8"), {
   keepCase: true,
 }).root;
+
+it("extends the gateway timeout cap when callers provide a longer signal", async () => {
+  const credentials = {
+    region: "feishu" as const,
+    cookies: { session: "fixture" },
+    savedAt: 0,
+    deviceId: "d",
+    appKey: "key",
+    userId: "1",
+    csrfToken: "csrf",
+    webAppId: "1",
+  };
+  const fetcher = (async () =>
+    new Response(encodePacket({ payloadType: 1, cmd: 64, payload: Buffer.alloc(0) }), {
+      status: 200,
+    })) as unknown as typeof fetch;
+  const client = new LarkProtocolClient({ credentials, fetcher });
+  const timeout = vi.spyOn(AbortSignal, "timeout");
+  try {
+    await client.lookup(["10"], [], new AbortController().signal);
+    expect(timeout).toHaveBeenCalledWith(120_000);
+  } finally {
+    timeout.mockRestore();
+    await client.stop();
+  }
+});
 
 it.each([401, 403, 200])(
   "directory lookup preserves authorization refusal: HTTP %s",

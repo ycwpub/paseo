@@ -2444,6 +2444,24 @@ export const en = {
   menu: {
     backdrop: "Menu backdrop",
   },
+  leader: {
+    modeOn: "Leader mode: on",
+    modeOff: "Leader mode",
+    modeEnabled: "Leader mode is on. Click to turn off",
+    modeDisabled: "Leader mode is off. Click to turn on",
+    title: "Leader tasks",
+    pillRunning: "{{count}} running",
+    pillWaitingInput: "{{count}} need input",
+    pillFailed: "{{count}} failed",
+    pillTotal: "{{count}} tasks",
+    statusRunning: "Running",
+    statusWaitingInput: "Needs input",
+    statusCompleted: "Done",
+    statusFailed: "Failed",
+    subagentFallback: "Subagent {{id}}",
+    openSubagent: "Open subagent {{title}}",
+    followUpCount: "{{count}} follow-up instructions",
+  },
   subagents: {
     parent: {
       backToParent: "Back to parent",

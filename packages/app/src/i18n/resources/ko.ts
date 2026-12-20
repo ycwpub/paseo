@@ -2429,6 +2429,24 @@ export const ko: TranslationResources = {
   menu: {
     backdrop: "메뉴 배경",
   },
+  leader: {
+    modeOn: "리더 모드: 켜짐",
+    modeOff: "리더 모드",
+    modeEnabled: "리더 모드가 켜져 있습니다. 클릭하여 끄기",
+    modeDisabled: "리더 모드가 꺼져 있습니다. 클릭하여 켜기",
+    title: "리더 작업",
+    pillRunning: "{{count}}개 실행 중",
+    pillWaitingInput: "{{count}}개 입력 대기",
+    pillFailed: "{{count}}개 실패",
+    pillTotal: "작업 {{count}}개",
+    statusRunning: "실행 중",
+    statusWaitingInput: "입력 대기",
+    statusCompleted: "완료",
+    statusFailed: "실패",
+    subagentFallback: "하위 에이전트 {{id}}",
+    openSubagent: "하위 에이전트 {{title}} 열기",
+    followUpCount: "추가 지시 {{count}}개",
+  },
   subagents: {
     parent: {
       backToParent: "상위 에이전트로 돌아가기",

@@ -1,4 +1,4 @@
-import type { ReactElement } from "react";
+import { useCallback, type ReactElement } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import {
@@ -9,6 +9,7 @@ import {
 import { resolveAgentControlsMode } from "@/composer/agent-controls/mode";
 import { AssistantSelector } from "@/composer/assistant-selector/assistant-selector";
 import { useAssistantTeamSelection } from "@/composer/assistant-selector/use-assistant-team-selection";
+import { DraftLeaderModeToggle, ExistingLeaderModeToggle } from "@/leader/leader-mode-toggle";
 import type { Theme } from "@/styles/theme";
 import { ProfileDefaultComposerControl } from "@/agent-profiles/defaults/profile-default-composer-control";
 
@@ -23,6 +24,8 @@ export interface ComposerAgentIdentityControlsProps {
   onAssistantSelect?: (id: string | null) => void;
   teamId?: string | null;
   onTeamSelect?: (teamId: string | null, leaderAssistantId: string | null) => void;
+  leaderMode?: boolean;
+  onLeaderModeChange?: (enabled: boolean) => void;
 }
 
 export function ComposerAgentIdentityControls({
@@ -36,6 +39,8 @@ export function ComposerAgentIdentityControls({
   onAssistantSelect,
   teamId,
   onTeamSelect,
+  leaderMode = false,
+  onLeaderModeChange,
 }: ComposerAgentIdentityControlsProps): ReactElement {
   const localSelection = useAssistantTeamSelection({
     selectionKey: `${serverId}:${agentId}`,
@@ -47,7 +52,21 @@ export function ComposerAgentIdentityControls({
     : localSelection.assistantId;
   const effectiveTeamId = onTeamSelect ? (teamId ?? null) : localSelection.teamId;
   const handleAssistantSelect = onAssistantSelect ?? localSelection.setAssistantId;
-  const handleTeamSelect = onTeamSelect ?? localSelection.setTeamId;
+  const baseHandleTeamSelect = onTeamSelect ?? localSelection.setTeamId;
+  const handleTeamSelect = useCallback(
+    (nextTeamId: string | null, leaderAssistantId: string | null) => {
+      if (nextTeamId) onLeaderModeChange?.(false);
+      baseHandleTeamSelect(nextTeamId, leaderAssistantId);
+    },
+    [baseHandleTeamSelect, onLeaderModeChange],
+  );
+  const handleDraftLeaderModeChange = useCallback(
+    (enabled: boolean) => {
+      if (enabled) handleTeamSelect(null, null);
+      onLeaderModeChange?.(enabled);
+    },
+    [handleTeamSelect, onLeaderModeChange],
+  );
   const controls =
     resolveAgentControlsMode(agentControls) === "draft" && agentControls ? (
       <DraftAgentControls
@@ -83,6 +102,16 @@ export function ComposerAgentIdentityControls({
         onSelectTeam={handleTeamSelect}
         fullWidth={isCompactLayout}
       />
+      {onLeaderModeChange ? (
+        <DraftLeaderModeToggle
+          serverId={serverId}
+          enabled={leaderMode}
+          disabled={Boolean(agentControls?.disabled)}
+          onChange={handleDraftLeaderModeChange}
+        />
+      ) : (
+        <ExistingLeaderModeToggle serverId={serverId} agentId={agentId} />
+      )}
     </View>
   );
 }

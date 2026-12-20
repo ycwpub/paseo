@@ -1,5 +1,6 @@
 import type { ComposerOptionControls } from "@/agent-controls/option-controls";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { LEADER_MODE_LABEL } from "@getpaseo/protocol/agent-labels";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { Keyboard, StyleSheet as RNStyleSheet, View } from "react-native";
 import { useTranslation } from "react-i18next";
@@ -170,6 +171,7 @@ async function submitDraftCreateRequest(input: {
   workspaceDirectory: string | null;
   workspaceId: string | null;
   autoSubmitConfig: AutoSubmitConfig | null;
+  leaderMode: boolean;
   composerState: {
     selectedProvider: string | null;
     effectiveModeId: string;
@@ -196,6 +198,7 @@ async function submitDraftCreateRequest(input: {
     workspaceDirectory,
     workspaceId,
     autoSubmitConfig,
+    leaderMode,
     composerState,
   } = input;
 
@@ -224,6 +227,7 @@ async function submitDraftCreateRequest(input: {
     workspaceId,
     initialPrompt: text,
     ...buildCreateAgentAssistantSelection(composerState),
+    ...(leaderMode ? { labels: { [LEADER_MODE_LABEL]: "true" } } : {}),
     ...buildCreateAgentResourceSelection({
       selectedMcpServerIds,
       selectedSkillIds,
@@ -403,6 +407,7 @@ export function WorkspaceDraftComposer({
     initialAssistantId: draftAssistantSelection.assistantId,
     initialTeamId: draftAssistantSelection.teamId,
   });
+  const [leaderMode, setLeaderMode] = useState(draftSetup?.leaderMode ?? false);
   const composerState = draftInput.composerState;
   if (!composerState) {
     throw new Error("Workspace draft composer state is required");
@@ -549,6 +554,7 @@ export function WorkspaceDraftComposer({
           workspaceDirectory: draftWorkingDirectory,
           workspaceId: workspaceFields?.id ?? null,
           autoSubmitConfig,
+          leaderMode,
           composerState: {
             ...composerState,
             assistantId: assistantSelection.assistantId,
@@ -682,6 +688,8 @@ export function WorkspaceDraftComposer({
         onAssistantSelect={assistantSelection.setAssistantId}
         teamId={assistantSelection.teamId}
         onTeamSelect={assistantSelection.setTeamId}
+        leaderMode={leaderMode}
+        onLeaderModeChange={setLeaderMode}
         isCompactLayout={isCompactComposerLayout}
         error={formErrorMessage || null}
       />

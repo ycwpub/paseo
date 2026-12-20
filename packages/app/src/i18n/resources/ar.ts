@@ -2412,6 +2412,24 @@ export const ar: TranslationResources = {
   menu: {
     backdrop: "خلفية القائمة",
   },
+  leader: {
+    modeOn: "وضع القائد: مفعّل",
+    modeOff: "وضع القائد",
+    modeEnabled: "وضع القائد مفعّل. انقر لإيقافه",
+    modeDisabled: "وضع القائد متوقف. انقر لتفعيله",
+    title: "مهام القائد",
+    pillRunning: "{{count}} قيد التشغيل",
+    pillWaitingInput: "{{count}} بانتظار الإدخال",
+    pillFailed: "{{count}} فشلت",
+    pillTotal: "{{count}} مهام",
+    statusRunning: "قيد التشغيل",
+    statusWaitingInput: "بانتظار الإدخال",
+    statusCompleted: "مكتملة",
+    statusFailed: "فشلت",
+    subagentFallback: "وكيل فرعي {{id}}",
+    openSubagent: "فتح الوكيل الفرعي {{title}}",
+    followUpCount: "{{count}} تعليمات إضافية",
+  },
   subagents: {
     parent: {
       backToParent: "العودة إلى الوكيل الأصلي",

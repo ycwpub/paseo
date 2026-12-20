@@ -1,6 +1,12 @@
 import type { AgentAddress } from "./addresses.js";
 export const PARENT_SERVER_ID_LABEL = "paseo.parent-server-id";
 export const PARENT_AGENT_ID_LABEL = "paseo.parent-agent-id";
+export const LEADER_MODE_LABEL = "paseo.leader-mode";
+
+export function isLeaderModeEnabled(labels: Record<string, unknown> | null | undefined): boolean {
+  return labels?.[LEADER_MODE_LABEL] === "true";
+}
+
 const OPEN_AGENT_TAB_LABEL_PREFIX = "paseo.open-agent-tab.";
 
 export function getOpenAgentTabLabel(clientId: string): string {

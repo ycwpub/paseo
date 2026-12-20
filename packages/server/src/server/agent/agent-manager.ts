@@ -6524,7 +6524,7 @@ export class AgentManager {
       return null;
     }
     let effectivePrompt = prompt;
-    const composer = this.promptContextComposer;
+    const composer = this.getActivePromptContextComposer();
     const signal = options?.startupSignal;
     let invokedProvider = false;
     let startedTurnId: string | undefined;
@@ -6621,7 +6621,7 @@ export class AgentManager {
     },
   ): Promise<void> {
     const { agent, agentId, pendingRun, options, invokedProvider, startedTurnId } = params;
-    const composer = this.promptContextComposer;
+    const composer = this.getActivePromptContextComposer();
     const signal = options?.startupSignal;
     this.clearPendingSubmittedPrompt(options);
     composer?.discardTurn?.(agentId, pendingRun.token, pendingRun.settled ? "canceled" : "failed");
@@ -7276,7 +7276,7 @@ export class AgentManager {
       notificationOnly: isNotificationOnlyPrompt(prompt),
     });
     agent.lastTurnOutcome = "running";
-    const composer = this.promptContextComposer;
+    const composer = this.getActivePromptContextComposer();
     agent.pendingForegroundTurn = pendingRun;
     this.emitPendingRunState(agent, options);
     void pendingRun.settledPromise
@@ -7434,7 +7434,7 @@ export class AgentManager {
       notificationOnly: isNotificationOnlyPrompt(prompt),
     });
     agent.lastTurnOutcome = "running";
-    const composer = this.promptContextComposer;
+    const composer = this.getActivePromptContextComposer();
     void pendingRun.settledPromise
       .then(() => composer?.discardTurn?.(agentId, pendingRun.token, "canceled"))
       .catch((error) => {
@@ -11799,6 +11799,8 @@ export class AgentManager {
 
   private promptContextComposer: AgentPromptContextComposer | null = null;
 
+  private readonly additionalPromptContextComposers = new Set<AgentPromptContextComposer>();
+
   private configureProjectToolAudit(options: AgentManagerOptions): void {
     this.projectToolAuditLaunchContextFactory =
       options.projectToolAuditLaunchContextFactory ?? null;
@@ -11881,6 +11883,40 @@ export class AgentManager {
 
   setPromptContextComposer(composer: AgentPromptContextComposer | null): void {
     this.promptContextComposer = composer;
+  }
+
+  addPromptContextComposer(composer: AgentPromptContextComposer): void {
+    this.additionalPromptContextComposers.add(composer);
+  }
+
+  removePromptContextComposer(composer: AgentPromptContextComposer): void {
+    this.additionalPromptContextComposers.delete(composer);
+  }
+
+  private getActivePromptContextComposer(): AgentPromptContextComposer | null {
+    const composers = [
+      ...(this.promptContextComposer ? [this.promptContextComposer] : []),
+      ...this.additionalPromptContextComposers,
+    ];
+    if (composers.length === 0) return null;
+    if (composers.length === 1) return composers[0]!;
+    return {
+      compose: async (agent, prompt, context) => {
+        let next = prompt;
+        for (const composer of composers) {
+          next = await composer.compose(agent, next, context);
+        }
+        return next;
+      },
+      bindTurn: (agentId, runToken, turnId) => {
+        for (const composer of composers) composer.bindTurn?.(agentId, runToken, turnId);
+      },
+      discardTurn: async (agentId, runToken, outcome) => {
+        for (const composer of composers) {
+          await composer.discardTurn?.(agentId, runToken, outcome);
+        }
+      },
+    };
   }
 
   setAgentAppendSystemPromptComposer(composer: AgentAppendSystemPromptComposer | null): void {

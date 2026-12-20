@@ -1,6 +1,7 @@
 import { useAddHost } from "@/hosts/add-host";
 import { hasCurrentModel } from "@/provider-settings/internal/current-model-selection";
 import type { CreateWorkspaceRequestOptions } from "@getpaseo/client/internal/daemon-client";
+import { LEADER_MODE_LABEL } from "@getpaseo/protocol/agent-labels";
 import type { AgentSnapshotPayload, CreationSnapshot } from "@getpaseo/protocol/messages";
 import { prepareImageAttachmentsForSend } from "@/attachments/service";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
@@ -419,6 +420,7 @@ interface CreateChatAgentInput {
     assistantId: string | null;
     teamId: string | null;
   };
+  leaderMode: boolean;
   forkDraftSetup?: PendingWorkspaceDraftSetup | null;
   ensureWorkspace: (input: {
     cwd: string;
@@ -450,6 +452,7 @@ function buildWorkspaceDraftSetupFromComposer(input: {
     assistantId: string | null;
     teamId: string | null;
   };
+  leaderMode: boolean;
 }): WorkspaceDraftTabSetup {
   return {
     provider: input.provider,
@@ -460,6 +463,7 @@ function buildWorkspaceDraftSetupFromComposer(input: {
     providerOptions: input.composerState.providerOptions ?? {},
     assistantId: input.assistantSelection.assistantId,
     teamId: input.assistantSelection.teamId,
+    leaderMode: input.leaderMode || undefined,
     ...(input.composerState.selectedSystemPrompt
       ? { systemPrompt: input.composerState.selectedSystemPrompt }
       : {}),
@@ -475,6 +479,7 @@ function buildWorkspaceDraftSetupForCreatedWorkspace(input: {
     assistantId: string | null;
     teamId: string | null;
   };
+  leaderMode: boolean;
 }): WorkspaceDraftTabSetup {
   return buildWorkspaceDraftSetupFromComposer({
     cwd: input.forkDraftSetup
@@ -487,6 +492,7 @@ function buildWorkspaceDraftSetupForCreatedWorkspace(input: {
     provider: input.provider,
     composerState: input.composerState,
     assistantSelection: input.assistantSelection,
+    leaderMode: input.leaderMode,
   });
 }
 
@@ -517,8 +523,15 @@ function runCreateChatAgent(input: CreateChatAgentInput): Promise<SubmitOutcome>
 }
 
 async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<SubmitOutcome> {
-  const { payload, composerState, assistantSelection, ensureWorkspace, serverId, clearDraft } =
-    input;
+  const {
+    payload,
+    composerState,
+    assistantSelection,
+    leaderMode,
+    ensureWorkspace,
+    serverId,
+    clearDraft,
+  } = input;
   const clearConsumedDraft = captureWorkspaceDraftCleanup(input);
   const { text, attachments, cwd } = payload;
   if (!composerState) {
@@ -554,6 +567,7 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
   const initialAgent: NonNullable<CreateWorkspaceRequestOptions["agent"]> = {
     assistantId: assistantSelection.assistantId ?? undefined,
     teamId: assistantSelection.teamId ?? undefined,
+    ...(leaderMode ? { labels: { [LEADER_MODE_LABEL]: "true" } } : {}),
     config: {
       provider,
       cwd,
@@ -592,6 +606,7 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
           provider,
           composerState,
           assistantSelection,
+          leaderMode,
         });
         delivery.outcome = submitWorkspaceDraft({
           clearConsumedDraft,
@@ -1108,6 +1123,7 @@ export function NewWorkspaceScreen({
     initialAssistantId: forkDraftSetup?.setup.assistantId,
     initialTeamId: forkDraftSetup?.setup.teamId,
   });
+  const [leaderMode, setLeaderMode] = useState(forkDraftSetup?.setup.leaderMode ?? false);
   const draftContextScopeKey = useDraftWorkspaceAttachmentScopeKey(draftId);
   const visibleDraftContextScopeKeys = useMemo(
     () => resolveVisibleDraftContextScopeKeys({ isDraftHandoffActive, draftContextScopeKey }),
@@ -1459,6 +1475,7 @@ export function NewWorkspaceScreen({
           payload,
           composerState,
           assistantSelection,
+          leaderMode,
           forkDraftSetup,
           ensureWorkspace,
           serverId: selectedServerId,
@@ -1489,6 +1506,7 @@ export function NewWorkspaceScreen({
     [
       composerState,
       assistantSelection,
+      leaderMode,
       draftContextScopeKey,
       creationIdentity,
       chatDraft.clear,
@@ -1756,6 +1774,8 @@ export function NewWorkspaceScreen({
       onAssistantSelect={assistantSelection.setAssistantId}
       teamId={assistantSelection.teamId}
       onTeamSelect={assistantSelection.setTeamId}
+      leaderMode={leaderMode}
+      onLeaderModeChange={setLeaderMode}
       error={errorMessage}
     />
   );

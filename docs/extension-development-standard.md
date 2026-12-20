@@ -1,5 +1,12 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-20 session-leader-mode
+
+会话级 Leader 模式：新建会话与空闲已有会话可通过标签 `paseo.leader-mode=true` 开启；首次收到指令时由组合提示词注入一次 leader 协作指令，要求 leader 维护中心记忆、通过 `create_agent`/`send_agent_prompt` 委派而不是亲自执行，并把权限审批交回用户。`LeaderService` 监听子代理状态、轮次完成/失败/取消、权限请求/解决与关闭事件，按 leader metadata `paseo.leader.tasks` 维护指令与子代理台账（追加后续指令、截断结果、保留最近完成任务、重启后对账），并在输入框上方任务面板展示运行中/待处理/失败计数、指令、状态、结果摘要与可点击跳转的子会话；子代理待审批权限在面板内直接渲染共享 `PermissionRequestCard`。启用 leader 模式时隐藏普通 Subagents 轨道但保留既有任务台账；新建草稿支持 Leader 模式开关并与团队选择互斥，创建请求携带标签；协议新增可选能力标志 `server_info.features.leaderMode` 做前端开关，不新增 RPC 消息类型。Leader 模式不改变现有 Team 或完成通知订阅。
+
+Owned：`packages/protocol/src/{agent-labels.ts,leader.ts,messages.ts}`、`packages/server/src/server/leader/{types.ts,leader-prompt.ts,leader-service.ts,leader-service.test.ts}`、`packages/server/src/server/{bootstrap.ts,websocket-server.ts}`、`packages/server/src/server/agent/{agent-manager.ts,tools/paseo-tools.ts}`、`packages/app/src/leader/{presentation.ts,presentation.test.ts,leader-mode-toggle.tsx,tasks-track.tsx}`、`packages/app/src/components/{permission-request-card.tsx,workspace-setup-dialog.tsx}`、`packages/app/src/agent-stream/{view.tsx,permission-card-copy.capability-regressions.test.ts}`、`packages/app/src/composer/{index.tsx,assistant-selector/composer-agent-identity-controls.tsx,draft/workspace-tab.tsx}`、`packages/app/src/screens/new-workspace-screen.tsx`、`packages/app/src/panels/agent-tracks.tsx`、`packages/app/src/workspace-tabs/{model.ts,identity.ts}`、`packages/app/src/stores/workspace-layout-storage.ts`、`packages/app/src/i18n/resources/{ar,en,es,fr,ja,ko,pt-BR,ru,zh-CN}.ts`、`.oxlintrc.json`。
+验证：server `LeaderService` 定向测试 7 项、app leader 展示/语言资源/权限卡片抽取/过程可见性定向测试 50 项、`mcp-server.test.ts` 中 create_agent 调用者背景属性测试 1 项通过；protocol/server/app typecheck、改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-20 model-aggregator-refresh-stale-runner
 
 聚合代理修改模型展示名/模型名/优先级后自动更新运行态与缓存：运行器 `/healthz` 增加 `runnerHash` 与 `runtimePath`，服务端状态检查识别旧版运行器或旧数据目录快照（如旧 Paseo home 迁移遗留进程）并告警；保存配置或 daemon 启动时检测到不一致且已安装服务时，自动重写当前运行器、修正服务单元并重启聚合服务，当前运行器继续按 `runtime.json` mtime 热加载；保存后刷新 Codex 模型目录并触发 Paseo 模型源重新同步；聚合模型列表在页面打开或目标配置变化时自动重新拉取 `/v1/models`，无需手动点击「拉取列表」。未设置模型优先级时继承来源优先级（例如方舟来源优先级 200）在运行当前版本运行器后显示一致。

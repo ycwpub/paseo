@@ -2454,6 +2454,24 @@ export const ru: TranslationResources = {
   menu: {
     backdrop: "Фон меню",
   },
+  leader: {
+    modeOn: "Режим лидера: вкл.",
+    modeOff: "Режим лидера",
+    modeEnabled: "Режим лидера включён. Нажмите, чтобы выключить",
+    modeDisabled: "Режим лидера выключен. Нажмите, чтобы включить",
+    title: "Задачи лидера",
+    pillRunning: "{{count}} выполняется",
+    pillWaitingInput: "{{count}} ждут ввода",
+    pillFailed: "{{count}} с ошибкой",
+    pillTotal: "{{count}} задач",
+    statusRunning: "Выполняется",
+    statusWaitingInput: "Нужен ввод",
+    statusCompleted: "Готово",
+    statusFailed: "Ошибка",
+    subagentFallback: "Субагент {{id}}",
+    openSubagent: "Открыть субагента {{title}}",
+    followUpCount: "Дополнительных инструкций: {{count}}",
+  },
   subagents: {
     parent: {
       backToParent: "Назад к родителю",

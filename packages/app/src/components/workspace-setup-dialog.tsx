@@ -1,5 +1,6 @@
 import { KeyboardTranslateView } from "@/keyboard/shift";
 import type { CreateWorkspaceRequestOptions } from "@getpaseo/client/internal/daemon-client";
+import { LEADER_MODE_LABEL } from "@getpaseo/protocol/agent-labels";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -127,6 +128,7 @@ function buildCreateAgentOptions({
   workspaceDirectory,
   workspaceId,
   provider,
+  leaderMode,
 }: {
   composerState: {
     effectiveModeId: string;
@@ -140,11 +142,13 @@ function buildCreateAgentOptions({
   workspaceDirectory: string;
   workspaceId: string;
   provider: CreateAgentRequestOptions["provider"];
+  leaderMode?: boolean;
 }): CreateAgentRequestOptions {
   return {
     provider,
     cwd: workspaceDirectory,
     workspaceId,
+    ...(leaderMode ? { labels: { [LEADER_MODE_LABEL]: "true" } } : {}),
     ...(composerState.effectiveModeId ? { modeId: composerState.effectiveModeId } : {}),
     ...(composerState.effectiveModelId ? { model: composerState.effectiveModelId } : {}),
     ...(composerState.effectiveThinkingOptionId
@@ -176,6 +180,7 @@ export function WorkspaceSetupDialog() {
     typeof normalizeWorkspaceDescriptor
   > | null>(null);
   const [pendingAction, setPendingAction] = useState<"chat" | null>(null);
+  const [leaderMode, setLeaderMode] = useState(false);
 
   const serverId = pendingWorkspaceSetup?.serverId ?? "";
   const supportsForgeSearch = useSessionStore(
@@ -347,6 +352,7 @@ export function WorkspaceSetupDialog() {
           workspaceDirectory: cwd,
           workspaceId: "",
           provider: composerState.selectedProvider,
+          leaderMode,
         });
         const ensuredWorkspace = await ensureWorkspace({
           cwd,
@@ -388,6 +394,7 @@ export function WorkspaceSetupDialog() {
     },
     [
       composerState,
+      leaderMode,
       pendingWorkspaceSetup,
       getIsStillActive,
       navigateAfterCreation,
@@ -472,6 +479,8 @@ export function WorkspaceSetupDialog() {
             autoFocus
             commandDraft={composerState?.commandDraft}
             agentControls={agentControlsWithDisabled}
+            leaderMode={leaderMode}
+            onLeaderModeChange={setLeaderMode}
             inputWrapperStyle={styles.composerInputWrapper}
             error={errorMessage}
           />

@@ -1,4 +1,6 @@
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
+import { isLeaderModeEnabled } from "@getpaseo/protocol/agent-labels";
+import { LEADER_TASKS_METADATA_KEY, parseLeaderTasks } from "@getpaseo/protocol/leader";
 import { memo, useCallback, useMemo, useRef, type ReactElement } from "react";
 import type { View } from "react-native";
 import { BackgroundWorkTrack, createHostBackgroundWorkModel } from "@/background-work";
@@ -6,6 +8,7 @@ import { WorkspaceDiffStatPill } from "@/composer/diff-stat-pill";
 import { AgentTaskList } from "@/composer/task-list";
 import { ComposerTrackBar } from "@/composer/tracks";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { LeaderTasksTrack } from "@/leader/tasks-track";
 import { usePaneContext } from "@/panels/pane-context";
 import { useSettings } from "@/hooks/use-settings";
 import { PluginComposerPillItems, PluginComposerPills } from "@/plugins";
@@ -58,6 +61,19 @@ export const AgentTracks = memo(function AgentTracks({
     const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
     return agent?.backgroundWork?.count ?? 0;
   });
+  const leaderModeEnabled = useSessionStore((state) => {
+    const session = state.sessions[serverId];
+    const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+    return isLeaderModeEnabled(agent?.labels);
+  });
+  const leaderTasksValue = useSessionStore(
+    (state) =>
+      (
+        state.sessions[serverId]?.agents.get(agentId) ??
+        state.sessions[serverId]?.agentDetails.get(agentId)
+      )?.metadata?.[LEADER_TASKS_METADATA_KEY] ?? undefined,
+  );
+  const leaderTasks = useMemo(() => parseLeaderTasks(leaderTasksValue), [leaderTasksValue]);
   const backgroundModel = useMemo(
     () => createHostBackgroundWorkModel(serverId, agentId),
     [serverId, agentId],
@@ -126,17 +142,24 @@ export const AgentTracks = memo(function AgentTracks({
       <BackgroundWorkTrack model={backgroundModel} count={backgroundWorkCount} />
       {parentAgentId ? <ParentAgentPill serverId={serverId} parentAgentId={parentAgentId} /> : null}
       <AgentTaskList tasks={tasks} />
-      <SubagentsTrack
+      <LeaderTasksTrack
         serverId={serverId}
-        rows={subagentRows}
+        tasks={leaderTasks}
         onOpenSubagent={handleOpenSubagent}
-        onOpenProviderSubagent={handleOpenProviderSubagent}
-        sheetTabFor={sheetTabFor}
-        onArchiveSubagent={archiveSubagent}
-        onArchiveFinished={archiveFinishedSubagents.archiveFinished}
-        archiveFinishedStatus={archiveFinishedSubagents.status}
-        onDetachSubagent={canDetachSubagents ? detachSubagent : undefined}
       />
+      {leaderModeEnabled ? null : (
+        <SubagentsTrack
+          serverId={serverId}
+          rows={subagentRows}
+          onOpenSubagent={handleOpenSubagent}
+          onOpenProviderSubagent={handleOpenProviderSubagent}
+          sheetTabFor={sheetTabFor}
+          onArchiveSubagent={archiveSubagent}
+          onArchiveFinished={archiveFinishedSubagents.archiveFinished}
+          archiveFinishedStatus={archiveFinishedSubagents.status}
+          onDetachSubagent={canDetachSubagents ? detachSubagent : undefined}
+        />
+      )}
       <PluginComposerPillItems
         serverId={serverId}
         workspaceId={workspaceId}

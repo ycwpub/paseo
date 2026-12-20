@@ -21,6 +21,7 @@ const WorkspaceDraftTabSetupStorageSchema = z.preprocess(
     systemPrompt: z.string().nullable().optional(),
     assistantId: z.string().nullable().optional(),
     teamId: z.string().nullable().optional(),
+    leaderMode: z.boolean().optional(),
   }),
 );
 const WorkspaceTabTargetStorageSchema = z.discriminatedUnion("kind", [

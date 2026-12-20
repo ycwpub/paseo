@@ -9,19 +9,29 @@ import {
   type NativeSyntheticEvent,
 } from "react-native";
 import {
+  ArrowLeft,
   AtSign,
   Bot,
   CalendarClock,
+  Check,
   ChevronDown,
   ChevronUp,
   ClipboardList,
   Contact,
+  Copy,
   History,
+  ImagePlus,
   Inbox,
+  LayoutGrid,
   MessageCircle,
   MessagesSquare,
+  RefreshCw,
+  Send,
+  Settings2,
   SlidersHorizontal,
   Sparkles,
+  UserMinus,
+  UserPlus,
   UserRound,
   Users,
   X,
@@ -48,6 +58,7 @@ import { effectiveWorkbenchRouting } from "@getpaseo/protocol/channel/lark/workb
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import type { Theme } from "@/styles/theme";
 import { formatSystemDateTime } from "@/utils/system-clock";
 import { openExternalUrl } from "@/utils/open-external-url";
@@ -188,32 +199,60 @@ function NavigationItem({
   label,
   active,
   count,
+  compact = false,
   onPress,
 }: {
   id: WorkbenchView;
   label: string;
   active: boolean;
   count?: number;
+  compact?: boolean;
   onPress: () => void;
 }) {
   const styles = useWorkbenchStyles();
   const Icon = NAVIGATION_ICONS[id] ?? NAVIGATION_ICONS.all;
+  let countBadge: ReactNode = null;
+  if (count !== undefined) {
+    countBadge = compact ? (
+      <Text style={[styles.navigationCountCompact, active && styles.navigationCountActive]}>
+        {count}
+      </Text>
+    ) : (
+      <View style={[styles.navigationBadge, active && styles.navigationBadgeActive]}>
+        <Text style={[styles.navigationCount, active && styles.navigationCountActive]}>
+          {count}
+        </Text>
+      </View>
+    );
+  }
   return (
     <Pressable
-      highlightStyle={styles.selected}
+      highlightStyle={compact ? styles.navigationItemCompactActive : styles.navigationItemHover}
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ selected: active }}
       testID={`workbench-nav-${id}`}
       onPress={onPress}
-      style={[styles.navigationItem, active && styles.selected]}
+      style={[
+        compact ? styles.navigationItemCompact : styles.navigationItem,
+        active && (compact ? styles.navigationItemCompactActive : styles.navigationItemActive),
+      ]}
     >
-      <Icon size={18} uniProps={active ? navigationIconActive : navigationIconIdle} />
-      {count !== undefined ? (
-        <Text style={[styles.navigationCount, active && styles.navigationCountActive]}>
-          {count}
-        </Text>
-      ) : null}
+      <Icon
+        size={compact ? 15 : 20}
+        uniProps={active ? navigationIconActive : navigationIconIdle}
+      />
+      <Text
+        numberOfLines={compact ? 1 : 2}
+        style={[
+          styles.navigationLabel,
+          compact && styles.navigationLabelCompact,
+          active && styles.navigationLabelActive,
+        ]}
+      >
+        {label}
+      </Text>
+      {countBadge}
     </Pressable>
   );
 }
@@ -540,6 +579,8 @@ function AccountInbox(props: InboxProps) {
       <WorkbenchIdentity
         name={display.name}
         avatarUrl={display.avatarUrl}
+        size={34}
+        shape={message.chatType === "private" ? "circle" : "rounded"}
         onPress={
           interactive && message.chatType === "private" && display.counterpartId
             ? () => openProfile(display.counterpartId!, display.name, display.avatarUrl)
@@ -1112,27 +1153,55 @@ function AccountInbox(props: InboxProps) {
   const detail = selected ? (
     <>
       <View style={styles.detailHeader}>
-        <Pressable
-          highlightStyle={styles.selected}
-          accessibilityRole="button"
-          accessibilityLabel={detailExpanded ? "收起消息信息" : "展开消息信息"}
-          accessibilityState={{ expanded: detailExpanded }}
-          testID="workbench-detail-toggle"
-          onPress={() => setDetailExpanded((value) => !value)}
-          style={styles.detailHeaderToggle}
-        >
-          {chatIdentity(selected, false)}
-          {detailExpanded ? (
-            <ThemedChevronUp size={14} uniProps={navigationIconIdle} />
-          ) : (
-            <ThemedChevronDown size={14} uniProps={navigationIconIdle} />
-          )}
-        </Pressable>
+        <View style={styles.detailHeaderTop}>
+          {compact ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              leftIcon={ArrowLeft}
+              onPress={() => {
+                setSelectedId(null);
+                setSelectedMatterId(null);
+              }}
+            >
+              返回列表
+            </Button>
+          ) : null}
+          <Pressable
+            highlightStyle={styles.selected}
+            accessibilityRole="button"
+            accessibilityLabel={detailExpanded ? "收起消息信息" : "展开消息信息"}
+            accessibilityState={{ expanded: detailExpanded }}
+            testID="workbench-detail-toggle"
+            onPress={() => setDetailExpanded((value) => !value)}
+            style={styles.detailHeaderToggle}
+          >
+            {chatIdentity(selected, false)}
+            {detailExpanded ? (
+              <ThemedChevronUp size={14} uniProps={navigationIconIdle} />
+            ) : (
+              <ThemedChevronDown size={14} uniProps={navigationIconIdle} />
+            )}
+          </Pressable>
+        </View>
+        {compact ? (
+          <SegmentedControl
+            size="sm"
+            fill
+            options={[
+              { value: "source", label: "原始消息" },
+              { value: "ai", label: "AI 面板" },
+            ]}
+            value={panel}
+            onValueChange={setPanel}
+          />
+        ) : null}
         <View style={styles.detailHeaderActions}>
           {selectedMatter ? (
             <Button
               size="sm"
               variant="outline"
+              leftIcon={Check}
               disabled={busy}
               onPress={() =>
                 void act({
@@ -1149,6 +1218,7 @@ function AccountInbox(props: InboxProps) {
             <Button
               size="sm"
               variant="outline"
+              leftIcon={Check}
               disabled={busy}
               onPress={() =>
                 void act({
@@ -1166,6 +1236,7 @@ function AccountInbox(props: InboxProps) {
             <Button
               size="sm"
               variant="ghost"
+              leftIcon={Copy}
               disabled={busy}
               accessibilityLabel={copiedChatName ? "已复制群名" : "复制群名"}
               onPress={() => void copyChatName()}
@@ -1177,6 +1248,7 @@ function AccountInbox(props: InboxProps) {
             <Button
               size="sm"
               variant="ghost"
+              leftIcon={userFollowed ? UserMinus : UserPlus}
               disabled={busy}
               onPress={() => void toggleUserFollow(followUserId, userFollowed)}
             >
@@ -1187,6 +1259,7 @@ function AccountInbox(props: InboxProps) {
             <Button
               size="sm"
               variant="ghost"
+              leftIcon={Users}
               disabled={busy}
               onPress={() => void toggleGroupFollow(groupFollowId, groupFollowed)}
             >
@@ -1197,13 +1270,20 @@ function AccountInbox(props: InboxProps) {
             <Button
               size="sm"
               variant="ghost"
+              leftIcon={Bot}
               disabled={busy}
               onPress={() => void setSubstitute(false)}
             >
               取消替身
             </Button>
           ) : (
-            <Button size="sm" variant="ghost" disabled={busy} onPress={chooseSubstitute}>
+            <Button
+              size="sm"
+              variant="ghost"
+              leftIcon={Bot}
+              disabled={busy}
+              onPress={chooseSubstitute}
+            >
               设置替身
             </Button>
           )}
@@ -1211,6 +1291,7 @@ function AccountInbox(props: InboxProps) {
             <Button
               size="sm"
               variant="ghost"
+              leftIcon={LayoutGrid}
               onPress={() => {
                 setSelectedMatterId(null);
                 setSelectedId(null);
@@ -1224,6 +1305,7 @@ function AccountInbox(props: InboxProps) {
             <Button
               size="sm"
               variant="ghost"
+              leftIcon={Settings2}
               onPress={() => props.onConfigureConversation?.(conversation)}
             >
               会话设置
@@ -1258,26 +1340,6 @@ function AccountInbox(props: InboxProps) {
             当前账号：{props.accountId} ·{" "}
             {selected.threadId ? `话题 ${selected.threadId}` : "当前会话"}
           </Text>
-          {compact ? (
-            <View style={styles.row}>
-              <Button
-                size="sm"
-                variant="ghost"
-                onPress={() => {
-                  setSelectedId(null);
-                  setSelectedMatterId(null);
-                }}
-              >
-                返回列表
-              </Button>
-              <Button size="sm" variant="ghost" onPress={() => setPanel("source")}>
-                原始消息
-              </Button>
-              <Button size="sm" variant="ghost" onPress={() => setPanel("ai")}>
-                AI 面板
-              </Button>
-            </View>
-          ) : null}
           {selectedMatter ? (
             <Text style={styles.title}>
               事项 · {selectedMatter.messageCount} 条消息 · {selectedMatter.subMatters.length}{" "}
@@ -1373,13 +1435,18 @@ function AccountInbox(props: InboxProps) {
           </Text>
         ) : null}
         {compact ? (
-          <ScrollView horizontal contentContainerStyle={styles.navigationContent}>
+          <ScrollView
+            horizontal
+            style={styles.compactNavigation}
+            contentContainerStyle={styles.compactNavigationContent}
+          >
             {navigationItems.map((item) => (
               <NavigationItem
                 key={item.id}
                 id={item.id}
                 label={item.label}
                 active={item.id === filter}
+                compact
                 count={navigationCount(item.id, props.counts)}
                 onPress={() => {
                   setFilter(item.id);
@@ -1458,13 +1525,18 @@ function AccountInbox(props: InboxProps) {
             }
           >
             {compact ? (
-              <ScrollView horizontal contentContainerStyle={styles.navigationContent}>
+              <ScrollView
+                horizontal
+                style={styles.compactNavigation}
+                contentContainerStyle={styles.compactNavigationContent}
+              >
                 {navigationItems.map((item) => (
                   <NavigationItem
                     key={item.id}
                     id={item.id}
                     label={item.label}
                     active={item.id === filter}
+                    compact
                     count={navigationCount(item.id, props.counts)}
                     onPress={() => {
                       setFilter(item.id);
@@ -1513,7 +1585,7 @@ function AccountInbox(props: InboxProps) {
                   testID={boardMode ? "workbench-board-toolbar" : "workbench-followed"}
                 >
                   {boardMode ? (
-                    <>
+                    <View style={styles.sectionCard}>
                       <View style={styles.sectionHeader}>
                         <Text style={styles.title}>事项看板</Text>
                         <Text style={styles.muted}>仅展示 AI 已总结事项</Text>
@@ -1554,10 +1626,10 @@ function AccountInbox(props: InboxProps) {
                           委派所选事项给 AI
                         </Button>
                       </View>
-                    </>
+                    </View>
                   ) : null}
                   {!boardMode ? (
-                    <>
+                    <View style={styles.sectionCard}>
                       <View style={styles.sectionHeader}>
                         <Text style={styles.title}>关注用户和群聊</Text>
                         <View style={styles.row}>
@@ -1658,7 +1730,12 @@ function AccountInbox(props: InboxProps) {
                               onPress={() => setFollow({ senderId: user.id })}
                               style={styles.followTileBody}
                             >
-                              <WorkbenchAvatar name={user.name} url={user.avatarUrl} size={40} />
+                              <WorkbenchAvatar
+                                name={user.name}
+                                url={user.avatarUrl}
+                                size={38}
+                                shape="circle"
+                              />
                               <Text numberOfLines={1} style={styles.followTileLabel}>
                                 {shortFollowLabel(user.name)}
                               </Text>
@@ -1693,7 +1770,7 @@ function AccountInbox(props: InboxProps) {
                               onPress={() => setFollow({ senderId: bot.id })}
                               style={styles.followTileBody}
                             >
-                              <WorkbenchAvatar name={bot.name} url={bot.avatarUrl} size={40} />
+                              <WorkbenchAvatar name={bot.name} url={bot.avatarUrl} size={38} />
                               <Text numberOfLines={1} style={styles.followTileLabel}>
                                 {shortFollowLabel(bot.name)}
                               </Text>
@@ -1731,7 +1808,7 @@ function AccountInbox(props: InboxProps) {
                               onPress={() => setFollow({ chatId: chat.chatId })}
                               style={styles.followTileBody}
                             >
-                              <WorkbenchAvatar name={chat.name} url={chat.avatarUrl} size={40} />
+                              <WorkbenchAvatar name={chat.name} url={chat.avatarUrl} size={38} />
                               <Text numberOfLines={1} style={styles.followTileLabel}>
                                 {shortFollowLabel(chat.name)}
                               </Text>
@@ -1764,24 +1841,26 @@ function AccountInbox(props: InboxProps) {
                           </View>
                         ))}
                       </View>
-                    </>
+                    </View>
                   ) : null}
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    leftIcon={filtersOpen ? ChevronUp : SlidersHorizontal}
-                    accessibilityLabel={filtersOpen ? "收起搜索与排序" : "展开搜索与排序"}
-                    accessibilityState={{ expanded: filtersOpen }}
-                    testID="workbench-toggle-filters"
-                    onPress={() => setFiltersOpen((value) => !value)}
-                  >
-                    {filtersOpen ? "收起搜索与排序" : "搜索与排序"}
-                  </Button>
-                  {!filtersOpen ? (
-                    <Text style={styles.muted} numberOfLines={1}>
-                      {filterSummary({ search, filter, status, range, grouped })}
-                    </Text>
-                  ) : null}
+                  <View style={styles.filterBar}>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      leftIcon={filtersOpen ? ChevronUp : SlidersHorizontal}
+                      accessibilityLabel={filtersOpen ? "收起搜索与排序" : "展开搜索与排序"}
+                      accessibilityState={{ expanded: filtersOpen }}
+                      testID="workbench-toggle-filters"
+                      onPress={() => setFiltersOpen((value) => !value)}
+                    >
+                      {filtersOpen ? "收起搜索与排序" : "搜索与排序"}
+                    </Button>
+                    {!filtersOpen ? (
+                      <Text style={styles.muted} numberOfLines={1}>
+                        {filterSummary({ search, filter, status, range, grouped })}
+                      </Text>
+                    ) : null}
+                  </View>
                   {filtersOpen ? (
                     <View style={styles.controlsPanel} testID="workbench-filter-panel">
                       <FormTextInput
@@ -1954,7 +2033,7 @@ function AccountInbox(props: InboxProps) {
                 <ScrollView>
                   {matterMode && topMatters.length ? (
                     <View testID="workbench-followed-matters">
-                      <Text style={[styles.title, styles.card]}>关注事项</Text>
+                      <Text style={styles.listSectionTitle}>关注事项</Text>
                       {topMatters.map((matter) => {
                         const display = matterChatDisplay(matter);
                         return (
@@ -1965,20 +2044,37 @@ function AccountInbox(props: InboxProps) {
                             accessibilityLabel={`关注事项 ${display.name}`}
                             testID={`workbench-followed-matter-${matter.id}`}
                             onPress={() => void selectMatter(matter)}
-                            style={styles.card}
+                            style={styles.listRow}
                           >
-                            <Text style={styles.muted}>
-                              {display.name} · 关注 ·{" "}
-                              {formatSystemDateTime(matter.lastMessageAt, {
-                                month: "numeric",
-                                day: "numeric",
-                                hour: "numeric",
-                                minute: "2-digit",
-                              })}
-                            </Text>
-                            <Text numberOfLines={2} style={styles.text}>
-                              {matter.preview}
-                            </Text>
+                            <WorkbenchAvatar
+                              name={display.name}
+                              url={display.avatarUrl}
+                              size={36}
+                              shape={matter.chatType === "private" ? "circle" : "rounded"}
+                            />
+                            <View style={styles.rowBody}>
+                              <View style={styles.rowTitleLine}>
+                                <Text numberOfLines={1} style={styles.rowTitle}>
+                                  {display.name}
+                                </Text>
+                                <Text style={styles.rowTime}>
+                                  {formatSystemDateTime(matter.lastMessageAt, {
+                                    month: "numeric",
+                                    day: "numeric",
+                                    hour: "numeric",
+                                    minute: "2-digit",
+                                  })}
+                                </Text>
+                              </View>
+                              <Text numberOfLines={2} style={styles.rowPreview}>
+                                {matter.preview}
+                              </Text>
+                              <View style={styles.rowMeta}>
+                                <View style={[styles.chip, styles.chipInfo]}>
+                                  <Text style={[styles.chipText, styles.chipInfoText]}>关注</Text>
+                                </View>
+                              </View>
+                            </View>
                           </Pressable>
                         );
                       })}
@@ -1986,7 +2082,7 @@ function AccountInbox(props: InboxProps) {
                   ) : null}
                   {!matterMode && topMessages.length ? (
                     <View testID="workbench-followed-messages">
-                      <Text style={[styles.title, styles.card]}>关注消息</Text>
+                      <Text style={styles.listSectionTitle}>关注消息</Text>
                       {topMessages.map((message) => {
                         const display = messageChatDisplay(message);
                         return (
@@ -2000,20 +2096,37 @@ function AccountInbox(props: InboxProps) {
                               setSelectedMatterId(null);
                               setSelectedId(message.id);
                             }}
-                            style={styles.card}
+                            style={styles.listRow}
                           >
-                            <Text style={styles.muted}>
-                              {display.name} · {sender(message).name} · 关注 ·{" "}
-                              {formatSystemDateTime(message.createTime, {
-                                month: "numeric",
-                                day: "numeric",
-                                hour: "numeric",
-                                minute: "2-digit",
-                              })}
-                            </Text>
-                            <Text numberOfLines={2} style={styles.text}>
-                              {message.deleted ? "消息已撤回" : message.content}
-                            </Text>
+                            <WorkbenchAvatar
+                              name={display.name}
+                              url={display.avatarUrl}
+                              size={36}
+                              shape={message.chatType === "private" ? "circle" : "rounded"}
+                            />
+                            <View style={styles.rowBody}>
+                              <View style={styles.rowTitleLine}>
+                                <Text numberOfLines={1} style={styles.rowTitle}>
+                                  {display.name} · {sender(message).name}
+                                </Text>
+                                <Text style={styles.rowTime}>
+                                  {formatSystemDateTime(message.createTime, {
+                                    month: "numeric",
+                                    day: "numeric",
+                                    hour: "numeric",
+                                    minute: "2-digit",
+                                  })}
+                                </Text>
+                              </View>
+                              <Text numberOfLines={2} style={styles.rowPreview}>
+                                {message.deleted ? "消息已撤回" : message.content}
+                              </Text>
+                              <View style={styles.rowMeta}>
+                                <View style={[styles.chip, styles.chipInfo]}>
+                                  <Text style={[styles.chipText, styles.chipInfoText]}>关注</Text>
+                                </View>
+                              </View>
+                            </View>
                           </Pressable>
                         );
                       })}
@@ -2021,13 +2134,13 @@ function AccountInbox(props: InboxProps) {
                   ) : null}
                   {meetingView ? (
                     <>
-                      <Text style={[styles.title, styles.card]}>
+                      <Text style={styles.listSectionTitle}>
                         即将开始的会议 · {upcomingMeetings.length}
                       </Text>
                       {upcomingMeetings.map((meeting) => (
                         <View
                           key={meeting.id}
-                          style={styles.card}
+                          style={styles.listCard}
                           testID={`workbench-meeting-${meeting.id}`}
                         >
                           <Text style={styles.title}>{meeting.title}</Text>
@@ -2078,13 +2191,13 @@ function AccountInbox(props: InboxProps) {
                       {!upcomingMeetings.length ? (
                         <Text style={[styles.muted, styles.content]}>暂无即将开始的会议</Text>
                       ) : null}
-                      <Text style={[styles.title, styles.card]}>
+                      <Text style={styles.listSectionTitle}>
                         已完成的会议 · {completedMeetings.length}
                       </Text>
                       {completedMeetings.map((meeting) => (
                         <View
                           key={meeting.id}
-                          style={styles.card}
+                          style={styles.listCard}
                           testID={`workbench-meeting-${meeting.id}`}
                         >
                           <Text style={styles.title}>{meeting.title}</Text>
@@ -2188,15 +2301,15 @@ function AccountInbox(props: InboxProps) {
                           return (
                             <View key={matter.id}>
                               {grouped && matterRows[index - 1]?.chatId !== matter.chatId ? (
-                                <Text style={[styles.title, styles.card]}>{matterChatName}</Text>
+                                <Text style={styles.listSectionTitle}>{matterChatName}</Text>
                               ) : null}
                               <View
                                 style={[
-                                  styles.compactMatterCard,
-                                  selectedMatterId === matter.id && styles.selected,
+                                  styles.matterCard,
+                                  selectedMatterId === matter.id && styles.listRowSelected,
                                 ]}
                               >
-                                <View style={styles.compactMatterRow}>
+                                <View style={styles.matterRow}>
                                   <Pressable
                                     highlightStyle={styles.selected}
                                     accessibilityRole="checkbox"
@@ -2210,12 +2323,12 @@ function AccountInbox(props: InboxProps) {
                                       )
                                     }
                                     style={[
-                                      styles.compactMatterCheck,
-                                      matterChecked && styles.compactMatterCheckActive,
+                                      styles.rowCheck,
+                                      matterChecked && styles.rowCheckActive,
                                     ]}
                                   >
                                     {matterChecked ? (
-                                      <Text style={styles.compactMatterCheckText}>✓</Text>
+                                      <Text style={styles.rowCheckText}>✓</Text>
                                     ) : null}
                                   </Pressable>
                                   <Pressable
@@ -2223,40 +2336,67 @@ function AccountInbox(props: InboxProps) {
                                     accessibilityRole="button"
                                     testID={`workbench-matter-${matter.id}`}
                                     onPress={() => void selectMatter(matter)}
-                                    style={{ flex: 1, minWidth: 0, gap: 2 }}
+                                    style={styles.rowMain}
                                   >
-                                    <View style={styles.compactMatterRow}>
+                                    <View style={styles.rowTitleLine}>
                                       <WorkbenchAvatar
                                         name={matterChatName}
                                         url={matterIdentity.avatarUrl}
-                                        size={18}
+                                        size={36}
+                                        shape={matter.chatType === "private" ? "circle" : "rounded"}
                                       />
-                                      <Text numberOfLines={1} style={styles.compactMatterName}>
-                                        {matterChatName}
-                                        {matter.chatType === "group" && previewSenderName
-                                          ? ` · ${previewSenderName}`
-                                          : ""}
-                                      </Text>
-                                      <Text style={styles.compactMatterTime}>
-                                        {formatSystemDateTime(matter.lastMessageAt, {
-                                          month: "numeric",
-                                          day: "numeric",
-                                          hour: "numeric",
-                                          minute: "2-digit",
-                                          ...(new Date(matter.lastMessageAt).getFullYear() !==
-                                          new Date().getFullYear()
-                                            ? { year: "numeric" }
-                                            : {}),
-                                        })}
-                                      </Text>
+                                      <View style={styles.rowBody}>
+                                        <View style={styles.rowTitleLine}>
+                                          <Text numberOfLines={1} style={styles.rowTitle}>
+                                            {matterChatName}
+                                            {matter.chatType === "group" && previewSenderName
+                                              ? ` · ${previewSenderName}`
+                                              : ""}
+                                          </Text>
+                                          <Text style={styles.rowTime}>
+                                            {formatSystemDateTime(matter.lastMessageAt, {
+                                              month: "numeric",
+                                              day: "numeric",
+                                              hour: "numeric",
+                                              minute: "2-digit",
+                                              ...(new Date(matter.lastMessageAt).getFullYear() !==
+                                              new Date().getFullYear()
+                                                ? { year: "numeric" }
+                                                : {}),
+                                            })}
+                                          </Text>
+                                        </View>
+                                        <Text numberOfLines={1} style={styles.rowPreview}>
+                                          {matter.preview}
+                                        </Text>
+                                        {matter.categories.length || matter.completed ? (
+                                          <View style={styles.rowMeta}>
+                                            {matter.categories.map((category) => (
+                                              <View key={category} style={styles.chip}>
+                                                <Text style={styles.chipText}>
+                                                  {navigationItems.find(
+                                                    (item) => item.id === category,
+                                                  )?.label ?? category}
+                                                </Text>
+                                              </View>
+                                            ))}
+                                            {matter.completed ? (
+                                              <View style={[styles.chip, styles.chipSuccess]}>
+                                                <Text
+                                                  style={[styles.chipText, styles.chipSuccessText]}
+                                                >
+                                                  已完成
+                                                </Text>
+                                              </View>
+                                            ) : null}
+                                          </View>
+                                        ) : null}
+                                      </View>
                                     </View>
-                                    <Text numberOfLines={1} style={styles.compactMatterPreview}>
-                                      {matter.preview}
-                                    </Text>
                                   </Pressable>
                                 </View>
                                 {boardMode ? (
-                                  <>
+                                  <View style={styles.matterExtra}>
                                     <Text selectable style={styles.text}>
                                       {matter.summary}
                                     </Text>
@@ -2335,7 +2475,7 @@ function AccountInbox(props: InboxProps) {
                                         </View>
                                       </>
                                     ) : null}
-                                  </>
+                                  </View>
                                 ) : null}
                               </View>
                             </View>
@@ -2354,85 +2494,126 @@ function AccountInbox(props: InboxProps) {
                   ) : null}
                   {!meetingView && !matterMode ? (
                     <>
-                      {rows.map((message, index) => (
-                        <View key={message.id}>
-                          {grouped && rows[index - 1]?.chatId !== message.chatId ? (
-                            <Text style={[styles.title, styles.card]}>
-                              {messageChatDisplay(message).name}
-                            </Text>
-                          ) : null}
-                          {message.categories.length > 0 ? (
-                            <Button
-                              variant="ghost"
-                              accessibilityLabel={`选择事项 ${message.id}`}
-                              onPress={() =>
-                                setChecked((value) =>
-                                  value.includes(message.id)
-                                    ? value.filter((id) => id !== message.id)
-                                    : [...value, message.id],
-                                )
-                              }
-                            >
-                              {checked.includes(message.id) ? "已选择" : "选择"}
-                            </Button>
-                          ) : null}
-                          <View style={[styles.card, selectedId === message.id && styles.selected]}>
-                            {chatIdentity(message)}
-                            {message.chatType === "group" ? (
-                              <WorkbenchIdentity
-                                name={sender(message).name}
-                                avatarUrl={sender(message).avatarUrl}
-                                size={24}
-                                secondary
-                                onPress={() =>
-                                  openProfile(
-                                    message.senderId,
-                                    sender(message).name,
-                                    sender(message).avatarUrl,
-                                  )
-                                }
-                              />
+                      {rows.map((message, index) => {
+                        const display = messageChatDisplay(message);
+                        const messageSender = sender(message);
+                        const messageChecked = checked.includes(message.id);
+                        return (
+                          <View key={message.id}>
+                            {grouped && rows[index - 1]?.chatId !== message.chatId ? (
+                              <Text style={styles.listSectionTitle}>{display.name}</Text>
                             ) : null}
-                            <Pressable
-                              highlightStyle={styles.selected}
-                              accessibilityRole="button"
-                              testID={`workbench-message-${message.id}`}
-                              onPress={() => {
-                                setSelectedMatterId(null);
-                                setSelectedId(message.id);
-                              }}
-                              style={styles.messageBody}
+                            <View
+                              style={[
+                                styles.matterCard,
+                                selectedId === message.id && styles.listRowSelected,
+                              ]}
                             >
-                              <Text style={styles.muted}>
-                                {messageChatDisplay(message).name} ·{" "}
-                                {formatSystemDateTime(message.createTime, {
-                                  month: "numeric",
-                                  day: "numeric",
-                                  hour: "numeric",
-                                  minute: "2-digit",
-                                  ...(new Date(message.createTime).getFullYear() !==
-                                  new Date().getFullYear()
-                                    ? { year: "numeric" }
-                                    : {}),
-                                })}
-                              </Text>
-                              <Text numberOfLines={3} style={styles.text}>
-                                {message.deleted ? "消息已撤回" : message.content}
-                              </Text>
-                              <Text style={styles.muted}>
-                                {message.categories
-                                  .map(
-                                    (category) =>
-                                      navigationItems.find((item) => item.id === category)?.label,
-                                  )
-                                  .join(" · ")}
-                                {message.completed ? " · 已完成" : ""}
-                                {message.edited ? " · 已更新" : ""}
-                              </Text>
-                            </Pressable>
+                              <View style={styles.matterRow}>
+                                {message.categories.length > 0 ? (
+                                  <Pressable
+                                    highlightStyle={styles.selected}
+                                    accessibilityRole="checkbox"
+                                    accessibilityLabel={`选择事项 ${message.id}`}
+                                    accessibilityState={{ checked: messageChecked }}
+                                    onPress={() =>
+                                      setChecked((value) =>
+                                        value.includes(message.id)
+                                          ? value.filter((id) => id !== message.id)
+                                          : [...value, message.id],
+                                      )
+                                    }
+                                    style={[
+                                      styles.rowCheck,
+                                      messageChecked && styles.rowCheckActive,
+                                    ]}
+                                  >
+                                    {messageChecked ? (
+                                      <Text style={styles.rowCheckText}>✓</Text>
+                                    ) : null}
+                                  </Pressable>
+                                ) : (
+                                  <View style={styles.rowCheckSpacer} />
+                                )}
+                                <View style={styles.rowMain}>
+                                  <View style={styles.rowTitleLine}>
+                                    {chatIdentity(message)}
+                                    <Text style={styles.rowTime}>
+                                      {formatSystemDateTime(message.createTime, {
+                                        month: "numeric",
+                                        day: "numeric",
+                                        hour: "numeric",
+                                        minute: "2-digit",
+                                        ...(new Date(message.createTime).getFullYear() !==
+                                        new Date().getFullYear()
+                                          ? { year: "numeric" }
+                                          : {}),
+                                      })}
+                                    </Text>
+                                  </View>
+                                  {message.chatType === "group" ? (
+                                    <WorkbenchIdentity
+                                      name={messageSender.name}
+                                      avatarUrl={messageSender.avatarUrl}
+                                      size={20}
+                                      secondary
+                                      onPress={() =>
+                                        openProfile(
+                                          message.senderId,
+                                          messageSender.name,
+                                          messageSender.avatarUrl,
+                                        )
+                                      }
+                                    />
+                                  ) : null}
+                                  <Pressable
+                                    highlightStyle={styles.selected}
+                                    accessibilityRole="button"
+                                    testID={`workbench-message-${message.id}`}
+                                    onPress={() => {
+                                      setSelectedMatterId(null);
+                                      setSelectedId(message.id);
+                                    }}
+                                    style={styles.messageBody}
+                                  >
+                                    <Text numberOfLines={3} style={styles.text}>
+                                      {message.deleted ? "消息已撤回" : message.content}
+                                    </Text>
+                                    {message.categories.length ||
+                                    message.completed ||
+                                    message.edited ? (
+                                      <View style={styles.rowMeta}>
+                                        {message.categories.map((category) => (
+                                          <View key={category} style={styles.chip}>
+                                            <Text style={styles.chipText}>
+                                              {navigationItems.find((item) => item.id === category)
+                                                ?.label ?? category}
+                                            </Text>
+                                          </View>
+                                        ))}
+                                        {message.completed ? (
+                                          <View style={[styles.chip, styles.chipSuccess]}>
+                                            <Text style={[styles.chipText, styles.chipSuccessText]}>
+                                              已完成
+                                            </Text>
+                                          </View>
+                                        ) : null}
+                                        {message.edited ? (
+                                          <View style={[styles.chip, styles.chipWarning]}>
+                                            <Text style={[styles.chipText, styles.chipWarningText]}>
+                                              已更新
+                                            </Text>
+                                          </View>
+                                        ) : null}
+                                      </View>
+                                    ) : null}
+                                  </Pressable>
+                                </View>
+                              </View>
+                            </View>
                           </View>
-                        </View>
-                      ))}
+                        );
+                      })}
                       {!rows.length && !topMessages.length ? (
                         <Text style={[styles.muted, styles.content]}>当前范围没有消息</Text>
                       ) : null}
@@ -2892,9 +3073,12 @@ function SourcePanel(
         scrollEventThrottle={100}
         testID="workbench-source-scroll"
       >
-        <Text style={styles.title}>原始飞书消息</Text>
+        <View style={styles.sectionHeader}>
+          <Text style={styles.title}>原始飞书消息</Text>
+          <Text style={styles.muted}>{displayedMessages.length} 条</Text>
+        </View>
         {matter ? (
-          <>
+          <View style={styles.sectionCard}>
             <Text style={styles.muted}>
               本事项由 {matter.messageCount} 条消息组成，已与事项一同保存在本机。
             </Text>
@@ -2903,18 +3087,22 @@ function SourcePanel(
             </Text>
             {!matterOlderComplete ? (
               <Button
-                variant="ghost"
+                size="sm"
+                variant="outline"
+                leftIcon={History}
                 disabled={loadingOlder || busy}
                 onPress={() => void loadMatterContext("older")}
               >
                 {loadingOlder ? "正在加载更早消息" : "加载更早消息"}
               </Button>
             ) : null}
-          </>
+          </View>
         ) : (
-          <>
+          <View style={styles.sectionCard}>
             <Button
-              variant="ghost"
+              size="sm"
+              variant="outline"
+              leftIcon={History}
               disabled={busy || history?.state === "complete"}
               onPress={() => void loadHistory()}
             >
@@ -2929,6 +3117,7 @@ function SourcePanel(
             </Text>
             {hasOlder ? (
               <Button
+                size="sm"
                 variant="ghost"
                 disabled={loadingOlder || busy}
                 onPress={() => void loadOlder()}
@@ -2936,11 +3125,11 @@ function SourcePanel(
                 {loadingOlder ? "正在加载更早消息" : "加载更早消息"}
               </Button>
             ) : null}
-          </>
+          </View>
         )}
         {displayedMessages.map((message) => (
           <View
-            style={[styles.card, message.id === selected.id && styles.selected]}
+            style={[styles.chatMessage, message.id === selected.id && styles.chatMessageSelected]}
             key={message.id}
             testID={`workbench-source-${message.id}`}
             onLayout={
@@ -2952,33 +3141,37 @@ function SourcePanel(
                 : undefined
             }
           >
-            <WorkbenchIdentity
-              name={
-                props.profiles?.find(
-                  (profile) =>
-                    profile.accountId === accountId && profile.userId === message.senderId,
-                )?.name ||
-                message.senderName ||
-                message.senderId
-              }
-              avatarUrl={
-                props.profiles?.find(
-                  (profile) =>
-                    profile.accountId === accountId && profile.userId === message.senderId,
-                )?.avatarUrl || message.senderAvatarUrl
-              }
-              secondary
-              size={32}
-              onPress={() =>
-                props.onProfile(
-                  message.senderId,
-                  message.senderName || message.senderId,
-                  message.senderAvatarUrl,
-                )
-              }
-            />
-            <Text style={styles.muted}>{formatSystemDateTime(message.createTime)}</Text>
-            <WorkbenchMessageContent message={message} accountId={accountId} request={request} />
+            <View style={styles.chatMessageMeta}>
+              <WorkbenchIdentity
+                name={
+                  props.profiles?.find(
+                    (profile) =>
+                      profile.accountId === accountId && profile.userId === message.senderId,
+                  )?.name ||
+                  message.senderName ||
+                  message.senderId
+                }
+                avatarUrl={
+                  props.profiles?.find(
+                    (profile) =>
+                      profile.accountId === accountId && profile.userId === message.senderId,
+                  )?.avatarUrl || message.senderAvatarUrl
+                }
+                secondary
+                size={30}
+                onPress={() =>
+                  props.onProfile(
+                    message.senderId,
+                    message.senderName || message.senderId,
+                    message.senderAvatarUrl,
+                  )
+                }
+              />
+              <Text style={styles.chatMessageTime}>{formatSystemDateTime(message.createTime)}</Text>
+            </View>
+            <View style={styles.chatBubble}>
+              <WorkbenchMessageContent message={message} accountId={accountId} request={request} />
+            </View>
             {message.edited ? <Text style={styles.muted}>消息已更新，总结需刷新</Text> : null}
           </View>
         ))}
@@ -2997,62 +3190,69 @@ function SourcePanel(
           以 {props.accountId} 发送到 {props.chatLabel}
           {selected.threadId ? " · 原话题" : ""}
         </Text>
-        <FormTextInput
-          multiline
-          accessibilityLabel="飞书消息"
-          placeholder="发送飞书消息"
-          value={text}
-          editable={localReady && !pending && !busy}
-          onChangeText={(value) => setDraft(key, value)}
-        />
-        <FormTextInput
-          accessibilityLabel="@用户 ID"
-          placeholder="@用户 ID（多个用逗号分隔）"
-          value={mentionsText}
-          editable={localReady && !pending && !busy}
-          onChangeText={setMentionsText}
-        />
-        <View style={styles.row}>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={!localReady || Boolean(pending) || busy || pickedImages.length >= 9}
-            onPress={() => void pickImagesForSend()}
-          >
-            添加图片{pickedImages.length ? `（${pickedImages.length}/9）` : ""}
-          </Button>
-          {pickedImages.length ? (
+        <View style={styles.composerBox}>
+          <FormTextInput
+            multiline
+            accessibilityLabel="飞书消息"
+            placeholder="发送飞书消息"
+            value={text}
+            editable={localReady && !pending && !busy}
+            onChangeText={(value) => setDraft(key, value)}
+          />
+          <FormTextInput
+            accessibilityLabel="@用户 ID"
+            placeholder="@用户 ID（多个用逗号分隔）"
+            value={mentionsText}
+            editable={localReady && !pending && !busy}
+            onChangeText={setMentionsText}
+          />
+          <View style={styles.row}>
             <Button
               size="sm"
-              variant="ghost"
-              disabled={busy || Boolean(pending)}
-              onPress={() => setPickedImages([])}
+              variant="outline"
+              leftIcon={ImagePlus}
+              disabled={!localReady || Boolean(pending) || busy || pickedImages.length >= 9}
+              onPress={() => void pickImagesForSend()}
             >
-              清除图片
+              添加图片{pickedImages.length ? `（${pickedImages.length}/9）` : ""}
             </Button>
-          ) : null}
-          {pickedImages.length ? (
-            <Text numberOfLines={1} style={styles.muted}>
-              {pickedImages.map((image, index) => image.fileName || `图片 ${index + 1}`).join("、")}
+            {pickedImages.length ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy || Boolean(pending)}
+                onPress={() => setPickedImages([])}
+              >
+                清除图片
+              </Button>
+            ) : null}
+            {pickedImages.length ? (
+              <Text numberOfLines={1} style={styles.muted}>
+                {pickedImages
+                  .map((image, index) => image.fileName || `图片 ${index + 1}`)
+                  .join("、")}
+              </Text>
+            ) : null}
+          </View>
+          {error ? (
+            <Text accessibilityRole="alert" style={styles.error}>
+              {error}
             </Text>
           ) : null}
+          <Button
+            style={styles.sendButton}
+            leftIcon={Send}
+            disabled={
+              !localReady ||
+              (!text.trim() && !pickedImages.length && !pending) ||
+              busy ||
+              (!pending && selected.deleted)
+            }
+            onPress={() => void send()}
+          >
+            {pending ? "核对发送结果" : "发送飞书消息"}
+          </Button>
         </View>
-        {error ? (
-          <Text accessibilityRole="alert" style={styles.error}>
-            {error}
-          </Text>
-        ) : null}
-        <Button
-          disabled={
-            !localReady ||
-            (!text.trim() && !pickedImages.length && !pending) ||
-            busy ||
-            (!pending && selected.deleted)
-          }
-          onPress={() => void send()}
-        >
-          {pending ? "核对发送结果" : "发送飞书消息"}
-        </Button>
       </View>
     </View>
   );
@@ -3209,52 +3409,61 @@ function AiPanel(
       <ScrollView contentContainerStyle={styles.content}>
         {matter ? (
           <>
-            <Text style={styles.title}>事项总结</Text>
-            <Text style={styles.muted}>
-              {summaryStatusLabel(matter.summaryStatus)}
-              {matter.summaryUpdatedAt
-                ? ` · ${formatSystemDateTime(Date.parse(matter.summaryUpdatedAt) || 0)}`
-                : ""}
-            </Text>
-            <View style={styles.row}>
-              <Button
-                variant="outline"
-                disabled={summaryBusy || busy || matter.summaryStatus === "updating"}
-                onPress={() => void refreshSummary()}
-              >
-                {matter.summaryStatus === "updating" ? "总结更新中" : "更新总结"}
-              </Button>
-              <Button
-                variant="ghost"
-                testID="workbench-matter-settings-toggle"
-                onPress={() => setMatterSettingsOpen((value) => !value)}
-              >
-                {matterSettingsOpen ? "收起事项设置" : "事项设置"}
-              </Button>
-            </View>
-            {matterSettingsOpen ? (
-              <MatterRoutingEditor
-                key={JSON.stringify([matter.id, matter.settings ?? null])}
-                serverId={props.serverId}
-                matter={matter}
-                request={props.request}
-                onClose={() => setMatterSettingsOpen(false)}
-                onSaved={props.onRefresh}
-              />
-            ) : null}
-            <Text style={styles.muted}>
-              总结 Project：{summaryRouting.projectId ?? "尚未配置"}（
-              {routingSourceLabel(summaryRouting.projectSource)}）· 模型：
-              {routingModelLabel(summaryRouting)}
-            </Text>
-            {matter.summaryError ? (
-              <Text accessibilityRole="alert" style={styles.error}>
-                {matter.summaryError}
+            <View style={styles.sectionCard}>
+              <View style={styles.sectionHeader}>
+                <Text style={styles.title}>事项总结</Text>
+                <Text style={styles.muted}>{summaryStatusLabel(matter.summaryStatus)}</Text>
+              </View>
+              {matter.summaryUpdatedAt ? (
+                <Text style={styles.muted}>
+                  更新于 {formatSystemDateTime(Date.parse(matter.summaryUpdatedAt) || 0)}
+                </Text>
+              ) : null}
+              <View style={styles.row}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  leftIcon={RefreshCw}
+                  disabled={summaryBusy || busy || matter.summaryStatus === "updating"}
+                  onPress={() => void refreshSummary()}
+                >
+                  {matter.summaryStatus === "updating" ? "总结更新中" : "更新总结"}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  leftIcon={Settings2}
+                  testID="workbench-matter-settings-toggle"
+                  onPress={() => setMatterSettingsOpen((value) => !value)}
+                >
+                  {matterSettingsOpen ? "收起事项设置" : "事项设置"}
+                </Button>
+              </View>
+              {matterSettingsOpen ? (
+                <MatterRoutingEditor
+                  key={JSON.stringify([matter.id, matter.settings ?? null])}
+                  serverId={props.serverId}
+                  matter={matter}
+                  request={props.request}
+                  onClose={() => setMatterSettingsOpen(false)}
+                  onSaved={props.onRefresh}
+                />
+              ) : null}
+              <Text style={styles.muted}>
+                总结 Project：
+                {summaryRouting.projectId ?? "尚未配置"}（
+                {routingSourceLabel(summaryRouting.projectSource)}）· 模型：
+                {routingModelLabel(summaryRouting)}
               </Text>
-            ) : null}
-            <Text selectable style={styles.text}>
-              {matter.summary || summaryPlaceholder(matter)}
-            </Text>
+              {matter.summaryError ? (
+                <Text accessibilityRole="alert" style={styles.error}>
+                  {matter.summaryError}
+                </Text>
+              ) : null}
+              <Text selectable style={styles.text}>
+                {matter.summary || summaryPlaceholder(matter)}
+              </Text>
+            </View>
             <Text style={styles.title}>子事项 · {matter.subMatters.length}</Text>
             {matter.subMatters.length ? (
               matter.subMatters.map((subMatter) => (
@@ -3312,41 +3521,43 @@ function AiPanel(
             )}
           </>
         ) : null}
-        <Text style={styles.title}>AI 对话</Text>
-        {sourceVersion && sourceVersion !== version ? (
-          <Text style={styles.muted}>来源已有新消息或内容更新，可重新发送 AI 指令。</Text>
-        ) : null}
-        <Text style={styles.muted}>
-          {matter ? "其他 AI " : ""}Project：{aiRouting.projectId ?? "尚未配置"}（
-          {routingSourceLabel(aiRouting.projectSource)}）
-        </Text>
-        <Text style={styles.muted}>模型：{routingModelLabel(aiRouting)}</Text>
-        <Text selectable style={styles.text}>
-          {aiResultText(result, continuedHandoff)}
-        </Text>
-        {result?.sourceScope ? (
+        <View style={styles.sectionCard}>
+          <Text style={styles.title}>AI 对话</Text>
+          {sourceVersion && sourceVersion !== version ? (
+            <Text style={styles.muted}>来源已有新消息或内容更新，可重新发送 AI 指令。</Text>
+          ) : null}
           <Text style={styles.muted}>
-            来源：{result.sourceScope.messageIds.length} 条消息 · {result.sourceScope.chatId}
+            {matter ? "其他 AI " : ""}Project：{aiRouting.projectId ?? "尚未配置"}（
+            {routingSourceLabel(aiRouting.projectSource)}）
           </Text>
-        ) : null}
-        {result?.sourceScope?.messageIds.map((id) => {
-          const source = props.messages.find((message) => message.messageId === id);
-          return (
-            <Button key={id} variant="ghost" onPress={() => props.onSelectSource(id)}>
-              {source
-                ? `${source.senderName ?? source.senderId}：${source.content.slice(0, 60)}`
-                : `查看源消息 ${id}`}
-            </Button>
-          );
-        })}
-        {result?.agentId && !continuedHandoff ? (
-          <>
-            <Button variant="ghost" onPress={() => props.onOpenAgent(result.agentId!)}>
-              打开 AI 会话
-            </Button>
-            {props.renderAgentOutput?.(result.agentId)}
-          </>
-        ) : null}
+          <Text style={styles.muted}>模型：{routingModelLabel(aiRouting)}</Text>
+          <Text selectable style={styles.text}>
+            {aiResultText(result, continuedHandoff)}
+          </Text>
+          {result?.sourceScope ? (
+            <Text style={styles.muted}>
+              来源：{result.sourceScope.messageIds.length} 条消息 · {result.sourceScope.chatId}
+            </Text>
+          ) : null}
+          {result?.sourceScope?.messageIds.map((id) => {
+            const source = props.messages.find((message) => message.messageId === id);
+            return (
+              <Button key={id} variant="ghost" onPress={() => props.onSelectSource(id)}>
+                {source
+                  ? `${source.senderName ?? source.senderId}：${source.content.slice(0, 60)}`
+                  : `查看源消息 ${id}`}
+              </Button>
+            );
+          })}
+          {result?.agentId && !continuedHandoff ? (
+            <>
+              <Button variant="ghost" onPress={() => props.onOpenAgent(result.agentId!)}>
+                打开 AI 会话
+              </Button>
+              {props.renderAgentOutput?.(result.agentId)}
+            </>
+          ) : null}
+        </View>
         {matter ? (
           <View style={styles.card} testID="workbench-handoff">
             <Text style={styles.title}>指派 AI 处理</Text>
@@ -3464,24 +3675,31 @@ function AiPanel(
         ) : null}
       </ScrollView>
       <View style={styles.editor}>
-        <FormTextInput
-          multiline
-          accessibilityLabel="AI 指令"
-          placeholder="让 AI 分析、起草或执行 Project 任务"
-          value={prompt}
-          onChangeText={(value) => setDraft(key, value)}
-        />
-        {error ? (
-          <Text accessibilityRole="alert" style={styles.error}>
-            {error}
-          </Text>
-        ) : null}
-        {!projectId ? (
-          <Text style={styles.muted}>请先配置事项、会话专属或账号默认 Project。</Text>
-        ) : null}
-        <Button disabled={!prompt.trim() || busy || !projectId} onPress={() => void ai()}>
-          发送 AI 指令
-        </Button>
+        <View style={styles.composerBox}>
+          <FormTextInput
+            multiline
+            accessibilityLabel="AI 指令"
+            placeholder="让 AI 分析、起草或执行 Project 任务"
+            value={prompt}
+            onChangeText={(value) => setDraft(key, value)}
+          />
+          {error ? (
+            <Text accessibilityRole="alert" style={styles.error}>
+              {error}
+            </Text>
+          ) : null}
+          {!projectId ? (
+            <Text style={styles.muted}>请先配置事项、会话专属或账号默认 Project。</Text>
+          ) : null}
+          <Button
+            style={styles.sendButton}
+            leftIcon={Send}
+            disabled={!prompt.trim() || busy || !projectId}
+            onPress={() => void ai()}
+          >
+            发送 AI 指令
+          </Button>
+        </View>
       </View>
     </View>
   );

@@ -41,12 +41,12 @@ export function WorkbenchScreen() {
   return (
     <View style={styles.root}>
       <MenuHeader title="飞书工作台" />
-      <View style={styles.toolbar}>
+      <View style={styles.screenToolbar}>
         <View style={styles.row}>
           {!isCompact && !sidebarOpen ? (
             <Button
               size="sm"
-              variant="outline"
+              variant="ghost"
               leftIcon={PanelLeftOpen}
               accessibilityLabel="展开工作区导航"
               testID="workbench-expand-sidebar"
@@ -78,11 +78,14 @@ export function WorkbenchScreen() {
       {serverId ? (
         <HostWorkbench key={serverId} serverId={serverId} />
       ) : (
-        <Text style={styles.muted}>请先连接主机，再配置飞书个人账号。</Text>
+        <View style={styles.content}>
+          <Text style={styles.muted}>请先连接主机，再配置飞书个人账号。</Text>
+        </View>
       )}
     </View>
   );
 }
+// oxlint-disable-next-line complexity -- Host switcher renders account selection, status and settings states.
 function HostWorkbench({ serverId }: { serverId: string }) {
   const styles = useWorkbenchStyles();
   const workbench = useWorkbench(serverId);
@@ -94,12 +97,18 @@ function HostWorkbench({ serverId }: { serverId: string }) {
   const account = enabled.find((config) => config.accountId === selected) ?? enabled[0];
   let content: ReactNode = (
     <View style={styles.content}>
-      <Text style={styles.title}>开启你的飞书工作台</Text>
-      <Text style={styles.muted}>在工作台设置中选择个人身份并开启，即可整理消息和人工事项。</Text>
+      <View style={styles.sectionCard}>
+        <Text style={styles.title}>开启你的飞书工作台</Text>
+        <Text style={styles.muted}>在工作台设置中选择个人身份并开启，即可整理消息和人工事项。</Text>
+      </View>
     </View>
   );
   if (!workbench.supported)
-    content = <Text style={styles.muted}>当前主机不支持飞书工作台，请升级主机。</Text>;
+    content = (
+      <View style={styles.content}>
+        <Text style={styles.muted}>当前主机不支持飞书工作台，请升级主机。</Text>
+      </View>
+    );
   else if (settings)
     content = (
       <ScrollView>
@@ -111,43 +120,57 @@ function HostWorkbench({ serverId }: { serverId: string }) {
   return (
     <View style={styles.root}>
       <View style={styles.toolbar}>
-        <View style={styles.row}>
-          <SelectField
-            field={false}
-            label="当前用户身份"
-            value={account?.accountId ?? null}
-            selectedDisplay={
-              account
-                ? {
-                    label:
-                      identity.accounts.find((entry) => entry.id === account.accountId)?.name ??
-                      account.accountId,
-                  }
-                : null
-            }
-            placeholder="选择当前用户身份"
-            options={enabled.map((config) => ({
-              id: config.accountId,
-              value: config.accountId,
-              label:
-                identity.accounts.find((entry) => entry.id === config.accountId)?.name ??
-                config.accountId,
-            }))}
-            onChange={(id) => setAccount(serverId, id)}
-            emptyText="尚未开启任何用户工作台"
-          />
-          <Button variant="outline" onPress={() => setSettings((value) => !value)}>
+        <View style={styles.sectionHeader}>
+          <View style={styles.row}>
+            <SelectField
+              field={false}
+              label="当前用户身份"
+              value={account?.accountId ?? null}
+              selectedDisplay={
+                account
+                  ? {
+                      label:
+                        identity.accounts.find((entry) => entry.id === account.accountId)?.name ??
+                        account.accountId,
+                    }
+                  : null
+              }
+              placeholder="选择当前用户身份"
+              options={enabled.map((config) => ({
+                id: config.accountId,
+                value: config.accountId,
+                label:
+                  identity.accounts.find((entry) => entry.id === config.accountId)?.name ??
+                  config.accountId,
+              }))}
+              onChange={(id) => setAccount(serverId, id)}
+              emptyText="尚未开启任何用户工作台"
+            />
+          </View>
+          <Button
+            size="sm"
+            variant={settings ? "secondary" : "outline"}
+            onPress={() => setSettings((value) => !value)}
+          >
             {settings ? "返回工作台" : "工作台设置"}
           </Button>
         </View>
-        <Text style={styles.muted}>
-          {workbench.connected ? "主机已连接" : "主机未连接"} ·{" "}
-          {identity.accounts.find((entry) => entry.id === account?.accountId)?.state ??
-            "等待个人身份"}
-          {account
-            ? ` · 其他 AI Project：${account.defaultProjectId ?? "未设置"} · 总结 Project：${account.summaryProjectId ?? account.defaultProjectId ?? "未设置"}`
-            : ""}
-        </Text>
+        <View style={styles.statusLine}>
+          <View
+            style={[
+              styles.statusDot,
+              workbench.connected ? styles.statusDotOnline : styles.statusDotOffline,
+            ]}
+          />
+          <Text style={styles.muted}>
+            {workbench.connected ? "主机已连接" : "主机未连接"} ·{" "}
+            {identity.accounts.find((entry) => entry.id === account?.accountId)?.state ??
+              "等待个人身份"}
+            {account
+              ? ` · 其他 AI Project：${account.defaultProjectId ?? "未设置"} · 总结 Project：${account.summaryProjectId ?? account.defaultProjectId ?? "未设置"}`
+              : ""}
+          </Text>
+        </View>
         {workbench.error ? (
           <Text accessibilityRole="alert" style={styles.error}>
             {workbenchErrorText(workbench.error)}

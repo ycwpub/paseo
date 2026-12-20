@@ -5,6 +5,7 @@ import type { LarkWorkbenchProfile } from "@getpaseo/protocol/channel/lark/workb
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
 import { Button } from "@/components/ui/button";
 import { Modal } from "@/components/ui/modal";
+import { deriveIdentityColorName, identityColor } from "@/styles/identity-colors";
 import type { WorkbenchRequest } from "./inbox";
 import { useWorkbenchStyles } from "./styles";
 
@@ -12,15 +13,18 @@ export function WorkbenchAvatar({
   name,
   url,
   size = 36,
+  shape = "rounded",
 }: {
   name: string;
   url?: string;
   size?: number;
+  shape?: "rounded" | "circle";
 }) {
   const styles = useWorkbenchStyles();
   const [failed, setFailed] = useState<string>();
   const uri = url && /^(https?:\/\/|data:image\/)/u.test(url) ? url : undefined;
-  const frame = { width: size, height: size, borderRadius: 8 };
+  const radius = shape === "circle" ? size / 2 : Math.round(size * 0.28);
+  const frame = { width: size, height: size, borderRadius: radius };
   return uri && failed !== uri ? (
     <Image
       source={{ uri }}
@@ -30,11 +34,17 @@ export function WorkbenchAvatar({
     />
   ) : (
     <View
-      style={[styles.avatarFrame, frame]}
+      style={[
+        styles.avatarFrame,
+        frame,
+        { backgroundColor: identityColor(deriveIdentityColorName(name || "?")) },
+      ]}
       accessibilityRole="image"
       accessibilityLabel={`${name}的头像`}
     >
-      <Text style={styles.avatar}>{Array.from(name.trim())[0] || "?"}</Text>
+      <Text style={[styles.avatar, { fontSize: Math.max(11, Math.round(size * 0.42)) }]}>
+        {Array.from(name.trim())[0] || "?"}
+      </Text>
     </View>
   );
 }
@@ -45,17 +55,19 @@ export function WorkbenchIdentity({
   onPress,
   size,
   secondary,
+  shape = "circle",
 }: {
   name: string;
   avatarUrl?: string;
   onPress?: () => void;
   size?: number;
   secondary?: boolean;
+  shape?: "rounded" | "circle";
 }) {
   const styles = useWorkbenchStyles();
   const content = (
     <>
-      <WorkbenchAvatar name={name} url={avatarUrl} size={size} />
+      <WorkbenchAvatar name={name} url={avatarUrl} size={size} shape={shape} />
       <Text numberOfLines={1} style={[secondary ? styles.text : styles.title, styles.identityName]}>
         {name}
       </Text>

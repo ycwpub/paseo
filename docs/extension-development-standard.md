@@ -1,5 +1,12 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-20 lark-workbench-ui-refresh
+
+参考飞书桌面 App 视觉重构飞书工作台界面：导航栏改为带图标、标签与计数角标的侧边/横向胶囊项，列表列改为浅色底卡片行（身份色头像、标题与时间、预览、分类标签、圆形选择框），关注区与筛选区收进分组卡片；详情头部操作改为带图标的紧凑按钮，窄屏以「原始消息 / AI 面板」分段控件切换并保留返回列表入口；原始消息以聊天气泡卡片展示，消息与 AI 输入区改为圆角输入框并补充发送/图片图标；事项总结、子事项、AI 对话改为分区卡片。保留既有文案、无障碍名称、testID 与交互逻辑，使用主题 token 与身份色表，不新增依赖。
+
+Owned：`packages/app/src/lark-workbench/{inbox.tsx,people.tsx,screen.tsx,styles.ts}`、`packages/app/test-stubs/lucide-react-native.ts`。
+验证：App 工作台单元测试 14 项、lark-workbench Chromium 浏览器测试 34 项通过；全仓 typecheck、改动目录 oxlint（0 warning / 0 error）与全仓 oxfmt 通过。
+
 ## 2026-12-20 lark-command-restart-auto-resume
 
 daemon 重启后，飞书指令不再只等待原 Agent 自行完成：服务启动恢复时先尝试回传已完成回答；若执行仍停在待续跑状态且原 Agent 未在运行（无 `running`/`initializing` 生命周期与在飞 run），在完成原 Agent 归属、未归档、恢复链校验后，向其发送带 `recovery-<uuid>` 的断点续跑提示词，复用原 Agent 会话、上下文与工作区，不新建 Agent，也不重放原始请求。续跑提示词要求先核对工作区、git status/diff、文件与命令输出确认断点，严禁重复执行已完成的外部副作用，无法确认副作用是否发生时先向用户确认；目标已完成则只报告核对依据。同一进程内以 `autoResumed` 幂等，失败仅记录日志并保留等待状态，下次启动重试；Agent 正在运行、执行缺少原 `agentId` 或恢复链无法验证时跳过。存量恢复链校验同时兼容模型 429 自动切换产生的 `MODEL_FAILOVER_CONTINUATION_PROMPT` 续跑行，并以最近一条合法恢复行作为下一次续跑的父轮次，避免长任务恢复被 429 续跑打断。排队中无 `agentId` 的指令仍按重启取消处理，个人替身任务不在本次自动续跑范围。

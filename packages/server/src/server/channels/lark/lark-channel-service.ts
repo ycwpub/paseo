@@ -1663,6 +1663,34 @@ export class LarkChannelService {
       runtime: this.commandTasks,
       manager: this.agentManager,
       getStoredAgent: (agentId) => this.agentStorage.get(agentId),
+      resume: async (execution, input) => {
+        if (!execution.agentId) throw new Error("指令执行缺少原 Agent");
+        await sendPromptToAgent({
+          agentManager: this.agentManager,
+          agentMessages: this.agentMessages,
+          agentStorage: this.agentStorage,
+          agentId: execution.agentId,
+          prompt: input.prompt,
+          messageId: input.clientMessageId,
+          resumesTurn: true,
+          unarchive: false,
+          logger: this.logger,
+        });
+        this.logger.info(
+          {
+            executionId: execution.id,
+            agentId: execution.agentId,
+            clientMessageId: input.clientMessageId,
+          },
+          "Lark command restart continuation dispatched",
+        );
+      },
+      report: (error, execution) => {
+        this.logger.warn(
+          { err: error, executionId: execution.id, agentId: execution.agentId },
+          "Lark command restart continuation failed",
+        );
+      },
     });
     this.reminderService = options.reminderService ?? null;
     this.directoryService = options.directoryService ?? null;

@@ -1,5 +1,12 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-20 lark-command-restart-auto-resume
+
+daemon 重启后，飞书指令不再只等待原 Agent 自行完成：服务启动恢复时先尝试回传已完成回答；若执行仍停在待续跑状态且原 Agent 未在运行（无 `running`/`initializing` 生命周期与在飞 run），在完成原 Agent 归属、未归档、恢复链校验后，向其发送带 `recovery-<uuid>` 的断点续跑提示词，复用原 Agent 会话、上下文与工作区，不新建 Agent，也不重放原始请求。续跑提示词要求先核对工作区、git status/diff、文件与命令输出确认断点，严禁重复执行已完成的外部副作用，无法确认副作用是否发生时先向用户确认；目标已完成则只报告核对依据。同一进程内以 `autoResumed` 幂等，失败仅记录日志并保留等待状态，下次启动重试；Agent 正在运行、执行缺少原 `agentId` 或恢复链无法验证时跳过。存量恢复链校验同时兼容模型 429 自动切换产生的 `MODEL_FAILOVER_CONTINUATION_PROMPT` 续跑行，并以最近一条合法恢复行作为下一次续跑的父轮次，避免长任务恢复被 429 续跑打断。排队中无 `agentId` 的指令仍按重启取消处理，个人替身任务不在本次自动续跑范围。
+
+Owned：`packages/server/src/server/channels/lark/{lark-channel-service.ts,lark-command-recovered-delivery.ts,lark-command-recovered-delivery.test.ts}`。
+验证：飞书指令重启恢复 44 项、指令运行 24 项与身份回传 27 项定向测试通过（合计 95 项）；`npm run typecheck:server`、改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。`lark-command-recovered-service.test.ts` 在本次改动前基线即失败（`expected 'running' to be 'completed'`），非本次引入。
+
 ## 2026-12-20 lark-command-no-fixed-timeout
 
 飞书指令 AI 执行不再由 Paseo 施加固定 30 分钟墙钟超时：`PromptAdmission` 支持无超时构造（不创建计时器，仍保留显式 cancel），指令执行准入改为无期限，长任务由 Agent 生命周期与暂停/删除/停止控制；服务重启后续跑结果观察不再按原执行开始时间超时失败并回传失败消息，而是等待原 Agent 完成或显式取消。保留续跑结果回传的 60 秒投递期限；移除 `COMMAND_EXECUTION_TIMEOUT_MS`、`COMMAND_RECOVERY_EXPIRED` 与 `expireRecoveredExecution`。

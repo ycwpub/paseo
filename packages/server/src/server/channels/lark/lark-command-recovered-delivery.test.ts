@@ -5,8 +5,10 @@ import { afterEach, expect, test, vi } from "vitest";
 import { LarkCommandStore } from "./lark-command-store.js";
 import { LarkCommandRuntime, type LarkCommandRuntimeOptions } from "./lark-command-runtime.js";
 import { commandArchiveProtected } from "./lark-command-retention.js";
+import { MODEL_FAILOVER_CONTINUATION_PROMPT } from "../../model-scenarios/lark-routing.js";
 import {
   LarkCommandRecoveredDelivery,
+  commandRecoveredChain,
   commandRecoveredTurn,
 } from "./lark-command-recovered-delivery.js";
 
@@ -289,6 +291,31 @@ test("recovery selects only the exact command's linked final turn", () => {
   expect(commandRecoveredTurn("execution", prompts("execution"))).toBe("recovery-turn");
   expect(commandRecoveredTurn("other", prompts("execution"))).toBeNull();
   expect(commandRecoveredTurn("execution", prompts("execution").slice(0, 1))).toBe("original-turn");
+  expect(commandRecoveredChain("execution", prompts("execution"))).toEqual({
+    lastTurnId: "recovery-turn",
+    originalText: "1+1等于几",
+    recoveryCount: 1,
+  });
+});
+test("model failover continuation rows remain part of the recovered chain", () => {
+  const rows = prompts("execution");
+  rows.splice(1, 0, {
+    turnId: "failover-turn",
+    item: { type: "user_message", text: MODEL_FAILOVER_CONTINUATION_PROMPT },
+  });
+  expect(commandRecoveredTurn("execution", rows)).toBe("recovery-turn");
+  const failoverOnly = [
+    rows[0]!,
+    {
+      turnId: "failover-turn",
+      item: { type: "user_message" as const, text: MODEL_FAILOVER_CONTINUATION_PROMPT },
+    },
+  ];
+  expect(commandRecoveredChain("execution", failoverOnly)).toEqual({
+    lastTurnId: "failover-turn",
+    originalText: "1+1等于几",
+    recoveryCount: 0,
+  });
 });
 test.each(["new-prompt", "wrong-parent", "wrong-marker", "wrong-original", "rejected"])(
   "%s cannot donate an answer to the original command",
@@ -330,12 +357,16 @@ async function observerFixture() {
     getTimelinePrompts: vi.fn(async () => ({ rows: prompts(h.execution.id) })),
     getLastAssistantMessage: vi.fn(async () => "1 + 1 = 2。"),
   };
+  const resume = vi.fn(async () => {});
+  const report = vi.fn();
   const observer = new LarkCommandRecoveredDelivery({
     runtime: h.runtime,
     manager: manager as never,
     getStoredAgent: async () => agent as never,
+    resume,
+    report,
   });
-  return { ...h, observer, manager, agent };
+  return { ...h, observer, manager, agent, resume, report };
 }
 test("startup reconciles an offline completed answer and reads its exact turn", async () => {
   const h = await observerFixture();
@@ -344,6 +375,89 @@ test("startup reconciles an offline completed answer and reads its exact turn", 
   expect(h.reply).toHaveBeenCalledOnce();
   expect(h.manager.getLastAssistantMessage).toHaveBeenCalledWith("agent", "recovery-turn");
   expect(h.run).not.toHaveBeenCalled();
+  expect(h.resume).not.toHaveBeenCalled();
+});
+test("startup sends a continuation prompt to the interrupted original Agent once", async () => {
+  const h = await observerFixture();
+  h.manager.getAgent.mockReturnValue(null as never);
+  h.agent.lastTurnOutcome = "running";
+  h.manager.getTimelinePrompts.mockResolvedValue({
+    rows: prompts(h.execution.id).slice(0, 1),
+  });
+  await h.observer.start();
+  expect(h.resume).toHaveBeenCalledOnce();
+  const [execution, input] = h.resume.mock.calls[0] as unknown as [
+    { id: string; agentId: string },
+    { prompt: string; clientMessageId: string },
+  ];
+  expect(execution).toMatchObject({ id: h.execution.id, agentId: "agent" });
+  expect(input.clientMessageId).toMatch(/^recovery-.+/u);
+  const id = input.clientMessageId.slice("recovery-".length);
+  expect(input.prompt.startsWith(`[恢复记录 ${id}]\n[Paseo 系统断点续跑指令]\n`)).toBe(true);
+  expect(input.prompt).toContain("任务 original-turn 于 ");
+  expect(input.prompt).toContain("中断。本次恢复 1，触发方式：自动。");
+  expect(input.prompt).toContain("继续当前任务，不要从头重新开始");
+  expect(input.prompt).toContain("严禁重复执行已完成的外部副作用");
+  expect(input.prompt).toContain("[原始请求]\n1+1等于几");
+  expect(h.reply).not.toHaveBeenCalled();
+  expect(h.store.getExecution(h.execution.id)?.status).toBe("running");
+  await h.observer.start();
+  expect(h.resume).toHaveBeenCalledOnce();
+});
+test("startup continues from the latest recovery turn after another restart", async () => {
+  const h = await observerFixture();
+  h.manager.getAgent.mockReturnValue(null as never);
+  h.agent.lastTurnOutcome = "running";
+  await h.observer.start();
+  expect(h.resume).toHaveBeenCalledOnce();
+  const input = h.resume.mock.calls[0]?.[1] as { prompt: string };
+  expect(input.prompt).toContain("任务 recovery-turn 于 ");
+  expect(input.prompt).toContain("本次恢复 2，触发方式：自动。");
+  expect(input.prompt).toContain("[原始请求]\n1+1等于几");
+});
+test("startup continues a model failover turn instead of replaying the request", async () => {
+  const h = await observerFixture();
+  h.manager.getAgent.mockReturnValue(null as never);
+  h.agent.lastTurnOutcome = "running";
+  h.manager.getTimelinePrompts.mockResolvedValue({
+    rows: [
+      prompts(h.execution.id)[0]!,
+      {
+        turnId: "failover-turn",
+        item: { type: "user_message", text: MODEL_FAILOVER_CONTINUATION_PROMPT },
+      },
+    ],
+  });
+  await h.observer.start();
+  expect(h.resume).toHaveBeenCalledOnce();
+  const input = h.resume.mock.calls[0]?.[1] as { prompt: string };
+  expect(input.prompt).toContain("任务 failover-turn 于 ");
+  expect(input.prompt).toContain("本次恢复 1，触发方式：自动。");
+});
+test("startup does not send another continuation while the Agent is already running", async () => {
+  const h = await observerFixture();
+  h.agent.lastTurnOutcome = "running";
+  h.agent.lifecycle = "running";
+  h.manager.getTimelinePrompts.mockResolvedValue({
+    rows: prompts(h.execution.id).slice(0, 1),
+  });
+  await h.observer.start();
+  expect(h.resume).not.toHaveBeenCalled();
+  expect(h.reply).not.toHaveBeenCalled();
+});
+test("failed continuation dispatch stays waiting and retries on the next start", async () => {
+  const h = await observerFixture();
+  h.manager.getAgent.mockReturnValue(null as never);
+  h.agent.lastTurnOutcome = "running";
+  h.manager.getTimelinePrompts.mockResolvedValue({
+    rows: prompts(h.execution.id).slice(0, 1),
+  });
+  h.resume.mockRejectedValueOnce(new Error("provider unavailable"));
+  await h.observer.start();
+  expect(h.report).toHaveBeenCalledOnce();
+  expect(h.store.getExecution(h.execution.id)?.status).toBe("running");
+  await h.observer.start();
+  expect(h.resume).toHaveBeenCalledTimes(2);
 });
 test("waiting recovery stays pending without a fixed execution timeout", async () => {
   const h = await observerFixture();

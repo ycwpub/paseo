@@ -112,6 +112,19 @@ describe("model source parser", () => {
     ]);
   });
 
+  test("orders openai models by descending priority and preserves ties", () => {
+    const models = parseModelSourcePayload("openai", {
+      data: [
+        { id: "ferry-a", display_name: "Ferry A", priority: 100 },
+        { id: "legacy", display_name: "Legacy" },
+        { id: "ledger", display_name: "Ledger", priority: 200 },
+        { id: "ferry-b", display_name: "Ferry B", priority: "100" },
+      ],
+    });
+    expect(models.map((model) => model.id)).toEqual(["ledger", "ferry-a", "ferry-b", "legacy"]);
+    expect(models[0]).toEqual({ id: "ledger", label: "Ledger", priority: 200 });
+  });
+
   test("parses custom mappings with nested items and optional fields", () => {
     const models = parseModelSourcePayload(
       "custom",

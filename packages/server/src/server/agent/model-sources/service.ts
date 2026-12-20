@@ -84,6 +84,7 @@ function modelChangedFields(before: SourceModel, after: SourceModel): string[] {
   if (before.contextWindowMaxTokens !== after.contextWindowMaxTokens) {
     changes.push("contextWindow");
   }
+  if (before.priority !== after.priority) changes.push("priority");
   if (
     JSON.stringify(before.thinkingOptions ?? null) !== JSON.stringify(after.thinkingOptions ?? null)
   ) {

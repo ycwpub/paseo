@@ -7,6 +7,7 @@ import type {
 
 export interface SourceModel extends ProviderProfileModel {
   hidden?: boolean;
+  priority?: number;
   contextWindowMaxTokens?: number;
   defaultThinkingOptionId?: string;
 }
@@ -94,6 +95,26 @@ function parseContextWindow(value: unknown): number | undefined {
     : undefined;
 }
 
+function parsePriority(value: unknown): number | undefined {
+  const parsed = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
+  return typeof parsed === "number" && Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function sortModelsByPriority(models: SourceModel[]): SourceModel[] {
+  if (!models.some((model) => model.priority !== undefined)) return models;
+  return models
+    .map((model, index) => ({ model, index }))
+    .sort((left, right) => {
+      const leftPriority = left.model.priority;
+      const rightPriority = right.model.priority;
+      if (leftPriority === rightPriority) return left.index - right.index;
+      if (leftPriority === undefined) return 1;
+      if (rightPriority === undefined) return -1;
+      return rightPriority - leftPriority;
+    })
+    .map((entry) => entry.model);
+}
+
 function parseFerryModels(payload: unknown, labelPrefix: string | undefined): SourceModel[] {
   if (!Array.isArray(payload)) {
     throw new Error("Ferry model payload must be an array");
@@ -134,18 +155,20 @@ function parseOpenAiModels(payload: unknown, labelPrefix: string | undefined): S
     const contextWindowMaxTokens = parseContextWindow(entry.context_window ?? entry.contextWindow);
     const efforts = sortEfforts(normalizeEfforts(entry.supported_reasoning_levels));
     const defaultReasoning = asNonEmptyString(entry.default_reasoning_level)?.toLowerCase();
+    const priority = parsePriority(entry.priority);
     models.push({
       id,
       label: applyLabelPrefix(upstreamLabel, labelPrefix),
       ...(asNonEmptyString(entry.description)
         ? { description: asNonEmptyString(entry.description) }
         : {}),
+      ...(priority !== undefined ? { priority } : {}),
       ...(contextWindowMaxTokens !== undefined ? { contextWindowMaxTokens } : {}),
       ...buildThinkingOptions(efforts, defaultReasoning),
       ...(entry.hidden === true ? { hidden: true } : {}),
     });
   }
-  return models;
+  return sortModelsByPriority(models);
 }
 
 function readPath(root: unknown, dottedPath: string | undefined): unknown {

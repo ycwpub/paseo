@@ -419,6 +419,11 @@ function mapModel(
   return normalizeAgentModelDefinition({ ...model, provider });
 }
 
+function mapSourceModel(provider: AgentProvider, model: SourceModel): AgentModelDefinition {
+  const { hidden: _hidden, priority: _priority, ...definition } = model;
+  return mapModel(provider, definition);
+}
+
 function resolveConfiguredModels(
   provider: AgentProvider,
   client: AgentClient,
@@ -442,6 +447,23 @@ function applySourceModelLabels(
   });
 }
 
+function orderModelsBySourceOrder(
+  models: AgentModelDefinition[],
+  sourceModels: readonly SourceModel[],
+): AgentModelDefinition[] {
+  if (sourceModels.length === 0) return models;
+  const sourceRank = new Map(sourceModels.map((model, index) => [model.id, index]));
+  return models
+    .map((model, index) => ({ model, index, rank: sourceRank.get(model.id) }))
+    .sort((left, right) => {
+      const leftRank = left.rank ?? Number.POSITIVE_INFINITY;
+      const rightRank = right.rank ?? Number.POSITIVE_INFINITY;
+      if (leftRank !== rightRank) return leftRank - rightRank;
+      return left.index - right.index;
+    })
+    .map((entry) => entry.model);
+}
+
 function mergeModels(
   provider: AgentProvider,
   profileModels: ProviderProfileModel[],
@@ -457,7 +479,8 @@ function mergeModels(
   const management = options?.modelManagement;
   const baseModels = runtimeModels.map((model) => mapModel(provider, model));
   const additions = filterProviderModels(additionalModels, management);
-  const sourceModels = (options?.sourceModels ?? []).filter(
+  const allSourceModels = options?.sourceModels ?? [];
+  const sourceModels = allSourceModels.filter(
     (model) => model.hidden !== true || options?.shownModelIds?.has(model.id) === true,
   );
   // Model sources own the default display name; configured labels are the fallback and
@@ -474,14 +497,16 @@ function mergeModels(
     const configuredIds = new Set(configuredModels.map((model) => model.id));
     const extraSourceModels = sourceModels
       .filter((model) => !configuredIds.has(model.id))
-      .map((model) => mapModel(provider, model));
-    return finalize([...configuredModels, ...extraSourceModels]);
+      .map((model) => mapSourceModel(provider, model));
+    return finalize(
+      orderModelsBySourceOrder([...configuredModels, ...extraSourceModels], allSourceModels),
+    );
   }
 
   const withSourceModels = mergeModelAdditions(
     provider,
     filterProviderModels(baseModels, management),
-    sourceModels.map((model) => mapModel(provider, model)),
+    sourceModels.map((model) => mapSourceModel(provider, model)),
   );
   return finalize(
     mergeModelAdditions(provider, withSourceModels, [

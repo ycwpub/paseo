@@ -466,6 +466,45 @@ it("keeps the pulled model list when status polling refreshes without models", a
   expect(screen.queryByText("尚未拉取模型列表。")).toBeNull();
 });
 
+it("refreshes pulled models when saved target metadata changes", async () => {
+  let displayName = "旧展示名";
+  const nextConfig = {
+    ...statusFixture.config!,
+    targets: [
+      { ...arkTarget, models: [{ ...arkTarget.models[0]!, displayName: "新展示名" }] },
+      ferryTarget,
+    ],
+  };
+  fixture.request.mockImplementation(async (action: { type: string }) => {
+    if (action.type === "listModels") {
+      return {
+        result: {
+          ...statusFixture,
+          models: [
+            {
+              id: "ark-ep-20261214193227-fjkqw",
+              targetId: "ark",
+              upstreamId: "ep-20261214193227-fjkqw",
+              display_name: displayName,
+            },
+          ],
+        },
+        error: null,
+      };
+    }
+    if (action.type === "save") {
+      displayName = "新展示名";
+      return { result: { ...statusFixture, config: nextConfig }, error: null };
+    }
+    return { result: statusFixture, error: null };
+  });
+  mountPanel();
+  await waitFor(() => expect(screen.getByText("展示名：旧展示名")).toBeTruthy());
+  await page.getByTestId("aggregator-save").click();
+  await waitFor(() => expect(screen.getByText("展示名：新展示名")).toBeTruthy());
+  expect(screen.queryByText("展示名：旧展示名")).toBeNull();
+});
+
 it("paginates pulled models ten per page and searches across all metadata", async () => {
   const models = Array.from({ length: 65 }, (_, index) => ({
     id: `model-${index}`,

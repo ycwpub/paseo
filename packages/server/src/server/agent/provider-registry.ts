@@ -656,6 +656,7 @@ function wrapClientProvider(
     ...bindClientDirectMethods(inner),
     provider,
     supportsManagedDelegatedEgress: inner.supportsManagedDelegatedEgress,
+    rejectsPaseoMcpInjection: inner.rejectsPaseoMcpInjection,
     get capabilities() {
       return inner.capabilities;
     },

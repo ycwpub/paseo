@@ -105,6 +105,7 @@ async function fixture() {
 }
 function nativeBridge(candidate: () => NativeRecoveryCandidate): PluginNativeBridge {
   return {
+    sendLarkDraft: async () => ({ messageId: "message", chatId: "chat" }),
     recoveryCandidates: async () => [candidate()],
     recoveryGuard: async (input) =>
       input.turnId === candidate().turnId && input.prompt === candidate().prompt
@@ -360,6 +361,42 @@ test("stale audit and manual dismissal persist without sends", async () => {
   await cold.audit(paseo);
   expect((await cold.snapshot()).records[0]?.reason).toBe("stale");
   expect(send).not.toHaveBeenCalled();
+});
+
+test("long-running turns interrupted recently stay recoverable using last activity", async () => {
+  const { service, file, paseo, send } = await fixture();
+  await service.configure({ mode: "confirm", windowMinutes: 1, staggerMs: 0 });
+  await service.before({ agent, turnId: "t" }, paseo);
+  await service.close();
+  const state = JSON.parse(await readFile(file, "utf8"));
+  state.turns[0].startedAt = Date.now() - 120000;
+  state.turns[0].lastActivityAt = Date.now() - 5000;
+  await writeFile(file, JSON.stringify(state));
+  const cold = new RecoveryEngine(file);
+  cleanup.push(() => cold.close());
+  await cold.audit(paseo);
+  const record = (await cold.snapshot()).records[0]!;
+  expect(record).toMatchObject({
+    status: "pending_confirm",
+    reason: null,
+    interruptedAt: state.turns[0].lastActivityAt,
+  });
+  await cold.decide(record.id, "resume", paseo);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+test("legacy default config allows a second recovery continuation after a restart", async () => {
+  const { service, file, paseo } = await fixture();
+  await service.before({ agent, turnId: "t" }, paseo);
+  await service.close();
+  const state = JSON.parse(await readFile(file, "utf8"));
+  delete state.defaultsRevision;
+  state.config.maxAttempts = 1;
+  await writeFile(file, JSON.stringify(state));
+  const cold = new RecoveryEngine(file);
+  cleanup.push(() => cold.close());
+  await cold.audit(paseo);
+  expect((await cold.snapshot()).config.maxAttempts).toBe(2);
 });
 
 test.each(["closed", "workspace", "queue", "history"] as const)(

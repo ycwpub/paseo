@@ -6,6 +6,10 @@ import { LarkCommandStore } from "./lark-command-store.js";
 import { LarkCommandRuntime, type LarkCommandRuntimeOptions } from "./lark-command-runtime.js";
 import { commandArchiveProtected } from "./lark-command-retention.js";
 import {
+  COMMAND_EXECUTION_TIMEOUT_MS,
+  COMMAND_RECOVERY_EXPIRED,
+} from "./lark-command-recovery-state.js";
+import {
   LarkCommandRecoveredDelivery,
   commandRecoveredTurn,
 } from "./lark-command-recovered-delivery.js";
@@ -344,6 +348,30 @@ test("startup reconciles an offline completed answer and reads its exact turn", 
   expect(h.reply).toHaveBeenCalledOnce();
   expect(h.manager.getLastAssistantMessage).toHaveBeenCalledWith("agent", "recovery-turn");
   expect(h.run).not.toHaveBeenCalled();
+});
+test("waiting recovery expires into one failure reply after the command timeout", async () => {
+  const h = await observerFixture();
+  h.manager.getAgent.mockReturnValue(null as never);
+  h.manager.getTimelinePrompts.mockResolvedValue({ rows: [] });
+  const startedAt = new Date(Date.now() - COMMAND_EXECUTION_TIMEOUT_MS + 40).toISOString();
+  await h.store.updateExecution(h.execution.id, { startedAt }, new Date().toISOString());
+  await h.observer.start();
+  expect(h.reply).not.toHaveBeenCalled();
+  await vi.waitFor(
+    () => {
+      expect(h.reply).toHaveBeenCalledOnce();
+      expect(h.store.getExecution(h.execution.id)).toMatchObject({
+        status: "failed",
+        error: COMMAND_RECOVERY_EXPIRED,
+        replyMessageId: "sent",
+      });
+    },
+    { timeout: 1000 },
+  );
+  expect(h.reply.mock.calls[0]?.[2]).toBe(`指令执行失败：${COMMAND_RECOVERY_EXPIRED}`);
+  h.observer.stop();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(h.reply).toHaveBeenCalledOnce();
 });
 test("completion hook delivers a recovered final and repeated events do not resend", async () => {
   const h = await observerFixture();

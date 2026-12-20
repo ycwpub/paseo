@@ -3517,6 +3517,7 @@ export class LarkChannelService {
   async stop(): Promise<void> {
     this.workbench.stop();
     this.modelRouting.stop();
+    this.commandRecoveredDelivery.stop();
     await this.commandTasks.stop();
     this.substituteScanJobs.stop();
     this.originalsStopped = true;

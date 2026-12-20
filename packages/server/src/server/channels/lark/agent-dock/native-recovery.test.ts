@@ -13,6 +13,7 @@ it("captures pre-repair native history, survives restart, and honors durable use
     const storage = new AgentStorage(home, pino({ level: "silent" }));
     await storage.initialize();
     const at = new Date().toISOString();
+    const later = new Date(Date.parse(at) + 60_000).toISOString();
     const record = parseStoredAgentRecord({
       id: "a",
       provider: "codex",
@@ -32,6 +33,12 @@ it("captures pre-repair native history, survives restart, and honors durable use
           providerPromptText: "Finish the implementation",
           item: { type: "user_message" as const, text: "Finish the implementation" },
         },
+        {
+          seq: 2,
+          timestamp: later,
+          turnId: "t",
+          item: { type: "assistant_message" as const, text: "Working" },
+        },
       ],
     };
     const file = path.join(home, "recovery-native.json");
@@ -46,6 +53,7 @@ it("captures pre-repair native history, survives restart, and honors durable use
         turnId: "t",
         prompt: "Finish the implementation",
         startedAt: Date.parse(at),
+        lastActivityAt: Date.parse(later),
         owner: "normal",
       }),
     ]);

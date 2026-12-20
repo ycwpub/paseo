@@ -10,6 +10,7 @@ import { PromptAdmission } from "../../agent/prompt-admission.js";
 import type { LarkBashResult } from "./lark-group-processor-bash.js";
 import { LarkSubstituteBotLoopGuard } from "./lark-substitute-bot-loop-guard.js";
 import {
+  COMMAND_EXECUTION_TIMEOUT_MS,
   COMMAND_RESTART_CANCELLED,
   COMMAND_RESTART_WAITING,
   commandRecoveryPending,
@@ -286,7 +287,7 @@ export class LarkCommandRuntime {
       return;
     }
     const key = sessionKey(execution, event.chatType);
-    const admission = new PromptAdmission(30 * 60 * 1000, "指令执行超时");
+    const admission = new PromptAdmission(COMMAND_EXECUTION_TIMEOUT_MS, "指令执行超时");
     const job: CommandJob = { execution, event, admission, agentId: null, done: Promise.resolve() };
     this.jobs.set(execution.id, job);
     job.done = (this.queues.get(key) ?? Promise.resolve())
@@ -324,6 +325,73 @@ export class LarkCommandRuntime {
     }
     job.admission.assertActive();
   }
+  private recoveredEvent(execution: LarkCommandExecution): NormalizedLarkMessageEvent {
+    return {
+      eventId: execution.messageId,
+      messageId: execution.messageId,
+      chatId: execution.chatId,
+      chatType: execution.rootId || execution.threadId ? "group" : "p2p",
+      rootMessageId: execution.rootId,
+      threadId: execution.threadId,
+      openId: execution.senderOpenId,
+      unionId: null,
+      displayName: execution.senderName ?? "",
+      topicName: execution.chatName ?? "",
+      text: execution.request,
+      createTime: Date.parse(execution.createdAt),
+    };
+  }
+  async expireRecoveredExecution(executionId: string, reason: string): Promise<void> {
+    const execution = this.store.getExecution(executionId);
+    if (
+      this.stopped ||
+      this.jobs.has(executionId) ||
+      !execution ||
+      !commandRecoveryPending(execution)
+    )
+      return;
+    const event = this.recoveredEvent(execution);
+    const admission = new PromptAdmission(60_000, "续跑超时回传结果超时");
+    const job: CommandJob = {
+      execution,
+      event,
+      admission,
+      agentId: execution.agentId,
+      recovered: true,
+      done: Promise.resolve(),
+    };
+    this.jobs.set(executionId, job);
+    job.done = Promise.resolve()
+      .then(async () => {
+        try {
+          await this.assertReplyAuthority(job);
+          const current = this.store.getExecution(executionId);
+          if (!current || !commandRecoveryPending(current)) return;
+          await this.store.updateExecution(
+            executionId,
+            { status: "failed", error: reason, completedAt: this.now() },
+            this.now(),
+          );
+          const delivery = this.store.getExecution(executionId)?.identityDelivery;
+          if (delivery && ["sending", "unknown", "sent"].includes(delivery.status)) return;
+          await this.assertReplyAuthority(job);
+          const replyMessageId = await admission.wait(
+            this.options.reply(execution, event, `指令执行失败：${reason}`, admission),
+          );
+          await this.assertReplyAuthority(job);
+          if (replyMessageId)
+            await this.store.updateExecution(executionId, { replyMessageId }, this.now());
+        } catch (error) {
+          if (!admission.signal.aborted) this.options.onError?.(error);
+        }
+        return undefined;
+      })
+      .finally(() => {
+        admission.dispose();
+        this.jobs.delete(executionId);
+      });
+    await job.done;
+  }
   async recoverExecution(
     executionId: string,
     resolveAnswer: (
@@ -338,20 +406,7 @@ export class LarkCommandRuntime {
       !commandRecoveryPending(execution)
     )
       return;
-    const event: NormalizedLarkMessageEvent = {
-      eventId: execution.messageId,
-      messageId: execution.messageId,
-      chatId: execution.chatId,
-      chatType: execution.rootId || execution.threadId ? "group" : "p2p",
-      rootMessageId: execution.rootId,
-      threadId: execution.threadId,
-      openId: execution.senderOpenId,
-      unionId: null,
-      displayName: execution.senderName ?? "",
-      topicName: execution.chatName ?? "",
-      text: execution.request,
-      createTime: Date.parse(execution.createdAt),
-    };
+    const event = this.recoveredEvent(execution);
     const admission = new PromptAdmission(60_000, "续跑结果回传超时");
     const job: CommandJob = {
       execution,

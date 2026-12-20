@@ -5,7 +5,7 @@ import { nativeLarkConfigSchema } from "@getpaseo/plugin";
 export const recoveryConfigSchema = z.object({
   mode: z.enum(["auto", "confirm", "off"]).default("auto"),
   windowMinutes: z.number().int().min(1).max(1440).default(15),
-  maxAttempts: z.number().int().min(1).max(3).default(1),
+  maxAttempts: z.number().int().min(1).max(3).default(2),
   staggerMs: z.number().int().min(0).max(60000).default(3000),
   lark: nativeLarkConfigSchema.default(nativeLarkConfigSchema.parse({})),
 });
@@ -18,6 +18,7 @@ export const recoveryTurnSchema = z.object({
   root: z.string(),
   attempt: z.number().int().nonnegative(),
   startedAt: z.number(),
+  lastActivityAt: z.number().optional(),
   prompt: z.string(),
   acceptedPrompt: z.string().optional(),
   owner: z.enum(["normal", "internal"]),

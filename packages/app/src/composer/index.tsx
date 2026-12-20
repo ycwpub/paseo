@@ -390,6 +390,8 @@ interface RenderLeftContentArgs {
   onAssistantSelect?: (id: string | null) => void;
   teamId?: string | null;
   onTeamSelect?: (teamId: string | null, leaderAssistantId: string | null) => void;
+  leaderMode?: boolean;
+  onLeaderModeChange?: (enabled: boolean) => void;
 }
 
 function renderLeftContent(args: RenderLeftContentArgs): ReactElement | null {
@@ -949,6 +951,8 @@ interface ComposerProps {
   onAssistantSelect?: (id: string | null) => void;
   teamId?: string | null;
   onTeamSelect?: (teamId: string | null, leaderAssistantId: string | null) => void;
+  leaderMode?: boolean;
+  onLeaderModeChange?: (enabled: boolean) => void;
   agentId: string;
   serverId: string;
   workspaceId?: string | null;
@@ -1356,6 +1360,8 @@ function ComposerContentImpl({
   onAssistantSelect,
   teamId,
   onTeamSelect,
+  leaderMode,
+  onLeaderModeChange,
 }: ComposerContentProps) {
   const mode = resolveComposerInputMode(inputMode);
   const { t } = useTranslation();
@@ -2898,6 +2904,8 @@ function ComposerContentImpl({
       onAssistantSelect,
       teamId,
       onTeamSelect,
+      leaderMode,
+      onLeaderModeChange,
     });
     return controls ? (
       <ComposerInputProvider value={composerInput}>{controls}</ComposerInputProvider>
@@ -2915,6 +2923,8 @@ function ComposerContentImpl({
     onAssistantSelect,
     teamId,
     onTeamSelect,
+    leaderMode,
+    onLeaderModeChange,
   ]);
 
   const handleAttachButtonRef = useCallback((node: View | null) => {

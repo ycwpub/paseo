@@ -68,7 +68,8 @@ import {
   type ArchiveDependencies,
 } from "../../workspace-archive-service.js";
 import { createAgentCommand, formatProviderModel } from "../create-agent/create.js";
-import { inheritWorkspaceBackground } from "../create-agent/intent.js";
+import { inheritAgentBackground, inheritWorkspaceBackground } from "../create-agent/intent.js";
+import type { LeaderService } from "../../leader/leader-service.js";
 import type { VoiceCallerContext, VoiceSpeakHandler } from "../../voice-types.js";
 import type { FirstAgentContext } from "../../messages.js";
 import { everyMsToFiveFieldCron } from "@getpaseo/protocol/schedule/cadence";
@@ -228,6 +229,7 @@ export interface PaseoToolHostDependencies {
   browserToolsBroker?: BrowserToolsBroker | null;
   assistantStore?: Pick<AssistantStore, "get"> | null;
   teamStore?: Pick<TeamStore, "get"> | null;
+  leaderService?: Pick<LeaderService, "recordCreateAgent" | "recordInstruction"> | null;
   pluginProjectService?: {
     getPluginProjectForProject(projectId: string): Promise<PluginProjectSnapshot | null>;
     updatePluginProjectForProject(
@@ -1769,7 +1771,10 @@ function createToolCatalog(
   } {
     if (resolvedArgs.kind === "agent-scoped") {
       return {
-        background: true,
+        background: inheritAgentBackground(
+          resolvedArgs.parsedArgs.background,
+          resolveCallerAgent(),
+        ),
         notifyOnFinish: resolvedArgs.parsedArgs.notifyOnFinish ?? true,
       };
     }
@@ -2226,6 +2231,18 @@ function createToolCatalog(
 
       // Return immediately for async creation.
       const currentSnapshot = agentManager.getAgent(snapshot.id) ?? snapshot;
+      if (
+        callerAgentId &&
+        options.leaderService &&
+        resolvedArgs.kind === "agent-scoped" &&
+        !resolvedArgs.detached
+      ) {
+        await options.leaderService.recordCreateAgent({
+          leaderAgentId: callerAgentId,
+          childAgentId: currentSnapshot.id,
+          instruction: parsedArgs.initialPrompt,
+        });
+      }
       const guidance =
         callerAgentId && notifyOnFinish && initialPromptStarted
           ? "You will get notified when the created agent finishes, errors, or needs permission. Do not poll for status; continue with other work until the notification arrives."
@@ -2597,6 +2614,13 @@ function createToolCatalog(
             rejectNotification();
             throw error;
           });
+        if (options.leaderService) {
+          await options.leaderService.recordInstruction({
+            leaderAgentId: callerAgentId,
+            childAgentId: agentId,
+            instruction: prompt,
+          });
+        }
         return formatQueuedResponse(receipt);
       }
 

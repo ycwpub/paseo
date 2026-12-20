@@ -3,7 +3,10 @@ import { describe, expect, it } from "vitest";
 
 describe("permission request card copyability", () => {
   it("keeps card text selectable without making the action buttons part of the copy surface", () => {
-    const cardSource = readFileSync(new URL("./view.tsx", import.meta.url), "utf8");
+    const cardSource = readFileSync(
+      new URL("../components/permission-request-card.tsx", import.meta.url),
+      "utf8",
+    );
     const linkSource = readFileSync(
       new URL("./cloud-knowledge-authorization-link.tsx", import.meta.url),
       "utf8",

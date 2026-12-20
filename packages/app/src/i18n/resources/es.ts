@@ -2472,6 +2472,24 @@ export const es: TranslationResources = {
   menu: {
     backdrop: "Fondo del menú",
   },
+  leader: {
+    modeOn: "Modo líder: activado",
+    modeOff: "Modo líder",
+    modeEnabled: "Modo líder activado. Haz clic para desactivarlo",
+    modeDisabled: "Modo líder desactivado. Haz clic para activarlo",
+    title: "Tareas del líder",
+    pillRunning: "{{count}} en ejecución",
+    pillWaitingInput: "{{count}} esperan entrada",
+    pillFailed: "{{count}} fallidas",
+    pillTotal: "{{count}} tareas",
+    statusRunning: "En ejecución",
+    statusWaitingInput: "Espera entrada",
+    statusCompleted: "Completada",
+    statusFailed: "Fallida",
+    subagentFallback: "Subagente {{id}}",
+    openSubagent: "Abrir subagente {{title}}",
+    followUpCount: "{{count}} instrucciones adicionales",
+  },
   subagents: {
     parent: {
       backToParent: "Volver al padre",

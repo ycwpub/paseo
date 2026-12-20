@@ -10,6 +10,7 @@ export interface WorkspaceDraftTabSetup {
   thinkingOptionId: string | null;
   assistantId?: string | null;
   teamId?: string | null;
+  leaderMode?: boolean;
   providerOptions: Record<string, unknown>;
   systemPrompt?: string | null;
 }

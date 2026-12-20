@@ -2385,6 +2385,24 @@ export const zhCN: TranslationResources = {
   menu: {
     backdrop: "菜单背景",
   },
+  leader: {
+    modeOn: "Leader 模式：开",
+    modeOff: "Leader 模式",
+    modeEnabled: "Leader 模式已开启，点击关闭",
+    modeDisabled: "Leader 模式已关闭，点击开启",
+    title: "Leader 任务",
+    pillRunning: "{{count}} 个运行中",
+    pillWaitingInput: "{{count}} 项待处理",
+    pillFailed: "{{count}} 项失败",
+    pillTotal: "{{count}} 项任务",
+    statusRunning: "运行中",
+    statusWaitingInput: "等待你处理",
+    statusCompleted: "已完成",
+    statusFailed: "失败",
+    subagentFallback: "子代理 {{id}}",
+    openSubagent: "打开子会话 {{title}}",
+    followUpCount: "另有 {{count}} 条后续指令",
+  },
   subagents: {
     parent: {
       backToParent: "返回父代理",

@@ -2438,6 +2438,24 @@ export const ja: TranslationResources = {
   menu: {
     backdrop: "メニューの背景",
   },
+  leader: {
+    modeOn: "リーダーモード：オン",
+    modeOff: "リーダーモード",
+    modeEnabled: "リーダーモードはオンです。クリックしてオフにする",
+    modeDisabled: "リーダーモードはオフです。クリックしてオンにする",
+    title: "リーダータスク",
+    pillRunning: "{{count}} 件実行中",
+    pillWaitingInput: "{{count}} 件入力待ち",
+    pillFailed: "{{count}} 件失敗",
+    pillTotal: "{{count}} 件のタスク",
+    statusRunning: "実行中",
+    statusWaitingInput: "入力待ち",
+    statusCompleted: "完了",
+    statusFailed: "失敗",
+    subagentFallback: "サブエージェント {{id}}",
+    openSubagent: "サブエージェント {{title}} を開く",
+    followUpCount: "追加指示 {{count}} 件",
+  },
   subagents: {
     parent: {
       backToParent: "親に戻る",

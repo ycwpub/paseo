@@ -484,6 +484,7 @@ import { AssistantStore } from "./assistants/assistant-store.js";
 import { PaseoMemoryStore } from "./memory/memory-store.js";
 import { PaseoMemoryService } from "./memory/memory-service.js";
 import { createMemoryWorkspaceProjectIndex } from "./memory/memory-workspace-project-index.js";
+import { LeaderService } from "./leader/leader-service.js";
 import { TeamStore } from "./team/team-store.js";
 import { McpStore } from "./mcp/mcp-store.js";
 import { SkillMaterializer } from "./skill/skill-materializer.js";
@@ -2933,6 +2934,12 @@ async function assemblePaseoDaemon({
     logger,
   });
   await memoryService.start();
+  const leaderService = new LeaderService({
+    agentManager,
+    agentStorage,
+    logger,
+  });
+  await leaderService.start();
   let personaParity!: PersonaParityRuntime;
   const personaChannelPermissions = originalChannelPermissions(agentManager);
   const personaChannels = daemonChannelBindings({
@@ -4099,6 +4106,7 @@ async function assemblePaseoDaemon({
     browserToolsBroker,
     assistantStore,
     teamStore,
+    leaderService,
     pluginProjectService: pluginService,
     projectCallAuthorizer,
     larkPersonalTools: larkPersonalAccess.tools,
@@ -4524,6 +4532,7 @@ async function assemblePaseoDaemon({
       await cleanup("unsubscribe service tunnel status", unsubscribeServiceTunnelStatus);
       await cleanup("stop listeners", () => listeners.stop());
       await cleanup("dispose memory workspace index", () => memoryWorkspaceProjectIndex.dispose());
+      await cleanup("stop leader service", () => leaderService.stop());
       await cleanup("stop memory service", () => memoryService.stop());
       clearInterval(personaPoll);
       personaChannelPermissions.close();
@@ -4634,6 +4643,7 @@ async function assemblePaseoDaemon({
       unsubscribeServiceTunnelStatus();
       await listeners.stop();
       memoryWorkspaceProjectIndex.dispose();
+      void leaderService.stop();
       memoryService.stop();
       clearInterval(personaPoll);
       personaChannelPermissions.close();

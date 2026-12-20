@@ -101,6 +101,7 @@ export function normalizeWorkspaceDraftTabSetup(
       typeof record.assistantId === "string" ? record.assistantId : null,
     ),
     teamId: trimOptionalString(typeof record.teamId === "string" ? record.teamId : null),
+    leaderMode: record.leaderMode === true ? true : undefined,
     providerOptions: isPlainRecord(record.providerOptions) ? { ...record.providerOptions } : {},
     ...(systemPrompt ? { systemPrompt } : {}),
   };
@@ -199,6 +200,7 @@ function workspaceDraftTabSetupsEqual(
     left.thinkingOptionId === right.thinkingOptionId &&
     (left.assistantId ?? null) === (right.assistantId ?? null) &&
     (left.teamId ?? null) === (right.teamId ?? null) &&
+    (left.leaderMode ?? false) === (right.leaderMode ?? false) &&
     (left.systemPrompt ?? null) === (right.systemPrompt ?? null) &&
     recordsShallowEqual(left.providerOptions, right.providerOptions)
   );

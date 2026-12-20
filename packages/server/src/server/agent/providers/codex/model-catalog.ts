@@ -61,7 +61,8 @@ export function buildCodexModelCatalog(models: readonly CodexCatalogModelInput[]
         shell_type: "unified_exec",
         visibility: "list",
         supported_in_api: true,
-        priority: -index,
+        // Codex sorts catalog entries by priority ascending; smaller values appear first.
+        priority: index,
         additional_speed_tiers: [],
         service_tiers: [],
         availability_nux: null,

@@ -13,7 +13,7 @@ const nativeModels: AgentModelDefinition[] = [
 
 function registry(options: {
   override?: ProviderOverride;
-  sourceModels?: Array<{ id: string; label: string; hidden?: boolean }>;
+  sourceModels?: Array<{ id: string; label: string; hidden?: boolean; priority?: number }>;
   resolveModelAlias?: (provider: string, modelId: string) => string;
   onCreateSession?: (config: AgentSessionConfig) => void;
 }) {
@@ -87,6 +87,37 @@ describe("registry model source overlay", () => {
       (await renamed.fetchCatalog({ scope: "global" })).models.find((model) => model.id === id)
         ?.label,
     ).toBe("DeepSeek 日常");
+  });
+
+  test("orders configured models by model source priority before configured-only models", async () => {
+    const entry = registry({
+      override: {
+        models: [
+          { id: "ferry-configured", label: "Old ferry name" },
+          { id: "ledger", label: "Old ledger name" },
+          { id: "configured-only", label: "Configured only" },
+        ],
+      },
+      sourceModels: [
+        { id: "ledger", label: "Ledger", priority: 200 },
+        { id: "ferry-configured", label: "Ferry source", priority: 100 },
+        { id: "source-only", label: "Source only", priority: 50 },
+      ],
+    });
+    const catalog = await entry.fetchCatalog({ scope: "global" });
+    expect(catalog.models.map((model) => model.id)).toEqual([
+      "ledger",
+      "ferry-configured",
+      "source-only",
+      "configured-only",
+    ]);
+    expect(catalog.models.find((model) => model.id === "ledger")?.label).toBe("Ledger");
+    expect(catalog.models.find((model) => model.id === "ferry-configured")?.label).toBe(
+      "Ferry source",
+    );
+    expect(catalog.models.find((model) => model.id === "configured-only")?.label).toBe(
+      "Configured only",
+    );
   });
 
   test("keeps source-only models visible when configured models replace discovery", async () => {

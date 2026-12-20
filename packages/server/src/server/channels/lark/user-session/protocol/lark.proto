@@ -372,6 +372,20 @@ message messages {
     int32 direction = 7;
   }
   message PullMessagesByPositionsResponse { map<int32, entities.Message> messages = 1; }
+  // x-command 40 PUT_READ_MESSAGES，字段来自 Lark 147.0.7727.149 网页端 proto 定义。
+  message PutReadMessagesRequest {
+    string chatId = 1;
+    repeated string messageIds = 2;
+    int32 maxPosition = 3;
+    string threadId = 4;
+    int32 threadMaxPosition = 5;
+    repeated int64 foldIds = 6;
+  }
+  message PutReadMessagesResponse {
+    int32 lastMessagePosition = 1;
+    int32 newMessageCount = 2;
+    map<string, int64> readTimes = 3;
+  }
   message PushBatchCopyMessages {
     repeated int64 messageIds = 1;
     entities.Message lastMessage = 3;

@@ -9,6 +9,7 @@ import {
   decodeCompleteFileUploadRequest,
   decodeCreateFileUploadRequest,
   decodePacket,
+  decodePutReadMessagesRequest,
   decodePutReactionRequest,
   decodePutTransmitMessageRequest,
   encodeCompleteFileUploadResponse,
@@ -16,6 +17,7 @@ import {
   encodePacket,
   encodePutFileResponse,
   encodePutReactionResponse,
+  encodePutReadMessagesResponse,
   encodePutTransmitMessageResponse,
   encodeUploadFilePartResponse,
 } from "./proto.js";
@@ -141,6 +143,65 @@ describe("LarkProtocolClient websocket auth", () => {
     expect(decodePutReactionRequest(packet.payload!)).toMatchObject({
       messageId: "7707449809967303948",
       reactionType: "THUMBSUP",
+    });
+  });
+
+  it("marks messages read with the web client command 40 for chat and thread targets", async () => {
+    const credentials: LarkAvatarCredentials = {
+      region: "feishu",
+      cookies: { session: "session-1" },
+      savedAt: 0,
+      deviceId: "local-device",
+      appKey: "app-key",
+      userId: "user-1",
+      csrfToken: "csrf",
+      webAppId: "161471",
+    };
+    let captured: { headers: Headers; body: Buffer } | undefined;
+    const fetcher = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      captured = {
+        headers: new Headers(init?.headers as HeadersInit),
+        body: Buffer.from(init?.body as Uint8Array),
+      };
+      return new Response(
+        encodePacket({
+          payloadType: 1,
+          cmd: 40,
+          payload: encodePutReadMessagesResponse({
+            lastMessagePosition: 42,
+            newMessageCount: 0,
+          }),
+        }),
+        { status: 200 },
+      );
+    }) as unknown as typeof fetch;
+    const client = new LarkProtocolClient({ credentials, fetcher });
+
+    await expect(
+      client.markRead({ chatId: "10", messageIds: ["101", "102"], maxPosition: 42 }),
+    ).resolves.toEqual({ lastMessagePosition: 42, newMessageCount: 0 });
+    expect(captured?.headers.get("x-command")).toBe("40");
+    const chatPacket = decodePacket(captured!.body);
+    expect(chatPacket.cmd).toBe(40);
+    expect(decodePutReadMessagesRequest(chatPacket.payload!)).toMatchObject({
+      chatId: "10",
+      messageIds: ["101", "102"],
+      maxPosition: 42,
+    });
+
+    await expect(
+      client.markRead({
+        chatId: "10",
+        threadId: "omt_thread",
+        messageIds: ["103"],
+        threadMaxPosition: 7,
+      }),
+    ).resolves.toEqual({ lastMessagePosition: 42, newMessageCount: 0 });
+    expect(decodePutReadMessagesRequest(decodePacket(captured!.body).payload!)).toMatchObject({
+      chatId: "10",
+      threadId: "omt_thread",
+      messageIds: ["103"],
+      threadMaxPosition: 7,
     });
   });
 

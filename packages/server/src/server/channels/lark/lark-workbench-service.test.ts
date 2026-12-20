@@ -36,6 +36,8 @@ interface ClearMatterUnreadInput {
   chatIds: string[];
   agentIds: string[];
 }
+type MarkReadInput = Parameters<NonNullable<LarkProtocolClientLike["markRead"]>>[0];
+type MarkReadResult = Awaited<ReturnType<NonNullable<LarkProtocolClientLike["markRead"]>>>;
 async function setup(
   options: {
     debounceMs?: number;
@@ -43,6 +45,7 @@ async function setup(
     runAI?: (input: WorkbenchAIInput) => Promise<{ agentId: string; summary?: string }>;
     tasks?: (accountId?: string) => NonNullable<LarkWorkbenchResponse["tasks"]>;
     clearMatterUnread?: (input: ClearMatterUnreadInput) => Promise<void> | void;
+    markRead?: (input: MarkReadInput) => Promise<MarkReadResult>;
     assistant?: {
       ensure: (existingId: string | null | undefined) => Promise<{ id: string; name?: string }>;
     };
@@ -50,11 +53,15 @@ async function setup(
 ) {
   const home = await mkdtemp(path.join(os.tmpdir(), "workbench-service-"));
   const sendText = vi.fn<LarkProtocolClientLike["sendText"]>(async () => ({ messageId: "999" }));
+  const markRead = vi.fn<NonNullable<LarkProtocolClientLike["markRead"]>>(
+    options.markRead ?? (async () => ({ lastMessagePosition: 0, newMessageCount: 0 })),
+  );
   const client: LarkProtocolClientLike = {
     start: (h) => h.onStatus({ state: "connected" }),
     stop: () => {},
     reconnect: () => {},
     sendText,
+    markRead,
     groupHistoryPage: vi.fn(async (input) => ({
       messages: [message(input.token ? "101" : "102")],
       nextToken: input.token ? null : "older",
@@ -124,7 +131,7 @@ async function setup(
     await identity.stop();
     await rm(home, { recursive: true, force: true });
   });
-  return { service, identity, account, client, sendText, runAI, clearMatterUnread, home };
+  return { service, identity, account, client, sendText, markRead, runAI, clearMatterUnread, home };
 }
 it("persists all visible realtime messages independently of substitute task admission", async () => {
   const s = await setup();
@@ -263,7 +270,14 @@ it("clears agents associated with a completed matter and keeps them when restori
   expect(new Set(cleared.agentIds)).toEqual(
     new Set(["agent-summary-10", "agent-handle-10", "agent-ai-10", "agent-task-10"]),
   );
+  expect(s.markRead).toHaveBeenCalledTimes(1);
+  expect(s.markRead).toHaveBeenCalledWith({
+    chatId: "10",
+    messageIds: ["201"],
+    maxPosition: 201,
+  });
   s.clearMatterUnread.mockClear();
+  s.markRead.mockClear();
   await s.service.manage("restore", {
     op: "complete_matter",
     accountId: s.account.id,
@@ -271,6 +285,62 @@ it("clears agents associated with a completed matter and keeps them when restori
     completed: false,
   });
   expect(s.clearMatterUnread).not.toHaveBeenCalled();
+  expect(s.markRead).not.toHaveBeenCalled();
+});
+it("marks Feishu chat and thread read positions separately and tolerates sync failure", async () => {
+  const s = await setup({
+    markRead: async () => {
+      throw new Error("gateway unavailable");
+    },
+  });
+  await s.service.store.ingest({
+    accountId: s.account.id,
+    accountVersion: s.account.version,
+    userId: "1",
+    source: "realtime",
+    message: { ...message("301"), chatId: "10", chatType: 1, fromId: "2" },
+  });
+  await s.service.store.ingest({
+    accountId: s.account.id,
+    accountVersion: s.account.version,
+    userId: "1",
+    source: "realtime",
+    message: {
+      ...message("302"),
+      chatId: "10",
+      chatType: 1,
+      fromId: "2",
+      rootId: "301",
+      threadId: "omt_thread",
+      position: 4,
+      raw: { threadId: "omt_thread" },
+    },
+  });
+  const listed = await s.service.manage("r", {
+    op: "matters",
+    accountId: s.account.id,
+  });
+  const matter = listed.matters!.find((entry) => entry.chatId === "10")!;
+  await expect(
+    s.service.manage("thread-read", {
+      op: "complete_matter",
+      accountId: s.account.id,
+      matterIds: [matter.id],
+      completed: true,
+    }),
+  ).resolves.toMatchObject({ error: null });
+  expect(s.markRead).toHaveBeenCalledTimes(2);
+  expect(s.markRead).toHaveBeenCalledWith({
+    chatId: "10",
+    messageIds: ["301"],
+    maxPosition: 301,
+  });
+  expect(s.markRead).toHaveBeenCalledWith({
+    chatId: "10",
+    messageIds: ["302"],
+    threadId: "omt_thread",
+    threadMaxPosition: 4,
+  });
 });
 it("automatically expands @ context and incrementally updates the chat matter summary and sub-matters", async () => {
   let chatCalls = 0;

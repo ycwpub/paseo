@@ -487,6 +487,65 @@ export const decodePullMessagesByIdsResponse = (payload: Buffer): LarkIncomingMe
 export const encodePullMessagesByPositionsRequest = (chatId: string, positions: number[]): Buffer =>
   encodeObject("messages.PullMessagesByPositionsRequest", { chatId, positions });
 
+export interface LarkMarkReadInput {
+  chatId: string;
+  messageIds?: string[];
+  maxPosition?: number;
+  threadId?: string;
+  threadMaxPosition?: number;
+  foldIds?: string[];
+}
+
+export interface LarkMarkReadResult {
+  lastMessagePosition: number;
+  newMessageCount: number;
+}
+
+export const decodePutReadMessagesRequest = (payload: Buffer) =>
+  decodeObject<{
+    chatId?: string;
+    messageIds?: string[];
+    maxPosition?: number;
+    threadId?: string;
+    threadMaxPosition?: number;
+    foldIds?: string[];
+  }>("messages.PutReadMessagesRequest", payload);
+
+export const encodePutReadMessagesResponse = (input: {
+  lastMessagePosition?: number;
+  newMessageCount?: number;
+}): Buffer =>
+  encodeObject("messages.PutReadMessagesResponse", {
+    ...(input.lastMessagePosition !== undefined
+      ? { lastMessagePosition: input.lastMessagePosition }
+      : {}),
+    ...(input.newMessageCount !== undefined ? { newMessageCount: input.newMessageCount } : {}),
+  });
+
+export const encodePutReadMessagesRequest = (input: LarkMarkReadInput): Buffer =>
+  encodeObject("messages.PutReadMessagesRequest", {
+    chatId: input.chatId,
+    ...(input.messageIds?.length ? { messageIds: input.messageIds } : {}),
+    ...(input.maxPosition !== undefined ? { maxPosition: input.maxPosition } : {}),
+    ...(input.threadId ? { threadId: input.threadId } : {}),
+    ...(input.threadMaxPosition !== undefined
+      ? { threadMaxPosition: input.threadMaxPosition }
+      : {}),
+    ...(input.foldIds?.length ? { foldIds: input.foldIds } : {}),
+  });
+
+export const decodePutReadMessagesResponse = (payload: Buffer): LarkMarkReadResult => {
+  if (!payload.length) return { lastMessagePosition: -1, newMessageCount: 0 };
+  const response = decodeObject<{ lastMessagePosition?: number; newMessageCount?: number }>(
+    "messages.PutReadMessagesResponse",
+    payload,
+  );
+  return {
+    lastMessagePosition: Number(response.lastMessagePosition ?? -1),
+    newMessageCount: Number(response.newMessageCount ?? 0),
+  };
+};
+
 export interface LarkThreadInfo {
   id: string;
   channelId?: string;

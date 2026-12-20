@@ -10700,6 +10700,10 @@ export class DaemonClientCore {
     return this.resourceRpc.listLarkSubstituteModes(requestId);
   }
 
+  async refreshLarkSubstituteModes(requestId?: string): Promise<LarkSubstituteModeRefreshPayload> {
+    return this.resourceRpc.refreshLarkSubstituteModes(requestId);
+  }
+
   async createLarkSubstituteMode(
     options: CreateLarkSubstituteModeOptions,
   ): Promise<LarkSubstituteModeCreatePayload> {
@@ -11847,6 +11851,11 @@ type LarkReminderDeletePayload = Extract<
 type LarkSubstituteModeListPayload = Extract<
   SessionOutboundMessage,
   { type: "channel.lark.substitute.list.response" }
+>["payload"];
+
+type LarkSubstituteModeRefreshPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.substitute.refresh.response" }
 >["payload"];
 
 export interface CreateLarkSubstituteModeOptions extends LarkSubstituteModeCreateInput {

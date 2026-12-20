@@ -26,6 +26,20 @@ export const LarkSubstituteModeListResponseSchema = z.object({
   }),
 });
 
+export const LarkSubstituteModeRefreshRequestSchema = z.object({
+  type: z.literal("channel.lark.substitute.refresh.request"),
+  requestId: z.string(),
+});
+
+export const LarkSubstituteModeRefreshResponseSchema = z.object({
+  type: z.literal("channel.lark.substitute.refresh.response"),
+  payload: z.object({
+    requestId: z.string(),
+    modes: z.array(LarkSubstituteModeSchema),
+    error: z.string().nullable(),
+  }),
+});
+
 export const LarkSubstituteModeCreateRequestSchema = z.object({
   type: z.literal("channel.lark.substitute.create.request"),
   requestId: z.string(),

@@ -82,6 +82,7 @@ type LarkChannelResponse = Extract<
       | "channel.lark.lane.set_policy.response"
       | "channel.lark.lane.list_bindings.response"
       | "channel.lark.substitute.list.response"
+      | "channel.lark.substitute.refresh.response"
       | "channel.lark.substitute.create.response"
       | "channel.lark.substitute.update.response"
       | "channel.lark.substitute.set_enabled.response"

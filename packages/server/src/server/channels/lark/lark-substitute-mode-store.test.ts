@@ -456,4 +456,26 @@ describe("LarkSubstituteModeStore", () => {
     expect(updated?.name).toBe("改名后的存量替身");
     expect(updated?.target.models).toHaveLength(2);
   });
+
+  test("reloads modes changed on disk into memory without reopening", async () => {
+    const home = createTempDir();
+    const store = await LarkSubstituteModeStore.open(home);
+    const mode = await store.create(
+      {
+        name: "磁盘修改前",
+        enabled: true,
+        botId: "",
+        disclosure: { enabled: true, prompt: "替身" },
+        target: { kind: "workspace", cwd: "/repo", workspaceId: null },
+      },
+      "2026-12-12T00:00:00.000Z",
+    );
+    const saved = JSON.parse(readFileSync(store.getFilePath(), "utf8"));
+    saved.modes[0] = { ...saved.modes[0], name: "磁盘修改后", enabled: false };
+    writeFileSync(store.getFilePath(), JSON.stringify(saved));
+
+    expect(store.get(mode.id)?.name).toBe("磁盘修改前");
+    await store.reload();
+    expect(store.get(mode.id)).toMatchObject({ name: "磁盘修改后", enabled: false });
+  });
 });

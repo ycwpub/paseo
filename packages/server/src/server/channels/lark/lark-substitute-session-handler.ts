@@ -14,6 +14,7 @@ type LarkSubstituteSessionResponse = Extract<
 type LarkSubstituteSessionService = Pick<
   LarkChannelService,
   | "listSubstituteModes"
+  | "refreshSubstituteModes"
   | "createSubstituteMode"
   | "updateSubstituteMode"
   | "setSubstituteModeEnabled"
@@ -40,6 +41,16 @@ export async function handleLarkSubstituteSessionRequest(
         payload: {
           requestId: message.requestId,
           modes: await service.listSubstituteModes(),
+          error: null,
+        },
+      });
+      return;
+    case "channel.lark.substitute.refresh.request":
+      emitResponse({
+        type: "channel.lark.substitute.refresh.response",
+        payload: {
+          requestId: message.requestId,
+          modes: await service.refreshSubstituteModes(),
           error: null,
         },
       });
@@ -111,6 +122,12 @@ export async function emitLarkSubstituteSessionError(
     case "channel.lark.substitute.list.request":
       emitResponse({
         type: "channel.lark.substitute.list.response",
+        payload: { requestId: message.requestId, modes, error },
+      });
+      return;
+    case "channel.lark.substitute.refresh.request":
+      emitResponse({
+        type: "channel.lark.substitute.refresh.response",
         payload: { requestId: message.requestId, modes, error },
       });
       return;

@@ -1446,6 +1446,7 @@ export const SESSION_OUTBOUND_DEFAULTS: Readonly<Record<string, DefaultsNode>> =
   "channel.lark.command.execution.pause.response": d67,
   "channel.lark.command.execution.delete.response": d67,
   "channel.lark.substitute.list.response": d82,
+  "channel.lark.substitute.refresh.response": d82,
   "channel.lark.substitute.create.response": d83,
   "channel.lark.substitute.update.response": d83,
   "channel.lark.substitute.set_enabled.response": d83,

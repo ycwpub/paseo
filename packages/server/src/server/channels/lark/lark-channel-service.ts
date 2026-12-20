@@ -3885,6 +3885,14 @@ export class LarkChannelService {
     return this.substituteModeStore.list();
   }
 
+  async refreshSubstituteModes(): Promise<LarkSubstituteMode[]> {
+    await this.substituteModeStore.reload();
+    const modes = await this.listSubstituteModes();
+    this.emitSubstituteModesChanged();
+    this.substituteUserMentionPoller?.sync(this.substituteModeStore.list());
+    return modes;
+  }
+
   listGroupMessageProcessors(): LarkGroupMessageProcessor[] {
     return this.groupMessageProcessorStore.list();
   }

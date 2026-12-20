@@ -37,7 +37,7 @@ export function contactRelationOf(contact: LarkWorkbenchContact): WorkbenchConta
   return contact.followed ? "followed" : "contact";
 }
 
-export type ContactRelationAction = "follow" | "unfollow" | "block" | "unblock";
+export type ContactRelationAction = "add" | "remove" | "follow" | "unfollow" | "block" | "unblock";
 
 function withId(list: readonly string[] | undefined, id: string): string[] {
   return [...new Set([...(list ?? []), id])];
@@ -53,6 +53,14 @@ export function contactConfigPatch(
 ): Partial<Omit<LarkWorkbenchConfig, "accountId">> {
   if (contact.kind === "group") {
     const id = contact.chatId ?? contact.id;
+    if (action === "add") return { contactChatIds: withId(config.contactChatIds, id) };
+    if (action === "remove")
+      return {
+        contactChatIds: withoutId(config.contactChatIds, id),
+        watchedChatIds: withoutId(config.watchedChatIds, id),
+        excludedWatchedChatIds: withoutId(config.excludedWatchedChatIds, id),
+        blockedChatIds: withoutId(config.blockedChatIds, id),
+      };
     if (action === "follow")
       return {
         watchedChatIds: withId(config.watchedChatIds, id),
@@ -74,6 +82,14 @@ export function contactConfigPatch(
   }
   if (contact.kind === "bot") {
     const id = contact.id;
+    if (action === "add") return { contactBotIds: withId(config.contactBotIds, id) };
+    if (action === "remove")
+      return {
+        contactBotIds: withoutId(config.contactBotIds, id),
+        watchedBotIds: withoutId(config.watchedBotIds, id),
+        watchedUserIds: withoutId(config.watchedUserIds, id),
+        blockedBotIds: withoutId(config.blockedBotIds, id),
+      };
     if (action === "follow")
       return {
         watchedBotIds: withId(config.watchedBotIds, id),
@@ -92,6 +108,12 @@ export function contactConfigPatch(
       };
     return { blockedBotIds: withoutId(config.blockedBotIds, id) };
   }
+  if (action === "add") return { contactUserIds: withId(config.contactUserIds, contact.id) };
+  if (action === "remove")
+    return {
+      contactUserIds: withoutId(config.contactUserIds, contact.id),
+      watchedUserIds: withoutId(config.watchedUserIds, contact.id),
+    };
   if (action === "follow") return { watchedUserIds: withId(config.watchedUserIds, contact.id) };
   return { watchedUserIds: withoutId(config.watchedUserIds, contact.id) };
 }

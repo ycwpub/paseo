@@ -39,6 +39,7 @@ interface ClearMatterUnreadInput {
 async function setup(
   options: {
     debounceMs?: number;
+    organizeDebounceMs?: number;
     runAI?: (input: WorkbenchAIInput) => Promise<{ agentId: string; summary?: string }>;
     tasks?: (accountId?: string) => NonNullable<LarkWorkbenchResponse["tasks"]>;
     clearMatterUnread?: (input: ClearMatterUnreadInput) => Promise<void> | void;
@@ -109,6 +110,7 @@ async function setup(
     ...(options.assistant ? { assistant: options.assistant } : {}),
     clearMatterUnread,
     matterSummaryDebounceMs: options.debounceMs ?? 15_000,
+    assistantOrganizeDebounceMs: options.organizeDebounceMs ?? 15_000,
   });
   await service.initialize();
   await identity.start();
@@ -709,6 +711,11 @@ it("does not skip chats when the directory is reordered between sync pages", asy
   expect(second.error).toBeNull();
   expect(new Set(recent.mock.calls.map((call) => call[0]))).toEqual(
     new Set(chats.map((chat) => chat.id)),
+  );
+  expect(s.client.listChats).toHaveBeenCalledTimes(1);
+  expect(s.client.listChats).toHaveBeenCalledWith(
+    expect.objectContaining({ startTime: expect.any(String) }),
+    expect.objectContaining({ signal: expect.any(AbortSignal) }),
   );
 });
 
@@ -1918,6 +1925,62 @@ it("organizes messages into a persisted assistant digest and keeps the last resu
   });
   expect(failed.error).toBeTruthy();
   expect(s.service.store.assistantDigest(s.account.id)?.summary).toBe("整理摘要");
+});
+it("automatically organizes new messages into the assistant digest without a manual switch", async () => {
+  const s = await setup({
+    organizeDebounceMs: 5,
+    assistant: { ensure: async () => ({ id: "assistant-1", name: "飞书助理" }) },
+    runAI: async (input) => {
+      if (input.kind !== "assistant") return { agentId: "agent", summary: "other" };
+      return {
+        agentId: "assistant-agent",
+        summary: JSON.stringify({
+          summary: "自动整理摘要",
+          items: [
+            {
+              title: "回复小王",
+              detail: "确认时间",
+              sourceMessageIds: ["701"],
+              sourceMatterIds: [],
+              chatId: "11",
+            },
+          ],
+        }),
+      };
+    },
+  });
+  s.service.start();
+  await s.identity.runtime.receive(
+    s.account.id,
+    s.account.version,
+    {
+      ...message("701"),
+      chatId: "11",
+      chatType: 2,
+      fromId: "2",
+      atMe: false,
+      atUserIds: [],
+      raw: { type: 2, fromType: 1, senderName: "小王" },
+    },
+    "realtime",
+  );
+  await vi.waitFor(() => {
+    expect(s.service.store.assistantDigest(s.account.id)).toMatchObject({
+      summary: "自动整理摘要",
+    });
+  });
+  const listed = await s.service.manage("list", {
+    op: "list",
+    accountId: s.account.id,
+  });
+  expect(listed.assistantStatus).toMatchObject({
+    enabled: true,
+    assistantId: "assistant-1",
+    digest: { summary: "自动整理摘要" },
+  });
+  const assistantCalls = s.runAI.mock.calls.filter((call) => call[0].kind === "assistant");
+  expect(assistantCalls.length).toBeGreaterThan(0);
+  expect(assistantCalls[0]![0].prompt).toContain("整理成跨会话的待关注事项");
 });
 it("enriches delegated matters through the assistant and attaches related messages", async () => {
   const s = await setup({

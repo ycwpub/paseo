@@ -106,7 +106,7 @@ describe("private Lark workbench inbox persistence", () => {
     expect(second.messages.map((m) => m.content)).toEqual(["Old NEEDLE original"]);
     expect(second.hasMore).toBe(false);
   });
-  it("searches historical matters and filters uncategorized noise within one account", async () => {
+  it("searches historical matters and retains uncategorized messages for the assistant within one account", async () => {
     const { store } = await setup();
     await ingest(store, message({ messageId: "done", content: "查找历史事项" }));
     await store.complete("account-a", ["done"], true);
@@ -140,7 +140,7 @@ describe("private Lark workbench inbox persistence", () => {
       filter: "messages",
       search: "普通",
     });
-    expect(messages.messages).toEqual([]);
+    expect(messages.messages.map((m) => m.messageId)).toEqual(["plain"]);
     expect(
       store.messages({
         op: "messages",
@@ -293,7 +293,7 @@ describe("private Lark workbench inbox persistence", () => {
     expect(result.counts).toMatchObject({ all: 1, mention: 1, watched_group: 1, watched_user: 1 });
   });
 
-  it("keeps own outbound and uncategorized messages out of matters", async () => {
+  it("keeps own outbound and uncategorized messages out of matters while retaining them for the assistant", async () => {
     const { store } = await setup();
     await ingest(store, message({ fromId: "400", chatType: 1 }));
     await ingest(
@@ -304,9 +304,14 @@ describe("private Lark workbench inbox persistence", () => {
       store.messages({ op: "messages", accountId: "account-a", filter: "all" }).messages,
     ).toHaveLength(0);
     const result = store.messages({ op: "messages", accountId: "account-a", filter: "messages" });
-    expect(result.messages).toHaveLength(1);
+    expect(new Set(result.messages.map((entry) => entry.messageId))).toEqual(
+      new Set(["300", "301"]),
+    );
     expect(result.messages.find((entry) => entry.messageId === "300")).toMatchObject({
       outbound: true,
+      categories: [],
+    });
+    expect(result.messages.find((entry) => entry.messageId === "301")).toMatchObject({
       categories: [],
     });
   });
@@ -909,7 +914,7 @@ describe("private Lark workbench inbox persistence", () => {
     await reopened.initialize();
     expect(reopened.matter("account-a", matter.id)?.settings).toEqual(updated.settings);
   });
-  it("retains unmatched messages only while the assistant is enabled without changing matter rules", async () => {
+  it("retains unmatched messages by default without changing matter rules", async () => {
     const { store } = await setup();
     const unmatched = (messageId: string, chatId: string) =>
       message({
@@ -923,10 +928,6 @@ describe("private Lark workbench inbox persistence", () => {
     await ingest(store, unmatched("401", "102"));
     const listMessages = () =>
       store.messages({ op: "messages", accountId: "account-a", filter: "messages" }).messages;
-    expect(listMessages()).toHaveLength(0);
-
-    await store.configure({ accountId: "account-a", assistantEnabled: true });
-    await ingest(store, unmatched("401", "102"));
     expect(listMessages().map((entry) => entry.messageId)).toEqual(["401"]);
     expect(listMessages()[0]!.categories).toEqual([]);
     expect(store.matterByChat("account-a", "102")).toBeUndefined();
@@ -945,7 +946,9 @@ describe("private Lark workbench inbox persistence", () => {
       blockedChatIds: [],
     });
     await ingest(store, unmatched("404", "105"));
-    expect(listMessages().map((entry) => entry.messageId)).toEqual(["401"]);
+    expect(new Set(listMessages().map((entry) => entry.messageId))).toEqual(
+      new Set(["401", "404"]),
+    );
   });
   it("persists assistant digests across restart", async () => {
     const { home, store } = await setup();

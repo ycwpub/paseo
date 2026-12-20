@@ -19,6 +19,9 @@ export interface LarkWorkbenchConfig {
   summaryModel?: string | null;
   summaryModelScenarioId?: string | null;
   watchedChatIds?: string[];
+  contactChatIds?: string[];
+  contactUserIds?: string[];
+  contactBotIds?: string[];
   excludedWatchedChatIds?: string[];
   ignoredChatIds?: string[];
   ignoredBotIds?: string[];
@@ -271,6 +274,8 @@ export interface LarkWorkbenchAssistantStatus {
   enabled: boolean;
   assistantId?: string;
   agentId?: string;
+  organizing?: boolean;
+  organizeError?: string | null;
   digest?: LarkWorkbenchAssistantDigest;
 }
 

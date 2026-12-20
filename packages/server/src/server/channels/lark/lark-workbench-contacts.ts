@@ -197,18 +197,20 @@ export function buildWorkbenchContacts(input: WorkbenchContactsInput): LarkWorkb
     });
   };
 
-  for (const conversation of conversationsByChat.values()) {
-    if (conversation.chatType === "group") {
-      addGroup(conversation.chatId);
-      continue;
-    }
-    if (conversation.counterpartId) addUser(conversation.counterpartId);
-  }
-  for (const chatId of config.watchedChatIds ?? []) addGroup(chatId);
-  for (const chatId of config.blockedChatIds ?? []) addGroup(chatId);
-  for (const userId of config.watchedUserIds ?? []) addUser(userId);
-  for (const userId of config.watchedBotIds ?? []) addUser(userId, "bot");
-  for (const userId of config.blockedBotIds ?? []) addUser(userId, "bot");
+  const groupIds = new Set([
+    ...(config.contactChatIds ?? []),
+    ...(config.watchedChatIds ?? []),
+    ...(config.blockedChatIds ?? []),
+  ]);
+  for (const chatId of groupIds) addGroup(chatId);
+  const userIds = new Set([...(config.contactUserIds ?? []), ...(config.watchedUserIds ?? [])]);
+  for (const userId of userIds) addUser(userId);
+  const botIds = new Set([
+    ...(config.contactBotIds ?? []),
+    ...(config.watchedBotIds ?? []),
+    ...(config.blockedBotIds ?? []),
+  ]);
+  for (const userId of botIds) addUser(userId, "bot");
 
   const kindOrder: Record<LarkWorkbenchContactKind, number> = { person: 0, group: 1, bot: 2 };
   const result: LarkWorkbenchContact[] = [];

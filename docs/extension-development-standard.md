@@ -1,5 +1,12 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-20 lark-workbench-feedback-fixes
+
+飞书工作台六项改进：同步目录改为按近 7 天活跃范围读取并缓存 5 分钟，目录/历史/单会话请求使用分级超时（120/120/45 秒），个人协议网关请求在未传信号时保留 15 秒默认超时、携带调用方信号时将上限放宽至 120 秒（避免长请求被 15 秒硬截断），首轮补拉预算延长至十分钟，并移除工作台挂载时自动同步及顶部超时横幅；AI 助理默认开启且无需开关或手动整理按钮，新消息入库、事项总结更新、启动和保存配置后自动防抖串行整理，协议新增 `organizing`/`organizeError` 状态，未分类消息默认保留供助理整理但不建立事项；事项看板只展示未完成且有总结的事项，完成后自动移除，新增「看板 AI 指令」输入框与勾选事项一键批量委派；原始消息定位在布局稳定前多轮校正并在用户手动滚动后停止自动校正；联系人改为显式主动添加/移除（`contactChatIds`/`contactUserIds`/`contactBotIds`），不再默认纳入全部会话，点击联系人事项筛选后可通过「查看全部」或切换导航恢复。新增协议字段均为可选，兼容旧配置与旧缓存。
+
+Owned：`packages/protocol/src/channel/lark/{workbench-types.ts,workbench.ts}`、`packages/server/src/server/channels/lark/{lark-workbench-contacts.ts,lark-workbench-contacts.test.ts,lark-workbench-store.ts,lark-workbench-store.test.ts,lark-workbench-service.ts,lark-workbench-service.test.ts,user-session/protocol/client.ts,user-session/protocol/client.test.ts}`、`packages/app/src/lark-workbench/{assistant.tsx,contacts.tsx,inbox.tsx,model.ts,model.test.ts,screen.tsx,settings.tsx}`、`packages/app/e2e/browser/lark-workbench.browser.test.tsx`；文档 `docs/lark-workbench.md`。
+验证：protocol workbench 28 项、server 工作台联系人/存储/服务定向 75 项（4+29+42）与个人协议客户端定向 14 项、App 工作台 model 7 项、lark-workbench Chromium 浏览器 34 项通过；protocol/client/server 类型检查通过，App typecheck 仅剩既有 e2e 缺 server dist 报错；改动文件 oxlint 与 oxfmt 检查通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-20 model-aggregator-refresh-stale-runner
 
 聚合代理修改模型展示名/模型名/优先级后自动更新运行态与缓存：运行器 `/healthz` 增加 `runnerHash` 与 `runtimePath`，服务端状态检查识别旧版运行器或旧数据目录快照（如旧 Paseo home 迁移遗留进程）并告警；保存配置或 daemon 启动时检测到不一致且已安装服务时，自动重写当前运行器、修正服务单元并重启聚合服务，当前运行器继续按 `runtime.json` mtime 热加载；保存后刷新 Codex 模型目录并触发 Paseo 模型源重新同步；聚合模型列表在页面打开或目标配置变化时自动重新拉取 `/v1/models`，无需手动点击「拉取列表」。未设置模型优先级时继承来源优先级（例如方舟来源优先级 200）在运行当前版本运行器后显示一致。

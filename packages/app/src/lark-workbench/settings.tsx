@@ -156,17 +156,6 @@ export function ConfigEditor({
         />
       </Field>
       <Field
-        label="开启 AI 助理"
-        hint="开启后保留全部未忽略、未拉黑的飞书消息供个人助理整理（不改变事项规则）；指派 AI 处理事项时先由助理补充上下文，再交给执行 AI。助理使用下方「其他 AI 任务」的 Project。"
-      >
-        <Switch
-          value={draft.assistantEnabled === true}
-          onValueChange={(assistantEnabled) =>
-            setDraft((value) => ({ ...value, assistantEnabled }))
-          }
-        />
-      </Field>
-      <Field
         label="无事项会议自动完成"
         hint="会议总结成功后没有任何事项时自动标记为已完成；关闭时显示“无事项”，需要手动完成。"
       >

@@ -73,8 +73,10 @@ describe("飞书工作台联系人构建", () => {
       selfUserId: "self",
       config: config({
         watchedUserIds: ["person-1", "self"],
+        contactUserIds: ["person-2"],
         watchedBotIds: ["bot-1"],
         watchedChatIds: ["group-1"],
+        contactChatIds: ["group-3"],
         blockedChatIds: ["group-2"],
         blockedBotIds: ["bot-2"],
       }),
@@ -105,10 +107,18 @@ describe("飞书工作台联系人构建", () => {
           name: "机器人乙",
           counterpartId: "bot-2",
         }),
+        conversation({ chatId: "group-3", name: "仅联系人群" }),
+        conversation({
+          chatId: "dm-3",
+          chatType: "private",
+          name: "王五",
+          counterpartId: "person-3",
+        }),
       ],
       profiles: [
         { userId: "person-1", name: "张三" },
         { userId: "person-2", name: "李四" },
+        { userId: "person-3", name: "王五" },
         { userId: "bot-1", name: "机器人甲", chatterType: 2 },
         { userId: "bot-2", name: "机器人乙", chatterType: 2 },
         { userId: "self", name: "本人" },
@@ -125,10 +135,12 @@ describe("飞书工作台联系人构建", () => {
       "person:person-1": true,
       "person:person-2": false,
       "group:group-1": true,
+      "group:group-3": false,
       "group:group-2": false,
       "bot:bot-1": true,
       "bot:bot-2": false,
     });
+    expect(contacts.some((contact) => contact.id === "person-3")).toBe(false);
     expect(
       contacts
         .filter((contact) => contact.blocked)
@@ -138,7 +150,7 @@ describe("飞书工作台联系人构建", () => {
     expect(contacts.some((contact) => contact.id === "self")).toBe(false);
   });
 
-  it("群成员规则命中关注群，拉黑优先于关注且未在会话中的名单仍可展示", () => {
+  it("只展示主动添加、关注或拉黑的联系人，不默认纳入所有会话参与者", () => {
     const contacts = buildWorkbenchContacts({
       accountId: "account",
       config: config({
@@ -168,10 +180,7 @@ describe("飞书工作台联系人构建", () => {
       followed: false,
       blocked: true,
     });
-    expect(contacts.find((contact) => contact.id === "group-2")).toMatchObject({
-      followed: false,
-      blocked: false,
-    });
+    expect(contacts.some((contact) => contact.id === "group-2")).toBe(false);
     expect(contacts.find((contact) => contact.id === "group-missing")).toMatchObject({
       followed: true,
       blocked: false,

@@ -6,6 +6,8 @@ import { page } from "vitest/browser";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type {
   LarkWorkbenchAction,
+  LarkWorkbenchAssistantDigest,
+  LarkWorkbenchAssistantStatus,
   LarkWorkbenchConfig,
   LarkWorkbenchContact,
   LarkWorkbenchConversation,
@@ -168,6 +170,8 @@ function mountWorkbench(
     profiles?: LarkWorkbenchProfile[];
     counts?: LarkWorkbenchCounts;
     modes?: readonly { id: string; name: string }[];
+    assistantStatus?: LarkWorkbenchAssistantStatus;
+    assistantDigest?: LarkWorkbenchAssistantDigest;
     onQueryChange?: (query: unknown) => void;
     onRefresh?: () => void;
     onOpenAgent?: (agentId: string) => void;
@@ -200,6 +204,8 @@ function mountWorkbench(
         }
         profiles={options.profiles ?? [{ accountId, userId: "person", name: "小王" }]}
         counts={options.counts}
+        assistantStatus={options.assistantStatus}
+        assistantDigest={options.assistantDigest}
         request={request}
         onRefresh={options.onRefresh ?? vi.fn()}
         onOpenAgent={options.onOpenAgent ?? vi.fn()}
@@ -1215,6 +1221,16 @@ test("点击旧事项时自动分页并滚动定位到该事项位置", async ()
           ?.scrollTop ?? 0,
     )
     .toBeGreaterThan(0);
+  await expect
+    .poll(() => {
+      const scroll = document.querySelector('[data-testid="workbench-source-scroll"]');
+      const targetElement = document.querySelector('[data-testid="workbench-source-m10"]');
+      if (!scroll || !targetElement) return false;
+      const viewport = scroll.getBoundingClientRect();
+      const rect = targetElement.getBoundingClientRect();
+      return rect.top >= viewport.top - 1 && rect.bottom <= viewport.bottom + 1;
+    })
+    .toBe(true);
 });
 
 test("联系人导航按关注、仅联系人和拉黑分组，可关注、拉黑和查看事项", async () => {
@@ -1344,6 +1360,80 @@ test("联系人导航按关注、仅联系人和拉黑分组，可关注、拉�
   await expect.element(page.getByTestId("workbench-contacts")).not.toBeInTheDocument();
   await expect.element(page.getByTestId("workbench-message-person-message")).toBeVisible();
   await expect.element(page.getByTestId("workbench-message-one")).not.toBeInTheDocument();
+  await expect.element(page.getByTestId("workbench-contact-filter")).toBeVisible();
+  await page.getByRole("button", { name: "查看全部", exact: true }).click();
+  await expect.element(page.getByTestId("workbench-message-one")).toBeVisible();
+  await expect.element(page.getByTestId("workbench-contact-filter")).not.toBeInTheDocument();
+  await page.getByTestId("workbench-nav-contacts").click();
+  await page.getByRole("button", { name: "添加联系人", exact: true }).click();
+  await expect.element(page.getByTestId("workbench-contacts-add")).toBeVisible();
+  await page.getByRole("button", { name: "添加 项目群", exact: true }).click();
+  expect(request).toHaveBeenCalledWith({
+    op: "configure",
+    accountId: "account",
+    config: expect.objectContaining({ contactChatIds: ["chat"] }),
+  });
+  await page.getByRole("button", { name: "移除联系人 李四", exact: true }).click();
+  expect(request).toHaveBeenCalledWith({
+    op: "configure",
+    accountId: "account",
+    config: expect.objectContaining({ contactUserIds: [], watchedUserIds: ["p1"] }),
+  });
+});
+test("AI 助理默认自动整理且不提供手动开关或整理按钮", async () => {
+  await page.viewport(1500, 950);
+  mountWorkbench({
+    assistantStatus: {
+      enabled: true,
+      organizing: true,
+    },
+  });
+  await page.getByTestId("workbench-nav-assistant").click();
+  await expect.element(page.getByTestId("workbench-assistant")).toBeVisible();
+  await expect.element(page.getByTestId("workbench-assistant")).toHaveTextContent("整理中…");
+  expect(page.getByRole("button", { name: "整理消息为事项", exact: true }).elements()).toEqual([]);
+  expect(page.getByText("尚未开启 AI 助理", { exact: false }).elements()).toEqual([]);
+});
+test("事项看板支持用统一 AI 指令批量委派所选事项并按输入发送", async () => {
+  await page.viewport(1500, 950);
+  mountWorkbench({
+    config: { defaultProjectId: "project-a" },
+    matters: [matterFixture()],
+    messages: [],
+    conversations: [],
+  });
+  request.mockImplementation(async (action) => {
+    if (action.op === "handle_matter")
+      return {
+        requestId: "test",
+        error: null,
+        agentId: "agent-batch",
+        handoff: {
+          matterId: action.matterId,
+          chatId: "chat",
+          agentId: "agent-batch",
+          text: "批量结果",
+          sendMode: "review",
+          clientRequestId: "handoff-batch",
+          status: "ready" as const,
+        },
+      };
+    return { requestId: "test", error: null, agentId: "agent" };
+  });
+  await page.getByRole("button", { name: "事项看板", exact: true }).click();
+  await expect.element(page.getByTestId("workbench-board-toolbar")).toBeVisible();
+  await page.getByRole("checkbox", { name: "选择事项 matter-one", exact: true }).click();
+  await page.getByRole("textbox", { name: "看板 AI 指令" }).fill("先确认时间再回复");
+  await page.getByRole("button", { name: "委派所选事项给 AI", exact: true }).click();
+  expect(request).toHaveBeenCalledWith({
+    op: "handle_matter",
+    accountId: "account",
+    matterId: "matter-one",
+    prompt: "先确认时间再回复",
+    sendMode: "review",
+    detach: true,
+  });
+  await expect.element(page.getByText("批量结果", { exact: true })).toBeVisible();
 });
 
 test("关注联系人的事项和消息固定在列表上方且不重复展示", async () => {
@@ -1918,7 +2008,7 @@ test("事项看板仅展示 AI 已总结事项并支持完成与委派处理", a
   await page.getByRole("button", { name: "事项看板", exact: true }).click();
   await expect
     .poll(() => onQueryChange.mock.calls.at(-1)?.[0])
-    .toEqual({ filter: "all", completed: undefined, search: undefined, summarized: true });
+    .toEqual({ filter: "all", completed: false, search: undefined, summarized: true });
   await expect.element(page.getByTestId("workbench-matter-matter-one")).toBeVisible();
   expect(document.querySelector('[data-testid="workbench-matter-matter-pending"]')).toBeNull();
   expect(page.getByTestId("workbench-nav-board").element().textContent).toContain("1");

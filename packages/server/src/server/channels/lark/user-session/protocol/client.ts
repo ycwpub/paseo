@@ -276,6 +276,8 @@ const CMD_PULL_SIDS = 12001;
 /** 飞书 Web 端 reactions.PutReactionRequest 的真实 command（不是 1011）。 */
 const CMD_PUT_REACTION = 25;
 const HEARTBEAT_MS = 30_000;
+const GATEWAY_REQUEST_TIMEOUT_MS = 15_000;
+const GATEWAY_SIGNAL_TIMEOUT_MS = 120_000;
 const FILE_UPLOAD_PART_SIZE = 4 * 1024 * 1024;
 const FILE_UPLOAD_TIMEOUT_MS = 120_000;
 const MEDIA_KEY_PATTERN = /^[\w\-.]{1,200}$/;
@@ -1559,8 +1561,8 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
       },
       body: new Uint8Array(encodePacket(packet)),
       signal: signal
-        ? AbortSignal.any([signal, AbortSignal.timeout(15_000)])
-        : AbortSignal.timeout(15_000),
+        ? AbortSignal.any([signal, AbortSignal.timeout(GATEWAY_SIGNAL_TIMEOUT_MS)])
+        : AbortSignal.timeout(GATEWAY_REQUEST_TIMEOUT_MS),
     });
     this.jar.absorb(response.headers);
     if (!response.ok) {

@@ -131,6 +131,32 @@ describe("飞书工作台状态", () => {
       blocked: false,
     };
     expect(contactConfigPatch(person, config, "unfollow")).toEqual({ watchedUserIds: [] });
+    expect(contactConfigPatch({ ...group, followed: false }, config, "add")).toEqual({
+      contactChatIds: ["group"],
+    });
+    expect(contactConfigPatch({ ...person, followed: false }, config, "add")).toEqual({
+      contactUserIds: ["person"],
+    });
+    expect(contactConfigPatch(bot, config, "add")).toEqual({ contactBotIds: ["bot"] });
+    expect(
+      contactConfigPatch(
+        { ...group, blocked: true },
+        { ...config, contactChatIds: ["group"], blockedChatIds: ["old", "group"] },
+        "remove",
+      ),
+    ).toEqual({
+      contactChatIds: [],
+      watchedChatIds: [],
+      excludedWatchedChatIds: [],
+      blockedChatIds: ["old"],
+    });
+    expect(
+      contactConfigPatch(
+        { ...person, followed: true },
+        { ...config, contactUserIds: ["person"] },
+        "remove",
+      ),
+    ).toEqual({ contactUserIds: [], watchedUserIds: [] });
   });
   it("飞书和 AI 草稿按主机、账号、会话和话题独立保存", () => {
     const base = draftKey("host", "account", "chat", "topic", "lark");

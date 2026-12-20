@@ -270,8 +270,10 @@ function AccountInbox(props: InboxProps) {
     let completed: boolean | undefined;
     let summarized: boolean | undefined;
     if (filter === "history") completed = true;
-    else if (filter === "board") summarized = true;
-    else if (
+    else if (filter === "board") {
+      completed = false;
+      summarized = true;
+    } else if (
       filter !== "messages" &&
       filter !== "bot_private" &&
       filter !== "meeting" &&
@@ -297,6 +299,7 @@ function AccountInbox(props: InboxProps) {
   const [busy, setBusy] = useState(false);
   const [checked, setChecked] = useState<string[]>([]);
   const [checkedMatters, setCheckedMatters] = useState<string[]>([]);
+  const [aiInstruction, setAiInstruction] = useState("");
   const [checkedSubMatters, setCheckedSubMatters] = useState<string[]>([]);
   const [copiedChatName, setCopiedChatName] = useState(false);
   const meetingView = filter === "meeting" && props.meetings !== undefined;
@@ -590,7 +593,7 @@ function AccountInbox(props: InboxProps) {
       return !message.outbound && message.chatType === "private" && message.senderType === "bot";
     if (filter === "messages") return true;
     if (filter === "history") return message.completed && message.categories.length > 0;
-    if (filter === "board") return message.categories.length > 0;
+    if (filter === "board") return !message.completed && message.categories.length > 0;
     if (!(filter === "all" ? message.categories.length > 0 : message.categories.includes(filter)))
       return false;
     return status === "any" || message.completed === (status === "completed");
@@ -601,7 +604,8 @@ function AccountInbox(props: InboxProps) {
   }).filter((matter) => {
     if (cutoff && matter.lastMessageAt < cutoff) return false;
     if (filter === "contacts" || filter === "assistant") return false;
-    if (filter === "board") return matter.categories.length > 0 && matter.summary.trim().length > 0;
+    if (filter === "board")
+      return !matter.completed && matter.categories.length > 0 && matter.summary.trim().length > 0;
     if (filter === "history") return matter.completed && matter.categories.length > 0;
     if (filter === "all") return matter.categories.length > 0;
     if (filter === "messages" || filter === "bot_private") return false;
@@ -696,6 +700,64 @@ function AccountInbox(props: InboxProps) {
     if (matter.previewSenderId) addUser(matter.previewSenderId);
   }
   const availableUsers = Array.from(users.values());
+  const contactCandidates = (() => {
+    const candidates = new Map<string, LarkWorkbenchContact>();
+    const addCandidate = (contact: LarkWorkbenchContact) => {
+      candidates.set(`${contact.kind}:${contact.id}`, contact);
+    };
+    for (const chat of props.conversations) {
+      if (chat.accountId !== props.accountId || chat.chatType !== "group") continue;
+      addCandidate({
+        accountId: props.accountId,
+        kind: "group",
+        id: chat.chatId,
+        name: chat.name?.trim() || chat.chatId,
+        avatarUrl: chat.avatarUrl,
+        chatId: chat.chatId,
+        followed: false,
+        blocked: false,
+      });
+    }
+    const privateChatId = (userId: string) =>
+      props.conversations.find(
+        (chat) =>
+          chat.accountId === props.accountId &&
+          chat.chatType === "private" &&
+          chat.counterpartId === userId,
+      )?.chatId;
+    for (const profile of profiles.values()) {
+      const bot = knownMessages.some(
+        (message) => message.senderId === profile.userId && message.senderType === "bot",
+      );
+      addCandidate({
+        accountId: props.accountId,
+        kind: bot ? "bot" : "person",
+        id: profile.userId,
+        name: profile.name?.trim() || profile.userId,
+        avatarUrl: profile.avatarUrl,
+        chatId: privateChatId(profile.userId),
+        followed: false,
+        blocked: false,
+      });
+    }
+    for (const message of knownMessages) {
+      if (message.accountId !== props.accountId || message.outbound) continue;
+      const kind = message.senderType === "bot" ? "bot" : "person";
+      const key = `${kind}:${message.senderId}`;
+      if (candidates.has(key)) continue;
+      addCandidate({
+        accountId: props.accountId,
+        kind,
+        id: message.senderId,
+        name: message.senderName?.trim() || message.senderId,
+        avatarUrl: message.senderAvatarUrl,
+        chatId: privateChatId(message.senderId),
+        followed: false,
+        blocked: false,
+      });
+    }
+    return Array.from(candidates.values());
+  })();
   async function act(action: LarkWorkbenchAction) {
     setBusy(true);
     setError(null);
@@ -987,15 +1049,22 @@ function AccountInbox(props: InboxProps) {
     }
   }
   // oxlint-disable-next-line complexity -- Delegation starts, stores and routes the background handoff or legacy synchronous result.
-  async function delegateMatter(matter: LarkWorkbenchMatter, subMatterIds?: string[]) {
+  async function delegateMatter(
+    matter: LarkWorkbenchMatter,
+    subMatterIds?: string[],
+    prompt?: string,
+    openResult = true,
+  ) {
     setHandoffBusy(matter.id);
     setError(null);
     try {
+      const instruction = prompt?.trim();
       const response = await props.request({
         op: "handle_matter",
         accountId: props.accountId,
         matterId: matter.id,
         ...(subMatterIds?.length ? { subMatterIds } : {}),
+        ...(instruction ? { prompt: instruction } : {}),
         sendMode: handoffMode,
         detach: true,
       });
@@ -1009,14 +1078,14 @@ function AccountInbox(props: InboxProps) {
           status: startedStatus,
           receipt: response.receipt,
         });
-      if (handoffMode === "review" && response.handoff) {
+      if (openResult && handoffMode === "review" && response.handoff) {
         if (selectedMatter?.id !== matter.id) await selectMatter(matter);
         setPanel("ai");
       } else if (response.handoff && startedStatus === "running") {
         if (alive.current) props.onRefresh();
       } else {
         if (alive.current) props.onRefresh();
-        if (response.receipt?.state !== "sent") {
+        if (openResult && response.receipt?.state !== "sent") {
           const message = response.receipt?.error ?? "AI 已处理，发送结果尚未确认。";
           if (alive.current) setError(message);
         }
@@ -1025,6 +1094,19 @@ function AccountInbox(props: InboxProps) {
       if (alive.current) setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       if (alive.current) setHandoffBusy(null);
+    }
+  }
+  async function delegateSelectedMatters() {
+    const targets = selectedMatters;
+    if (!targets.length) return;
+    const instruction = aiInstruction.trim();
+    for (const matter of targets) {
+      await delegateMatter(matter, undefined, instruction, false);
+    }
+    if (alive.current) {
+      setAiInstruction("");
+      setCheckedMatters([]);
+      props.onRefresh();
     }
   }
   const detail = selected ? (
@@ -1331,13 +1413,11 @@ function AccountInbox(props: InboxProps) {
             <WorkbenchAssistant
               key={props.accountId}
               accountId={props.accountId}
-              config={props.config}
               status={props.assistantStatus}
               digest={props.assistantDigest}
               request={props.request}
               onOpenAgent={props.onOpenAgent}
               onOpenMatter={openAssistantMatter}
-              onRefresh={props.onRefresh}
             />
           </View>
         </View>
@@ -1390,6 +1470,7 @@ function AccountInbox(props: InboxProps) {
                       setFilter(item.id);
                       setSelectedId(null);
                       setSelectedMatterId(null);
+                      setFollow({});
                     }}
                   />
                 ))}
@@ -1399,6 +1480,7 @@ function AccountInbox(props: InboxProps) {
               <WorkbenchContacts
                 config={props.config}
                 contacts={props.contacts ?? []}
+                candidates={contactCandidates}
                 busy={busy}
                 onConfigure={(patch) =>
                   void act({ op: "configure", accountId: props.accountId, config: patch })
@@ -1453,6 +1535,25 @@ function AccountInbox(props: InboxProps) {
                           直接发送
                         </Button>
                       </View>
+                      <FormTextInput
+                        accessibilityLabel="看板 AI 指令"
+                        placeholder="可选：输入更具体的 AI 指令，例如先确认时间再回复"
+                        value={aiInstruction}
+                        editable={!busy && !handoffBusy}
+                        onChangeText={setAiInstruction}
+                        multiline
+                      />
+                      <View style={styles.row}>
+                        <Text style={styles.muted}>已选 {selectedMatters.length} 个事项</Text>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={busy || !selectedMatters.length || Boolean(handoffBusy)}
+                          onPress={() => void delegateSelectedMatters()}
+                        >
+                          委派所选事项给 AI
+                        </Button>
+                      </View>
                     </>
                   ) : null}
                   {!boardMode ? (
@@ -1476,6 +1577,14 @@ function AccountInbox(props: InboxProps) {
                           </Button>
                         </View>
                       </View>
+                      {follow.chatId || follow.senderId ? (
+                        <View style={styles.row} testID="workbench-contact-filter">
+                          <Text style={styles.muted}>当前仅显示所选联系人的事项和消息</Text>
+                          <Button size="sm" variant="outline" onPress={() => setFollow({})}>
+                            查看全部
+                          </Button>
+                        </View>
+                      ) : null}
                       {addFollow ? (
                         <>
                           <Text style={styles.muted}>选择当前已加载消息中的用户或当前账号群聊</Text>
@@ -1753,20 +1862,22 @@ function AccountInbox(props: InboxProps) {
                           >
                             完成所选事项
                           </Button>
-                          <Button
-                            variant="ghost"
-                            disabled={busy || !selectedMatters.length}
-                            onPress={() =>
-                              void act({
-                                op: "complete_matter",
-                                accountId: props.accountId,
-                                matterIds: selectedMatters.map((matter) => matter.id),
-                                completed: false,
-                              })
-                            }
-                          >
-                            恢复所选事项
-                          </Button>
+                          {!boardMode ? (
+                            <Button
+                              variant="ghost"
+                              disabled={busy || !selectedMatters.length}
+                              onPress={() =>
+                                void act({
+                                  op: "complete_matter",
+                                  accountId: props.accountId,
+                                  matterIds: selectedMatters.map((matter) => matter.id),
+                                  completed: false,
+                                })
+                              }
+                            >
+                              恢复所选事项
+                            </Button>
+                          ) : null}
                         </View>
                       ) : null}
                       {!matterMode && meetingView ? (
@@ -2164,11 +2275,11 @@ function AccountInbox(props: InboxProps) {
                                             op: "complete_matter",
                                             accountId: props.accountId,
                                             matterIds: [matter.id],
-                                            completed: !matter.completed,
+                                            completed: true,
                                           })
                                         }
                                       >
-                                        {matter.completed ? "恢复未完成" : "标记已完成"}
+                                        标记已完成
                                       </Button>
                                       <Button
                                         size="sm"
@@ -2177,7 +2288,13 @@ function AccountInbox(props: InboxProps) {
                                           handoffBusy === matter.id ||
                                           handoffs[matter.id]?.status === "running"
                                         }
-                                        onPress={() => void delegateMatter(matter)}
+                                        onPress={() =>
+                                          void delegateMatter(
+                                            matter,
+                                            undefined,
+                                            aiInstruction.trim() || undefined,
+                                          )
+                                        }
                                       >
                                         {handoffBusy === matter.id ||
                                         handoffs[matter.id]?.status === "running"
@@ -2497,7 +2614,10 @@ function SourcePanel(
   const [matterNewerComplete, setMatterNewerComplete] = useState(false);
   const [history, setHistory] = useState<LarkWorkbenchSyncStatus | null>(null);
   const scrollRef = useRef<ScrollView>(null);
-  const locatedRef = useRef(false);
+  const anchorYRef = useRef<number | null>(null);
+  const scrollTargetRef = useRef<number | null>(null);
+  const userScrolledRef = useRef(false);
+  const lastProgrammaticScrollRef = useRef(0);
   const loadingOlderRef = useRef(false);
   const loadingNewerRef = useRef(false);
   const alive = useRef(true);
@@ -2509,7 +2629,10 @@ function SourcePanel(
   }, []);
   useEffect(() => {
     let current = true;
-    locatedRef.current = false;
+    anchorYRef.current = null;
+    scrollTargetRef.current = null;
+    userScrolledRef.current = false;
+    lastProgrammaticScrollRef.current = 0;
     loadingOlderRef.current = false;
     loadingNewerRef.current = false;
     setContext([]);
@@ -2690,8 +2813,35 @@ function SourcePanel(
       if (alive.current) setLoadingOlder(false);
     }
   }
+  const applyAnchor = useCallback(() => {
+    if (userScrolledRef.current) return;
+    const anchor = anchorYRef.current;
+    if (anchor === null) return;
+    const target = Math.max(0, anchor - 24);
+    scrollTargetRef.current = target;
+    lastProgrammaticScrollRef.current = Date.now();
+    scrollRef.current?.scrollTo({ y: target, animated: false });
+  }, []);
+  useEffect(() => {
+    const timers = [0, 80, 240, 600, 1200].map((delay) =>
+      setTimeout(() => {
+        if (alive.current) applyAnchor();
+      }, delay),
+    );
+    return () => {
+      for (const timer of timers) clearTimeout(timer);
+    };
+  }, [selected.id, selected.messageId, applyAnchor]);
   function handleScroll(event: NativeSyntheticEvent<NativeScrollEvent>) {
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+    const target = scrollTargetRef.current;
+    const nearTarget = target !== null && Math.abs(contentOffset.y - target) <= 8;
+    if (!nearTarget && Date.now() - lastProgrammaticScrollRef.current > 350) {
+      if (anchorYRef.current !== null) {
+        userScrolledRef.current = true;
+        scrollTargetRef.current = null;
+      }
+    }
     if (matter) {
       if (contentOffset.y <= 80 && !matterOlderComplete) void loadMatterContext("older");
       if (
@@ -2738,6 +2888,7 @@ function SourcePanel(
         ref={scrollRef}
         contentContainerStyle={styles.content}
         onScroll={handleScroll}
+        onContentSizeChange={() => applyAnchor()}
         scrollEventThrottle={100}
         testID="workbench-source-scroll"
       >
@@ -2795,12 +2946,8 @@ function SourcePanel(
             onLayout={
               message.id === selected.id
                 ? (event) => {
-                    if (locatedRef.current) return;
-                    locatedRef.current = true;
-                    scrollRef.current?.scrollTo({
-                      y: Math.max(0, event.nativeEvent.layout.y - 24),
-                      animated: false,
-                    });
+                    anchorYRef.current = event.nativeEvent.layout.y;
+                    applyAnchor();
                   }
                 : undefined
             }

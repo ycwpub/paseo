@@ -2654,8 +2654,10 @@ format; a separate weekday formatter previously left these footers displaying En
   `doubao --version`, compare it with the bnpm `@bytedance-dev/doubao-cli` latest release, and run
   `doubao update` through the shared installation contract. It rejects MCP/native tool
   injection, managed Project execution/auditing and hooks; approvals and reasoning are not
-  supported. System instructions use a documented user-level preamble. Preserve native message/
-  tool identity and owned-process cleanup. See `docs/doubao-provider.md`.
+  supported. Provider registry wrappers must forward `rejectsPaseoMcpInjection` so automatic
+  Paseo/shared MCP injection is skipped instead of failing creation. System instructions use a
+  documented user-level preamble. Preserve native message/tool identity and owned-process
+  cleanup. See `docs/doubao-provider.md`.
 
 - TRAE ACP launches with agent reasoning visible and automatic reasoning summaries enabled so
   supported models emit standard `agent_thought_chunk` updates. Paseo must not enable raw reasoning

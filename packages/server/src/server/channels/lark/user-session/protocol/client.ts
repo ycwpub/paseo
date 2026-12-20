@@ -32,6 +32,7 @@ import {
   decodePushMessages,
   decodePutFileResponse,
   decodePutMessageResponse,
+  decodePutReadMessagesResponse,
   decodePutReactionResponse,
   decodePutTransmitMessageResponse,
   decodeThreadMessagesResponse,
@@ -55,6 +56,7 @@ import {
   encodePutFileMessageRequest,
   encodePutImageMessageRequest,
   encodePutMessageRequest,
+  encodePutReadMessagesRequest,
   encodePutReactionRequest,
   encodePutTransmitMessageRequest,
   LarkSearchEntityType,
@@ -64,6 +66,8 @@ import {
   type LarkContactInfo,
   type LarkUserProfileInfo,
   type LarkIncomingMessage,
+  type LarkMarkReadInput,
+  type LarkMarkReadResult,
 } from "./proto.js";
 import { getRegion } from "./region.js";
 import { LarkThreadBackfill } from "./thread-backfill.js";
@@ -181,6 +185,8 @@ export interface LarkProtocolClientLike {
     cid?: string;
   }): Promise<{ messageId: string; threadId?: string }>;
   react?(messageId: string, type: string): Promise<{ count: number } | void>;
+  /** 将当前账号在指定会话或话题中的未读消息标为已读。 */
+  markRead?(input: LarkMarkReadInput): Promise<LarkMarkReadResult>;
   lookup?(chatIds: string[], userIds: string[], signal?: AbortSignal): Promise<LarkProtocolLookup>;
   resolveChatOpenId?(chatId: string, signal?: AbortSignal): Promise<string>;
   resolveUsers?(userIds: string[]): Promise<LarkChatterInfo[]>;
@@ -264,6 +270,8 @@ const USER_AGENT =
 const CMD_PUT_MESSAGE = 5;
 const CMD_PUSH_MESSAGES = 6;
 const CMD_PULL_MESSAGES = 8;
+/** 飞书网页端 PUT_READ_MESSAGES：推进当前账号在指定会话/话题的已读位置。 */
+const CMD_PUT_READ_MESSAGES = 40;
 const CMD_PULL_MESSAGES_BY_POSITIONS = 43;
 const CMD_PULL_CHATS = 64;
 const CMD_PULL_CHATTERS = 46;
@@ -1505,6 +1513,16 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
       );
     }
     return raw;
+  }
+
+  async markRead(input: LarkMarkReadInput): Promise<LarkMarkReadResult> {
+    if (!input.chatId)
+      throw new LarkProtocolError("LARK_READ_TARGET", "会话 ID 为空，无法标记飞书消息已读。");
+    const payload = await this.gatewayRequest(
+      CMD_PUT_READ_MESSAGES,
+      encodePutReadMessagesRequest(input),
+    );
+    return decodePutReadMessagesResponse(payload);
   }
 
   async react(messageId: string, type: string): Promise<{ count: number }> {

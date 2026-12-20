@@ -110,6 +110,7 @@ const storedRawKeys = [
   "senderAvatarUrl",
   "cardId",
   "cardStreaming",
+  "threadId",
   "meeting",
   "meetingInfo",
   "meeting_info",

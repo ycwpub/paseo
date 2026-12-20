@@ -18,6 +18,7 @@ import type {
 } from "@getpaseo/protocol/channel/lark/workbench-types";
 import { LarkWorkbenchActionSchema } from "@getpaseo/protocol/channel/lark/workbench";
 import type { LarkUserIdentityService } from "./user-session/service.js";
+import type { LarkProtocolClientLike } from "./user-session/protocol/client.js";
 import { personalErrorCode, safePersonalError, LarkUserError } from "./user-session/errors.js";
 import { isIgnoredWorkbenchMessage, workbenchSenderType } from "./lark-workbench-rules.js";
 import { personalCommandResources } from "./lark-user-command-source.js";
@@ -111,6 +112,27 @@ async function readStreamBytes(stream: NodeJS.ReadableStream, limit: number): Pr
     chunks.push(buffer);
   }
   return Buffer.concat(chunks);
+}
+
+function matterReadThreadId(message: LarkWorkbenchMessage): string {
+  const rawThreadId = typeof message.raw?.threadId === "string" ? message.raw.threadId.trim() : "";
+  if (rawThreadId) return rawThreadId;
+  // 普通群引用回复也会带 rootId，只有真实 threadId 才按话题已读上报。
+  return message.threadId && message.threadId !== message.rootId ? message.threadId : "";
+}
+
+function matterReadGroups(
+  messages: readonly LarkWorkbenchMessage[],
+): Map<string, LarkWorkbenchMessage[]> {
+  const groups = new Map<string, LarkWorkbenchMessage[]>();
+  for (const message of messages) {
+    if (!message.position || message.position <= 0) continue;
+    const threadId = matterReadThreadId(message);
+    const list = groups.get(threadId);
+    if (list) list.push(message);
+    else groups.set(threadId, [message]);
+  }
+  return groups;
 }
 
 export class LarkWorkbenchService {
@@ -616,6 +638,44 @@ export class LarkWorkbenchService {
       if (!applied) this.rescheduleChangedMatter(accountId, chatId, revision);
     }
   }
+  private async markMatterRead(
+    accountId: string,
+    matters: readonly LarkWorkbenchMatter[],
+  ): Promise<void> {
+    let client: LarkProtocolClientLike;
+    try {
+      client = this.options.identity.runtime.requireConnection(accountId).client;
+    } catch (error) {
+      this.options.logger?.warn(
+        { err: error, accountId },
+        "工作台同步飞书已读失败：个人账号连接不可用",
+      );
+      return;
+    }
+    if (!client.markRead) return;
+    for (const matter of matters) {
+      const groups = matterReadGroups(this.store.matterMessages(accountId, matter.chatId));
+      for (const [threadId, messages] of groups) {
+        const maxPosition = Math.max(...messages.map((message) => message.position ?? 0));
+        if (maxPosition <= 0) continue;
+        const messageIds = messages
+          .filter((message) => !message.outbound)
+          .map((message) => message.messageId);
+        try {
+          await client.markRead({
+            chatId: matter.chatId,
+            ...(messageIds.length ? { messageIds } : {}),
+            ...(threadId ? { threadId, threadMaxPosition: maxPosition } : { maxPosition }),
+          });
+        } catch (error) {
+          this.options.logger?.warn(
+            { err: error, accountId, chatId: matter.chatId, threadId: threadId || undefined },
+            "工作台同步飞书已读失败",
+          );
+        }
+      }
+    }
+  }
   private async clearMatterUnread(
     accountId: string,
     matters: readonly { chatId: string }[],
@@ -916,8 +976,10 @@ export class LarkWorkbenchService {
             })
           : [];
         await this.store.completeMatter(action.accountId, action.matterIds, action.completed);
-        if (completedMatters.length)
+        if (completedMatters.length) {
           await this.clearMatterUnread(action.accountId, completedMatters);
+          await this.markMatterRead(action.accountId, completedMatters);
+        }
         Object.assign(result, this.store.matters({ op: "matters", accountId: action.accountId }));
         return result;
       }

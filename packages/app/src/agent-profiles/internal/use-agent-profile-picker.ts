@@ -47,6 +47,8 @@ export interface AgentProfilePickerRow {
   name: string;
   /** "Claude Code · Opus 5 · Plan · Think hard" */
   summary: string;
+  /** Model scenarios share the pinned preset rows without acting like editable profiles. */
+  kind?: "profile" | "modelScenario";
 }
 
 export interface AgentProfilePicker {
@@ -55,6 +57,11 @@ export interface AgentProfilePicker {
   /** What a picked profile configures: a running agent, or the draft of a new one. */
   target: AgentProfileApplyTarget["kind"];
 }
+
+export {
+  modelPickerPresetLabelKey,
+  type ModelPickerPresetLabelKey,
+} from "./model-picker-preset-label";
 
 export interface UseAgentProfilePickerInput {
   serverId: string | null;
@@ -74,57 +81,14 @@ export interface UseAgentProfilePickerInput {
  * nothing applicable so the picker can retain its settings shortcut without
  * pinning an empty section. Unsupported or still-loading hosts return `null`.
  */
-export function useAgentProfilePicker(
-  input: UseAgentProfilePickerInput,
-): AgentProfilePicker | null {
-  const { serverId, availableProviders, target } = input;
-  const { t } = useTranslation();
-  const { profiles, isSupported } = useAgentProfiles(serverId);
-  // Profiles are host config, so their labels read from the host-wide catalog
-  // rather than a workspace's. That is also the key the settings section uses,
-  // so every composer on a host shares one query instead of adding its own.
-  const { entries } = useProvidersSnapshot(serverId, { cwd: null });
+export function useApplyMaterializedProfile(input: {
+  serverId: string | null;
+  target: AgentProfileApplyTarget;
+}): (resolved: MaterializedAgentProfile) => void {
+  const { serverId, target } = input;
   const { updatePreferences } = useFormPreferences();
   const client = useSessionStore((state) => state.sessions[serverId ?? ""]?.client ?? null);
   const toast = useToast();
-
-  const applicableProfiles = useMemo(() => {
-    if (!isSupported || !profiles) {
-      return [];
-    }
-    return selectApplicableProfiles(profiles, availableProviders);
-  }, [availableProviders, isSupported, profiles]);
-
-  const formatFeatureCount = useCallback(
-    (count: number) =>
-      count === 1
-        ? t("settings.host.agentProfiles.featureCountOne", { count })
-        : t("settings.host.agentProfiles.featureCount", { count }),
-    [t],
-  );
-
-  const systemPromptLabel = t("settings.host.agentProfiles.systemPromptLabel");
-
-  const rows = useMemo<AgentProfilePickerRow[]>(
-    () =>
-      applicableProfiles.map((profile) => ({
-        id: profile.id,
-        provider: profile.provider,
-        modelId: profile.model?.trim() ?? "",
-        icon: profile.icon ?? "",
-        color: profile.color ?? "",
-        name: profile.name,
-        summary: buildAgentProfileTags({
-          profile,
-          entries,
-          formatFeatureCount,
-          systemPromptLabel,
-        })
-          .map((tag) => tag.label)
-          .join(" · "),
-      })),
-    [applicableProfiles, entries, formatFeatureCount, systemPromptLabel],
-  );
 
   const persistSelection = useCallback(
     (resolved: MaterializedAgentProfile) => {
@@ -144,14 +108,8 @@ export function useAgentProfilePicker(
     [updatePreferences],
   );
 
-  const applyProfile = useCallback(
-    (profileId: string) => {
-      const profile = applicableProfiles.find((entry) => entry.id === profileId);
-      if (!profile) {
-        return;
-      }
-      const resolved = materializeAgentProfile(profile);
-
+  return useCallback(
+    (resolved: MaterializedAgentProfile) => {
       if (target.kind === "draft") {
         target.controls.applyProfile(resolved);
         return;
@@ -187,7 +145,70 @@ export function useAgentProfilePicker(
           toast.error(toErrorMessage(error));
         });
     },
-    [applicableProfiles, client, persistSelection, serverId, target, toast],
+    [client, persistSelection, serverId, target, toast],
+  );
+}
+
+export function useAgentProfilePicker(
+  input: UseAgentProfilePickerInput,
+): AgentProfilePicker | null {
+  const { serverId, availableProviders, target } = input;
+  const { t } = useTranslation();
+  const { profiles, isSupported } = useAgentProfiles(serverId);
+  // Profiles are host config, so their labels read from the host-wide catalog
+  // rather than a workspace's. That is also the key the settings section uses,
+  // so every composer on a host shares one query instead of adding its own.
+  const { entries } = useProvidersSnapshot(serverId, { cwd: null });
+  const applyMaterializedProfile = useApplyMaterializedProfile({ serverId, target });
+
+  const applicableProfiles = useMemo(() => {
+    if (!isSupported || !profiles) {
+      return [];
+    }
+    return selectApplicableProfiles(profiles, availableProviders);
+  }, [availableProviders, isSupported, profiles]);
+
+  const formatFeatureCount = useCallback(
+    (count: number) =>
+      count === 1
+        ? t("settings.host.agentProfiles.featureCountOne", { count })
+        : t("settings.host.agentProfiles.featureCount", { count }),
+    [t],
+  );
+
+  const systemPromptLabel = t("settings.host.agentProfiles.systemPromptLabel");
+
+  const rows = useMemo<AgentProfilePickerRow[]>(
+    () =>
+      applicableProfiles.map((profile) => ({
+        id: profile.id,
+        provider: profile.provider,
+        modelId: profile.model?.trim() ?? "",
+        icon: profile.icon ?? "",
+        color: profile.color ?? "",
+        name: profile.name,
+        summary: buildAgentProfileTags({
+          profile,
+          entries,
+          formatFeatureCount,
+          systemPromptLabel,
+        })
+          .map((tag) => tag.label)
+          .join(" · "),
+        kind: "profile",
+      })),
+    [applicableProfiles, entries, formatFeatureCount, systemPromptLabel],
+  );
+
+  const applyProfile = useCallback(
+    (profileId: string) => {
+      const profile = applicableProfiles.find((entry) => entry.id === profileId);
+      if (!profile) {
+        return;
+      }
+      applyMaterializedProfile(materializeAgentProfile(profile));
+    },
+    [applicableProfiles, applyMaterializedProfile],
   );
 
   return useMemo(

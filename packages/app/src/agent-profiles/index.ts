@@ -20,11 +20,13 @@ export type { AgentProfileSeed } from "./internal/profile-form-model";
 export { useAgentProfileEditor, type AgentProfileEditorControls } from "./agent-profile-editor";
 export { useAgentProfiles } from "./internal/use-agent-profiles";
 export {
+  modelPickerPresetLabelKey,
   useAgentProfilePicker,
   type AgentProfileApplyTarget,
   type AgentProfilePicker,
   type AgentProfilePickerRow,
   type DraftAgentProfileControls,
+  type ModelPickerPresetLabelKey,
 } from "./internal/use-agent-profile-picker";
 export { AgentProfileGlyph } from "./internal/agent-profile-glyph";
 export {

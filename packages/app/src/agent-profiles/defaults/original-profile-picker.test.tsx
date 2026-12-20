@@ -2,6 +2,7 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
+import type { ModelScenario } from "@getpaseo/protocol/model-scenarios";
 import { useAgentProfilePicker } from "./use-profile-default-picker";
 import * as defaults from "./profile-default-store";
 import { useProfileDefaultInitialValues } from "./use-profile-default-initial-values";
@@ -13,6 +14,8 @@ const state = vi.hoisted(() => ({
     { id: "b", name: "B", provider: "codex", model: "same" },
     { id: "hidden", name: "Hidden", provider: "claude" },
   ] as AgentProfile[],
+  modelScenarioSupported: true,
+  modelScenarios: [] as ModelScenario[],
 }));
 vi.mock("../internal/use-agent-profiles", () => ({
   useAgentProfiles: () => ({ profiles: state.profiles, isSupported: true }),
@@ -22,6 +25,17 @@ vi.mock("@/hooks/use-providers-snapshot", () => ({
 }));
 vi.mock("@/hooks/use-form-preferences", () => ({
   useFormPreferences: () => ({ updatePreferences: async () => {} }),
+}));
+vi.mock("@/hooks/use-daemon-config", () => ({
+  useDaemonConfig: () => ({
+    config: { modelScenarios: state.modelScenarios },
+    isLoading: false,
+    patchConfig: async () => undefined,
+  }),
+}));
+vi.mock("@/runtime/host-features", () => ({
+  useHostFeature: (_serverId: string | null, feature: string) =>
+    feature === "modelScenarios" && state.modelScenarioSupported,
 }));
 vi.mock("@/stores/session-store", () => ({ useSessionStore: () => null }));
 vi.mock("@/contexts/toast-context", () => ({ useToast: () => ({ error: vi.fn() }) }));
@@ -38,6 +52,8 @@ beforeEach(async () => {
   for (const profile of state.profiles) {
     if (profile.id === "b") profile.model = "same";
   }
+  state.modelScenarioSupported = true;
+  state.modelScenarios = [];
   stored = {
     profileDefaultsByServer: { host: { mode: "remember-last", lastProfileId: "a" } },
   };
@@ -166,5 +182,78 @@ describe("original Profile selector defaults", () => {
       }),
     );
     expect(apply).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers model scenarios and applies the primary candidate snapshot without changing the profile default", async () => {
+    state.modelScenarios = [
+      {
+        id: "fast",
+        name: "快速场景",
+        provider: "codex",
+        model: "gpt-5",
+        thinkingOptionId: "high",
+        speed: "priority",
+        planMode: true,
+      },
+      {
+        id: "hidden-scenario",
+        name: "隐藏场景",
+        provider: "claude",
+        model: "opus",
+        thinkingOptionId: null,
+      },
+    ];
+    const apply = vi.fn();
+    const picker = renderHook(() =>
+      useAgentProfilePicker({
+        serverId: "host",
+        availableProviders: ["codex"],
+        target: { kind: "draft", controls: { applyProfile: apply } },
+      }),
+    );
+    const rows = picker.result.current?.rows ?? [];
+    expect(rows.filter((row) => row.kind === "modelScenario")).toEqual([
+      expect.objectContaining({
+        id: "model-scenario:fast",
+        provider: "codex",
+        modelId: "gpt-5",
+        name: "快速场景",
+        kind: "modelScenario",
+      }),
+    ]);
+    act(() => picker.result.current?.applyProfile("model-scenario:fast"));
+    expect(apply).toHaveBeenCalledExactlyOnceWith({
+      provider: "codex",
+      modelId: "gpt-5",
+      modeId: "",
+      thinkingOptionId: "high",
+      options: { service_tier: "priority", plan_mode: true },
+      systemPrompt: "",
+    });
+    await Promise.resolve();
+    expect(service.getSnapshot().preferences.profileDefaultsByServer?.host?.lastProfileId).toBe(
+      "a",
+    );
+  });
+
+  it("hides model scenarios when the host does not support them", () => {
+    state.modelScenarioSupported = false;
+    state.modelScenarios = [
+      {
+        id: "fast",
+        name: "快速场景",
+        provider: "codex",
+        model: "gpt-5",
+        thinkingOptionId: null,
+      },
+    ];
+    const picker = renderHook(() =>
+      useAgentProfilePicker({
+        serverId: "host",
+        availableProviders: ["codex"],
+        target: { kind: "draft", controls: { applyProfile: vi.fn() } },
+      }),
+    );
+    expect(picker.result.current?.rows.some((row) => row.kind === "modelScenario")).toBe(false);
   });
 });

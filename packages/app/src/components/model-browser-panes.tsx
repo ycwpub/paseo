@@ -23,6 +23,7 @@ import {
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
 import {
   AgentProfileGlyph,
+  modelPickerPresetLabelKey,
   type AgentProfile,
   type AgentProfilePicker,
   type AgentProfilePickerRow,
@@ -224,6 +225,10 @@ function ModelPickerBody({
   const [searchResetKey, bumpSearchResetKey] = useReducer((key: number) => key + 1, 0);
   const searchInputRef = useRef<EditingTextInputHandle | null>(null);
   const projection = useMemo(() => projectModelPicker(input, state), [input, state]);
+  const profilesLabel = useMemo(
+    () => t(modelPickerPresetLabelKey(input.profiles ?? [])),
+    [input.profiles, t],
+  );
 
   const focusSearch = useCallback(() => {
     searchInputRef.current?.focus();
@@ -325,6 +330,7 @@ function ModelPickerBody({
         query={state.query}
         serverId={serverId}
         input={input}
+        profilesLabel={profilesLabel}
         onToggleFold={handleToggleFold}
         onActivate={handleActivate}
         actions={stableActions}
@@ -333,13 +339,19 @@ function ModelPickerBody({
   } else {
     body = (
       <View style={styles.panes}>
-        <Rail projection={projection} serverId={serverId} onSelectRail={handleSelectRail} />
+        <Rail
+          projection={projection}
+          serverId={serverId}
+          profilesLabel={profilesLabel}
+          onSelectRail={handleSelectRail}
+        />
         <ListPane
           projection={projection}
           pickerHeight={pickerHeight}
           query={state.query}
           serverId={serverId}
           input={input}
+          profilesLabel={profilesLabel}
           onToggleFold={handleToggleFold}
           onActivate={handleActivate}
           actions={stableActions}
@@ -361,10 +373,12 @@ function ModelPickerBody({
 function Rail({
   projection,
   serverId,
+  profilesLabel,
   onSelectRail,
 }: {
   projection: ModelPickerProjection<AgentProfilePickerRow>;
   serverId: string | null;
+  profilesLabel: string;
   onSelectRail: (railKey: string) => void;
 }) {
   const scrollRef = useRef<ScrollView>(null);
@@ -394,6 +408,7 @@ function Rail({
               <RailRow
                 item={item}
                 serverId={serverId}
+                profilesLabel={profilesLabel}
                 selected={item.key === projection.railKey}
                 focused={projection.focus === "rail"}
                 activeItemRef={reveal.activeItemRef}
@@ -412,6 +427,7 @@ function Rail({
 function RailRow({
   item,
   serverId,
+  profilesLabel,
   selected,
   focused,
   activeItemRef,
@@ -420,13 +436,13 @@ function RailRow({
 }: {
   item: ModelPickerRailItem;
   serverId: string | null;
+  profilesLabel: string;
   selected: boolean;
   focused: boolean;
   activeItemRef: RefObject<View | null>;
   onActiveLayout: () => void;
   onSelect: (railKey: string) => void;
 }) {
-  const { t } = useTranslation();
   const handlePress = useCallback(() => onSelect(item.key), [item.key, onSelect]);
   const providerId = item.kind === "provider" ? item.providerId : null;
   const leadingSlot = useMemo(
@@ -441,7 +457,7 @@ function RailRow({
   const trailingSlot = useMemo(() => <RailRowStatus item={item} />, [item]);
   return (
     <ModelBrowserRow
-      label={item.kind === "profiles" ? t("modelSelector.profiles") : item.label}
+      label={item.kind === "profiles" ? profilesLabel : item.label}
       labelMuted={item.kind === "provider" && item.status === "error"}
       leadingSlot={leadingSlot}
       trailingSlot={trailingSlot}
@@ -499,7 +515,10 @@ function paneHasInlineProfiles(pane: ModelPickerPane<AgentProfilePickerRow>): bo
 }
 
 /** Search results and single-pane profiles+models carry section headings; every other pane is flat. */
-function useListEntries(pane: ModelPickerPane<AgentProfilePickerRow>): ListEntry[] {
+function useListEntries(
+  pane: ModelPickerPane<AgentProfilePickerRow>,
+  profilesLabel: string,
+): ListEntry[] {
   const { t } = useTranslation();
   return useMemo(() => {
     const toEntry = (item: ModelPickerListItem<AgentProfilePickerRow>): ListEntry => ({
@@ -519,7 +538,7 @@ function useListEntries(pane: ModelPickerPane<AgentProfilePickerRow>): ListEntry
         {
           kind: "heading",
           key: "heading:profiles",
-          title: t("modelSelector.profiles"),
+          title: profilesLabel,
           action: { kind: "editProfiles" },
         },
         ...pane.profiles.map(toEntry),
@@ -542,7 +561,7 @@ function useListEntries(pane: ModelPickerPane<AgentProfilePickerRow>): ListEntry
       entries.push({
         kind: "heading",
         key: "heading:profiles",
-        title: t("modelSelector.profiles"),
+        title: profilesLabel,
       });
       entries.push(...pane.profiles.map(toEntry));
       if (pane.models.length > 0) {
@@ -551,7 +570,7 @@ function useListEntries(pane: ModelPickerPane<AgentProfilePickerRow>): ListEntry
     }
     entries.push(...pane.models.map(toEntry));
     return entries;
-  }, [pane, t]);
+  }, [pane, profilesLabel, t]);
 }
 
 function computeEntryLayout(entries: readonly ListEntry[]): {
@@ -594,6 +613,7 @@ function ListPane({
   query,
   input,
   serverId,
+  profilesLabel,
   onToggleFold,
   onActivate,
   actions,
@@ -604,14 +624,18 @@ function ListPane({
   query: string;
   input: ModelPickerInput<AgentProfilePickerRow>;
   serverId: string | null;
+  profilesLabel: string;
   onToggleFold: (item: Extract<ModelPickerListItem, { kind: "fold" }>) => void;
   onActivate: (key: string) => void;
   actions: ModelPickerActions;
 }) {
   const { pane, activeKey } = projection;
-  const entries = useListEntries(pane);
+  const entries = useListEntries(pane, profilesLabel);
   const profiledLookup = useMemo(
-    () => groupProfilesByProviderModel(input.profiles ?? []),
+    () =>
+      groupProfilesByProviderModel(
+        (input.profiles ?? []).filter((row) => row.kind !== "modelScenario"),
+      ),
     [input.profiles],
   );
   const inSearch = pane.kind === "search";
@@ -684,7 +708,12 @@ function ListPane({
 
   return (
     <View style={styles.listPane} testID="model-picker-list">
-      <ListPaneHeader pane={pane} serverId={serverId} onEditProfiles={actions.onEditProfiles} />
+      <ListPaneHeader
+        pane={pane}
+        serverId={serverId}
+        profilesLabel={profilesLabel}
+        onEditProfiles={actions.onEditProfiles}
+      />
       {entries.length > 0 ? (
         <PaneFlatList
           key={paneListKey}
@@ -776,19 +805,20 @@ function PaneFlatList({
 function ListPaneHeader({
   pane,
   serverId,
+  profilesLabel,
   onEditProfiles,
 }: {
   pane: ModelPickerPane<AgentProfilePickerRow>;
   serverId: string | null;
+  profilesLabel: string;
   onEditProfiles?: () => void;
 }) {
-  const { t } = useTranslation();
   if (!paneShowsHeader(pane)) return null;
   if (pane.kind === "profiles") {
     return (
       <View style={styles.paneHeader}>
         <Text style={styles.paneTitle} numberOfLines={1}>
-          {t("modelSelector.profiles")}
+          {profilesLabel}
         </Text>
         {onEditProfiles ? <EditProfilesButton onPress={onEditProfiles} /> : null}
       </View>

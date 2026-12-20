@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { FlatList, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { AlertTriangle, ChevronDown, Layers } from "lucide-react-native";
-import type { AgentProfilePickerRow } from "@/agent-profiles";
+import { modelPickerPresetLabelKey, type AgentProfilePickerRow } from "@/agent-profiles";
 import { IndependentScrollBoundary } from "@/components/ui/independent-scroll-boundary";
 import {
   MODEL_PICKER_ROW_HEIGHT,
@@ -193,8 +193,15 @@ export function MobileModelPageView({
 }: MobileModelPageViewProps) {
   const { t } = useTranslation();
   const { projection, dispatch } = page;
+  const profilesLabel = useMemo(
+    () => t(modelPickerPresetLabelKey(profiles ?? NO_PROFILES)),
+    [profiles, t],
+  );
   const profiledLookup = useMemo(
-    () => groupProfilesByProviderModel(profiles ?? NO_PROFILES),
+    () =>
+      groupProfilesByProviderModel(
+        (profiles ?? NO_PROFILES).filter((row) => row.kind !== "modelScenario"),
+      ),
     [profiles],
   );
   const handleToggleFold = useCallback(
@@ -242,7 +249,7 @@ export function MobileModelPageView({
       entries.push({
         kind: "heading",
         key: "heading:profiles",
-        title: t("modelSelector.profiles"),
+        title: profilesLabel,
       });
       entries.push(...projection.profiles.map(toEntry));
       if (projection.models.length > 0) {
@@ -255,7 +262,7 @@ export function MobileModelPageView({
     }
     entries.push(...projection.models.map(toEntry));
     return entries;
-  }, [projection, t]);
+  }, [projection, profilesLabel, t]);
   const renderSearchEntry = useCallback(
     ({ item }: { item: SearchEntry }) =>
       item.kind === "heading" ? (
@@ -345,6 +352,7 @@ export function MobileModelPageView({
             body={section.expanded ? projection.body : null}
             selectedIndex={section.expanded ? projection.selectedIndex : null}
             serverId={serverId}
+            profilesLabel={profilesLabel}
             actions={actions}
             renderItem={renderItem}
             onToggle={dispatch}
@@ -419,7 +427,7 @@ export function CollapsibleProfilesCard({
     <SettingsCard testID="agent-controls-profiles-card">
       <CollapsibleSectionHeader
         leading={leading}
-        title={t("modelSelector.profiles")}
+        title={t(modelPickerPresetLabelKey(profiles))}
         expanded={expanded}
         trailing={trailingAction}
         onToggle={onToggle}
@@ -446,6 +454,7 @@ function AccordionSectionCard({
   body,
   selectedIndex,
   serverId,
+  profilesLabel,
   actions,
   renderItem,
   onToggle,
@@ -454,6 +463,7 @@ function AccordionSectionCard({
   body: MobileModelBody<AgentProfilePickerRow> | null;
   selectedIndex: number | null;
   serverId: string | null;
+  profilesLabel: string;
   actions: ModelPickerActions;
   renderItem: ModelItemRenderer;
   onToggle: (action: MobileModelPageAction) => void;
@@ -466,6 +476,7 @@ function AccordionSectionCard({
     <SettingsCard>
       {section.kind === "profiles" ? (
         <ProfilesSectionHeader
+          profilesLabel={profilesLabel}
           expanded={section.expanded}
           onEditProfiles={actions.onEditProfiles}
           onToggle={handleToggle}
@@ -593,15 +604,16 @@ function CollapsibleSectionHeader({
 }
 
 function ProfilesSectionHeader({
+  profilesLabel,
   expanded,
   onEditProfiles,
   onToggle,
 }: {
+  profilesLabel: string;
   expanded: boolean;
   onEditProfiles?: () => void;
   onToggle: () => void;
 }) {
-  const { t } = useTranslation();
   const leading = useMemo(
     () => <ThemedLayers size={ICON_SIZE.sm} uniProps={foregroundMutedMapping} />,
     [],
@@ -613,7 +625,7 @@ function ProfilesSectionHeader({
   return (
     <CollapsibleSectionHeader
       leading={leading}
-      title={t("modelSelector.profiles")}
+      title={profilesLabel}
       expanded={expanded}
       trailing={trailing}
       onToggle={onToggle}

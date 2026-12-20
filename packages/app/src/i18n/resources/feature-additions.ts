@@ -2,6 +2,16 @@
 // Keep these additions separate so upstream resource updates can be merged without dropping Paseo features.
 export const featureTranslationAdditions = {
   en: {
+    modelSelector: {
+      searchModelsAndProfilesPlaceholder: "Search models, profiles, and model scenarios...",
+      modelScenarios: "Model scenarios",
+      profilesAndModelScenarios: "Profiles & model scenarios",
+      modelScenarioTag: "Model scenario",
+      modelScenarioThinking: "Thinking: {{value}}",
+      modelScenarioSpeed: "Speed: {{value}}",
+      modelScenarioPlanOn: "Plan mode on",
+      modelScenarioPlanOff: "Plan mode off",
+    },
     mobileRouteShell: {
       cachedSessionsNotice: "Host is offline. Showing cached sessions on this device.",
       openCachedSessions: "Cached sessions",
@@ -3699,6 +3709,16 @@ export const featureTranslationAdditions = {
     },
   },
   "zh-CN": {
+    modelSelector: {
+      searchModelsAndProfilesPlaceholder: "搜索模型、配置文件和模型场景...",
+      modelScenarios: "模型场景",
+      profilesAndModelScenarios: "配置文件与模型场景",
+      modelScenarioTag: "模型场景",
+      modelScenarioThinking: "智能等级 {{value}}",
+      modelScenarioSpeed: "速度 {{value}}",
+      modelScenarioPlanOn: "计划模式开启",
+      modelScenarioPlanOff: "计划模式关闭",
+    },
     mobileRouteShell: {
       cachedSessionsNotice: "主机离线，当前显示本机缓存会话。",
       openCachedSessions: "查看缓存会话",

@@ -1,5 +1,12 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-20 composer-model-scenarios
+
+普通会话模型选择器新增「模型场景」选择：新建会话与运行中的会话在现有模型选择器置顶区域展示当前 Host 配置中的模型场景行，选择时按候选优先级解析场景主候选，应用 Provider、模型、智能等级以及速度（codex 写入 `service_tier`，其他 Provider 写入 `fast_mode`）和计划模式（`plan_mode`）参数快照。场景行复用 Agent Profiles 的模型选择器入口与应用链路：草稿应用表单与 Provider 选项，运行中会话同 Provider 直接应用配置，支持 Provider 切换的会话走暂存切换；选择场景不改变默认 Profile 记忆。模型场景按 `server_info.features.modelScenarios` 门控，主候选 Provider 不在当前会话可选 Provider 范围时隐藏；置顶分组标题和搜索提示随 Profile/模型场景组合动态显示，模型行关联 Profile 时排除场景行以免误显示 Profile 编辑操作。本次仅应用当前解析结果快照，不持久化场景绑定，也不启用场景候选故障转移。
+
+Owned：`packages/app/src/model-scenarios/{model-scenario-picker-model.ts,composer-model-scenario-picker.ts,composer-model-scenario-picker.test.ts}`、`packages/app/src/agent-profiles/{index.ts,defaults/use-profile-default-picker.ts,defaults/original-profile-picker.test.tsx,internal/use-agent-profile-picker.ts,internal/model-picker-preset-label.ts}`、`packages/app/src/components/{model-browser.tsx,model-browser-panes.tsx,mobile-model-page.tsx}`、`packages/app/src/i18n/resources/feature-additions.ts`。
+验证：模型场景解析/参数映射/Provider 过滤与 Profile 入口定向测试 13 项、模型选择器视图与 i18n 资源测试 125 项通过；全仓 typecheck、全仓 oxlint（0 warning / 0 error）与 oxfmt 通过。
+
 ## 2026-12-20 lark-command-restart-recovery
 
 飞书指令在服务两次重启后未回传回答：Workbench 自动续跑原按轮次开始时间判断恢复时间窗，长任务运行超过默认 15 分钟后被标为 `stale`；默认恢复链上限 1 次使续跑轮次再遇重启时被标为 `max_attempts`；飞书指令执行长期停在“服务重启，等待原 Agent 续跑结果”，既无超时也无失败回执。现在原生恢复候选记录本轮的最近活动时间（`lastActivityAt`），恢复审计与守卫按最近活动判断过期并记录真实中断时间；旧默认恢复配置在首次审计时升级为最多 2 次续跑（显式 `configure` 的配置不迁移）；飞书指令等待续跑超过 30 分钟执行超时且 Agent 未在运行（`running`/`initializing` 时顺延检查）时转为 `failed` 并回传“指令执行失败：服务重启后等待续跑结果超时，请重新发送指令”，渠道停止时清理计时器。新增协议字段 `lastActivityAt` 为可选字段，兼容旧恢复账本。
@@ -1624,7 +1631,24 @@ shared RPC schema rather than mounting a new feature-owned module, so the one-to
 integration exemption does not apply. This exception admits only that recorded path; it must be
 repaid through future extraction or restoration.
 
-The checker uses 493 as the temporary hard non-growth ceiling while continuing to report the
+On 2026-12-20, the owner explicitly approved raising the frozen ceiling from 499 to 507 to wire
+model-scenario selection into ordinary-session model pickers. The eight upstream-owned paths
+touched by this feature are:
+
+- `packages/app/src/agent-profiles/index.ts`
+- `packages/app/src/agent-profiles/defaults/original-profile-picker.test.tsx`
+- `packages/app/src/agent-profiles/defaults/use-profile-default-picker.ts`
+- `packages/app/src/agent-profiles/internal/use-agent-profile-picker.ts`
+- `packages/app/src/components/mobile-model-page.tsx`
+- `packages/app/src/components/model-browser-panes.tsx`
+- `packages/app/src/components/model-browser.tsx`
+- `packages/app/src/i18n/resources/feature-additions.ts`
+
+They keep the shared model picker and profile picker hook as thin integration points around the
+new feature-owned `model-scenarios/model-scenario-picker-model.ts` and `composer-model-scenario-picker.ts`
+modules; repay this debt through future extraction or restoration.
+
+The checker uses 507 as the temporary hard non-growth ceiling while continuing to report the
 100-file target. This exception admits only the recorded debt; further upstream-owned paths must
 be offset by extraction or restoration. Reduce the ceiling toward 384, 381, 360, 358, 273, then 100,
 as that debt is repaid. Remove the temporary ceiling once the branch reaches the 100-file target.

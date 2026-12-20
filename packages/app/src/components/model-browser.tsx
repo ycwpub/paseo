@@ -37,6 +37,7 @@ import { AlertTriangle, Check, ChevronRight, Pencil, Plus, Search } from "lucide
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
 import {
   AgentProfileGlyph,
+  modelPickerPresetLabelKey,
   type AgentProfile,
   type AgentProfilePicker,
   type AgentProfilePickerRow as AgentProfilePickerRowModel,
@@ -1132,7 +1133,7 @@ function AgentProfilesPickerSection({
   return (
     <View style={styles.profilesContainer}>
       <View style={styles.sectionHeading}>
-        <Text style={styles.sectionHeadingText}>{t("modelSelector.profiles")}</Text>
+        <Text style={styles.sectionHeadingText}>{t(modelPickerPresetLabelKey(rows))}</Text>
         {onEditProfiles ? (
           <View style={styles.sectionHeadingAction}>
             <AgentProfilesEditAction onPress={onEditProfiles} />
@@ -1801,7 +1802,10 @@ function ModelBrowserContent({
   const hasHardwareKeyboard = useHardwareKeyboardPresent();
   const normalizedQuery = useMemo(() => normalizeSearchQuery(searchQuery), [searchQuery]);
   const profiledLookup = useMemo(
-    () => groupProfilesByProviderModel(profiles?.rows ?? []),
+    () =>
+      groupProfilesByProviderModel(
+        (profiles?.rows ?? []).filter((row) => row.kind !== "modelScenario"),
+      ),
     [profiles],
   );
   const projection = useMemo(

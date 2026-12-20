@@ -55,12 +55,18 @@ export class NativeWorkbenchRecovery {
     const owner = recoveryOwner(record, row.providerPromptText!);
     const startedAt = Date.parse(row.timestamp);
     if (!Number.isFinite(startedAt)) return null;
+    const lastActivityAt = rows.reduce((latest, entry) => {
+      if (entry.turnId !== row.turnId) return latest;
+      const timestamp = Date.parse(entry.timestamp);
+      return Number.isFinite(timestamp) && timestamp > latest ? timestamp : latest;
+    }, startedAt);
     return {
       agentId: record.id,
       workspaceId: record.workspaceId ?? null,
       turnId: row.turnId,
       prompt: row.item.text,
       startedAt,
+      lastActivityAt,
       owner,
       origin: owner,
       outcome:
@@ -100,7 +106,8 @@ export class NativeWorkbenchRecovery {
         this.file,
         JSON.stringify({
           candidates: [...candidates.values()].filter(
-            (candidate) => Date.now() - candidate.startedAt < 86400000,
+            (candidate) =>
+              Date.now() - (candidate.lastActivityAt ?? candidate.startedAt) < 86400000,
           ),
         }),
       );

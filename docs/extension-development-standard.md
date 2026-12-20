@@ -1,5 +1,12 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-20 lark-command-restart-recovery
+
+飞书指令在服务两次重启后未回传回答：Workbench 自动续跑原按轮次开始时间判断恢复时间窗，长任务运行超过默认 15 分钟后被标为 `stale`；默认恢复链上限 1 次使续跑轮次再遇重启时被标为 `max_attempts`；飞书指令执行长期停在“服务重启，等待原 Agent 续跑结果”，既无超时也无失败回执。现在原生恢复候选记录本轮的最近活动时间（`lastActivityAt`），恢复审计与守卫按最近活动判断过期并记录真实中断时间；旧默认恢复配置在首次审计时升级为最多 2 次续跑（显式 `configure` 的配置不迁移）；飞书指令等待续跑超过 30 分钟执行超时且 Agent 未在运行（`running`/`initializing` 时顺延检查）时转为 `failed` 并回传“指令执行失败：服务重启后等待续跑结果超时，请重新发送指令”，渠道停止时清理计时器。新增协议字段 `lastActivityAt` 为可选字段，兼容旧恢复账本。
+
+Owned：`packages/plugin/src/server/native.ts`、`packages/server/src/server/channels/lark/{lark-channel-service.ts,lark-command-recovered-delivery.ts,lark-command-recovered-delivery.test.ts,lark-command-recovery-state.ts,lark-command-runtime.ts}`、`packages/server/src/server/channels/lark/agent-dock/{native-recovery.ts,native-recovery.test.ts}`、`plugins/agent-dock-workbench/{shared/recovery.ts,server/recovery/service.ts,server/recovery/recovery.test.ts}`。
+验证：飞书指令恢复与 Workbench 恢复定向测试 69 项（含新增超时失败回执、按最近活动恢复、旧默认配置迁移与最近活动候选）通过；`@getpaseo/plugin` 构建、`@getpaseo/server` typecheck、恢复与原生验证 tsconfig 检查通过；全仓 typecheck 仅剩既有 `plugin-examples/markdown-panel` 缺少 `@codemirror/lang-markdown` 依赖报错；改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-20 lark-workbench-feedback-fixes
 
 飞书工作台六项改进：同步目录改为按近 7 天活跃范围读取并缓存 5 分钟，目录/历史/单会话请求使用分级超时（120/120/45 秒），个人协议网关请求在未传信号时保留 15 秒默认超时、携带调用方信号时将上限放宽至 120 秒（避免长请求被 15 秒硬截断），首轮补拉预算延长至十分钟，并移除工作台挂载时自动同步及顶部超时横幅；AI 助理默认开启且无需开关或手动整理按钮，新消息入库、事项总结更新、启动和保存配置后自动防抖串行整理，协议新增 `organizing`/`organizeError` 状态，未分类消息默认保留供助理整理但不建立事项；事项看板只展示未完成且有总结的事项，完成后自动移除，新增「看板 AI 指令」输入框与勾选事项一键批量委派；原始消息定位在布局稳定前多轮校正并在用户手动滚动后停止自动校正；联系人改为显式主动添加/移除（`contactChatIds`/`contactUserIds`/`contactBotIds`），不再默认纳入全部会话，点击联系人事项筛选后可通过「查看全部」或切换导航恢复。新增协议字段均为可选，兼容旧配置与旧缓存。

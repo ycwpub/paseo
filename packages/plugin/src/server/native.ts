@@ -6,6 +6,7 @@ export const nativeRecoveryCandidateSchema = z.object({
   turnId: z.string(),
   prompt: z.string(),
   startedAt: z.number().finite(),
+  lastActivityAt: z.number().finite().optional(),
   owner: z.enum(["normal", "internal"]),
   origin: z.string(),
   outcome: z.enum(["open", "completed", "failed", "canceled"]),

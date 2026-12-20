@@ -22,6 +22,7 @@ const stateSchema = z.object({
   turns: z.array(recoveryTurnSchema),
   records: z.array(recoveryRecordSchema),
   auditError: z.string().nullable(),
+  defaultsRevision: z.number().int().nonnegative().default(0),
 });
 export function recoveryOwner(
   agent: Pick<PluginHookAgent, "background" | "parentAgentId" | "metadata">,
@@ -93,6 +94,7 @@ export class RecoveryEngine {
       turns: [],
       records: [],
       auditError: null,
+      defaultsRevision: 0,
     }));
   }
   subscribe(listener: (snapshot: RecoverySnapshot) => void): () => void {
@@ -143,6 +145,7 @@ export class RecoveryEngine {
   async configure(patch: Partial<RecoveryConfig>): Promise<void> {
     await this.store.update((state) => {
       state.config = recoveryConfigSchema.parse({ ...state.config, ...patch });
+      state.defaultsRevision = Math.max(state.defaultsRevision, 1);
       for (const record of state.records) {
         if (record.status !== "scheduled" && record.status !== "pending_confirm") continue;
         if (state.config.mode === "off") {
@@ -245,6 +248,11 @@ export class RecoveryEngine {
   async audit(paseo: PaseoApi): Promise<void> {
     if (this.closed) return;
     this.api = paseo;
+    await this.store.update((state) => {
+      if (state.defaultsRevision >= 1) return;
+      state.defaultsRevision = 1;
+      if (state.config.maxAttempts === 1) state.config.maxAttempts = 2;
+    });
     if (this.native) {
       const candidates = await this.native.recoveryCandidates();
       await this.store.update((state) => {
@@ -257,6 +265,11 @@ export class RecoveryEngine {
             existing.acceptedPrompt = candidate.prompt;
             if (!existing.attempt || !existing.prompt.trim()) existing.prompt = candidate.prompt;
             existing.startedAt = candidate.startedAt;
+            if (candidate.lastActivityAt !== undefined)
+              existing.lastActivityAt = Math.max(
+                existing.lastActivityAt ?? 0,
+                candidate.lastActivityAt,
+              );
             existing.owner = candidate.owner;
             existing.origin = candidate.origin;
             existing.outcome = candidate.outcome;
@@ -283,10 +296,11 @@ export class RecoveryEngine {
           state.records.some((record) => record.key === turn.key)
         )
           continue;
+        const lastActivityAt = turn.lastActivityAt ?? turn.startedAt;
         let reason: string | null = null;
         if (turn.owner !== "normal") reason = "internal_owner";
         else if (
-          now - turn.startedAt > state.config.windowMinutes * 60000 ||
+          now - lastActivityAt > state.config.windowMinutes * 60000 ||
           turn.startedAt > now + 60000
         )
           reason = "stale";
@@ -305,7 +319,7 @@ export class RecoveryEngine {
           root: turn.root,
           prompt: turn.prompt,
           acceptedPrompt: turn.acceptedPrompt,
-          interruptedAt: turn.startedAt,
+          interruptedAt: lastActivityAt,
           detectedAt: now,
           attempt: turn.attempt,
           status,

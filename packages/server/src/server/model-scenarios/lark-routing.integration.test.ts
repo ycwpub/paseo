@@ -102,6 +102,71 @@ test.each(["run", "stream"] as const)(
 );
 
 test.each(["run", "stream"] as const)(
+  "real AgentManager %s switches models with the original prompt when the primary model's task lock wait times out",
+  async (kind) => {
+    const cwd = await mkdtemp(path.join(os.tmpdir(), "lark-model-lock-failover-"));
+    const logger = pino({ level: "silent" });
+    const storage = new AgentStorage(path.join(cwd, "agents"), logger);
+    await storage.initialize();
+    const prompts: unknown[] = [];
+    const lockWaitCaps: Array<number | undefined> = [];
+    const raw = new AgentManager({
+      logger,
+      registry: storage,
+      clients: {
+        claude: createTestAgentClient("claude", {
+          onStartTurn: (prompt) => {
+            prompts.push(prompt);
+          },
+        }),
+      },
+      acquireModelConcurrencyLease: async ({ model, waitTimeoutMs }) => {
+        lockWaitCaps.push(waitTimeoutMs);
+        if (model === "sonnet") {
+          throw new Error('Timed out waiting for model concurrency lock "model:ark:sonnet"');
+        }
+        return null;
+      },
+    });
+    const route = {
+      provider: "claude",
+      model: "sonnet",
+      cwd,
+      models: [
+        { provider: "claude", model: "sonnet", priority: 100 },
+        { provider: "claude", model: "haiku", priority: 10 },
+      ],
+    };
+    const routing = new LarkModelRouting(raw, () => [], {
+      probe: async () => {},
+      modelConcurrencyLockWaitMs: 25,
+    });
+    const agent = await raw.createAgent({ provider: "claude", model: "sonnet", cwd }, undefined, {
+      workspaceId: undefined,
+      labels: { [MODEL_ROUTING_LABEL]: JSON.stringify(route) },
+    });
+    try {
+      if (kind === "run") {
+        const result = await routing.manager.runAgent(agent.id, "hello");
+        expect(result.finalText).toBeTruthy();
+      } else {
+        for await (const _event of routing.manager.streamAgent(agent.id, "hello")) {
+          /* consume */
+        }
+      }
+      expect(raw.getAgent(agent.id)?.config.model).toBe("haiku");
+      expect(prompts).toEqual(["hello"]);
+      expect(lockWaitCaps).toEqual([25, 25]);
+    } finally {
+      routing.stop();
+      await raw.closeAgent(agent.id);
+      await raw.flush();
+      await rm(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
+test.each(["run", "stream"] as const)(
   "real AgentManager %s retains the session and a completed file write when a model fails",
   async (kind) => {
     const cwd = await mkdtemp(path.join(os.tmpdir(), "lark-model-continuation-"));

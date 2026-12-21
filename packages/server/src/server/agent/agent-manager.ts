@@ -812,6 +812,8 @@ export interface AgentManagerOptions {
     provider: string;
     model?: string | null;
     signal: AbortSignal;
+    /** 本次等待并发锁的上限；缺省按协调服务配置的 lockWaitMs 等待。 */
+    waitTimeoutMs?: number;
   }) => Promise<{ release: () => Promise<void> } | null>;
 }
 
@@ -824,6 +826,8 @@ export interface AgentPromptSubmissionOptions extends AgentRunOptions {
   uploadedImages?: readonly UploadedImage[];
   /** Internal recovery admission binding; never forwarded to providers or accounting. */
   originalSession?: OriginalAgentRunBinding;
+  /** 多模型候选单次尝试等待任务并发锁的上限；仅 daemon 使用，不传给 Provider。 */
+  modelConcurrencyLockWaitMs?: number;
 }
 
 export interface OriginalAgentRunBinding {
@@ -851,7 +855,12 @@ function stripSteerOptions(
 
 function toProviderRunOptions(options?: AgentPromptSubmissionOptions): AgentRunOptions | undefined {
   if (!options) return undefined;
-  const { uploadedImages: _, originalSession: _originalSession, ...providerOptions } = options;
+  const {
+    uploadedImages: _uploadedImages,
+    originalSession: _originalSession,
+    modelConcurrencyLockWaitMs: _modelConcurrencyLockWaitMs,
+    ...providerOptions
+  } = options;
   return providerOptions;
 }
 
@@ -7219,6 +7228,9 @@ export class AgentManager {
         provider: agent.provider,
         model: agent.runtimeInfo?.model ?? agent.config.model ?? null,
         signal: controller.signal,
+        ...(options?.modelConcurrencyLockWaitMs !== undefined
+          ? { waitTimeoutMs: options.modelConcurrencyLockWaitMs }
+          : {}),
       });
     } finally {
       startupSignal?.removeEventListener("abort", onStartupAbort);

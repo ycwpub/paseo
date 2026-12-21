@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-21 multi-model-lock-failover
+
+多模型场景候选模型获取任务并发锁超时后立即切换下一候选：`LarkModelRouting` 为多模型候选传入 `modelConcurrencyLockWaitMs`（默认 60000ms），`AgentManager` 将该上限传给并发锁获取回调且不传给 Provider，`ModelCoordinationClient.acquireLock` 将显式等待时间与配置 `lockWaitMs` 取较小值。候选锁等待超时按模型不可用处理并切换到下一模型，锁超时发生在 Provider 接收输入前，因此下一候选继续提交原始任务而非续接指令；单模型任务仍按配置的 `lockWaitMs` 等待，且锁超时不缓存为不可用。
+
+Owned：`packages/server/src/server/agent/agent-manager.ts`、`packages/server/src/server/model-scenarios/{failover.ts,lark-routing.ts}`、`packages/server/src/server/model-coordination/client.ts`、`packages/server/src/server/bootstrap.ts`、对应 `failover.test.ts`/`lark-routing.test.ts`/`lark-routing.integration.test.ts`/`client.test.ts`/`agent-manager.test.ts`；文档 `docs/product-extensions/model-aggregator.md`。
+
+验证：模型场景 failover/lark-routing/integration 与协调客户端定向测试 47 项、协调服务与定时任务模型场景 7 项通过；`agent-manager.test.ts` 并发锁相关与新增上限透传测试 4 项通过；`npm run typecheck --workspace=@getpaseo/server`、改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-21 skill-sync-hub
 
 Paseo 专有 skill 目录改为 `$PASEO_HOME/skills/`：启动导入时从 `.agents/skills`、`.codex/skills`、`.claude/skills`、`.trae/skills`、`.trae-cn/skills` 复制完整 skill 目录（含资源文件）到 Paseo 目录，按规范化名称去重并记录 provider tags，跳过指向 Paseo 旧 `skills-materialized` 或新 `skills/` 的 symlink；Paseo 内同名 user/plugin skill 优先不被导入覆盖。Paseo→Agent 发布默认开启且可配置 `agents.skills.syncToAgents`（`skills.syncToAgents` 可变配置、server_info feature `skillSyncToAgents`）：只向 `.agents/skills`、`.claude/skills`、`.trae/skills`、`.trae-cn/skills` 建 symlink，不再向 `.codex/skills` 建新链接（Codex 读取 `.agents/skills`），若 Codex 原生目录已有同名 skill 则跳过 `.agents/skills` 发布以避免重复；已有 native 条目永不覆盖，清理仅删除指向 Paseo 目录或旧 `skills-materialized` 的 symlink，并移除旧 `skills-materialized` 根目录。移除 workspace 级 skill 注入，per-agent 选择改由按 provider 解析 agent 可见路径的 `disabledSkillPaths` 实现；同时修正新建会话时 selection map 被状态清理误删以及 reload 失败时未恢复选择的问题。设置页新增「同步 Paseo 技能到各 Agent」开关与导入 skill 的「本地」标签。

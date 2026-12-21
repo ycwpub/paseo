@@ -2,6 +2,14 @@ import path from "node:path";
 import { orderedModelCandidates, type ModelCandidate } from "@getpaseo/protocol/model-scenarios";
 import { isArkOverloadText } from "../agent/ark-overload-auto-continue.js";
 
+export function isModelConcurrencyLockTimeout(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    (error instanceof Error && error.name === "ModelCoordinationTimeoutError") ||
+    /timed out waiting for model concurrency lock/i.test(message)
+  );
+}
+
 export function isModelUnavailable(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   if (
@@ -10,6 +18,7 @@ export function isModelUnavailable(error: unknown): boolean {
     )
   )
     return false;
+  if (isModelConcurrencyLockTimeout(error)) return true;
   // Ark capacity code 3004 / 访问量过大 is not covered by the HTTP-status regex below.
   if (isArkOverloadText(message)) return true;
   return /\b(?:429|500|502|503|504)\b|rate.?limit|overloaded|service unavailable|model.*(?:not[ _-]*found|unavailable|does not exist|unsupported)|provider.*(?:unavailable|not available|not ready|disabled)|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|fetch failed|network.*(?:error|timeout)|connection.*(?:error|closed|reset)|request.*(?:timed? ?out|timeout)/i.test(
@@ -72,6 +81,7 @@ export class ModelFailover {
     cwd: string,
     attempt: (candidate: ModelCandidate) => Promise<T>,
     signal?: AbortSignal,
+    options?: { shouldFailover?: (error: unknown) => boolean },
   ): Promise<T> {
     signal?.throwIfAborted();
     if (this.stopped) throw new Error("Lark model routing stopped");
@@ -81,6 +91,7 @@ export class ModelFailover {
         return await attempt(candidate);
       } catch (error) {
         signal?.throwIfAborted();
+        if (options?.shouldFailover && !options.shouldFailover(error)) throw error;
         if (!this.fail(candidate, cwd, error)) throw error;
       }
     }

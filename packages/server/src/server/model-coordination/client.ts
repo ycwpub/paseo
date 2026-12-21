@@ -155,7 +155,15 @@ export class ModelCoordinationClient {
   async acquireLock(input: AcquireModelLockInput): Promise<ModelConcurrencyLease> {
     const settings = await this.settings();
     const ttlMs = input.ttlMs ?? DEFAULT_LOCK_TTL_MS;
-    const waitTimeoutMs = Math.max(0, Math.floor(input.waitTimeoutMs ?? settings.lockWaitMs));
+    const configuredWaitMs = Math.max(0, Math.floor(settings.lockWaitMs));
+    const requestedWaitMs =
+      input.waitTimeoutMs === undefined ? undefined : Math.max(0, Math.floor(input.waitTimeoutMs));
+    // 显式传入的等待时间作为上限：配置了 lockWaitMs 时取两者较小值，配置为 0（一直等待）时按上限等待。
+    let waitTimeoutMs = configuredWaitMs;
+    if (requestedWaitMs !== undefined) {
+      waitTimeoutMs =
+        configuredWaitMs > 0 ? Math.min(configuredWaitMs, requestedWaitMs) : requestedWaitMs;
+    }
     const deadline = waitTimeoutMs > 0 ? this.now() + waitTimeoutMs : Infinity;
     if (input.signal?.aborted) throw this.abortLock(input.key);
     if (settings.url && settings.secret) {

@@ -60,6 +60,8 @@ export interface CreateAgentCommandDependencies {
   readPluginProjectContext?: (projectId: string) => string | null | Promise<string | null>;
   readSubstituteProjectContext?: (projectId: string) => string | null | Promise<string | null>;
   projectNetworkEnforcer?: Pick<ProjectNetworkEnforcer, "prepareExecutionEnvironment">;
+  /** Collection mode only: providers whose CLI cannot authenticate to the egress proxy. */
+  providerSkipsCollectionEgressProxy?: (provider: string) => boolean;
   createPaseoWorktree?: CreatePaseoWorktreeWorkflowFn;
   // Mints a fresh directory workspace for a cwd and returns its id.
   ensureWorkspaceForCreate?: EnsureWorkspaceForCreate;
@@ -289,6 +291,7 @@ async function applyProjectNetworkEnvironment(
   dependencies: CreateAgentCommandDependencies,
   resolved: ResolvedCreateAgent,
 ): Promise<void> {
+  if (dependencies.providerSkipsCollectionEgressProxy?.(resolved.config.provider)) return;
   const networkEnvironment =
     (await dependencies.projectNetworkEnforcer?.prepareExecutionEnvironment(
       requireResolvedWorkspaceId(resolved.createOptions.workspaceId),

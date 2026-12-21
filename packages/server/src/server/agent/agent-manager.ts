@@ -160,6 +160,7 @@ import {
   withAgentLaunchEnvironment,
   bindAgentLaunchEnvironment,
 } from "./agent-launch-environment.js";
+import { stripCollectionEgressProxyEnvironment } from "./collection-egress-proxy-env.js";
 import {
   extractAgentLaunchIdentity,
   hasHistoricalLaunchIdentity,
@@ -11487,6 +11488,7 @@ export class AgentManager {
       // launchAgent discards this open when the wrap is refused, so a running session keeps its tools.
       if (wrap) await requireLaunchWrap(client);
     }
+    const launch = this.resolveCollectionLaunchEnvironment(client, env);
     const context: AgentLaunchContext = {
       agentId,
       ...(this.delegatedEgressRestricted ? { managedDelegatedEgress: true } : {}),
@@ -11495,7 +11497,7 @@ export class AgentManager {
       mcpServers,
       mcpServerOwners,
       env: {
-        ...env,
+        ...launch.env,
         ...agentIdentityEnv({ agentId, cwd, opening }),
       },
     };
@@ -11508,12 +11510,34 @@ export class AgentManager {
       );
     }
     this.launchEgressEpochs.set(context, epoch);
-    await this.attachLaunchAudit(context, agentId, client, cwd, opening);
+    await this.attachLaunchAudit(
+      context,
+      agentId,
+      client,
+      cwd,
+      opening,
+      launch.skipsCollectionEgressProxy,
+    );
     await this.attachLaunchPaseoTools(context, agentId, client, paseoToolPolicy);
     await this.attachProjectResourceApproval(context, cwd, opening);
     await this.attachLaunchIdentity(context, agentId, cwd);
     this.assertLaunchEgressEpoch(context);
     return context;
+  }
+
+  private resolveCollectionLaunchEnvironment(
+    client: AgentClient,
+    env: Record<string, string> | undefined,
+  ): { skipsCollectionEgressProxy: boolean; env: Record<string, string> } {
+    const skipsCollectionEgressProxy =
+      !this.delegatedEgressRestricted && client.skipsCollectionEgressProxy === true;
+    const resolvedEnv = env ?? {};
+    return {
+      skipsCollectionEgressProxy,
+      env: skipsCollectionEgressProxy
+        ? stripCollectionEgressProxyEnvironment(resolvedEnv)
+        : resolvedEnv,
+    };
   }
 
   private async attachLaunchAudit(
@@ -11522,6 +11546,7 @@ export class AgentManager {
     client: AgentClient,
     cwd: string,
     opening: AgentSessionOpening | undefined,
+    skipsCollectionEgressProxy: boolean,
   ): Promise<void> {
     const audit = await this.projectToolAuditLaunchContextFactory?.({
       agentId,
@@ -11533,11 +11558,19 @@ export class AgentManager {
       cwd,
     });
     if (audit) {
-      context.env = { ...context.env, ...audit.env };
+      const auditEnv =
+        skipsCollectionEgressProxy && audit.env
+          ? stripCollectionEgressProxyEnvironment(audit.env)
+          : audit.env;
+      context.env = { ...context.env, ...auditEnv };
       if (audit.prepareModel)
         context.prepareModel = async (modelId) => {
           await audit.prepareModel!(modelId);
-          context.env = { ...context.env, ...audit.env };
+          const preparedEnv =
+            skipsCollectionEgressProxy && audit.env
+              ? stripCollectionEgressProxyEnvironment(audit.env)
+              : audit.env;
+          context.env = { ...context.env, ...preparedEnv };
         };
       context.projectToolAuditor = audit.projectToolAuditor;
       context.projectToolAuditHook = audit.projectToolAuditHook;
@@ -11893,6 +11926,10 @@ export class AgentManager {
     factory: AgentManagerOptions["projectToolAuditLaunchContextFactory"] | null,
   ): void {
     this.projectToolAuditLaunchContextFactory = factory ?? null;
+  }
+
+  skipsCollectionEgressProxyForProvider(provider: string): boolean {
+    return this.clients.get(provider as AgentProvider)?.skipsCollectionEgressProxy === true;
   }
 
   setPromptContextComposer(composer: AgentPromptContextComposer | null): void {

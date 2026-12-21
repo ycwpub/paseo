@@ -46,6 +46,43 @@ test("S1 create keeps the prepared Host network overlay separate from caller env
   });
   expect(env).toEqual({ CALLER_ENV: "caller", NETWORK_ENV: "caller-value" });
 });
+
+test("create skips collection proxy preparation for providers that opt out", async () => {
+  const snapshot = { id: "agent-doubao", provider: "doubao", cwd: "/tmp" } as ManagedAgent;
+  const createAgent = vi.fn<
+    Parameters<typeof createAgentCommand>[0]["agentManager"]["createAgent"]
+  >(async () => snapshot);
+  const prepareExecutionEnvironment = vi.fn(async () => ({
+    HTTP_PROXY: "http://paseo:token@127.0.0.1:12541",
+  }));
+  const providerSkipsCollectionEgressProxy = vi.fn((provider: string) => provider === "doubao");
+  await createAgentCommand(
+    {
+      agentManager: { createAgent } as unknown as Parameters<
+        typeof createAgentCommand
+      >[0]["agentManager"],
+      agentStorage: {} as Parameters<typeof createAgentCommand>[0]["agentStorage"],
+      logger: createTestLogger(),
+      providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+      projectNetworkEnforcer: {
+        prepareExecutionEnvironment,
+      } as unknown as Parameters<typeof createAgentCommand>[0]["projectNetworkEnforcer"],
+      providerSkipsCollectionEgressProxy,
+    },
+    {
+      kind: "session",
+      config: { provider: "doubao", cwd: "/tmp" },
+      workspaceId: "ws-network",
+      labels: {},
+      provisionalTitle: null,
+      firstAgentContext: { attachments: [] },
+      buildSessionConfig: async (config) => ({ sessionConfig: config }),
+    },
+  );
+  expect(providerSkipsCollectionEgressProxy).toHaveBeenCalledWith("doubao");
+  expect(prepareExecutionEnvironment).not.toHaveBeenCalled();
+  expect(createAgent.mock.calls[0]?.[2]?.launchEnvOverlay).toBeUndefined();
+});
 test("mcp create injects Project context for child agents in an existing workspace", async () => {
   const root = mkdtempSync(join(tmpdir(), "paseo-create-project-context-"));
   const workspaceDirectory = join(root, "worktree");

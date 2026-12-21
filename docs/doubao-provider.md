@@ -21,6 +21,12 @@ Provider settings accept command/environment overrides, including an absolute CL
 }
 ```
 
+While the daemon's global external proxy is off (collection mode), Paseo does not inject the
+authenticated Project egress proxy into Doubao launches: Doubao's Cronet stack cannot send
+`Proxy-Authorization` on Linux HTTPS CONNECT, so it connects directly and its requests are not
+recorded in Project external proxy history. Enabling the global external proxy still rejects
+Doubao before launch because it does not support managed Project egress.
+
 Each foreground turn invokes `doubao -C <cwd> [--resume <native-id>] -p - --output-format
 stream-json --permission-mode ask_risky`, with the prompt supplied through stdin backed by a
 private temporary regular file (mode 0600), removed after the invocation closes. Node's default
@@ -63,6 +69,7 @@ Ark endpoint or provide tool-free direct vision input. Non-image attachment bloc
 | Approvals                                          | Unsupported; `interaction_required` is surfaced as a failed turn                           |
 | MCP/Paseo tool injection                           | Unsupported; explicit configuration is rejected                                            |
 | Project managed execution / enabled tool auditing  | Unsupported; rejected before launch; inactive daemon audit bridges are accepted            |
+| Project collection egress proxy                    | Not injected; connects directly and requests are not recorded; managed mode still rejects  |
 | Hooks, rewind, structured output, reasoning stream | Unsupported                                                                                |
 | System instructions                                | User-level preamble on each prompt, not a native system/developer field                    |
 

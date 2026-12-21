@@ -76,6 +76,10 @@ emit({type:'result',is_error:prompt.includes('approval'),error:{code:'interactio
     await rm(root, { recursive: true, force: true });
   });
 
+  it("opts out of the authenticated collection egress proxy", () => {
+    expect(client.skipsCollectionEgressProxy).toBe(true);
+  });
+
   it("transports image bytes privately and removes them before the terminal event", async () => {
     session = await client.createSession({ provider: "doubao", cwd: root });
     let filesAtTerminal: boolean[] | undefined;

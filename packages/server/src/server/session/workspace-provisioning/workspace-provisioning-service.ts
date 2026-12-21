@@ -22,6 +22,7 @@ import type { WorkspaceGitService } from "../../workspace-git-service.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../../worktree-session.js";
 import { deriveProjectKey } from "../../project-key.js";
 import { getManagedProjectIdForSourceDirectory } from "../../project/managed-project-source-identity.js";
+import { ensureBackgroundTaskProject } from "../../project/background-task-project.js";
 import { areEquivalentPaths, createRealpathAwarePathMatcher } from "../../../utils/path.js";
 import type { UntrustedWorkspaceSource } from "../../workspace-automation-gate.js";
 import { readPaseoWorktreeMetadata } from "../../../utils/worktree-metadata.js";
@@ -302,11 +303,25 @@ export function createWorkspaceProvisioningService(deps: {
     const checkout = await workspaceGitService.getCheckout(normalizedCwd);
     let project: PersistedProjectRecord;
     if (projectId) {
-      project = await refreshProjectKind(
-        await requireActiveProject(projectId),
-        normalizedCwd,
-        checkout,
-      );
+      let explicitProject = await projectRegistry.get(projectId);
+      if (!explicitProject && context?.background) {
+        if (!paseoHome) {
+          throw new WorkspaceProvisioningError("unknown_project", projectId);
+        }
+        explicitProject = await ensureBackgroundTaskProject({
+          paseoHome,
+          projectId,
+          projectRegistry,
+          logger,
+        });
+      }
+      if (!explicitProject) {
+        throw new WorkspaceProvisioningError("unknown_project", projectId);
+      }
+      if (explicitProject.archivedAt) {
+        throw new WorkspaceProvisioningError("archived_project", projectId);
+      }
+      project = await refreshProjectKind(explicitProject, normalizedCwd, checkout);
     } else if (
       context?.inheritWorktreeProject &&
       checkout.isPaseoOwnedWorktree &&

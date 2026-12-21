@@ -832,6 +832,48 @@ test("createWorkspaceForDirectory classifies unknown and archived explicit proje
   } satisfies Partial<WorkspaceProvisioningError>);
 });
 
+test("background workspace restores a deleted managed Project with the same id", async () => {
+  const projectId = "prj_0123456789abcdef";
+  const managedRoot = path.join(tmpDir, "projects", projectId);
+  const backgroundProvisioning = createWorkspaceProvisioningService({
+    unarchiveWorkspaceAgents: async () => {},
+    paseoHome: tmpDir,
+    workspaceRegistry,
+    projectRegistry,
+    workspaceGitService: gitService(),
+    isDirectory,
+    logger,
+  });
+
+  const workspace = await backgroundProvisioning.createWorkspaceForDirectory(
+    managedRoot,
+    null,
+    projectId,
+    { background: true },
+  );
+
+  expect(workspace.projectId).toBe(projectId);
+  expect(await projectRegistry.get(projectId)).toMatchObject({
+    projectId,
+    rootPath: null,
+    displayName: "后台任务",
+    archivedAt: null,
+  });
+  expect(statSync(path.join(managedRoot, "knowledge")).isDirectory()).toBe(true);
+});
+
+test("foreground workspace still rejects a deleted explicit Project", async () => {
+  const projectId = "prj_abcdef0123456789";
+  const managedRoot = path.join(tmpDir, "projects", projectId);
+
+  await expect(
+    provisioning.createWorkspaceForDirectory(managedRoot, null, projectId),
+  ).rejects.toMatchObject({
+    code: "unknown_project",
+  } satisfies Partial<WorkspaceProvisioningError>);
+  expect(await projectRegistry.get(projectId)).toBeNull();
+});
+
 test("findOrCreateProjectForDirectory keeps nested selected roots independent", async () => {
   const repo = path.join(tmpDir, "repo");
   gitRoots.add(repo);

@@ -47,6 +47,7 @@ import type { LarkVoicePreparation, LarkVoiceSummaryJob } from "./lark-voice-sum
 import type { LarkAnswerEvaluationRecord } from "./lark-answer-evaluation-service.js";
 import { voiceSummarySource } from "./lark-voice-summary-projection.js";
 import { FileBackedProjectRegistry } from "../../workspace-registry.js";
+import { resolveManagedProjectStorageRoot } from "../../project/project-storage-paths.js";
 import { ProjectAutoArchiveSettings } from "../../project/project-auto-archive.js";
 import type { PluginSessionsRuntime, SessionOpenWireRequest } from "../../plugins/agent-tools.js";
 import { withLarkAgentBotSessions } from "./lark-agent-bot-binding.js";
@@ -9420,5 +9421,113 @@ describe("LarkChannelService", () => {
     } finally {
       await h.service.stop();
     }
+  });
+
+  test("background workbench tasks recreate a deleted Project with the original id", async () => {
+    const projectId = "prj_0123456789abcdef";
+    const ensureBackgroundTaskProject = vi.fn(
+      async ({ projectId: id, displayName }: { projectId: string; displayName?: string }) => ({
+        projectId: id,
+        rootPath: null,
+        kind: "non_git" as const,
+        displayName: displayName ?? "飞书工作台",
+        projectKey: null,
+        customName: null,
+        customIconRevision: null,
+        parentProjectId: null,
+        createdAt: "2026-12-21T00:00:00.000Z",
+        updatedAt: "2026-12-21T00:00:00.000Z",
+        archivedAt: null,
+      }),
+    );
+    const getCommandProvider = vi.fn(async () => ({
+      enabled: true,
+      status: "ready",
+      defaultModeId: "default",
+      models: [{ id: "explicit-model" }],
+    }));
+    const validateCommandAgent = vi.fn(async () => []);
+    const h = await createHarness({
+      commandHost: {
+        getCommandProject: vi.fn(async () => null) as never,
+        ensureBackgroundTaskProject,
+        getCommandProvider: getCommandProvider as never,
+        validateCommandAgent: validateCommandAgent as never,
+      },
+    });
+    const workbenchTarget = asInternals<{
+      workbenchTarget(input: {
+        projectId: string;
+        provider: string;
+        model: string;
+        background?: boolean;
+      }): Promise<{ cwd: string; projectId?: string }>;
+    }>(h.service).workbenchTarget.bind(h.service);
+
+    const target = await workbenchTarget({
+      projectId,
+      provider: "claude",
+      model: "explicit-model",
+      background: true,
+    });
+
+    expect(ensureBackgroundTaskProject).toHaveBeenCalledWith({
+      projectId,
+      displayName: "飞书工作台",
+    });
+    expect(target).toMatchObject({
+      cwd: resolveManagedProjectStorageRoot(paseoHome, projectId),
+      projectId,
+    });
+
+    await expect(
+      workbenchTarget({ projectId, provider: "claude", model: "explicit-model" }),
+    ).rejects.toThrow("工作台 Project 已删除、归档或不可用。");
+    expect(ensureBackgroundTaskProject).toHaveBeenCalledTimes(1);
+    await h.service.stop();
+  });
+
+  test("background workbench tasks keep archived Projects unavailable", async () => {
+    const projectId = "prj_abcdef0123456789";
+    const ensureBackgroundTaskProject = vi.fn(async () => null);
+    const h = await createHarness({
+      commandHost: {
+        getCommandProject: vi.fn(async () => ({
+          projectId,
+          rootPath: null,
+          kind: "non_git" as const,
+          displayName: "飞书工作台",
+          projectKey: null,
+          customName: null,
+          customIconRevision: null,
+          parentProjectId: null,
+          createdAt: "2026-12-21T00:00:00.000Z",
+          updatedAt: "2026-12-21T00:00:00.000Z",
+          archivedAt: "2026-12-21T01:00:00.000Z",
+        })) as never,
+        ensureBackgroundTaskProject,
+        getCommandProvider: vi.fn() as never,
+        validateCommandAgent: vi.fn() as never,
+      },
+    });
+    const workbenchTarget = asInternals<{
+      workbenchTarget(input: {
+        projectId: string;
+        provider: string;
+        model: string;
+        background?: boolean;
+      }): Promise<unknown>;
+    }>(h.service).workbenchTarget.bind(h.service);
+
+    await expect(
+      workbenchTarget({
+        projectId,
+        provider: "claude",
+        model: "explicit-model",
+        background: true,
+      }),
+    ).rejects.toThrow("工作台 Project 已删除、归档或不可用。");
+    expect(ensureBackgroundTaskProject).not.toHaveBeenCalled();
+    await h.service.stop();
   });
 });

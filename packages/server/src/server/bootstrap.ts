@@ -2065,7 +2065,7 @@ async function assemblePaseoDaemon({
         daemonConfigStore.get().arkConnections?.[connectionId]?.overloadAutoContinueSeconds;
       return seconds === undefined ? undefined : seconds * 1000;
     },
-    acquireModelConcurrencyLease: async ({ provider, model, signal }) => {
+    acquireModelConcurrencyLease: async ({ provider, model, signal, waitTimeoutMs }) => {
       const limit = resolveArkModelLimit(daemonConfigStore.get().arkConnections, {
         provider,
         model,
@@ -2075,6 +2075,7 @@ async function assemblePaseoDaemon({
         key: limit.key,
         limit: limit.maxConcurrency,
         signal,
+        ...(waitTimeoutMs !== undefined ? { waitTimeoutMs } : {}),
       });
     },
     resolveWorkspaceProjectResourceApproval: async (workspaceId, cwd) => {

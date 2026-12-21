@@ -96,6 +96,30 @@ describe("ModelCoordinationClient", () => {
     client.close();
   });
 
+  it("caps an explicit lock wait with the configured lock wait timeout", async () => {
+    const fetchImpl = vi.fn(async () => {
+      throw new Error("ECONNREFUSED");
+    });
+    const client = new ModelCoordinationClient({
+      settingsProvider: async () =>
+        settings({
+          fallbackLocal: true,
+          url: undefined,
+          secret: undefined,
+          lockWaitMs: 30,
+        }),
+      fetch: fetchImpl as unknown as typeof fetch,
+    });
+    const first = await client.acquireLock({ key: "model:capped", limit: 1, waitTimeoutMs: 1000 });
+    const started = Date.now();
+    await expect(
+      client.acquireLock({ key: "model:capped", limit: 1, waitTimeoutMs: 5000 }),
+    ).rejects.toBeInstanceOf(ModelCoordinationTimeoutError);
+    expect(Date.now() - started).toBeLessThan(1000);
+    await first.release();
+    client.close();
+  });
+
   it("polls remote quota in slices and settles the granted lease", async () => {
     let acquireCalls = 0;
     const paths: string[] = [];

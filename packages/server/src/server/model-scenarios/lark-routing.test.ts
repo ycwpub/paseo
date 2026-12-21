@@ -133,14 +133,100 @@ describe("Lark model routing adapter", () => {
         expect(submissions[0]).toBe(prompt);
         expect(submissions[1]).toEqual(expect.stringContaining("继续"));
         expect(submissions[1]).not.toEqual(expect.stringContaining("Append one payment record"));
-        expect(submissionOptions[0]).toBe(options);
+        expect(submissionOptions[0]).toEqual({
+          ...options,
+          modelConcurrencyLockWaitMs: 60_000,
+        });
         expect(submissionOptions[1]).toEqual({
           startupSignal: options.startupSignal,
           outputSchema: options.outputSchema,
+          modelConcurrencyLockWaitMs: 60_000,
         });
         expect(manager.setAgentModel).toHaveBeenCalledWith(agent.id, "low");
         expect(manager.switchAgentProvider).not.toHaveBeenCalled();
         expect(agent.id).toBe("same-id");
+      } finally {
+        routing.stop();
+      }
+    },
+  );
+
+  it.each(["run", "stream"] as const)(
+    "%s switches to the next model when the previous model's task lock wait times out and keeps the original prompt",
+    async (kind) => {
+      const { agent, manager, routing } = fixture();
+      const prompts: unknown[] = [];
+      const submissionOptions: Array<AgentPromptSubmissionOptions | undefined> = [];
+      const lockTimeout = new Error('Timed out waiting for model concurrency lock "model:ark:ep"');
+      manager.runAgent.mockImplementation(async (_id, prompt, options) => {
+        prompts.push(prompt);
+        submissionOptions.push(options);
+        if (agent.config.model === "high") throw lockTimeout;
+        return { finalText: "answer", canceled: false };
+      });
+      Object.assign(manager, {
+        streamAgent: vi.fn(async function* (_id, prompt, options) {
+          prompts.push(prompt);
+          submissionOptions.push(options);
+          if (agent.config.model === "high") throw lockTimeout;
+          yield { type: "turn_completed", provider: "a" };
+        }),
+      });
+      try {
+        if (kind === "run") await routing.manager.runAgent(agent.id, "original request");
+        else
+          for await (const _event of routing.manager.streamAgent(agent.id, "original request")) {
+            /* consume */
+          }
+        expect(agent.config.model).toBe("low");
+        expect(manager.setAgentModel).toHaveBeenCalledWith(agent.id, "low");
+        expect(prompts).toEqual(["original request", "original request"]);
+        expect(submissionOptions).toHaveLength(2);
+        expect(submissionOptions[0]?.modelConcurrencyLockWaitMs).toBe(60_000);
+        expect(submissionOptions[1]?.modelConcurrencyLockWaitMs).toBe(60_000);
+      } finally {
+        routing.stop();
+      }
+    },
+  );
+
+  it.each(["run", "stream"] as const)(
+    "%s keeps the configured lock wait and does not cache a lock timeout for a single-model route",
+    async (kind) => {
+      const { agent, manager, routing } = fixture();
+      agent.labels[MODEL_ROUTING_LABEL] = JSON.stringify({
+        cwd: "/p",
+        models: [{ provider: "a", model: "high", priority: 100 }],
+      });
+      const lockTimeout = new Error('Timed out waiting for model concurrency lock "model:ark:ep"');
+      const submissionOptions: Array<AgentPromptSubmissionOptions | undefined> = [];
+      manager.runAgent.mockImplementation(async (_id, _prompt, options) => {
+        submissionOptions.push(options);
+        throw lockTimeout;
+      });
+      Object.assign(manager, {
+        streamAgent: vi.fn(async function* (_id, _prompt, options) {
+          submissionOptions.push(options);
+          throw lockTimeout;
+          yield;
+        }),
+      });
+      const options: AgentPromptSubmissionOptions = {
+        startupSignal: new AbortController().signal,
+      };
+      const execute = async () => {
+        if (kind === "run") await routing.manager.runAgent(agent.id, "request", options);
+        else
+          for await (const _event of routing.manager.streamAgent(agent.id, "request", options)) {
+            /* consume */
+          }
+      };
+      try {
+        await expect(execute()).rejects.toThrow(/Timed out waiting for model concurrency lock/);
+        await expect(execute()).rejects.toThrow(/Timed out waiting for model concurrency lock/);
+        expect(submissionOptions).toHaveLength(2);
+        expect(submissionOptions[0]?.modelConcurrencyLockWaitMs).toBeUndefined();
+        expect(submissionOptions[1]?.modelConcurrencyLockWaitMs).toBeUndefined();
       } finally {
         routing.stop();
       }

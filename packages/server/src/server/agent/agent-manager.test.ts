@@ -10961,6 +10961,40 @@ test("holds the model concurrency lease for one foreground turn and releases it 
   }
 });
 
+test("passes the multi-model lock wait cap to the lease without forwarding it to the provider", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-model-lock-cap-"));
+  let startTurnOptions: AgentRunOptions | undefined;
+  const client = new (class extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      const session = new TestAgentSession(config);
+      const startTurn = session.startTurn.bind(session);
+      session.startTurn = async (prompt, options) => {
+        startTurnOptions = options;
+        return startTurn(prompt, options);
+      };
+      return session;
+    }
+  })();
+  const release = vi.fn(async () => {});
+  const acquire = vi.fn(async () => ({ release }));
+  const manager = new AgentManager({
+    clients: { codex: client },
+    logger,
+    acquireModelConcurrencyLease: acquire,
+  });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {});
+    await manager.runAgent(agent.id, "hello", { modelConcurrencyLockWaitMs: 1234 });
+    expect(acquire).toHaveBeenCalledWith(expect.objectContaining({ waitTimeoutMs: 1234 }));
+    expect(startTurnOptions).toBeDefined();
+    expect(startTurnOptions).not.toHaveProperty("modelConcurrencyLockWaitMs");
+    expect(release).toHaveBeenCalledOnce();
+  } finally {
+    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("waits for the model concurrency lease before starting the provider turn", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-model-lock-wait-"));
   let session: TestAgentSession | undefined;

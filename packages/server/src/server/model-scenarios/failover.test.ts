@@ -90,6 +90,25 @@ describe("model failover", () => {
       ),
     ).toBe(false);
   });
+  it("classifies task concurrency lock timeouts as unavailable but keeps cancellations non-failover", () => {
+    expect(
+      isModelUnavailable(new Error('Timed out waiting for model concurrency lock "model:ark:ep"')),
+    ).toBe(true);
+    expect(
+      isModelUnavailable(new Error("Agent run canceled while waiting for model concurrency lock")),
+    ).toBe(false);
+  });
+  it("honors the caller's failover decision for lock timeouts", async () => {
+    const router = new ModelFailover(async () => {});
+    const attempt = vi
+      .fn()
+      .mockRejectedValue(new Error('Timed out waiting for model concurrency lock "model:ark:ep"'));
+    await expect(
+      router.execute([models[0]!], "/p", attempt, undefined, { shouldFailover: () => false }),
+    ).rejects.toThrow(/Timed out waiting for model concurrency lock/);
+    expect(router.select([models[0]!], "/p")?.model).toBe("high");
+    router.stop();
+  });
   it("fails over from an Ark 3004 candidate to the next model", async () => {
     const router = new ModelFailover(async () => {});
     const calls: string[] = [];

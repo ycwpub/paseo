@@ -151,6 +151,7 @@ function storedRunner() {
     workspaceId: "workspace",
     provider: "claude",
     config: {},
+    background: undefined as boolean | undefined,
     labels: {
       channel: "lark-workbench",
       "lark.userAccountId": "a",
@@ -159,6 +160,7 @@ function storedRunner() {
     },
   };
   let live: typeof record | undefined;
+  const createAgent = vi.fn(async () => ({ snapshot: { id: "replacement" } }));
   const manager = {
     getAgent: () => live,
     getRegisteredProviderIds: () => ["claude"],
@@ -173,7 +175,7 @@ function storedRunner() {
     storage: storage as unknown as AgentStorage,
     logger: pino({ level: "silent" }),
     getWorkspace: async (id: string) => ({ projectId: id === "workspace" ? "project" : "other" }),
-    createAgent: vi.fn() as unknown as BoundCreateAgentCommand,
+    createAgent: createAgent as unknown as BoundCreateAgentCommand,
     target: async () => ({
       kind: "workspace",
       provider: "claude",
@@ -195,7 +197,7 @@ function storedRunner() {
     agentId: "persisted",
     onAgent: vi.fn(async () => {}),
   };
-  return { record, manager, storage, runner, input };
+  return { record, manager, storage, runner, input, createAgent };
 }
 
 it("loads a persisted same-scope binding after daemon restart", async () => {
@@ -212,6 +214,40 @@ it("rejects labels that match scope but conceal a different actual Project", asy
   await expect(s.runner(s.input)).rejects.toThrow(/Project/);
   expect(s.manager.createAgentFromRecord).not.toHaveBeenCalled();
   expect(s.manager.runAgent).not.toHaveBeenCalled();
+});
+
+it("replaces a bound matter summary Agent when background visibility differs", async () => {
+  const s = storedRunner();
+  Object.assign(s.record.labels, { "lark.workbenchKind": "matter-summary" });
+  s.manager.runAgent.mockResolvedValue({ finalText: '{"action":"final","summary":"总结"}' });
+  const onAgent = vi.fn(async () => {});
+  const result = await s.runner({
+    ...s.input,
+    kind: "matter",
+    background: true,
+    awaitResult: true,
+    onAgent,
+  });
+  expect(result).toEqual({
+    agentId: "replacement",
+    summary: '{"action":"final","summary":"总结"}',
+  });
+  expect(s.createAgent).toHaveBeenCalledWith(expect.objectContaining({ background: true }));
+  expect(onAgent).toHaveBeenCalledWith("replacement");
+  expect(s.manager.runAgent).toHaveBeenCalledWith("replacement", expect.stringContaining("source"));
+});
+
+it("reuses a bound matter summary Agent when background visibility matches", async () => {
+  const s = storedRunner();
+  Object.assign(s.record.labels, { "lark.workbenchKind": "matter-summary" });
+  s.record.background = true;
+  await s.manager.createAgentFromRecord();
+  const onAgent = vi.fn(async () => {});
+  expect(await s.runner({ ...s.input, kind: "matter", background: true, onAgent })).toEqual({
+    agentId: "persisted",
+  });
+  expect(s.createAgent).not.toHaveBeenCalled();
+  expect(onAgent).toHaveBeenCalledWith("persisted");
 });
 
 it("invalidates deleted bindings even while an Agent remains in memory", async () => {

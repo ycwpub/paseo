@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ModelScenarioExecutionParametersSchema } from "../../model-scenarios.js";
+import { ModelReviewConfigSchema } from "../../model-review.js";
 import { LarkAnswerCardActionsSchema } from "./answer-card-actions.js";
 import { LarkReplyModeSchema } from "./reply-mode.js";
 import { LarkDirectorySchema } from "./directory-types.js";
@@ -30,6 +31,7 @@ const LarkChannelWorkspaceTargetSchema = z.object({
   thinkingOptionId: z.string().nullable().optional(),
   cwd: z.string().nullable(),
   workspaceId: z.string().nullable(),
+  review: ModelReviewConfigSchema.nullable().optional(),
   // COMPAT(larkTargetProject): added in v0.7.0, remove optional after 2027-03-08.
   projectId: z.string().nullable().optional(),
 });
@@ -45,6 +47,7 @@ const LarkChannelAssistantTargetSchema = z.object({
   thinkingOptionId: z.string().nullable().optional(),
   cwd: z.string().nullable(),
   workspaceId: z.string().nullable(),
+  review: ModelReviewConfigSchema.nullable().optional(),
   // COMPAT(larkTargetProject): added in v0.7.0, remove optional after 2027-03-08.
   projectId: z.string().nullable().optional(),
 });
@@ -60,6 +63,7 @@ const LarkChannelTeamTargetSchema = z.object({
   thinkingOptionId: z.string().nullable().optional(),
   cwd: z.string().nullable(),
   workspaceId: z.string().nullable(),
+  review: ModelReviewConfigSchema.nullable().optional(),
   // COMPAT(larkTargetProject): added in v0.7.0, remove optional after 2027-03-08.
   projectId: z.string().nullable().optional(),
 });

@@ -47,7 +47,6 @@ export function buildProjectAwareConfigOverrides(
     modeId: record.config?.modeId ?? undefined,
     model: record.config?.model ?? undefined,
     thinkingOptionId: record.config?.thinkingOptionId ?? undefined,
-    featureValues: record.config?.featureValues ?? undefined,
     writableProjectDirectories:
       writableProjectDirectories.length > 0 ? writableProjectDirectories : undefined,
     readOnlyProjectDirectories:

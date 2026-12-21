@@ -31,8 +31,19 @@ import {
   ExecutionParameterFields,
   useExecutionParameterFields,
 } from "./execution-parameter-fields";
+import { ModelReviewFields } from "./model-review-fields";
+import type { ModelReviewConfig } from "@getpaseo/protocol/model-review";
 
 const formStyle = { padding: 16, gap: 12 };
+
+function assertReviewScenarioExists(
+  review: ModelReviewConfig | undefined,
+  scenarios: readonly ModelScenario[],
+) {
+  if (!review || review.enabled === false || !review.modelScenarioId) return;
+  if (!scenarios.some((item) => item.id === review.modelScenarioId))
+    throw new Error("审核模型场景不存在");
+}
 
 interface EditorProps {
   serverId: string;
@@ -129,6 +140,10 @@ function ScenarioEditorForm({
       setForm((current) => ({ ...current, ...value })),
     [],
   );
+  const changeReview = useCallback(
+    (review: ModelReviewConfig | undefined) => setForm((current) => ({ ...current, review })),
+    [],
+  );
   const executionParameters = useExecutionParameterFields({
     serverId,
     target: form,
@@ -157,6 +172,7 @@ function ScenarioEditorForm({
       const scenarios = config.modelScenarios ?? [];
       if (scenarioId && !scenarios.some((item) => item.id === scenarioId))
         throw new Error("模型场景已删除");
+      assertReviewScenarioExists(value.review, scenarios);
       await patchConfig({
         modelScenarios: ModelScenariosSchema.parse(
           scenarioId
@@ -229,6 +245,13 @@ function ScenarioEditorForm({
               {...executionParameters}
               provider={effectiveProvider}
               model={effectiveModel}
+              disabled={busy}
+              excludeScenarioId={form.id}
+            />
+            <ModelReviewFields
+              serverId={serverId}
+              value={form.review}
+              onChange={changeReview}
               disabled={busy}
               excludeScenarioId={form.id}
             />

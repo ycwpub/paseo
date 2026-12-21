@@ -23,6 +23,7 @@ import type {
   AgentPromptInput,
   AgentRunResult,
   AgentStreamEvent,
+  AgentTimelineItem,
 } from "../agent/agent-sdk-types.js";
 import { ForegroundPromptStart, type PendingForegroundRun } from "../agent/agent-run-state.js";
 import {
@@ -30,6 +31,9 @@ import {
   MODEL_LOCK_RETRY_INTERVAL_MS,
 } from "../model-coordination/lock-policy.js";
 import { ModelFailover, isModelConcurrencyLockTimeout } from "./failover.js";
+import type { ModelReviewConfig } from "@getpaseo/protocol/model-review";
+import { ModelReviewGate } from "../model-review/review-gate.js";
+import type { ModelReviewLogger } from "../model-review/reviewer.js";
 
 export const MODEL_ROUTING_LABEL = "lark.modelRouting";
 export const MODEL_FAILOVER_CONTINUATION_PROMPT = "继续";
@@ -87,6 +91,7 @@ interface Route extends ModelScenarioExecutionParameters {
   modelScenarioId?: string | null;
   thinkingOptionId?: string | null;
   modeId?: string | null;
+  review?: ModelReviewConfig | null;
   cwd: string;
 }
 
@@ -97,6 +102,7 @@ interface RouteInferenceAgent {
     model?: string | null;
     thinkingOptionId?: string | null;
     providerOptions?: Record<string, unknown> | null;
+    review?: ModelReviewConfig | null;
   } | null;
   effectiveOptions?: Record<string, unknown> | null;
 }
@@ -126,7 +132,10 @@ export function inferModelScenarioRoute(
     }
     const models = orderedModelCandidates(resolved);
     const primary = models[0];
-    if (models.length < 2 || !primary) continue;
+    if (!primary) continue;
+    // Multi-model failover needs the full candidate route; single-model scenarios are only
+    // inferred when they carry a reviewer configuration that must run for ordinary sessions.
+    if (models.length < 2 && !resolved.review) continue;
     if (primary.provider !== agent.provider || primary.model !== model) continue;
     if (
       !modelScenarioOptionsMatch(
@@ -193,6 +202,7 @@ class RoutingPromptStart extends ForegroundPromptStart {
 export class LarkModelRouting {
   readonly manager: AgentManager;
   readonly health: ModelFailover;
+  private readonly reviewGate: ModelReviewGate;
   private readonly runs = new Map<string, Run>();
   private readonly subscribers = new Set<{
     callback: AgentSubscriber;
@@ -212,10 +222,16 @@ export class LarkModelRouting {
       modelConcurrencyLockWaitMs?: number;
       modelConcurrencyLockRetryIntervalMs?: number;
       resolveModelLockMaxWaitMs?: () => Promise<number | undefined> | number | undefined;
+      logger?: ModelReviewLogger;
     } = {},
   ) {
     this.refreshTarget = options.refreshTarget;
     this.inferRoute = options.inferRoute;
+    this.reviewGate = new ModelReviewGate({
+      manager: raw,
+      scenarios,
+      logger: options.logger,
+    });
     this.modelConcurrencyLockWaitMs =
       options.modelConcurrencyLockWaitMs ?? MODEL_LOCK_ATTEMPT_TIMEOUT_MS;
     this.modelConcurrencyLockRetryIntervalMs =
@@ -273,7 +289,7 @@ export class LarkModelRouting {
     | number
     | undefined;
   routeLabels(target: Route): Record<string, string> {
-    if (!target.models?.length && !target.modelScenarioId) return {};
+    if (!target.models?.length && !target.modelScenarioId && !target.review) return {};
     return { [MODEL_ROUTING_LABEL]: JSON.stringify(target) };
   }
   private read(labels?: Record<string, string>, agent?: ManagedAgent | null): Route | null {
@@ -285,6 +301,15 @@ export class LarkModelRouting {
       route = updated ? { ...stored, ...updated, cwd: stored.cwd } : stored;
     } else if (agent) {
       route = this.inferRoute?.(agent);
+      if (!route && agent.config?.review) {
+        route = {
+          cwd: agent.cwd,
+          provider: agent.provider,
+          model: agent.config.model ?? null,
+          thinkingOptionId: agent.config.thinkingOptionId ?? null,
+          review: agent.config.review,
+        };
+      }
     }
     if (!route) return null;
     return resolveModelScenarioTarget(route, this.scenarios());
@@ -616,8 +641,18 @@ export class LarkModelRouting {
               options?.startupSignal,
               { shouldFailover: (error) => !isModelConcurrencyLockTimeout(error) },
             );
+      const reviewed = await this.reviewGate.applyToRun({
+        agentId: id,
+        prompt,
+        result,
+        review: route.review,
+        options,
+        clearPending: () => {
+          run.pending = [];
+        },
+      });
       this.finish(id, run);
-      return result;
+      return reviewed;
     } catch (error) {
       const chain = await this.awaitArkOverloadChain(id, run);
       if (chain) return this.resolveArkChain(id, run, chain);
@@ -784,14 +819,31 @@ export class LarkModelRouting {
     const setLastStart = (next: RoutingPromptStart | undefined) => {
       lastStart = next;
     };
+    const collected: AgentTimelineItem[] = [];
     try {
       options?.startupSignal?.throwIfAborted();
       const ordered = orderedModelCandidates(route);
-      if (ordered.length > 1) {
-        yield* this.streamMultiModel(id, run, route, ordered, prompt, options, start, setLastStart);
-        return;
+      const events =
+        ordered.length > 1
+          ? this.streamMultiModel(id, run, route, ordered, prompt, options, start, setLastStart)
+          : this.streamSingleModel(id, run, route, ordered, prompt, options, start, setLastStart);
+      for await (const event of events) {
+        if (event.type === "timeline") collected.push(event.item);
+        yield event;
       }
-      yield* this.streamSingleModel(id, run, route, ordered, prompt, options, start, setLastStart);
+      if (route.review || agent?.config?.review) {
+        const timeline = collected.length > 0 ? collected : await this.raw.getTimeline(id);
+        await this.reviewGate.applyToStream({
+          agentId: id,
+          prompt,
+          timeline,
+          review: route.review,
+          options,
+          clearPending: () => {
+            run.pending = [];
+          },
+        });
+      }
     } catch (error) {
       const decision = await this.resolveStreamFailure(id, run, error, lastStart);
       if (decision.status === "completed") {

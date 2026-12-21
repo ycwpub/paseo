@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { TaskLockConfigSchema } from "../task-lock.js";
+import { ModelReviewConfigSchema } from "../model-review.js";
 import {
   ScheduleCadenceSchema,
   ScheduleModelScenarioParametersSchema,
@@ -89,6 +90,7 @@ const ScheduleUpdateNewAgentConfigSchema = z.object({
   background: z.boolean().optional(),
   isolation: z.enum(["local", "worktree"]).optional(),
   cwd: z.string().trim().min(1).optional(),
+  review: ModelReviewConfigSchema.nullable().optional(),
   ...ScheduleModelScenarioParametersSchema.pick({
     models: true,
     speed: true,

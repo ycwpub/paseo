@@ -86,6 +86,7 @@ export {
 } from "./plugin-config.js";
 import { TerminalProfileSchema } from "./terminal-profile.js";
 import { ModelScenariosSchema } from "./model-scenarios.js";
+import { ModelReviewConfigSchema } from "./model-review.js";
 export { TerminalProfileSchema, type TerminalProfile } from "./terminal-profile.js";
 import { NotificationPreferencesSchema } from "./notification-preferences.js";
 export {
@@ -905,6 +906,7 @@ const AgentSessionConfigSchema = z.object({
   toolPolicy: ToolPolicySchema.optional(),
   systemPrompt: z.string().optional(),
   mcpServers: z.record(z.string(), McpServerConfigSchema).optional(),
+  review: ModelReviewConfigSchema.nullable().optional(),
 });
 
 const AgentPermissionUpdateSchema = z.record(z.string(), z.unknown());

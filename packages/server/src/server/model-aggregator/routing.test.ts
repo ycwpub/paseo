@@ -347,6 +347,88 @@ describe("validateAggregatorConfig quota", () => {
     });
     expect(() => validateAggregatorConfig(badUrl)).toThrow(/http\/https/);
   });
+
+  it("accepts dynamic concurrency tiers and fills their defaults", () => {
+    const config = {
+      ...withQuota(),
+      quota: {
+        enabled: true,
+        maxWaitMs: 60_000,
+        safetyRatio: 0.85,
+        outputReserveTokens: 4096,
+        groups: [{ id: "g1", name: "Ark 额度", tpm: 100_000 }],
+        concurrencyEnabled: true,
+        dynamicConcurrency: {
+          enabled: true,
+          tiers: [
+            { usageRatePercent: 10, concurrency: 5 },
+            { usageRatePercent: 30, concurrency: 2 },
+            { usageRatePercent: 100, concurrency: 1 },
+          ],
+        },
+      },
+    };
+    const validated = validateAggregatorConfig(config);
+    expect(validated.quota?.dynamicConcurrency).toMatchObject({
+      enabled: true,
+      updateIntervalMs: 3_600_000,
+      windowMs: 3_600_000,
+      percentile: 90,
+      tiers: [
+        { usageRatePercent: 10, concurrency: 5 },
+        { usageRatePercent: 30, concurrency: 2 },
+        { usageRatePercent: 100, concurrency: 1 },
+      ],
+    });
+  });
+
+  it("rejects invalid dynamic concurrency settings", () => {
+    const cleanQuota = () => ({
+      enabled: true,
+      maxWaitMs: 60_000,
+      safetyRatio: 0.85,
+      outputReserveTokens: 4096,
+      groups: [{ id: "g1", name: "Ark 额度", tpm: 100_000 }],
+    });
+    const dynamic = (overrides: Record<string, unknown> = {}) => ({
+      ...withQuota(),
+      quota: {
+        ...cleanQuota(),
+        concurrencyEnabled: true,
+        dynamicConcurrency: {
+          enabled: true,
+          tiers: [{ usageRatePercent: 10, concurrency: 5 }],
+          ...overrides,
+        },
+      },
+    });
+    expect(() =>
+      validateAggregatorConfig({
+        ...withQuota(),
+        quota: { ...cleanQuota(), dynamicConcurrency: { enabled: true } },
+      }),
+    ).toThrow(/需先启用任务并发度/);
+    expect(() =>
+      validateAggregatorConfig(
+        dynamic({
+          tiers: [
+            { usageRatePercent: 20, concurrency: 5 },
+            { usageRatePercent: 10, concurrency: 3 },
+          ],
+        }),
+      ),
+    ).toThrow(/严格递增/);
+    expect(() =>
+      validateAggregatorConfig(
+        dynamic({
+          tiers: [
+            { usageRatePercent: 10, concurrency: 2 },
+            { usageRatePercent: 30, concurrency: 4 },
+          ],
+        }),
+      ),
+    ).toThrow(/并发令牌不增/);
+  });
 });
 
 describe("matching", () => {

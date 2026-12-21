@@ -27,6 +27,7 @@ function fixture(
   routingOptions: {
     modelConcurrencyLockWaitMs?: number;
     modelConcurrencyLockRetryIntervalMs?: number;
+    modelConcurrencyLockMaxRounds?: number;
     resolveModelLockMaxWaitMs?: () => number | undefined;
   } = {},
 ) {
@@ -236,6 +237,63 @@ describe("Lark model routing adapter", () => {
       routing.stop();
     }
   });
+
+  it.each(["run", "stream"] as const)(
+    "%s stops multi-model lock retries after five rounds when all candidates stay busy",
+    async (kind) => {
+      vi.useFakeTimers();
+      const { agent, manager, routing } = fixture({
+        resolveModelLockMaxWaitMs: () => 10_000_000,
+      });
+      const attempts: string[] = [];
+      const lockTimeout = new Error('Timed out waiting for model concurrency lock "model:ark:ep"');
+      manager.runAgent.mockImplementation(async () => {
+        attempts.push(agent.config.model);
+        throw lockTimeout;
+      });
+      Object.assign(manager, {
+        streamAgent: vi.fn(async function* () {
+          attempts.push(agent.config.model);
+          throw lockTimeout;
+          yield;
+        }),
+      });
+      try {
+        const execute = async () => {
+          if (kind === "run") await routing.manager.runAgent(agent.id, "request");
+          else
+            for await (const _event of routing.manager.streamAgent(agent.id, "request")) {
+              /* consume */
+            }
+        };
+        const pending = execute();
+        const assertion = expect(pending).rejects.toThrow(
+          /所有候选模型不可用.*Timed out waiting for model concurrency lock/s,
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        expect(attempts).toEqual(["high", "low"]);
+        for (let round = 2; round <= 5; round += 1) {
+          await vi.advanceTimersByTimeAsync(60_000);
+          expect(attempts).toHaveLength(round * 2);
+        }
+        await assertion;
+        expect(attempts).toEqual([
+          "high",
+          "low",
+          "high",
+          "low",
+          "high",
+          "low",
+          "high",
+          "low",
+          "high",
+          "low",
+        ]);
+      } finally {
+        routing.stop();
+      }
+    },
+  );
 
   it("skips each model after its max wait and fails without further retries when all models are skipped", async () => {
     vi.useFakeTimers();

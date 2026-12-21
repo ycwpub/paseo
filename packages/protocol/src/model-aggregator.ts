@@ -21,6 +21,16 @@ export const MODEL_AGGREGATOR_DEFAULT_QUOTA_SAFETY_RATIO = 0.85;
 export const MODEL_AGGREGATOR_DEFAULT_OUTPUT_RESERVE_TOKENS = 4096;
 export const MODEL_AGGREGATOR_MAX_QUOTA_GROUPS = 50;
 export const MODEL_AGGREGATOR_MAX_MODEL_CONCURRENCY = 10_000;
+export const MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_UPDATE_INTERVAL_MS = 60 * 60 * 1000;
+export const MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_WINDOW_MS = 60 * 60 * 1000;
+export const MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_PERCENTILE = 90;
+export const MODEL_AGGREGATOR_MAX_DYNAMIC_CONCURRENCY_TIERS = 20;
+export const MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_TIERS = [
+  { usageRatePercent: 10, concurrency: 5 },
+  { usageRatePercent: 20, concurrency: 3 },
+  { usageRatePercent: 30, concurrency: 2 },
+  { usageRatePercent: 100, concurrency: 1 },
+] as const;
 export const MODEL_AGGREGATOR_DEFAULT_MODEL_PRIORITY = 100;
 export const MODEL_AGGREGATOR_MODEL_PRIORITY_MIN = -100_000;
 export const MODEL_AGGREGATOR_MODEL_PRIORITY_MAX = 100_000;
@@ -210,6 +220,45 @@ export const AggregatorQuotaGroupSchema = z.object({
 });
 export type AggregatorQuotaGroup = z.infer<typeof AggregatorQuotaGroupSchema>;
 
+export const AggregatorConcurrencyTierSchema = z.object({
+  /** Inclusive upper bound of per-minute token usage rate, in percent. */
+  usageRatePercent: z.number().min(0).max(100),
+  /** Model task concurrency granted while usage rate stays within this tier. */
+  concurrency: z.number().int().min(1).max(MODEL_AGGREGATOR_MAX_MODEL_CONCURRENCY),
+});
+export type AggregatorConcurrencyTier = z.infer<typeof AggregatorConcurrencyTierSchema>;
+
+export const AggregatorDynamicConcurrencySchema = z.object({
+  enabled: z.boolean().default(false),
+  /** How often the tier is recalculated from the previous window's p90 usage rate. */
+  updateIntervalMs: z
+    .number()
+    .int()
+    .min(1000)
+    .max(MODEL_AGGREGATOR_MAX_QUOTA_WAIT_MS)
+    .default(MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_UPDATE_INTERVAL_MS),
+  /** Historical window used for the scheduled p90 calculation. */
+  windowMs: z
+    .number()
+    .int()
+    .min(1000)
+    .max(MODEL_AGGREGATOR_MAX_QUOTA_WAIT_MS)
+    .default(MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_WINDOW_MS),
+  /** Percentile of per-minute usage rate samples used by the scheduled update. */
+  percentile: z
+    .number()
+    .min(1)
+    .max(100)
+    .default(MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_PERCENTILE),
+  /** Ascending usage-rate thresholds; higher tiers must not grant more concurrency. */
+  tiers: z
+    .array(AggregatorConcurrencyTierSchema)
+    .min(1)
+    .max(MODEL_AGGREGATOR_MAX_DYNAMIC_CONCURRENCY_TIERS)
+    .default([...MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_TIERS]),
+});
+export type AggregatorDynamicConcurrency = z.infer<typeof AggregatorDynamicConcurrencySchema>;
+
 export const AggregatorQuotaSchema = z.object({
   enabled: z.boolean(),
   // Global switch for model task concurrency; has no effect unless a model
@@ -218,6 +267,8 @@ export const AggregatorQuotaSchema = z.object({
   // Who owns the model concurrency token: aggregator enforces a request-level
   // lock; client (Paseo) acquires it per agent turn through the coordinator.
   concurrencyOwner: z.enum(["aggregator", "client"]).optional(),
+  // Derive model task concurrency from per-minute token usage rate tiers.
+  dynamicConcurrency: AggregatorDynamicConcurrencySchema.optional(),
   maxWaitMs: z
     .number()
     .int()

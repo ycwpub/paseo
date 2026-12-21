@@ -151,10 +151,36 @@ function validateRouteQuotaGroups(config: AggregatorConfig, groupIds: Set<string
   }
 }
 
+function validateDynamicConcurrency(quota: NonNullable<AggregatorConfig["quota"]>): void {
+  const dynamic = quota.dynamicConcurrency;
+  if (!dynamic) return;
+  if (dynamic.enabled && !quota.concurrencyEnabled) {
+    throw new AggregatorConfigError("启用动态并发度前需先启用任务并发度。", "quota");
+  }
+  let previousPercent = -Infinity;
+  let previousConcurrency = Infinity;
+  for (const tier of dynamic.tiers) {
+    if (tier.usageRatePercent <= previousPercent) {
+      throw new AggregatorConfigError("动态并发度档位的 token 使用率上限必须严格递增。", "quota");
+    }
+    if (tier.concurrency > previousConcurrency) {
+      throw new AggregatorConfigError(
+        "动态并发度档位必须随 token 使用率升高保持并发令牌不增。",
+        "quota",
+      );
+    }
+    previousPercent = tier.usageRatePercent;
+    previousConcurrency = tier.concurrency;
+  }
+}
+
 function validateQuota(config: AggregatorConfig): void {
   const quota = config.quota;
   const groupIds = quota ? assertUniqueQuotaGroups(quota.groups) : new Set<string>();
-  if (quota) validateCoordinatorSettings(quota, config.port);
+  if (quota) {
+    validateCoordinatorSettings(quota, config.port);
+    validateDynamicConcurrency(quota);
+  }
   validateRouteQuotaGroups(config, groupIds);
 }
 

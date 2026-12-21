@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-21 model-dynamic-concurrency
+
+模型聚合代理并发令牌与 token 令牌桶结合：新增 `quota.dynamicConcurrency`（启用开关、默认 1 小时的更新间隔与统计窗口、可调 P90 分位、可增删档位；默认档位 10% 以内 5 个并发令牌、20% 以内 3 个、30% 以内 2 个、其余 1 个），档位要求使用率上限严格递增且并发令牌随使用率升高不增，启用动态并发度前需先启用任务并发度。运行器按分钟桶记录已结算 token 用量，周期更新使用统计窗口内非空分钟样本的分位值计算档位；周期内当前使用率突增到更高档位时立即降档且只降不升，静态任务并发度作为动态上限，TPM 单独配置也可生成客户端并发授权。`LockManager` 按最新动态上限钳制客户端陈旧 `limit` 并重新评估排队等待者，在额度申请/结算、并发锁申请与读取并发授权时同步刷新。单模型 `acquireLockWithRetry` 与多模型 `LarkModelRouting` 最多重试 5 轮（仍受 `lockWaitMs` 约束），命中限流后重新申请并发令牌会等待调小后的新并发度。App「额度与并发」卡片新增动态并发度开关、更新间隔、统计窗口、分位与档位编辑及中文校验；文档补充动态并发度与 5 轮重试说明。
+
+Owned：`packages/protocol/src/model-aggregator.ts`、`packages/server/src/server/model-aggregator/{routing.ts,routing.test.ts,store.ts,store.test.ts,aggregator-runner.mjs,runner-source.ts,quota.integration.test.ts}`、`packages/server/src/server/model-coordination/{lock-policy.ts,client.ts,client.test.ts}`、`packages/server/src/server/model-scenarios/{lark-routing.ts,lark-routing.test.ts}`、`packages/app/src/provider-settings/internal/model-aggregator-{form.ts,form.test.ts,panel.tsx,panel.browser.test.tsx}`；文档 `docs/product-extensions/model-aggregator.md`、`docs/extension-development-standard.md`。
+
+验证：server 聚合代理 routing 43 项、store 11 项、runner-source 1 项、quota 集成 17 项（含动态并发度默认档位/即时降档/等待者钳制与 P90 周期重算）、协调客户端 13 项、模型路由 33 项通过；app 表单 24 项与 Chromium 聚合面板浏览器测试新增动态并发度编辑保存用例通过；`@getpaseo/protocol`、`@getpaseo/server` typecheck 通过，app typecheck 仅剩既有 e2e 缺少 server dist 报错；改动文件 oxlint 与 oxfmt 通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-21 model-review
 
 新增「审核模型」能力：模型场景、定时任务、飞书渠道目标与 Agent 会话配置均可设置 `review`（审核模型场景或提供方/模型、智能等级、速度、计划模式、最大审核次数 1–10 默认 2、可选审核提示词；`enabled: false` 显式关闭继承，场景级审核会随路由解析自动继承到任务与会话）。原模型完成任务后，在同一 Agent 上以只读内部审核 Agent（结构化 JSON 输出 `passed/summary/suggestions/finalAnswer`）基于原始任务请求、当前结果、本轮活动摘要、历史审核记录审核结果：通过则用审核模型生成的最终答案替换结果并追加到原 Agent 时间线；未通过且未达最大次数则把审核意见作为返工提示词发回原模型继续处理并再次审核，达到上限返回最新结果；审核调用失败或配置不可解析时 fail-open 保留原结果，修订执行失败按任务失败处理；内部 Agent、模型探针与群分类辅助 Agent 跳过审核。模型场景编辑器新增「审核模型」配置区。示例：模型场景主模型选 DeepSeek 执行任务，审核模型选 GPT 负责审核。

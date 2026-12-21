@@ -1253,6 +1253,54 @@ it("paginates target model config rows ten per page and searches by model fields
   });
 });
 
+it("edits and saves dynamic concurrency tiers from the quota card", async () => {
+  mountPanel();
+  await waitFor(() =>
+    expect((screen.getByTestId("aggregator-port") as HTMLInputElement).value).toBe("8791"),
+  );
+  expect(screen.queryByTestId("aggregator-dynamic-interval")).toBeNull();
+  await page.getByTestId("aggregator-concurrency-enabled").click();
+  await page.getByTestId("aggregator-dynamic-toggle").click();
+  await waitFor(() =>
+    expect((screen.getByTestId("aggregator-dynamic-interval") as HTMLInputElement).value).toBe(
+      "60",
+    ),
+  );
+  expect((screen.getByTestId("aggregator-dynamic-window") as HTMLInputElement).value).toBe("60");
+  expect((screen.getByTestId("aggregator-dynamic-percentile") as HTMLInputElement).value).toBe(
+    "90",
+  );
+  expect((screen.getByTestId("aggregator-dynamic-tier-rate-0") as HTMLInputElement).value).toBe(
+    "10",
+  );
+  await page.getByTestId("aggregator-dynamic-tier-concurrency-0").fill("4");
+  await page.getByTestId("aggregator-dynamic-add-tier").click();
+  await waitFor(() => expect(screen.getByTestId("aggregator-dynamic-tier-rate-4")).toBeTruthy());
+  await page.getByTestId("aggregator-dynamic-tier-rate-4").fill("100");
+  await page.getByTestId("aggregator-dynamic-tier-concurrency-4").fill("1");
+  await page.getByTestId("aggregator-dynamic-remove-tier-3").click();
+  await page.getByTestId("aggregator-save").click();
+  await waitFor(() =>
+    expect(fixture.request.mock.calls.some((call) => call[0]?.type === "save")).toBe(true),
+  );
+  const saveCall = fixture.request.mock.calls.find((call) => call[0]?.type === "save");
+  expect(saveCall?.[0].config.quota).toMatchObject({
+    concurrencyEnabled: true,
+    dynamicConcurrency: {
+      enabled: true,
+      updateIntervalMs: 3_600_000,
+      windowMs: 3_600_000,
+      percentile: 90,
+      tiers: [
+        { usageRatePercent: 10, concurrency: 4 },
+        { usageRatePercent: 20, concurrency: 3 },
+        { usageRatePercent: 30, concurrency: 2 },
+        { usageRatePercent: 100, concurrency: 1 },
+      ],
+    },
+  });
+});
+
 it("shows port validation and stays usable at a narrow viewport", async () => {
   await page.viewport(390, 844);
   mountPanel();

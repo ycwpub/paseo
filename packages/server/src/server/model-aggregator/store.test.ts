@@ -172,6 +172,33 @@ describe("secrets", () => {
     });
     expect(JSON.stringify(config)).not.toContain("shared-secret");
   });
+
+  it("forwards dynamic concurrency policy into the runtime quota snapshot", () => {
+    const config = {
+      ...defaultAggregatorConfig(),
+      quota: {
+        enabled: true,
+        concurrencyEnabled: true,
+        maxWaitMs: 60_000,
+        safetyRatio: 0.85,
+        outputReserveTokens: 4096,
+        groups: [],
+        dynamicConcurrency: {
+          enabled: true,
+          updateIntervalMs: 1_800_000,
+          windowMs: 3_600_000,
+          percentile: 95,
+          tiers: [
+            { usageRatePercent: 10, concurrency: 5 },
+            { usageRatePercent: 30, concurrency: 2 },
+            { usageRatePercent: 100, concurrency: 1 },
+          ],
+        },
+      },
+    };
+    const runtime = buildRuntimeSnapshot(config, {});
+    expect(runtime.quota?.dynamicConcurrency).toEqual(config.quota.dynamicConcurrency);
+  });
 });
 
 describe("buildLegacyImport", () => {

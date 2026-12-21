@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-21 schedules-all-filter
+
+定时任务列表状态筛选第二个选项由「已结束」改为「全部任务」，同时展示进行中、暂停、已完成、已过期和目标不存在的任务；默认筛选仍为「进行中」，全部任务无匹配时显示「暂无定时任务」。
+
+Owned：`packages/app/src/screens/schedules-screen.tsx`、`docs/extension-development-standard.md`。
+
+验证：app typecheck 仅剩既有 e2e 缺少 server dist 报错，改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-21 schedule-project-display-and-task-lock-removal
 
 Paseo 定时任务表单的 Project 字段展示项目名称，并在字段下方与项目选项副标题展示对应路径；路径只读并随所选项目变化，Project 仍可编辑。移除 Paseo 定时任务、飞书替身模式、飞书群消息处理三个表单中的任务锁配置（启用开关、锁服务地址、限流 Key、TTL）及对应 App 表单模块，任务并发改由模型配置（模型聚合代理的每模型并发度与统一协调锁）决定；定时任务更新时提交 `taskLock: null` 清理历史配置，飞书保存时不再写入 `taskLock`。协议与 daemon 侧 `taskLock` 字段保留以兼容旧客户端与存量数据。

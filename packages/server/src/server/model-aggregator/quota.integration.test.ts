@@ -1287,4 +1287,86 @@ describe("aggregator model task concurrency", () => {
       await mock.close();
     }
   }, 20000);
+
+  it("hands model concurrency to clients: no request-level lock, and publishes model grants", async () => {
+    const mock = await startMockUpstream(async (_req, res) => {
+      await sleep(200);
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(responsesSse(10));
+    });
+    const secret = "coordination-secret";
+    const runtime = {
+      ...runtimeConfig({
+        port: await freePort(),
+        targetPort: mock.port,
+        quota: quotaConfig({
+          enabled: false,
+          concurrencyEnabled: true,
+          concurrencyOwner: "client",
+          groups: [],
+        }),
+      }),
+      targets: [
+        {
+          id: "mock",
+          name: "Mock Ark",
+          baseUrl: `http://127.0.0.1:${mock.port}/v1`,
+          auth: { type: "bearer", secret: "upstream-key" },
+          modelConcurrency: { "ep-ledger": 1 },
+        },
+      ],
+      routes: [
+        {
+          id: "ledger",
+          name: "ledger alias",
+          enabled: true,
+          match: "exact",
+          pattern: "ledger-main",
+          priority: 100,
+          targetId: "mock",
+          modelOverride: "ep-ledger",
+        },
+      ],
+      coordination: {
+        enabled: true,
+        secret,
+        fallbackLocal: true,
+        lockWaitMs: 1000,
+        tpmWaitMs: 1000,
+      },
+    };
+    const runner = await startRunner({ runtime });
+    try {
+      const started = Date.now();
+      const responses = await Promise.all([
+        fetch(`${runner.baseUrl}/v1/responses`, POST_JSON({ model: "ledger-main", input: "hi" })),
+        fetch(`${runner.baseUrl}/v1/responses`, POST_JSON({ model: "ledger-main", input: "hi" })),
+      ]);
+      expect(responses.map((response) => response.status)).toEqual([200, 200]);
+      // Both requests run concurrently: the proxy no longer serializes them.
+      expect(Date.now() - started).toBeLessThan(380);
+      expect(mock.captured).toHaveLength(2);
+      expect(runner.entries().filter((entry) => entry.msg === "concurrency granted")).toHaveLength(
+        0,
+      );
+
+      const response = await fetch(`${runner.baseUrl}/model/control/concurrency`, {
+        headers: { authorization: `Bearer ${secret}` },
+      });
+      expect(response.status).toBe(200);
+      const payload = (await response.json()) as {
+        models: Array<{ key: string; limit: number; models: string[] }>;
+      };
+      expect(payload.models).toEqual([
+        {
+          key: "turn:model:ep-ledger",
+          limit: 1,
+          models: expect.arrayContaining(["ep-ledger", "ledger-main"]),
+        },
+      ]);
+    } finally {
+      await runner.close();
+      await mock.close();
+    }
+  }, 20000);
 });

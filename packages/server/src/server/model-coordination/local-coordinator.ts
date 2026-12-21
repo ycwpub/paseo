@@ -45,6 +45,8 @@ interface LockWaiter {
   key: string;
   limit: number;
   ttlMs: number;
+  priority: number;
+  seq: number;
   startedAt: number;
   deadline: number;
   settled: boolean;
@@ -275,12 +277,14 @@ export class LocalModelCoordinator {
     limit: number;
     ttlMs: number;
     timeoutMs: number;
+    priority?: number;
     signal?: AbortSignal;
   }): Promise<LocalLockResult> {
     const key = String(input.key || "");
     const limit = Math.max(1, Math.floor(Number(input.limit) || 0));
     const ttlMs = Math.max(1000, Math.floor(Number(input.ttlMs) || 600_000));
     const timeoutMs = Math.max(0, Math.floor(Number(input.timeoutMs) || 0));
+    const priority = Math.max(0, Math.floor(Number(input.priority) || 0));
     if (!key) return Promise.resolve({ status: "timeout" });
     if (input.signal?.aborted) return Promise.resolve({ status: "cancelled" });
     if (this.closed) return Promise.resolve({ status: "cancelled" });
@@ -291,10 +295,13 @@ export class LocalModelCoordinator {
       return Promise.resolve(this.grantLock(state, key, ttlMs, now));
     }
     return new Promise((resolve) => {
+      this.lockCounter += 1;
       const waiter: LockWaiter = {
         key,
         limit,
         ttlMs,
+        priority,
+        seq: this.lockCounter,
         startedAt: now,
         deadline: timeoutMs > 0 ? now + timeoutMs : Infinity,
         settled: false,
@@ -313,6 +320,7 @@ export class LocalModelCoordinator {
         waiter.cleanup = () => input.signal?.removeEventListener("abort", onAbort);
       }
       state.waiters.push(waiter);
+      state.waiters.sort((a, b) => b.priority - a.priority || a.seq - b.seq);
       this.logger?.info({ key, limit, timeoutMs }, "Local model concurrency lock wait");
       this.refreshLocks();
     });

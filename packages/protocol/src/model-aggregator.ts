@@ -215,6 +215,9 @@ export const AggregatorQuotaSchema = z.object({
   // Global switch for model task concurrency; has no effect unless a model
   // concurrency limit is configured on the target or route fallback.
   concurrencyEnabled: z.boolean().default(false),
+  // Who owns the model concurrency token: aggregator enforces a request-level
+  // lock; client (Paseo) acquires it per agent turn through the coordinator.
+  concurrencyOwner: z.enum(["aggregator", "client"]).optional(),
   maxWaitMs: z
     .number()
     .int()

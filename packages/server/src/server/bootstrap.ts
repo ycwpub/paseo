@@ -2074,25 +2074,37 @@ async function assemblePaseoDaemon({
       signal,
       waitTimeoutMs,
       singleAttempt,
+      priority,
     }) => {
-      const limit = resolveArkModelLimit(daemonConfigStore.get().arkConnections, {
+      let concurrency: { key: string; limit: number } | null = null;
+      const arkLimit = resolveArkModelLimit(daemonConfigStore.get().arkConnections, {
         provider,
         model,
       });
-      if (!limit?.maxConcurrency) return null;
+      if (arkLimit?.maxConcurrency) {
+        concurrency = { key: arkLimit.key, limit: arkLimit.maxConcurrency };
+      } else if (model) {
+        const grants = await modelCoordinationClient.listModelConcurrency();
+        const candidates = new Set([model, model.replace(/^[^/]+\//u, ""), `${provider}/${model}`]);
+        const grant = grants.find((entry) => entry.models.some((alias) => candidates.has(alias)));
+        if (grant) concurrency = { key: grant.key, limit: grant.limit };
+      }
+      if (!concurrency) return null;
       if (singleAttempt) {
         return modelCoordinationClient.acquireLock({
-          key: limit.key,
-          limit: limit.maxConcurrency,
+          key: concurrency.key,
+          limit: concurrency.limit,
           signal,
           ...(waitTimeoutMs !== undefined ? { waitTimeoutMs } : {}),
+          ...(priority !== undefined ? { priority } : {}),
         });
       }
       return modelCoordinationClient.acquireLockWithRetry({
-        key: limit.key,
-        limit: limit.maxConcurrency,
+        key: concurrency.key,
+        limit: concurrency.limit,
         signal,
         attemptTimeoutMs: waitTimeoutMs ?? MODEL_LOCK_ATTEMPT_TIMEOUT_MS,
+        ...(priority !== undefined ? { priority } : {}),
       });
     },
     resolveWorkspaceProjectResourceApproval: async (workspaceId, cwd) => {

@@ -27,6 +27,11 @@ export const MODEL_COORDINATION_LOCK_ACQUIRE_PATH = `${MODEL_COORDINATION_CONTRO
 export const MODEL_COORDINATION_LOCK_RENEW_PATH = `${MODEL_COORDINATION_CONTROL_PREFIX}/locks/renew`;
 export const MODEL_COORDINATION_LOCK_RELEASE_PATH = `${MODEL_COORDINATION_CONTROL_PREFIX}/locks/release`;
 export const MODEL_COORDINATION_LOCK_HEALTH_PATH = `${MODEL_COORDINATION_CONTROL_PREFIX}/locks/health`;
+export const MODEL_COORDINATION_CONCURRENCY_PATH = `${MODEL_COORDINATION_CONTROL_PREFIX}/concurrency`;
+
+/** Normal priority; resumed turns re-acquire with a higher value to jump the queue. */
+export const MODEL_COORDINATION_LOCK_PRIORITY_NORMAL = 0;
+export const MODEL_COORDINATION_LOCK_PRIORITY_RESUME = 100;
 
 const HostSchema = z
   .string()
@@ -218,5 +223,24 @@ export const ModelCoordinationLockAcquireSchema = z.object({
     .min(1000)
     .max(24 * 60 * 60 * 1000),
   timeoutMs: z.number().int().min(0).max(300_000).optional(),
+  /** Higher priority waiters are granted first (FIFO within the same priority). */
+  priority: z.number().int().min(0).max(1000).optional(),
 });
 export type ModelCoordinationLockAcquire = z.infer<typeof ModelCoordinationLockAcquireSchema>;
+
+/** Model-level concurrency grants served by the aggregator for Paseo clients. */
+export const ModelCoordinationConcurrencyGrantSchema = z.object({
+  key: z.string().min(1).max(256),
+  limit: z.number().int().positive().max(10_000),
+  models: z.array(z.string().min(1).max(512)).min(1),
+});
+export type ModelCoordinationConcurrencyGrant = z.infer<
+  typeof ModelCoordinationConcurrencyGrantSchema
+>;
+
+export const ModelCoordinationConcurrencyResponseSchema = z.object({
+  models: z.array(ModelCoordinationConcurrencyGrantSchema),
+});
+export type ModelCoordinationConcurrencyResponse = z.infer<
+  typeof ModelCoordinationConcurrencyResponseSchema
+>;

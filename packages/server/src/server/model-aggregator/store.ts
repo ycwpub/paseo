@@ -209,6 +209,7 @@ export function buildRuntimeSnapshot(
       ? {
           enabled: config.quota.enabled,
           concurrencyEnabled: config.quota.concurrencyEnabled ?? false,
+          concurrencyOwner: config.quota.concurrencyOwner ?? "client",
           maxWaitMs: config.quota.maxWaitMs,
           safetyRatio: config.quota.safetyRatio,
           outputReserveTokens: config.quota.outputReserveTokens,

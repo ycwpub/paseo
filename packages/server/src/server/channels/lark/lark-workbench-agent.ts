@@ -82,6 +82,9 @@ export function workbenchAgentRunner(options: {
     const prompt = `${input.prompt}\n\n${sourceText}${relatedText}`;
     const target = options.resolve(await options.target(input), prompt, labels);
     if (!target) throw new LarkUserError("工作台 Project 或模型配置不可用。");
+    // Keep the model-routing label produced by resolveTarget so failover routes survive on the
+    // Agent; passing the pre-resolve labels would drop multi-candidate model scenarios.
+    const agentLabels = { ...labels, ...target.labels };
     let agentId = input.agentId;
     if (agentId) {
       const belongs = async (
@@ -114,6 +117,7 @@ export function workbenchAgentRunner(options: {
         await options.manager.setAgentMode(agentId, target.modeId, {
           expectedProvider: target.provider,
         });
+      await options.manager.setLabels?.(agentId, agentLabels);
     }
     if (!agentId) {
       const result = await options.createAgent({
@@ -131,7 +135,7 @@ export function workbenchAgentRunner(options: {
           providerOptions: modelScenarioProviderOptions(target),
           systemPrompt: systemPromptForKind(input.kind),
         },
-        labels,
+        labels: agentLabels,
         background: false,
         notifyOnFinish: false,
         promptFailure: "throw",

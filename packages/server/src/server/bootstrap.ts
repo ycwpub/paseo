@@ -56,7 +56,7 @@ import {
   withProjectTerminalAdmission,
 } from "./project/project-lifecycle-admission.js";
 import express from "express";
-import { LarkModelRouting } from "./model-scenarios/lark-routing.js";
+import { LarkModelRouting, inferModelScenarioRoute } from "./model-scenarios/lark-routing.js";
 import { LarkPersonalToolAccess } from "./channels/lark/personal-tools/access.js";
 import { createPersonalToolHost } from "./channels/lark/personal-tools/runtime.js";
 import { removeProjectAgentRecordFiles } from "./project/project-lifecycle-resources.js";
@@ -4358,11 +4358,19 @@ async function assemblePaseoDaemon({
               logger.info("Daemon password authentication enabled");
             }
 
+            const sessionModelRouting = new LarkModelRouting(
+              agentManager,
+              () => daemonConfigStore.get().modelScenarios ?? [],
+              {
+                inferRoute: (agent) =>
+                  inferModelScenarioRoute(agent, daemonConfigStore.get().modelScenarios ?? []),
+              },
+            );
             wsServer = new VoiceAssistantWebSocketServer(
               httpServer,
               logger,
               serverId,
-              agentManager,
+              sessionModelRouting.manager,
               agentStorage,
               downloadTokenStore,
               config.paseoHome,

@@ -52,6 +52,59 @@ interface Route extends ModelScenarioExecutionParameters {
   modeId?: string | null;
   cwd: string;
 }
+
+interface RouteInferenceAgent {
+  provider: string;
+  cwd: string;
+  config?: {
+    model?: string | null;
+    thinkingOptionId?: string | null;
+    providerOptions?: Record<string, unknown> | null;
+  } | null;
+  effectiveOptions?: Record<string, unknown> | null;
+}
+
+/**
+ * Ordinary app sessions persist a snapshot of the chosen scenario's primary model rather than
+ * its candidate list. When that snapshot still matches a configured scenario's primary candidate
+ * (same provider/model and compatible parameters), recover the full candidate route so rate-limit
+ * failover works the same as for Lark tasks.
+ */
+export function inferModelScenarioRoute(
+  agent: RouteInferenceAgent,
+  scenarios: readonly ModelScenario[],
+): Route | null {
+  const model = agent.config?.model ?? null;
+  if (!model) return null;
+  const configuredThinking = agent.config?.thinkingOptionId ?? null;
+  for (const scenario of scenarios) {
+    let resolved: Route;
+    try {
+      resolved = resolveModelScenarioTarget(
+        { modelScenarioId: scenario.id, cwd: agent.cwd },
+        scenarios,
+      );
+    } catch {
+      continue;
+    }
+    const models = orderedModelCandidates(resolved);
+    const primary = models[0];
+    if (models.length < 2 || !primary) continue;
+    if (primary.provider !== agent.provider || primary.model !== model) continue;
+    if (
+      !modelScenarioOptionsMatch(
+        modelScenarioProviderOptions(resolved),
+        agent.config?.providerOptions,
+        agent.effectiveOptions,
+      )
+    )
+      continue;
+    const expectedThinking = resolved.thinkingOptionId ?? null;
+    if (configuredThinking && expectedThinking && configuredThinking !== expectedThinking) continue;
+    return { ...resolved, cwd: agent.cwd };
+  }
+  return null;
+}
 interface Run {
   pending: Array<{ event: AgentManagerEvent; deliver: () => void }>;
   submitted: boolean;
@@ -108,12 +161,14 @@ export class LarkModelRouting {
       refreshTarget?: (
         labels: Record<string, string>,
       ) => (Partial<Omit<Route, "cwd">> & { cwd?: string | null }) | undefined;
+      inferRoute?: (agent: ManagedAgent) => Route | null | undefined;
       probe?: (candidate: ModelCandidate, cwd: string, signal: AbortSignal) => Promise<void>;
       probeIntervalMs?: number;
       probeTimeoutMs?: number;
     } = {},
   ) {
     this.refreshTarget = options.refreshTarget;
+    this.inferRoute = options.inferRoute;
     this.health = new ModelFailover(
       options.probe ?? ((candidate, cwd, signal) => this.probe(candidate, cwd, signal)),
       options,
@@ -158,16 +213,22 @@ export class LarkModelRouting {
   private readonly refreshTarget?: (
     labels: Record<string, string>,
   ) => (Partial<Omit<Route, "cwd">> & { cwd?: string | null }) | undefined;
+  private readonly inferRoute?: (agent: ManagedAgent) => Route | null | undefined;
   routeLabels(target: Route): Record<string, string> {
     if (!target.models?.length && !target.modelScenarioId) return {};
     return { [MODEL_ROUTING_LABEL]: JSON.stringify(target) };
   }
-  private read(labels?: Record<string, string>): Route | null {
+  private read(labels?: Record<string, string>, agent?: ManagedAgent | null): Route | null {
     const encoded = labels?.[MODEL_ROUTING_LABEL];
-    if (!encoded) return null;
-    const stored = JSON.parse(encoded) as Route;
-    const updated = this.refreshTarget?.(labels!);
-    const route = updated ? { ...stored, ...updated, cwd: stored.cwd } : stored;
+    let route: Route | null | undefined;
+    if (encoded) {
+      const stored = JSON.parse(encoded) as Route;
+      const updated = this.refreshTarget?.(labels!);
+      route = updated ? { ...stored, ...updated, cwd: stored.cwd } : stored;
+    } else if (agent) {
+      route = this.inferRoute?.(agent);
+    }
+    if (!route) return null;
     return resolveModelScenarioTarget(route, this.scenarios());
   }
   select<T extends Route>(target: T): T {
@@ -320,7 +381,8 @@ export class LarkModelRouting {
     }
   }
   private async run(id: string, prompt: AgentPromptInput, options?: AgentPromptSubmissionOptions) {
-    const route = this.read(this.raw.getAgent(id)?.labels);
+    const agent = this.raw.getAgent(id);
+    const route = this.read(agent?.labels, agent);
     if (!route) return this.raw.runAgent(id, prompt, options);
     const run = this.begin(id);
     try {
@@ -407,7 +469,8 @@ export class LarkModelRouting {
     options?: AgentPromptSubmissionOptions,
     start?: ForegroundPromptStart,
   ): AsyncGenerator<AgentStreamEvent> {
-    const route = this.read(this.raw.getAgent(id)?.labels);
+    const agent = this.raw.getAgent(id);
+    const route = this.read(agent?.labels, agent);
     if (!route) {
       yield* this.raw.streamAgent(id, prompt, options, start);
       return;

@@ -8,6 +8,13 @@ Owned：`packages/protocol/src/model-aggregator.ts`、`packages/server/src/serve
 
 验证：聚合代理/协调服务定向单测与 runner 集成测试通过；聚合面板 Chromium 浏览器 25 项与入口单测 2 项通过；protocol/server typecheck 通过（app 仅剩既有 e2e 缺少 server dist 报错）；oxlint/oxfmt 通过。未合并、未安装，未重启共享 6767 daemon。
 
+## 2026-12-20 ordinary-session-model-scenario-failover
+
+普通会话（应用 WebSocket 会话）接入与飞书任务一致的候选模型故障转移：启动 daemon 时用 `LarkModelRouting` 包装交给 WebSocket 服务的 `AgentManager`，普通会话的 `runAgent`/`streamAgent` 都走候选重试与后台健康探测；若 Agent 没有显式路由标签，但当前 provider/model、智能级别与参数仍匹配某个配置了多个候选的模型场景主候选，则按该场景恢复完整候选路由（修改场景后自动读取最新候选）。这修复了在普通会话模型选择器里选模型场景后，首个模型遇到限流/过载不会切到第二个模型的问题。同时修复飞书工作台 Agent 创建与复用时丢失 `lark.modelRouting` 标签的问题：`workbenchAgentRunner` 使用 `resolveTarget` 返回的标签创建 Agent，并在复用已有 Agent 时通过 `setLabels` 回写路由标签。
+
+Owned：`packages/server/src/server/model-scenarios/{lark-routing.ts,lark-routing.test.ts}`、`packages/server/src/server/bootstrap.ts`、`packages/server/src/server/channels/lark/{lark-workbench-agent.ts,lark-workbench-agent.test.ts}`。
+验证：模型路由 23 项、路由集成 4 项、飞书工作台 Agent 9 项定向测试通过；服务端 typecheck、改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。
+
 ## 2026-12-20 lark-workbench-ui-refresh
 
 参考飞书桌面 App 视觉重构飞书工作台界面：导航栏改为带图标、标签与计数角标的侧边/横向胶囊项，列表列改为浅色底卡片行（身份色头像、标题与时间、预览、分类标签、圆形选择框），关注区与筛选区收进分组卡片；详情头部操作改为带图标的紧凑按钮，窄屏以「原始消息 / AI 面板」分段控件切换并保留返回列表入口；原始消息以聊天气泡卡片展示，消息与 AI 输入区改为圆角输入框并补充发送/图片图标；事项总结、子事项、AI 对话改为分区卡片。保留既有文案、无障碍名称、testID 与交互逻辑，使用主题 token 与身份色表，不新增依赖。

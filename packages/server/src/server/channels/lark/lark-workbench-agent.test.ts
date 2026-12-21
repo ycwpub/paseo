@@ -233,6 +233,91 @@ it("persists admission failures in the linked Agent timeline", async () => {
   );
 });
 
+it("preserves model scenario routing labels when creating and reusing a workbench Agent", async () => {
+  const route = JSON.stringify({
+    models: [
+      { provider: "codex", model: "primary", priority: 100 },
+      { provider: "codex", model: "fallback", priority: 0 },
+    ],
+    provider: "codex",
+    model: "primary",
+    cwd: "/project",
+  });
+  const scope = JSON.stringify(["account", "chat", "", "project"]);
+  const create = vi.fn(async () => ({ snapshot: { id: "new-agent" } }));
+  const setLabels = vi.fn(async () => {});
+  const runAgent = vi.fn(async () => {});
+  const record = {
+    id: "agent",
+    workspaceId: "workspace",
+    provider: "codex",
+    config: { model: "primary" },
+    labels: {
+      channel: "lark-workbench",
+      "lark.userAccountId": "account",
+      "lark.chatId": "chat",
+      "lark.workbenchScope": scope,
+    },
+  };
+  const manager = {
+    getAgent: () => record,
+    runAgent,
+    setLabels,
+  } as unknown as AgentManager;
+  const runner = workbenchAgentRunner({
+    manager,
+    storage: { get: async () => record } as unknown as AgentStorage,
+    logger: pino({ level: "silent" }),
+    getWorkspace: async () => ({ projectId: "project" }),
+    onError: vi.fn(),
+    createAgent: create as unknown as BoundCreateAgentCommand,
+    target: async () => ({
+      kind: "workspace",
+      provider: "codex",
+      model: "primary",
+      cwd: "/project",
+      workspaceId: "workspace",
+    }),
+    resolve: (_target, initialPrompt, labels) =>
+      ({
+        provider: "codex",
+        model: "primary",
+        cwd: "/project",
+        initialPrompt,
+        labels: { ...labels, "lark.modelRouting": route },
+      }) as LarkCommandNativeTarget,
+  });
+  const input = {
+    accountId: "account",
+    chatId: "chat",
+    threadId: "",
+    projectId: "project",
+    messageIds: ["source"],
+    kind: "reply" as const,
+    prompt: "确认执行",
+    messages: [],
+    onAgent: vi.fn(async () => {}),
+  };
+  expect(await runner(input)).toEqual({ agentId: "new-agent" });
+  expect(create).toHaveBeenCalledWith(
+    expect.objectContaining({
+      labels: expect.objectContaining({
+        "lark.workbenchScope": scope,
+        "lark.modelRouting": route,
+      }),
+    }),
+  );
+  expect(await runner({ ...input, agentId: "agent" })).toEqual({ agentId: "agent" });
+  expect(setLabels).toHaveBeenCalledWith(
+    "agent",
+    expect.objectContaining({
+      "lark.workbenchScope": scope,
+      "lark.modelRouting": route,
+    }),
+  );
+  expect(runAgent).toHaveBeenCalledTimes(2);
+});
+
 it("tags the personal assistant agent and appends related untrusted context", async () => {
   const create = vi.fn(async () => ({ snapshot: { id: "assistant-agent" } }));
   const runAgent = vi.fn(async () => ({ finalText: "ok" }));

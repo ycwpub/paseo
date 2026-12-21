@@ -7,7 +7,7 @@ import type {
   ArkOverloadRetryOutcome,
 } from "../agent/agent-manager.js";
 import type { BoundCreateAgentCommand } from "../agent/create-agent/create.js";
-import { LarkModelRouting, MODEL_ROUTING_LABEL } from "./lark-routing.js";
+import { LarkModelRouting, MODEL_ROUTING_LABEL, inferModelScenarioRoute } from "./lark-routing.js";
 
 // Multi-model failover is constrained to one provider, so the shared fixture
 // uses two models on provider "a".
@@ -526,6 +526,42 @@ describe("Lark model routing adapter", () => {
       agent.id,
       expect.objectContaining({ toProvider: "b", model: "new" }),
     );
+    routing.stop();
+  });
+
+  it("infers failover routes for ordinary agents matching a scenario primary", async () => {
+    const scenarios = [
+      {
+        id: "scene",
+        name: "默认",
+        provider: "a",
+        model: "high",
+        thinkingOptionId: null,
+        models,
+      },
+    ];
+    const { agent, manager, routing } = fixture();
+    delete agent.labels[MODEL_ROUTING_LABEL];
+    const inferred = new LarkModelRouting(manager as unknown as AgentManager, () => scenarios, {
+      inferRoute: (candidate) => inferModelScenarioRoute(candidate, scenarios),
+      probe: async () => {},
+    });
+    const result = await inferred.manager.runAgent(agent.id, "request");
+    expect(result.finalText).toBe("answer");
+    expect(manager.setAgentModel).toHaveBeenCalledWith(agent.id, "low");
+    expect(
+      inferModelScenarioRoute(
+        { provider: "a", cwd: "/p", config: { model: "high", providerOptions: {} } },
+        scenarios,
+      ),
+    ).toMatchObject({ cwd: "/p", provider: "a", model: "high" });
+    expect(
+      inferModelScenarioRoute(
+        { provider: "a", cwd: "/p", config: { model: "other", providerOptions: {} } },
+        scenarios,
+      ),
+    ).toBeNull();
+    inferred.stop();
     routing.stop();
   });
 

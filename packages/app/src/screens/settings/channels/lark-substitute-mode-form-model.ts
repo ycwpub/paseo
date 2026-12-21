@@ -41,12 +41,6 @@ import {
   taskIdentityFormFields,
   type LarkTaskIdentityForm,
 } from "./lark-task-identity-form";
-import {
-  buildTaskLockConfigFromForm,
-  defaultTaskLockFormValue,
-  taskLockFormValueFromConfig,
-  type TaskLockFormValue,
-} from "@/task-lock/task-lock-form";
 
 export const TARGET_WORKSPACE = "workspace";
 export const TARGET_ASSISTANT_PREFIX = "assistant:";
@@ -57,7 +51,6 @@ export interface LarkSubstituteModeFormState
   modelScenarioId?: string | null;
   name: string;
   enabled: boolean;
-  taskLock: TaskLockFormValue;
   taskListScope: LarkTaskListScope;
   botId: string | null;
   groupScanEnabled: boolean;
@@ -161,7 +154,6 @@ function createDefaultFormState(
   return {
     name: "",
     enabled: true,
-    taskLock: defaultTaskLockFormValue(),
     taskListScope: "processed",
     botId: initialBot?.id ?? null,
     groupScanEnabled: true,
@@ -230,7 +222,6 @@ function createModeBehaviorFields(
   mode: LarkSubstituteMode,
 ): Pick<
   LarkSubstituteModeFormState,
-  | "taskLock"
   | "privateScanEnabled"
   | "groupScanEnabled"
   | "groupScanIntervalMinutes"
@@ -270,7 +261,6 @@ function createModeBehaviorFields(
   const groupScan = getLarkSubstituteGroupScan(mode);
   const messageContext = getLarkSubstituteMessageContext(mode);
   return {
-    taskLock: taskLockFormValueFromConfig(mode.taskLock),
     groupScanEnabled: groupScan.enabled,
     groupScanIntervalMinutes: String(groupScan.intervalMinutes),
     groupScanLookbackMinutes: String(groupScan.lookbackMinutes),
@@ -527,7 +517,6 @@ export function buildSubstituteModeInput(input: {
     ...identityFields,
     name: form.name.trim(),
     enabled: form.enabled,
-    taskLock: buildTaskLockConfigFromForm(form.taskLock),
     ...(input.supportsTaskAnswerEvaluations !== false
       ? { answerEvaluationEnabled: form.answerEvaluationEnabled }
       : {}),

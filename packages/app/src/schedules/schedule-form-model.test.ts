@@ -462,7 +462,7 @@ describe("schedule form model", () => {
       selectedModel: "model-b",
       selectedMode: "load-test",
       selectedThinkingOptionId: "high",
-      projectDisplay: { label: "Project B" },
+      projectDisplay: { label: "Project B", description: "/repo/b" },
       selectedProjectOptionId: buildProjectOptionId("host-b", "project-b"),
       archiveOnFinish: false,
       isolation: "worktree",
@@ -895,19 +895,21 @@ describe("schedule form model", () => {
       prompt: "Draft prompt",
       selectedServerId: "host-a",
       workingDir: "/repo/a",
-      projectDisplay: { label: "Project A" },
+      projectDisplay: { label: "Project A", description: "/repo/a" },
       selectedProjectOptionId: projectA.optionId,
       projectOptions: [
         {
           id: projectA.optionId,
           value: projectA.optionId,
           label: "Project A",
+          description: "/repo/a",
           testID: "schedule-project-option-project-a",
         },
         {
           id: buildProjectOptionId("host-a", "project-c"),
           value: buildProjectOptionId("host-a", "project-c"),
           label: "Project C",
+          description: "/repo/c",
           testID: "schedule-project-option-project-c",
         },
       ],
@@ -931,7 +933,7 @@ describe("schedule form model", () => {
     form.applyProjectTargets(PROJECT_TARGETS);
 
     expect(form.getState()).toMatchObject({
-      projectDisplay: { label: "Project B" },
+      projectDisplay: { label: "Project B", description: "/repo/b" },
       selectedProjectOptionId: buildProjectOptionId("host-b", "project-b"),
     });
   });
@@ -1003,7 +1005,7 @@ describe("schedule form model", () => {
     });
   });
 
-  it("reopens and updates schedule task lock settings", () => {
+  it("ignores legacy task lock settings when opening an edited schedule", () => {
     const schedule = {
       ...scheduleOnHost({
         serverId: "host-b",
@@ -1024,19 +1026,7 @@ describe("schedule form model", () => {
       defaults: { serverId: null, projectTargets: PROJECT_TARGETS, preferences: {} },
     });
     form.applyProviderSnapshot("host-b", providerSnapshot(HOST_B_MODELS));
-    expect(form.getState().taskLock).toEqual({
-      enabled: true,
-      server: "http://127.0.0.1:6767",
-      key: "model",
-      ttlSeconds: "120",
-    });
 
-    form.setTaskLock({ enabled: false, server: "local", key: "", ttlSeconds: "600" });
-    expect(form.getState().taskLock).toEqual({
-      enabled: false,
-      server: "local",
-      key: "",
-      ttlSeconds: "600",
-    });
+    expect(form.getState()).not.toHaveProperty("taskLock");
   });
 });

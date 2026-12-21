@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-21 schedule-project-display-and-task-lock-removal
+
+Paseo 定时任务表单的 Project 字段展示项目名称，并在字段下方与项目选项副标题展示对应路径；路径只读并随所选项目变化，Project 仍可编辑。移除 Paseo 定时任务、飞书替身模式、飞书群消息处理三个表单中的任务锁配置（启用开关、锁服务地址、限流 Key、TTL）及对应 App 表单模块，任务并发改由模型配置（模型聚合代理的每模型并发度与统一协调锁）决定；定时任务更新时提交 `taskLock: null` 清理历史配置，飞书保存时不再写入 `taskLock`。协议与 daemon 侧 `taskLock` 字段保留以兼容旧客户端与存量数据。
+
+Owned：`packages/app/src/schedules/schedule-form-model.ts`、`packages/app/src/components/schedules/schedule-form-sheet.tsx`、`packages/app/src/screens/settings/channels/lark-substitute-mode-{form-model.ts,editor.tsx}`、`packages/app/src/screens/settings/channels/lark-group-message-processor-{form-model.ts,editor.tsx}`、对应定向测试；删除 `packages/app/src/components/task-lock-fields.tsx`、`packages/app/src/task-lock/`。
+
+验证：`schedule-form-model.test.ts`、`lark-substitute-mode-form-model.test.ts`、`lark-group-message-processor-form-model.test.ts` 定向测试通过；app typecheck、改动文件 oxlint 与 oxfmt 通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-21 model-scenario-priority-ascending
 
 模型场景与任务级候选模型优先级改为数值越小越优先，与聚合代理模型列表及模型源优先级方向一致：`orderedModelCandidates` 按 `priority` 升序排列，同优先级保持数组顺序；主候选解析、跨 Provider 收敛、故障降级顺序、模型场景摘要，以及飞书、定时任务和普通会话路由统一使用该顺序。界面提示改为“数值越小越优先”，模型场景新增候选与任务模型新增条目默认取当前最大优先级之后的数值，保持追加即兜底；优先级范围仍为 0–1000000 整数，默认 100。

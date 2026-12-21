@@ -67,6 +67,8 @@ Debian、VE Linux 和通过 Seatbelt 自检的 macOS 服务器在 Host“安全�
 关闭时，新启动的 Project Agent、终端和 Workflow 注入带 Project 身份的 HTTP 代理配置，
 经过代理的请求放行并保存请求历史、聚合请求类型，HTTP 黑白名单不执行，也不启用操作系统
 隔离。采集模式允许原有内网连接，回环地址默认直连以保留 daemon 控制和本地开发服务。
+声明不支持代理认证的 Provider（目前为 Doubao）在采集模式下不注入该代理配置，直接连接
+且请求不进入外部代理请求历史；开启全局外部代理后仍按不支持受管出口拒绝启动。
 macOS 和 Linux Host 另有独立的「采集 HTTPS 路径」开关（`externalProxy.captureHttpsPaths`，默认关闭）。
 仅开启采集时，经过代理的 HTTPS 请求由 Paseo 解密并记录方法、路径和请求内容，仍默认放行，
 不会开启黑白名单或系统网络隔离。新启动的 Project 任务收到同一份 CA bundle；它包含 Paseo CA、

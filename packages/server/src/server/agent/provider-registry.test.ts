@@ -640,6 +640,13 @@ test("registry wrappers retain the base client's automatic MCP injection opt-out
   expect(registry.codex.createClient(logger).rejectsPaseoMcpInjection).toBeUndefined();
 });
 
+test("registry wrappers retain the base client's collection egress proxy opt-out", () => {
+  const registry = buildProviderRegistry(logger);
+
+  expect(registry.doubao.createClient(logger).skipsCollectionEgressProxy).toBe(true);
+  expect(registry.codex.createClient(logger).skipsCollectionEgressProxy).toBeUndefined();
+});
+
 test("builds registry with no overrides — same as built-in count", () => {
   const registry = buildProviderRegistry(logger);
 

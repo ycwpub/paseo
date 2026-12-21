@@ -2665,6 +2665,9 @@ async function assemblePaseoDaemon({
     readSubstituteProjectContext: (projectId) =>
       larkChannelService?.buildSubstituteProjectAgentContext(projectId) ?? null,
     projectNetworkEnforcer,
+    providerSkipsCollectionEgressProxy: (provider) =>
+      daemonConfigStore.get().externalProxy.enabled !== true &&
+      agentManager.skipsCollectionEgressProxyForProvider(provider),
     readAssistant: (assistantId) => assistantStore.get(assistantId),
     createPaseoWorktree: createPaseoWorktreeForTools,
     ensureWorkspaceForCreate: ensureWorkspaceForCreateAndBroadcastExternal,

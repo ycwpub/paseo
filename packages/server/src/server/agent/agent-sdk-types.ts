@@ -1143,6 +1143,12 @@ export interface AgentClient {
   /** Opt in only when create, resume and import honor the managed egress launch contract. */
   readonly supportsManagedDelegatedEgress?: true;
   /**
+   * Opt out of the authenticated Project collection egress proxy while `externalProxy` is off.
+   * The provider CLI connects directly, so its requests are not recorded in Project request
+   * history. Managed mode still requires `supportsManagedDelegatedEgress`; this does not bypass it.
+   */
+  readonly skipsCollectionEgressProxy?: true;
+  /**
    * Opt out of the daemon's automatic MCP injection for this provider: both the
    * internal paseo MCP server and daemon-managed shared MCP servers are skipped.
    * Explicit user-configured MCP servers are still passed through and validated by

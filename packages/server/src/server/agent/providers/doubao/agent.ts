@@ -441,6 +441,8 @@ export class DoubaoAgentClient implements AgentClient {
   readonly provider = "doubao";
   readonly capabilities = DOUBAO_CAPABILITIES;
   readonly rejectsPaseoMcpInjection = true as const;
+  // Doubao's Cronet stack cannot send Proxy-Authorization on Linux HTTPS CONNECT.
+  readonly skipsCollectionEgressProxy = true as const;
   readonly installation: AgentClientInstallation;
   private readonly sessions = new Set<DoubaoAgentSession>();
   constructor(private readonly options: DoubaoClientOptions) {

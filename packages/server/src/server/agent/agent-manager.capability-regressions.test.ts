@@ -46,11 +46,16 @@ class TestAgentClient implements AgentClient {
   readonly provider: AgentProvider;
   readonly capabilities = TEST_CAPABILITIES;
   readonly rejectsPaseoMcpInjection?: true;
+  readonly skipsCollectionEgressProxy?: true;
   readonly createdConfigs: AgentSessionConfig[] = [];
   readonly resumeOverrides: Array<Partial<AgentSessionConfig> | undefined> = [];
-  constructor(provider: AgentProvider = "codex", options?: { rejectsPaseoMcpInjection?: true }) {
+  constructor(
+    provider: AgentProvider = "codex",
+    options?: { rejectsPaseoMcpInjection?: true; skipsCollectionEgressProxy?: true },
+  ) {
     this.provider = provider;
     this.rejectsPaseoMcpInjection = options?.rejectsPaseoMcpInjection;
+    this.skipsCollectionEgressProxy = options?.skipsCollectionEgressProxy;
   }
   async isAvailable(): Promise<boolean> {
     return true;
@@ -286,6 +291,109 @@ test("external proxy activation closes old provider sessions and denies unverifi
     await manager.setDelegatedEgressRestricted(false);
     await manager.createAgent(config, undefined, {});
     expect(client.createdConfigs).toHaveLength(2);
+  } finally {
+    for (const agent of manager.listAgents()) {
+      if (agent.session) await manager.closeAgent(agent.id);
+    }
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("collection egress proxy opt-out strips proxy env and stays fail-closed in managed mode", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-collection-proxy-opt-out-"));
+  const contexts: AgentLaunchContext[] = [];
+  class CaptureClient extends TestAgentClient {
+    override async createSession(
+      config: AgentSessionConfig,
+      context?: AgentLaunchContext,
+    ): Promise<AgentSession> {
+      if (context) contexts.push(context);
+      return new TestAgentSession(config);
+    }
+  }
+  const proxyEnv = {
+    HTTP_PROXY: "http://paseo:token@127.0.0.1:12541",
+    HTTPS_PROXY: "http://paseo:token@127.0.0.1:12541",
+    ALL_PROXY: "http://paseo:token@127.0.0.1:12541",
+    http_proxy: "http://paseo:token@127.0.0.1:12541",
+    https_proxy: "http://paseo:token@127.0.0.1:12541",
+    all_proxy: "http://paseo:token@127.0.0.1:12541",
+    NO_PROXY: "localhost,127.0.0.1,::1",
+    no_proxy: "localhost,127.0.0.1,::1",
+    NODE_USE_ENV_PROXY: "1",
+    NODE_EXTRA_CA_CERTS: "/tmp/paseo-ca.pem",
+  };
+  const client = new CaptureClient("doubao", { skipsCollectionEgressProxy: true });
+  const manager = new AgentManager({
+    clients: { doubao: client },
+    logger,
+    projectToolAuditLaunchContextFactory: async () => {
+      const env: Record<string, string> = {
+        ...proxyEnv,
+        PASEO_WORKSPACE_ID: "workspace-a",
+      };
+      return {
+        env,
+        prepareModel: async () => {
+          env.HTTP_PROXY = proxyEnv.HTTP_PROXY;
+          env.PASEO_ARK_AGENT_MODEL = "prepared";
+        },
+      };
+    },
+  });
+  try {
+    await manager.createAgent({ provider: "doubao", cwd: workdir }, undefined, {
+      workspaceId: "workspace-a",
+      launchEnvOverlay: { ...proxyEnv, CALLER_ENV: "caller" },
+    });
+    expect(contexts[0]?.env).toMatchObject({
+      CALLER_ENV: "caller",
+      PASEO_WORKSPACE_ID: "workspace-a",
+    });
+    for (const key of Object.keys(proxyEnv)) {
+      expect(contexts[0]?.env).not.toHaveProperty(key);
+    }
+    await contexts[0]?.prepareModel?.("m");
+    expect(contexts[0]?.env).toMatchObject({ PASEO_ARK_AGENT_MODEL: "prepared" });
+    expect(contexts[0]?.env).not.toHaveProperty("HTTP_PROXY");
+
+    await manager.setDelegatedEgressRestricted(true);
+    await expect(
+      manager.createAgent({ provider: "doubao", cwd: workdir }, undefined, {
+        workspaceId: "workspace-a",
+      }),
+    ).rejects.toThrow(/delegated network tools/i);
+  } finally {
+    for (const agent of manager.listAgents()) {
+      if (agent.session) await manager.closeAgent(agent.id);
+    }
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("providers without the collection proxy opt-out keep the injected proxy env", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-collection-proxy-default-"));
+  const contexts: AgentLaunchContext[] = [];
+  class CaptureClient extends TestAgentClient {
+    override async createSession(
+      config: AgentSessionConfig,
+      context?: AgentLaunchContext,
+    ): Promise<AgentSession> {
+      if (context) contexts.push(context);
+      return new TestAgentSession(config);
+    }
+  }
+  const proxyEnv = { HTTPS_PROXY: "http://paseo:token@127.0.0.1:12541" };
+  const manager = new AgentManager({
+    clients: { codex: new CaptureClient() },
+    logger,
+    projectToolAuditLaunchContextFactory: async () => ({ env: proxyEnv }),
+  });
+  try {
+    await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      launchEnvOverlay: proxyEnv,
+    });
+    expect(contexts[0]?.env?.HTTPS_PROXY).toBe(proxyEnv.HTTPS_PROXY);
   } finally {
     for (const agent of manager.listAgents()) {
       if (agent.session) await manager.closeAgent(agent.id);

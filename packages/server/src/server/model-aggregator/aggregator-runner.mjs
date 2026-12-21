@@ -2767,7 +2767,7 @@ async function handleModels(res, snapshot, url) {
     .sort((a, b) => {
       const priorityA = modelPriority(a.entry);
       const priorityB = modelPriority(b.entry);
-      return priorityB - priorityA || a.index - b.index;
+      return priorityA - priorityB || a.index - b.index;
     })
     .map(({ entry }) => entry);
   sendJson(res, 200, {

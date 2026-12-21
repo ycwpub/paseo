@@ -85,7 +85,7 @@ export const AggregatorTargetModelSchema = z.object({
   maxConcurrency: z.number().int().min(1).max(MODEL_AGGREGATOR_MAX_MODEL_CONCURRENCY).optional(),
   // Optional supported reasoning levels for this model.
   reasoningEfforts: z.array(z.string().min(1).max(64)).max(20).optional(),
-  // Ordering in the aggregated /v1/models list; higher comes first, ties keep original order.
+  // Ordering in the aggregated /v1/models list; lower comes first, ties keep original order.
   // When unset, the model inherits its downstream source (target match) priority.
   priority: z
     .number()

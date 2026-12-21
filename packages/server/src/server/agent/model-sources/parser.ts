@@ -110,7 +110,7 @@ function sortModelsByPriority(models: SourceModel[]): SourceModel[] {
       if (leftPriority === rightPriority) return left.index - right.index;
       if (leftPriority === undefined) return 1;
       if (rightPriority === undefined) return -1;
-      return rightPriority - leftPriority;
+      return leftPriority - rightPriority;
     })
     .map((entry) => entry.model);
 }

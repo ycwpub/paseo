@@ -168,6 +168,12 @@ async function startMockUpstream(
   };
 }
 
+function trackResponseClose(res: ServerResponse, closed: Set<number>, id: number): void {
+  res.on("close", () => {
+    closed.add(id);
+  });
+}
+
 interface RunnerHandle {
   baseUrl: string;
   entries: () => Array<Record<string, unknown>>;
@@ -1024,6 +1030,165 @@ describe("aggregator model task concurrency", () => {
       await mock.close();
     }
   }, 20000);
+
+  it("releases the concurrency lock when the client disconnects after the request body ends", async () => {
+    let calls = 0;
+    const closed = new Set<number>();
+    const mock = await startMockUpstream(async (_req, res) => {
+      calls += 1;
+      if (calls === 1) {
+        trackResponseClose(res, closed, 1);
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(responsesSse(10));
+    });
+    const port = await freePort();
+    const runtime = {
+      host: "127.0.0.1",
+      port,
+      maxBodyBytes: 1024 * 1024,
+      targets: [
+        {
+          id: "mock",
+          name: "Mock Ark",
+          baseUrl: `http://127.0.0.1:${mock.port}/v1`,
+          auth: { type: "bearer", secret: "upstream-key" },
+          modelConcurrency: { "ep-one": 1 },
+        },
+      ],
+      routes: [
+        {
+          id: "team-main",
+          name: "team main",
+          enabled: true,
+          match: "exact",
+          pattern: "team/main",
+          priority: 100,
+          targetId: "mock",
+          modelOverride: "ep-one",
+        },
+      ],
+      defaultTargetId: "mock",
+      coordination: { lockWaitMs: 600 },
+      quota: quotaConfig({ enabled: false, concurrencyEnabled: true, groups: [] }),
+    };
+    const runner = await startRunner({ runtime });
+    try {
+      const controller = new AbortController();
+      const first = fetch(`${runner.baseUrl}/v1/responses`, {
+        ...POST_JSON({ model: "team/main", input: "hi" }),
+        signal: controller.signal,
+      });
+      await waitUntil(() => mock.captured.length === 1, 2000, "first upstream request");
+      await runner.waitForLog((entry) => entry.msg === "concurrency granted", "concurrency grant");
+      controller.abort();
+      await expect(first).rejects.toThrow();
+      await runner.waitForLog(
+        (entry) => entry.msg === "concurrency release" && entry.reason === "client_closed",
+        "client close release",
+      );
+      await waitUntil(() => closed.has(1), 2000, "upstream connection closed");
+
+      const second = await fetch(
+        `${runner.baseUrl}/v1/responses`,
+        POST_JSON({ model: "team/main", input: "hi" }),
+      );
+      expect(second.status).toBe(200);
+    } finally {
+      await runner.close();
+      await mock.close();
+    }
+  }, 15000);
+
+  it("times out an idle upstream response, releases the lock, and keeps active streams alive", async () => {
+    let calls = 0;
+    const closed = new Set<number>();
+    const mock = await startMockUpstream(async (_req, res) => {
+      calls += 1;
+      if (calls === 1) {
+        trackResponseClose(res, closed, 1);
+        return;
+      }
+      if (calls === 2) {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        for (let index = 0; index < 4; index += 1) {
+          await sleep(100);
+          res.write(`data: chunk-${index}\n\n`);
+        }
+        res.end("data: [DONE]\n\n");
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(responsesSse(10));
+    });
+    const port = await freePort();
+    const runtime = {
+      host: "127.0.0.1",
+      port,
+      maxBodyBytes: 1024 * 1024,
+      targets: [
+        {
+          id: "mock",
+          name: "Mock Ark",
+          baseUrl: `http://127.0.0.1:${mock.port}/v1`,
+          auth: { type: "bearer", secret: "upstream-key" },
+          modelConcurrency: { "ep-one": 1 },
+        },
+      ],
+      routes: [
+        {
+          id: "team-main",
+          name: "team main",
+          enabled: true,
+          match: "exact",
+          pattern: "team/main",
+          priority: 100,
+          targetId: "mock",
+          modelOverride: "ep-one",
+        },
+      ],
+      defaultTargetId: "mock",
+      coordination: { lockWaitMs: 600 },
+      quota: quotaConfig({ enabled: false, concurrencyEnabled: true, groups: [] }),
+    };
+    const runner = await startRunner({
+      runtime,
+      env: { AGGREGATOR_UPSTREAM_IDLE_TIMEOUT_MS: "250" },
+    });
+    try {
+      const stalled = await fetch(
+        `${runner.baseUrl}/v1/responses`,
+        POST_JSON({ model: "team/main", input: "hi" }),
+      );
+      expect(stalled.status).toBe(502);
+      await runner.waitForLog((entry) => entry.msg === "upstream idle timeout", "idle timeout");
+      await runner.waitForLog(
+        (entry) => entry.msg === "concurrency release" && entry.reason === "upstream_request_error",
+        "idle timeout release",
+      );
+      await waitUntil(() => closed.has(1), 2000, "stalled upstream closed");
+
+      const streamed = await fetch(
+        `${runner.baseUrl}/v1/responses`,
+        POST_JSON({ model: "team/main", input: "hi" }),
+      );
+      expect(streamed.status).toBe(200);
+      expect(await streamed.text()).toContain("chunk-3");
+
+      const third = await fetch(
+        `${runner.baseUrl}/v1/responses`,
+        POST_JSON({ model: "team/main", input: "hi" }),
+      );
+      expect(third.status).toBe(200);
+      expect(
+        runner.entries().filter((entry) => entry.msg === "upstream idle timeout"),
+      ).toHaveLength(1);
+    } finally {
+      await runner.close();
+      await mock.close();
+    }
+  }, 15000);
 
   it("uses route fallback concurrency and remote coordination locks", async () => {
     const mock = await startMockUpstream(async (_req, res) => {

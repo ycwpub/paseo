@@ -27,8 +27,7 @@ import { ForegroundPromptStart, type PendingForegroundRun } from "../agent/agent
 import { ModelFailover, isModelConcurrencyLockTimeout } from "./failover.js";
 
 export const MODEL_ROUTING_LABEL = "lark.modelRouting";
-export const MODEL_FAILOVER_CONTINUATION_PROMPT =
-  "继续当前会话中尚未完成的任务。沿用已有上下文、工具结果和已完成的操作，从中断处继续；不要重新开始原始请求，不要重复执行已完成的写入或其他有副作用的操作。结果不确定时先核查现有状态，不要盲目重试；如果缺少原始任务上下文，请说明并停止。";
+export const MODEL_FAILOVER_CONTINUATION_PROMPT = "继续";
 const DEFAULT_MULTI_MODEL_LOCK_WAIT_MS = 60_000;
 
 function withModelConcurrencyWait(

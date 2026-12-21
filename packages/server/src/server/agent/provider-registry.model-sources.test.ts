@@ -99,9 +99,9 @@ describe("registry model source overlay", () => {
         ],
       },
       sourceModels: [
-        { id: "ledger", label: "Ledger", priority: 200 },
+        { id: "ledger", label: "Ledger", priority: 50 },
         { id: "ferry-configured", label: "Ferry source", priority: 100 },
-        { id: "source-only", label: "Source only", priority: 50 },
+        { id: "source-only", label: "Source only", priority: 200 },
       ],
     });
     const catalog = await entry.fetchCatalog({ scope: "global" });

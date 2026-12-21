@@ -189,17 +189,17 @@ describe("aggregator runner source types (end-to-end)", () => {
       data: Array<Record<string, unknown>>;
     };
     // Unset model priority inherits target match priority; explicit model priority wins;
-    // ties preserve target and entry order.
+    // lower priority values come first and ties preserve target and entry order.
     const ids = json.data.map((entry) => entry.id);
     expect(ids).toEqual([
+      "ark-m-ep-msg",
+      "ark-c-ep-chat",
+      "ferry-codex-only",
+      "ark-r-ep-resp",
       "custom-manual",
       "custom-thirdparty",
-      "ark-r-ep-resp",
-      "ferry-codex-only",
-      "ark-c-ep-chat",
-      "ark-m-ep-msg",
     ]);
-    expect(json.data.map((entry) => entry.priority)).toEqual([130, 130, 120, 100, 89, 50]);
+    expect(json.data.map((entry) => entry.priority)).toEqual([50, 89, 100, 120, 130, 130]);
     const arkModel = json.data.find((entry) => entry.id === "ark-r-ep-resp")!;
     expect(arkModel.upstream_listed).toBeUndefined();
     expect(json.data.find((entry) => entry.id === "ferry-codex-only")).toMatchObject({
@@ -243,12 +243,12 @@ describe("aggregator runner source types (end-to-end)", () => {
       data: Array<{ id: string }>;
     };
     expect(responsesJson.data.map((entry) => entry.id)).toEqual([
+      "ark-m-ep-msg",
+      "ark-c-ep-chat",
+      "ferry-codex-only",
+      "ark-r-ep-resp",
       "custom-manual",
       "custom-thirdparty",
-      "ark-r-ep-resp",
-      "ferry-codex-only",
-      "ark-c-ep-chat",
-      "ark-m-ep-msg",
     ]);
 
     const messagesBefore = captured.length;
@@ -258,12 +258,12 @@ describe("aggregator runner source types (end-to-end)", () => {
       data: Array<{ id: string }>;
     };
     expect(messagesJson.data.map((entry) => entry.id)).toEqual([
+      "ark-m-ep-msg",
+      "ark-c-ep-chat",
+      "claude-only",
+      "ark-r-ep-resp",
       "custom-manual",
       "custom-thirdparty",
-      "ark-r-ep-resp",
-      "claude-only",
-      "ark-c-ep-chat",
-      "ark-m-ep-msg",
     ]);
     const catalogRequest = captured
       .slice(messagesBefore)

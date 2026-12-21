@@ -8,6 +8,14 @@ Owned：`packages/server/src/server/startup/daemon-restart-flow.ts`、`packages/
 
 验证：daemon 重启流程/飞书任务重启恢复/聚合服务定向测试 23 项、替身与群消息任务存储定向 37 项（29+8）、飞书渠道启动定向 1 项、定时任务重启恢复定向 2 项通过；`npm run typecheck --workspace=@getpaseo/server`、改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。未提交、未合并，未重启共享 6767 daemon。
 
+## 2026-12-21 model-priority-ascending
+
+模型列表优先级改为数值越小优先级越高：聚合代理 `/v1/models` 对模型条目按 `priority` 升序输出（同值保持目标与条目原顺序），Paseo OpenAI 格式模型源解析同样按 `priority` 升序排列，与 Codex 模型目录“数值越小越靠前”的约定一致。目标详情页“模型列表优先级”提示更新为“数值越小越靠前”；模型未设置优先级时仍继承下游源（目标匹配条件）优先级，来源未配置时默认 100。路由/匹配条件优先级与模型场景候选优先级未改。
+
+Owned：`packages/server/src/server/model-aggregator/{aggregator-runner.mjs,runner-source.ts,sources.integration.test.ts}`、`packages/server/src/server/agent/model-sources/{parser.ts,parser.test.ts}`、`packages/server/src/server/agent/provider-registry.model-sources.test.ts`、`packages/protocol/src/model-aggregator.ts`、`packages/app/src/provider-settings/internal/model-aggregator-target-page.tsx`；文档 `docs/product-extensions/model-aggregator.md`。
+
+验证：模型源/聚合器定向测试 8 文件 106 项通过；`npm run typecheck:server` 通过（CLI workspace 因本地缺少类型包环境报错，server/protocol/client/relay/builtin-plugins 均通过）；app typecheck 仅剩既有 e2e 缺少 server dist 报错；改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-21 model-aggregator-remote-split
 
 模型聚合代理与 Agent 接入拆分为两个功能：模型聚合代理支持本机/远端两种接入方式，远端模式填写远端 IP:端口与密钥（`aggregator-remote-key`），保存后本机模型聚合代理模块仅展示远端 IP:端口与密钥，不安装/启动本地聚合服务；Agent 接入移至“Agent 与模型”页面（`ark-provider-list.tsx` 挂载 `ModelAggregatorAgentSection`），仍配置本机 Codex、Claude Code、TRAE CLI 与 OpenCode，但可使用本机或远端聚合代理并写入对应密钥。原统一模型协调服务密钥 `model-coordination` 迁移为模型聚合代理密钥 `aggregator-access-key` 并从协调服务 secrets 删除；协调服务不再生成、保存、展示独立密钥或协调地址，直接复用聚合代理本机/远端连接设置。运行器对非回环 `/v1/*`、`/v1/models` 强制校验聚合代理密钥并在转发上游前剥离，`/model/control` 使用聚合代理密钥鉴权（兼容旧协调密钥快照）；本机回环请求保持兼容。协议新增聚合模式/远端地址/密钥状态与 `localKey`/`remoteKey` 动作，状态仅显式请求时回显密钥。

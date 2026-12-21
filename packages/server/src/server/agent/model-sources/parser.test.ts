@@ -112,7 +112,7 @@ describe("model source parser", () => {
     ]);
   });
 
-  test("orders openai models by descending priority and preserves ties", () => {
+  test("orders openai models by ascending priority and preserves ties", () => {
     const models = parseModelSourcePayload("openai", {
       data: [
         { id: "ferry-a", display_name: "Ferry A", priority: 100 },
@@ -121,8 +121,8 @@ describe("model source parser", () => {
         { id: "ferry-b", display_name: "Ferry B", priority: "100" },
       ],
     });
-    expect(models.map((model) => model.id)).toEqual(["ledger", "ferry-a", "ferry-b", "legacy"]);
-    expect(models[0]).toEqual({ id: "ledger", label: "Ledger", priority: 200 });
+    expect(models.map((model) => model.id)).toEqual(["ferry-a", "ferry-b", "ledger", "legacy"]);
+    expect(models[0]).toEqual({ id: "ferry-a", label: "Ferry A", priority: 100 });
   });
 
   test("parses custom mappings with nested items and optional fields", () => {

@@ -153,6 +153,7 @@ import {
 import { HostHooksPage } from "@/screens/settings/hooks/host-hooks-page";
 import { ToolCatalogPage } from "@/screens/settings/tools/tool-catalog-page";
 import { CliLoginProfilesSection } from "@/screens/settings/tools/cli-login-profiles-section";
+import { ResourceSourceUpdatesSection } from "@/resource-sources/resource-source-updates-section";
 import { MetadataGenerationPage } from "@/screens/settings/metadata-generation-page";
 import ProjectsScreen from "@/screens/projects-screen";
 import { MEMORY_SETTINGS_PAGE_TITLES } from "@/screens/settings/memory/memory-settings-page-titles";
@@ -362,6 +363,7 @@ function renderHostSettingsContent(
       return (
         <>
           <ToolCatalogPage serverId={view.serverId} />
+          <ResourceSourceUpdatesSection serverId={view.serverId} kind="tools" />
           <CliLoginProfilesSection serverId={view.serverId} />
         </>
       );

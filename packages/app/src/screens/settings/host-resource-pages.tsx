@@ -29,6 +29,7 @@ import { McpEditorPage, McpSection } from "./mcp/mcp-section";
 import { MemorySection } from "./memory/memory-section";
 import { MemorySettingsPage } from "./memory/memory-settings-page";
 import { PluginsSection } from "./plugins/plugins-section";
+import { ResourceSourceUpdatesSection } from "@/resource-sources/resource-source-updates-section";
 import { SkillEditorPage, SkillsSection } from "./skills/skills-section";
 import { TeamEditorPage, TeamsSection } from "./teams/teams-section";
 import {
@@ -246,6 +247,7 @@ export function HostSkillsPage({ serverId }: { serverId: string }) {
     <HostResourcePage serverId={serverId}>
       <AgentSkillsSection serverId={serverId} />
       <SkillsSection serverId={serverId} onCreate={createSkill} onEdit={editSkill} />
+      <ResourceSourceUpdatesSection serverId={serverId} kind="skills" />
     </HostResourcePage>
   );
 }

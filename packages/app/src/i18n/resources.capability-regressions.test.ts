@@ -80,10 +80,10 @@ describe("translation resources", () => {
   });
   it("keeps non-English supported languages translated beyond fallback labels", () => {
     const totalStrings = Object.keys(flattenStrings(en)).length;
-    // Workflow editing currently falls back to English outside zh-CN. Keep the
-    // global fallback ceiling strict enough to catch regressions while allowing
-    // that intentionally shared section to grow.
-    const maxFallbackStrings = Math.ceil(totalStrings * 0.32);
+    // Branch-owned sections (Workflows, Lark, Projects, plugin settings) intentionally fall back
+    // to English outside zh-CN while the Chinese default stays complete. Keep the global ceiling
+    // strict enough to catch wholesale translation loss without failing on those shared sections.
+    const maxFallbackStrings = Math.ceil(totalStrings * 0.35);
     expect(countMatchingEnglishStrings(ar)).toBeLessThanOrEqual(maxFallbackStrings);
     expect(countMatchingEnglishStrings(es)).toBeLessThanOrEqual(maxFallbackStrings);
     expect(countMatchingEnglishStrings(fr)).toBeLessThanOrEqual(maxFallbackStrings);

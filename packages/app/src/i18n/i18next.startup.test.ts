@@ -55,12 +55,12 @@ function runStartupProbe(actions = "") {
 }
 
 describe("bundled translation startup", () => {
-  it("evaluates and registers only English before a language is selected", () => {
+  it("evaluates and registers only the default Chinese bundle and English fallback", () => {
     expect(runStartupProbe()).toMatchObject({
-      evaluated: ["en"],
-      registered: ["en"],
-      language: "en",
-      cancel: "Cancel",
+      evaluated: ["en", "zh-CN"],
+      registered: ["zh-CN", "en"],
+      language: "zh-CN",
+      cancel: "取消",
     });
   });
 
@@ -79,11 +79,12 @@ describe("bundled translation startup", () => {
       i18n.changeLanguage(${JSON.stringify(locale)});
       if (i18n.language !== ${JSON.stringify(locale)}) throw new Error("Language selection became asynchronous");
       i18n.changeLanguage("en");
+      i18n.changeLanguage("zh-CN");
       i18n.changeLanguage(${JSON.stringify(locale)});
     `);
     expect(result).toEqual({
-      evaluated: ["en", locale],
-      registered: ["en", locale],
+      evaluated: locale === "zh-CN" ? ["en", "zh-CN"] : ["en", "zh-CN", locale],
+      registered: locale === "zh-CN" ? ["zh-CN", "en"] : ["zh-CN", "en", locale],
       language: locale,
       cancel,
       fallback: "English fallback",

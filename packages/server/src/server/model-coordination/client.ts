@@ -1,5 +1,6 @@
 import type { Logger } from "pino";
 import {
+  MODEL_COORDINATION_CONCURRENCY_PATH,
   MODEL_COORDINATION_HEALTH_PATH,
   MODEL_COORDINATION_LOCK_ACQUIRE_PATH,
   MODEL_COORDINATION_LOCK_RENEW_PATH,
@@ -7,6 +8,7 @@ import {
   MODEL_COORDINATION_QUOTA_ACQUIRE_PATH,
   MODEL_COORDINATION_QUOTA_RELEASE_PATH,
   MODEL_COORDINATION_QUOTA_SETTLE_PATH,
+  type ModelCoordinationConcurrencyGrant,
 } from "@getpaseo/protocol/model-coordination";
 import { LocalModelCoordinator } from "./local-coordinator.js";
 import {
@@ -77,7 +79,29 @@ export interface AcquireModelLockInput {
   limit: number;
   ttlMs?: number;
   waitTimeoutMs?: number;
+  priority?: number;
   signal?: AbortSignal;
+}
+
+function remoteLockAcquirePayload(
+  input: AcquireModelLockInput,
+  ttlMs: number,
+  slice: number,
+): Record<string, unknown> {
+  return {
+    key: input.key,
+    limit: input.limit,
+    ttlMs,
+    timeoutMs: slice,
+    priority: input.priority ?? 0,
+  };
+}
+
+function isRetryableLockError(error: unknown): boolean {
+  return (
+    error instanceof ModelCoordinationTimeoutError ||
+    error instanceof ModelCoordinationUnavailableError
+  );
 }
 
 export interface AcquireModelLockWithRetryInput extends AcquireModelLockInput {
@@ -124,6 +148,11 @@ export class ModelCoordinationClient {
   private readonly sliceMs: number;
   private readonly logger: Pick<Logger, "warn" | "info" | "debug"> | undefined;
   private readonly settingsProvider: () => Promise<ModelCoordinationClientSettings>;
+  private concurrencyCache: {
+    models: ModelCoordinationConcurrencyGrant[];
+    expiresAt: number;
+  } | null = null;
+  private concurrencyInFlight: Promise<ModelCoordinationConcurrencyGrant[]> | null = null;
 
   constructor(options: ModelCoordinationClientOptions = {}) {
     this.service = options.service ?? getModelCoordinationService(options.home);
@@ -137,6 +166,59 @@ export class ModelCoordinationClient {
 
   settings(): Promise<ModelCoordinationClientSettings> {
     return this.settingsProvider();
+  }
+
+  /**
+   * Fetch model-level concurrency grants delivered by the aggregator. Remote
+   * failures are reported instead of silently falling back to local state.
+   */
+  async listModelConcurrency(): Promise<ModelCoordinationConcurrencyGrant[]> {
+    const cached = this.concurrencyCache;
+    if (cached && cached.expiresAt > this.now()) return cached.models;
+    if (this.concurrencyInFlight) return this.concurrencyInFlight;
+    const load = (async () => {
+      const settings = await this.settings();
+      if (!settings.url || !settings.secret) {
+        const models: ModelCoordinationConcurrencyGrant[] = [];
+        this.concurrencyCache = { models, expiresAt: this.now() + 30_000 };
+        return models;
+      }
+      try {
+        const response = await this.getRemote({
+          url: settings.url,
+          secret: settings.secret,
+          requestPath: MODEL_COORDINATION_CONCURRENCY_PATH,
+          timeoutMs: 5000,
+        });
+        const raw = Array.isArray(response.models) ? response.models : [];
+        const models = raw
+          .map((entry) => {
+            if (!entry || typeof entry !== "object") return null;
+            const record = entry as Record<string, unknown>;
+            const limit = Number(record.limit);
+            const key = typeof record.key === "string" ? record.key : "";
+            const aliases = Array.isArray(record.models)
+              ? record.models.filter((item): item is string => typeof item === "string")
+              : [];
+            if (!key || aliases.length === 0 || !Number.isFinite(limit) || limit <= 0) return null;
+            return { key, limit: Math.floor(limit), models: aliases };
+          })
+          .filter((entry): entry is ModelCoordinationConcurrencyGrant => entry !== null);
+        this.concurrencyCache = { models, expiresAt: this.now() + 30_000 };
+        return models;
+      } catch (error) {
+        throw new ModelCoordinationUnavailableError(
+          `模型并发令牌配置不可用：${(error as Error)?.message ?? "未知错误"}`,
+          error,
+        );
+      }
+    })();
+    this.concurrencyInFlight = load;
+    try {
+      return await load;
+    } finally {
+      if (this.concurrencyInFlight === load) this.concurrencyInFlight = null;
+    }
   }
 
   async acquireQuota(
@@ -184,17 +266,17 @@ export class ModelCoordinationClient {
       const attempt = await this.tryAcquireRemoteLock(settings, input, ttlMs, deadline);
       if (attempt.kind === "lease") return attempt.lease;
       this.logger?.warn(
-        { err: attempt.error, key: input.key, fallbackLocal: settings.fallbackLocal },
-        "Model lock coordinator unavailable",
+        { err: attempt.error, key: input.key },
+        "Model lock coordinator unavailable; refusing local fallback",
       );
-      if (!settings.fallbackLocal) {
-        throw new ModelCoordinationUnavailableError(
-          `模型协调服务不可达，且已禁用本地回退：${(attempt.error as Error)?.message ?? "未知错误"}`,
-          attempt.error,
-        );
-      }
-    } else if (settings.url && !settings.fallbackLocal) {
-      throw new ModelCoordinationUnavailableError("模型协调服务缺少共享密钥，且已禁用本地回退");
+      // A local lock would only serialize this host and silently break the
+      // cross-host model concurrency guarantee, so never degrade to it.
+      throw new ModelCoordinationUnavailableError(
+        `模型协调服务不可达：${(attempt.error as Error)?.message ?? "未知错误"}`,
+        attempt.error,
+      );
+    } else if (settings.url) {
+      throw new ModelCoordinationUnavailableError("模型协调服务缺少共享密钥");
     }
     return this.acquireLocalLock(input, ttlMs, deadline);
   }
@@ -229,10 +311,11 @@ export class ModelCoordinationClient {
           limit: input.limit,
           ...(input.ttlMs !== undefined ? { ttlMs: input.ttlMs } : {}),
           waitTimeoutMs,
+          priority: input.priority ?? 0,
           ...(input.signal ? { signal: input.signal } : {}),
         });
       } catch (error) {
-        if (!(error instanceof ModelCoordinationTimeoutError)) throw error;
+        if (!isRetryableLockError(error)) throw error;
         attempt += 1;
         const now = this.now();
         if (deadline !== Infinity && now >= deadline) throw error;
@@ -330,7 +413,7 @@ export class ModelCoordinationClient {
           url: settings.url!,
           secret: settings.secret!,
           requestPath: MODEL_COORDINATION_LOCK_ACQUIRE_PATH,
-          payload: { key: input.key, limit: input.limit, ttlMs, timeoutMs: slice },
+          payload: remoteLockAcquirePayload(input, ttlMs, slice),
           timeoutMs: slice + 5000,
           signal: input.signal,
         });
@@ -435,6 +518,7 @@ export class ModelCoordinationClient {
       limit: input.limit,
       ttlMs,
       timeoutMs: remaining,
+      priority: input.priority ?? 0,
       signal: input.signal,
     });
     if (local.status === "cancelled") throw this.abortLock(input.key);
@@ -554,6 +638,37 @@ export class ModelCoordinationClient {
         }
       },
     };
+  }
+
+  private async getRemote(input: {
+    url: string;
+    secret: string;
+    requestPath: string;
+    timeoutMs: number;
+  }): Promise<Record<string, unknown>> {
+    const url = `${input.url.replace(/\/+$/u, "")}${input.requestPath}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.max(1000, input.timeoutMs));
+    try {
+      const response = await this.fetchImpl(url, {
+        method: "GET",
+        headers: { authorization: `Bearer ${input.secret}` },
+        signal: controller.signal,
+      });
+      const text = await response.text();
+      let json: Record<string, unknown>;
+      try {
+        json = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        json = {};
+      }
+      if (!response.ok) {
+        throw new Error(`model coordination HTTP ${response.status}: ${text.slice(0, 200)}`);
+      }
+      return json ?? {};
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private async postRemote(input: {

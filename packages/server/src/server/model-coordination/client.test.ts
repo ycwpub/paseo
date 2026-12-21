@@ -48,27 +48,62 @@ describe("ModelCoordinationClient", () => {
     client.close();
   });
 
-  it("falls back to a local lock when the coordinator is unreachable if allowed", async () => {
+  it("never falls back to a local lock when the remote coordinator is unreachable", async () => {
     const fetchImpl = vi.fn(async () => {
       throw new Error("ECONNREFUSED");
     });
-    const allowed = new ModelCoordinationClient({
-      settingsProvider: async () => settings({ fallbackLocal: true }),
-      fetch: fetchImpl as unknown as typeof fetch,
-    });
-    const lease = await allowed.acquireLock({ key: "model:local", limit: 1, waitTimeoutMs: 1000 });
-    expect(lease.token).toBeTruthy();
-    await lease.release();
-    allowed.close();
+    for (const fallbackLocal of [true, false]) {
+      const client = new ModelCoordinationClient({
+        settingsProvider: async () => settings({ fallbackLocal }),
+        fetch: fetchImpl as unknown as typeof fetch,
+      });
+      await expect(
+        client.acquireLock({ key: "model:local", limit: 1, waitTimeoutMs: 1000 }),
+      ).rejects.toBeInstanceOf(ModelCoordinationUnavailableError);
+      client.close();
+    }
+  });
 
-    const denied = new ModelCoordinationClient({
-      settingsProvider: async () => settings({ fallbackLocal: false }),
+  it("forwards lock priority to the remote coordinator and reads model concurrency grants", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (url.endsWith("/locks/acquire")) {
+        return new Response(
+          JSON.stringify({ status: "granted", token: "tok-2", expiresAt: Date.now() + 70_000 }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/model/control/concurrency")) {
+        return new Response(
+          JSON.stringify({
+            models: [{ key: "turn:model:ep-1", limit: 1, models: ["ep-1", "ledger-ep-1"] }],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    const client = new ModelCoordinationClient({
+      settingsProvider: async () => settings(),
       fetch: fetchImpl as unknown as typeof fetch,
     });
-    await expect(
-      denied.acquireLock({ key: "model:local", limit: 1, waitTimeoutMs: 1000 }),
-    ).rejects.toBeInstanceOf(ModelCoordinationUnavailableError);
-    denied.close();
+    const lease = await client.acquireLock({
+      key: "turn:model:ep-1",
+      limit: 1,
+      priority: 100,
+      waitTimeoutMs: 1000,
+    });
+    expect(lease.token).toBe("tok-2");
+    await lease.release();
+    expect(JSON.parse(String(calls[0]!.init?.body))).toMatchObject({ priority: 100 });
+
+    const grants = await client.listModelConcurrency();
+    expect(grants).toEqual([{ key: "turn:model:ep-1", limit: 1, models: ["ep-1", "ledger-ep-1"] }]);
+    // Cached within TTL.
+    await client.listModelConcurrency();
+    expect(calls.filter((call) => call.url.endsWith("/model/control/concurrency"))).toHaveLength(1);
+    client.close();
   });
 
   it("waits for a local lock until timeout and honors abort", async () => {

@@ -303,6 +303,7 @@ const LOCK_COORDINATOR_PATHS = {
   release: `${COORDINATION_CONTROL_PREFIX}/locks/release`,
   health: `${COORDINATION_CONTROL_PREFIX}/locks/health`,
 };
+const CONCURRENCY_COORDINATOR_PATH = `${COORDINATION_CONTROL_PREFIX}/concurrency`;
 
 function normalizeCoordinatorPathname(pathname) {
   if (pathname.startsWith(`${COORDINATION_CONTROL_PREFIX}/`)) return pathname;
@@ -563,12 +564,13 @@ class LockManager {
     return { token, expiresAt: lease.expiresAt };
   }
 
-  acquire({ key, limit, ttlMs, timeoutMs, signal }) {
+  acquire({ key, limit, ttlMs, timeoutMs, priority, signal }) {
     const normalized = {
       key: String(key || "").slice(0, 256),
       limit: Math.max(1, Math.floor(Number(limit) || 0)),
       ttlMs: Math.max(1000, Math.floor(Number(ttlMs) || 600_000)),
       timeoutMs: Math.max(0, Math.floor(Number(timeoutMs) || 0)),
+      priority: Math.max(0, Math.floor(Number(priority) || 0)),
     };
     if (!normalized.key || !Number.isFinite(Number(limit))) {
       return Promise.resolve({ status: "invalid" });
@@ -584,10 +586,13 @@ class LockManager {
       });
     }
     return new Promise((resolve) => {
+      this.counter += 1;
       const waiter = {
         key: normalized.key,
         limit: normalized.limit,
         ttlMs: normalized.ttlMs,
+        priority: normalized.priority,
+        seq: this.counter,
         startedAt: now,
         deadline: normalized.timeoutMs > 0 ? now + normalized.timeoutMs : Infinity,
         settled: false,
@@ -606,6 +611,7 @@ class LockManager {
         waiter.cleanup = () => signal.removeEventListener("abort", onAbort);
       }
       state.waiters.push(waiter);
+      state.waiters.sort((a, b) => b.priority - a.priority || a.seq - b.seq);
       log({
         level: "info",
         msg: "lock wait",
@@ -1000,6 +1006,10 @@ function coordinationLockTimeoutMs(snapshot) {
 
 function resolveModelConcurrency(snapshot, resolved, incomingModel) {
   if (snapshot?.quota?.concurrencyEnabled !== true) return undefined;
+  // Client-owned model concurrency: Paseo acquires the model-level turn lock
+  // before starting a turn, so the proxy must not add a second request-level lock
+  // on the same permit (it would deadlock or double-serialize).
+  if (snapshot?.quota?.concurrencyOwner === "client") return undefined;
   const target = resolved?.target;
   if (!target) return undefined;
   const upstreamModel =
@@ -1018,6 +1028,54 @@ function resolveModelConcurrency(snapshot, resolved, incomingModel) {
     limit: Math.max(1, Math.floor(limit)),
     maxWaitMs: coordinationLockTimeoutMs(snapshot),
   };
+}
+
+/**
+ * Model-level concurrency grants consumed by Paseo clients before starting an
+ * agent turn. Granularity is the upstream model ID; exposed aliases are included
+ * so callers can match the model name they send to the proxy.
+ */
+function resolveModelConcurrencyGrants(snapshot) {
+  if (snapshot?.quota?.concurrencyEnabled !== true) return [];
+  const targets = Array.isArray(snapshot?.targets) ? snapshot.targets : [];
+  const routes = effectiveRoutes(snapshot);
+  const grants = new Map();
+  for (const target of targets) {
+    if (!target || !isTargetEnabled(target)) continue;
+    const limits =
+      target.modelConcurrency && typeof target.modelConcurrency === "object"
+        ? target.modelConcurrency
+        : {};
+    for (const [model, rawLimit] of Object.entries(limits)) {
+      const limit = Number(rawLimit);
+      if (!model || !Number.isFinite(limit) || limit <= 0) continue;
+      const key = `turn:model:${model}`;
+      const existing = grants.get(key);
+      const grant = existing ?? { key, limit: Math.floor(limit), models: new Set() };
+      grant.limit = Math.min(grant.limit, Math.floor(limit));
+      grant.models.add(model);
+      const mapping = target.modelMapping || {};
+      const prefix = typeof mapping.prefix === "string" ? mapping.prefix : "";
+      let exposed = `${prefix}${model}`;
+      for (const [upstream, renamed] of Object.entries(mapping.renames || {})) {
+        if (upstream === model && typeof renamed === "string" && renamed) exposed = renamed;
+      }
+      for (const route of routes) {
+        if (!route || route.enabled === false || route.targetId !== target.id) continue;
+        if (route.modelOverride === model) {
+          if (route.match === "exact" && typeof route.pattern === "string") grant.models.add(route.pattern);
+          continue;
+        }
+        if (routeMatches(route, exposed)) grant.models.add(exposed);
+      }
+      grants.set(key, grant);
+    }
+  }
+  return [...grants.values()].map((grant) => ({
+    key: grant.key,
+    limit: grant.limit,
+    models: [...grant.models],
+  }));
 }
 
 function resolveQuota(snapshot, resolved, body, incomingModel) {
@@ -1393,28 +1451,20 @@ async function lockCoordinatorAttempt(params) {
 }
 
 function fallbackToLocalLockCoordinator(options, args, startedAt, lastError) {
-  const { secret, fallbackLocal } = options;
-  const { key, limit, timeoutMs, signal } = args;
+  // A local lock only serializes this process and would silently break the
+  // cross-host concurrency guarantee, so remote coordinator failures fail closed.
+  const { secret } = options;
   const started = startedAt ?? Date.now();
   if (!secret) {
-    log({ level: "warn", msg: "lock coordinator secret missing", fallbackLocal });
-    if (!fallbackLocal) return { status: "timeout", waitedMs: 0 };
-  } else if (lastError !== undefined) {
-    log({
-      level: "warn",
-      msg: "lock coordinator unavailable",
-      error: String(lastError?.message || lastError),
-      fallbackLocal,
-    });
-    if (!fallbackLocal) return { status: "timeout", waitedMs: Date.now() - started };
+    log({ level: "warn", msg: "lock coordinator secret missing; refusing local fallback" });
+    return { status: "timeout", waitedMs: 0 };
   }
-  const remaining = timeoutMs <= 0 ? 0 : Math.max(0, timeoutMs - Math.max(0, Date.now() - started));
-  return acquireLocalConcurrencyLock({
-    key,
-    limit,
-    timeoutMs: remaining,
-    signal,
+  log({
+    level: "warn",
+    msg: "lock coordinator unavailable; refusing local fallback",
+    error: String(lastError?.message || lastError),
   });
+  return { status: "timeout", waitedMs: Date.now() - started };
 }
 
 async function acquireLockFromCoordinator(options, args) {
@@ -1753,11 +1803,13 @@ async function handleCoordinatorLockAcquire(res, payload) {
     return;
   }
   const controller = abortCoordinatorOnClose(res);
+  const priority = Number(payload.priority ?? 0);
   const result = await lockManager.acquire({
     key,
     limit,
     ttlMs,
     timeoutMs,
+    priority: Number.isFinite(priority) && priority > 0 ? Math.floor(priority) : 0,
     signal: controller.signal,
   });
   if (res.writableEnded || res.destroyed || controller.signal.aborted) return;
@@ -1821,6 +1873,10 @@ async function handleQuotaCoordinatorRequest(req, res) {
     }
     if (pathname === LOCK_COORDINATOR_PATHS.health) {
       sendJson(res, 200, { ok: true, service: "paseo-model-lock-coordinator" });
+      return;
+    }
+    if (pathname === CONCURRENCY_COORDINATOR_PATH) {
+      sendJson(res, 200, { models: resolveModelConcurrencyGrants(snapshot) });
       return;
     }
     sendJson(res, 404, { error: { message: "not found" } });

@@ -100,6 +100,7 @@ import {
   PARENT_SERVER_ID_LABEL,
 } from "@getpaseo/protocol/agent-labels";
 import type { Logger } from "pino";
+import { MODEL_COORDINATION_LOCK_PRIORITY_RESUME } from "@getpaseo/protocol/model-coordination";
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import {
   assertExpectedParent,
@@ -817,7 +818,11 @@ export interface AgentManagerOptions {
     waitTimeoutMs?: number;
     /** 为 true 时只尝试一次，不在获取层内部重试（多模型由路由层切换候选与重试）。 */
     singleAttempt?: boolean;
+    /** 恢复型重新申请使用更高优先级，以尽快接回被暂停的 turn。 */
+    priority?: number;
   }) => Promise<{ release: () => Promise<void> } | null>;
+  /** 工具持续执行多久后提前释放模型并发锁（默认 30 秒）。 */
+  modelConcurrencyToolReleaseAfterMs?: number;
 }
 
 export type ActiveTurnSteerDispatchResult =
@@ -1567,6 +1572,167 @@ interface ArkOverloadRetryChain {
   resolve: (outcome: ArkOverloadRetryOutcome) => void;
 }
 
+interface TurnModelConcurrencyLease {
+  release: () => Promise<void>;
+}
+
+const DEFAULT_TURN_MODEL_TOOL_RELEASE_AFTER_MS = 30_000;
+
+function resolveTurnModelToolReleaseAfterMs(value: number | undefined): number {
+  return value ?? DEFAULT_TURN_MODEL_TOOL_RELEASE_AFTER_MS;
+}
+
+/**
+ * Turn-level model concurrency guard. It owns the model lock during an agent
+ * turn, releases it while waiting for approval/user input or a long tool run,
+ * and re-acquires it with elevated priority when the turn resumes.
+ */
+class TurnModelConcurrencyGuard {
+  private lease: TurnModelConcurrencyLease | null;
+  private pausedReason: string | null = null;
+  private disposed = false;
+  private resuming: Promise<void> | null = null;
+  private toolTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly runningTools = new Set<string>();
+  private readonly pendingPermissionIds = new Set<string>();
+  private readonly controller = new AbortController();
+
+  constructor(
+    private readonly params: {
+      agentId: string;
+      lease: TurnModelConcurrencyLease;
+      acquire: (signal: AbortSignal) => Promise<TurnModelConcurrencyLease | null>;
+      toolReleaseAfterMs: number;
+      logger: Logger;
+    },
+  ) {
+    this.lease = params.lease;
+  }
+
+  async onStreamEvent(event: AgentStreamEvent): Promise<void> {
+    if (this.disposed) return;
+    if (event.type === "permission_requested") {
+      this.pendingPermissionIds.add(event.request.id);
+      await this.pause("permission");
+      return;
+    }
+    if (event.type === "permission_resolved") {
+      this.pendingPermissionIds.delete(event.requestId);
+      if (this.pausedReason === "permission" && this.pendingPermissionIds.size === 0) {
+        await this.resume("permission-resolved");
+      }
+      return;
+    }
+    if (event.type !== "timeline" || event.item.type !== "tool_call") return;
+    const item = event.item;
+    if (item.status === "running") {
+      this.runningTools.add(item.callId);
+      this.armToolTimer();
+      return;
+    }
+    this.runningTools.delete(item.callId);
+    if (this.runningTools.size === 0) this.clearToolTimer();
+    if (this.pausedReason === "tool" && this.runningTools.size === 0) {
+      await this.resume("tool-finished");
+    }
+  }
+
+  async onPermissionResponded(requestId: string): Promise<void> {
+    this.pendingPermissionIds.delete(requestId);
+    if (this.pendingPermissionIds.size === 0) {
+      await this.resume("permission-response");
+    }
+  }
+
+  async pause(reason: string): Promise<void> {
+    if (this.disposed || this.pausedReason) return;
+    this.pausedReason = reason;
+    this.clearToolTimer();
+    const lease = this.lease;
+    this.lease = null;
+    if (!lease) return;
+    try {
+      await lease.release();
+    } catch (error) {
+      this.params.logger.warn(
+        { err: error, agentId: this.params.agentId, reason },
+        "Failed to release model concurrency lease while waiting",
+      );
+    }
+  }
+
+  async resume(reason: string): Promise<void> {
+    if (this.disposed || !this.pausedReason) return;
+    if (this.resuming) {
+      await this.resuming;
+      return;
+    }
+    const task = (async () => {
+      const lease = await this.params.acquire(this.controller.signal);
+      if (this.disposed) {
+        await lease?.release();
+        return;
+      }
+      this.lease = lease;
+      this.pausedReason = null;
+      if (this.runningTools.size > 0) this.armToolTimer();
+      this.params.logger.info(
+        { agentId: this.params.agentId, reason },
+        "Re-acquired model concurrency lease for resumed turn",
+      );
+    })();
+    this.resuming = task;
+    try {
+      await task;
+    } finally {
+      if (this.resuming === task) this.resuming = null;
+    }
+  }
+
+  async dispose(): Promise<void> {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.clearToolTimer();
+    this.controller.abort();
+    if (this.resuming) {
+      try {
+        await this.resuming;
+      } catch {
+        /* resumption errors are already reported to the caller */
+      }
+    }
+    const lease = this.lease;
+    this.lease = null;
+    if (!lease) return;
+    try {
+      await lease.release();
+    } catch (error) {
+      this.params.logger.warn(
+        { err: error, agentId: this.params.agentId },
+        "Failed to release model concurrency lease",
+      );
+    }
+  }
+
+  private armToolTimer(): void {
+    if (this.toolTimer || this.disposed || this.pausedReason) return;
+    this.toolTimer = setTimeout(
+      () => {
+        this.toolTimer = null;
+        if (this.runningTools.size > 0) void this.pause("tool");
+      },
+      Math.max(1, this.params.toolReleaseAfterMs),
+    );
+    this.toolTimer.unref?.();
+  }
+
+  private clearToolTimer(): void {
+    if (!this.toolTimer) return;
+    clearTimeout(this.toolTimer);
+    this.toolTimer = null;
+  }
+}
+
 export class AgentManager {
   private readonly resumeEnvironments = new WeakMap<AgentSession, Record<string, string>>();
   private readonly temporaryResumeSessions = new WeakSet<AgentSession>();
@@ -1669,6 +1835,8 @@ export class AgentManager {
   private readonly acquireModelConcurrencyLease:
     | AgentManagerOptions["acquireModelConcurrencyLease"]
     | undefined;
+  private readonly modelConcurrencyToolReleaseAfterMs: number;
+  private readonly activeTurnModelConcurrencyGuards = new Map<string, TurnModelConcurrencyGuard>();
   private acceptingAgentRegistrations = true;
   private readonly runWorkspaceActivity?: WorkspaceActivityRunner;
   private readonly runWorkspaceLaunch?: WorkspaceActivityRunner;
@@ -1706,6 +1874,9 @@ export class AgentManager {
     this.resolveWorkspaceProjectResourceApproval = options.resolveWorkspaceProjectResourceApproval;
     this.resolveArkOverloadAutoContinueMs = options.resolveArkOverloadAutoContinueMs;
     this.acquireModelConcurrencyLease = options.acquireModelConcurrencyLease;
+    this.modelConcurrencyToolReleaseAfterMs = resolveTurnModelToolReleaseAfterMs(
+      options.modelConcurrencyToolReleaseAfterMs,
+    );
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
     this.logger = options.logger.child({ module: "agent", component: "agent-manager" });
     this.rescueTimeouts = {
@@ -7351,6 +7522,9 @@ export class AgentManager {
         return;
       }
       const { turnId, effectivePrompt, turnGitBaseline, modelConcurrencyLease } = startedTurn;
+      const modelConcurrencyGuard = modelConcurrencyLease
+        ? this.createTurnModelConcurrencyGuard(agent, modelConcurrencyLease)
+        : null;
       try {
         if (turnGitBaseline)
           this.turnGitBaselines.set(this.turnGitBaselineKey(agentId, turnId), turnGitBaseline);
@@ -7399,6 +7573,7 @@ export class AgentManager {
           };
           yield acceptedTurnStartedEvent;
           for await (const event of turnStream.events(isTurnTerminalEvent)) {
+            if (modelConcurrencyGuard) await modelConcurrencyGuard.onStreamEvent(event);
             yield event;
           }
         } finally {
@@ -7411,7 +7586,11 @@ export class AgentManager {
           }
         }
       } finally {
-        await modelConcurrencyLease?.release();
+        if (modelConcurrencyGuard) {
+          await this.disposeTurnModelConcurrencyGuard(agentId, modelConcurrencyGuard);
+        } else {
+          await modelConcurrencyLease?.release();
+        }
       }
     }.call(this);
 
@@ -7503,6 +7682,9 @@ export class AgentManager {
         recoveryCheck,
       });
       const { turnId, modelConcurrencyLease } = startedOwned;
+      const modelConcurrencyGuard = modelConcurrencyLease
+        ? this.createTurnModelConcurrencyGuard(agent, modelConcurrencyLease)
+        : null;
       try {
         try {
           this.assertPendingRecoveryOwner(agent, pendingRun, session, recoveryCheck);
@@ -7589,6 +7771,7 @@ export class AgentManager {
           };
           yield acceptedTurnStartedEvent;
           for await (const event of turnStream.events(isTurnTerminalEvent)) {
+            if (modelConcurrencyGuard) await modelConcurrencyGuard.onStreamEvent(event);
             yield event;
           }
         } finally {
@@ -7601,11 +7784,55 @@ export class AgentManager {
           }
         }
       } finally {
-        await modelConcurrencyLease?.release();
+        if (modelConcurrencyGuard) {
+          await this.disposeTurnModelConcurrencyGuard(agentId, modelConcurrencyGuard);
+        } else {
+          await modelConcurrencyLease?.release();
+        }
       }
     }.call(this);
 
     return streamForwarder;
+  }
+
+  private createTurnModelConcurrencyGuard(
+    agent: ActiveManagedAgent,
+    lease: TurnModelConcurrencyLease,
+  ): TurnModelConcurrencyGuard {
+    const guard = new TurnModelConcurrencyGuard({
+      agentId: agent.id,
+      lease,
+      acquire: (signal) => this.acquireResumeModelConcurrencyLease(agent, signal),
+      toolReleaseAfterMs: this.modelConcurrencyToolReleaseAfterMs,
+      logger: this.logger,
+    });
+    this.activeTurnModelConcurrencyGuards.set(agent.id, guard);
+    return guard;
+  }
+
+  private async acquireResumeModelConcurrencyLease(
+    agent: ActiveManagedAgent,
+    signal: AbortSignal,
+  ): Promise<TurnModelConcurrencyLease | null> {
+    const acquire = this.acquireModelConcurrencyLease;
+    if (!acquire) return null;
+    return acquire({
+      agentId: agent.id,
+      provider: agent.provider,
+      model: agent.runtimeInfo?.model ?? agent.config.model ?? null,
+      signal,
+      priority: MODEL_COORDINATION_LOCK_PRIORITY_RESUME,
+    });
+  }
+
+  private async disposeTurnModelConcurrencyGuard(
+    agentId: string,
+    guard: TurnModelConcurrencyGuard,
+  ): Promise<void> {
+    if (this.activeTurnModelConcurrencyGuards.get(agentId) === guard) {
+      this.activeTurnModelConcurrencyGuards.delete(agentId);
+    }
+    await guard.dispose();
   }
 
   private publishAcceptedForegroundPrompt(
@@ -8173,6 +8400,9 @@ export class AgentManager {
     agent.inFlightPermissionResponses.add(requestId);
 
     try {
+      // A permission wait pauses the turn's model lock; re-acquire it with high
+      // priority before letting the provider continue.
+      await this.activeTurnModelConcurrencyGuards.get(agentId)?.onPermissionResponded(requestId);
       const frameworkHandler = this.frameworkPermissionHandlers.get(agentId)?.get(requestId);
       if (frameworkHandler) {
         this.frameworkPermissionHandlers.get(agentId)?.delete(requestId);

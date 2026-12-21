@@ -91,6 +91,63 @@ describe("LocalModelCoordinator", () => {
     coordinator.releaseLock("model:lock", second.token);
   });
 
+  it("lets higher-priority waiters jump the queue while keeping FIFO within a priority", async () => {
+    const coordinator = create();
+    const first = await coordinator.acquireLock({
+      key: "model:priority",
+      limit: 1,
+      ttlMs: 5000,
+      timeoutMs: 1000,
+    });
+    if (first.status !== "granted" || !first.token) throw new Error("expected lock");
+
+    const normalA = coordinator.acquireLock({
+      key: "model:priority",
+      limit: 1,
+      ttlMs: 5000,
+      timeoutMs: 1000,
+    });
+    const normalB = coordinator.acquireLock({
+      key: "model:priority",
+      limit: 1,
+      ttlMs: 5000,
+      timeoutMs: 1000,
+    });
+    const resumed = coordinator.acquireLock({
+      key: "model:priority",
+      limit: 1,
+      ttlMs: 5000,
+      timeoutMs: 1000,
+      priority: 100,
+    });
+
+    coordinator.releaseLock("model:priority", first.token);
+    const resumedGrant = await resumed;
+    expect(resumedGrant.status).toBe("granted");
+    if (resumedGrant.status !== "granted" || !resumedGrant.token) {
+      throw new Error("expected resumed lock");
+    }
+    coordinator.releaseLock("model:priority", resumedGrant.token);
+
+    const normalAGrant = await normalA;
+    expect(normalAGrant.status).toBe("granted");
+    if (normalAGrant.status !== "granted" || !normalAGrant.token) {
+      throw new Error("expected normal A lock");
+    }
+    let normalBGranted = false;
+    void normalB.then((grant) => {
+      normalBGranted = grant.status === "granted";
+      if (grant.status === "granted" && grant.token) {
+        coordinator.releaseLock("model:priority", grant.token);
+      }
+    });
+    await Promise.resolve();
+    expect(normalBGranted).toBe(false);
+    coordinator.releaseLock("model:priority", normalAGrant.token);
+    await normalB;
+    expect(normalBGranted).toBe(true);
+  });
+
   it("allows parallel locks for distinct keys and different limit slots", async () => {
     const coordinator = create();
     const a = await coordinator.acquireLock({

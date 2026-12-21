@@ -5146,19 +5146,16 @@ test("getTimelineRows falls back to the in-memory timeline when no durable store
 
   await expect(manager.getTimelineRows(snapshot.id)).resolves.toEqual([
     {
-      seq: 1,
-      timestamp: expect.any(String),
-      item: {
-        type: "assistant_message",
-        text: "row one",
-      },
-    },
-    {
       seq: 2,
+      seqStart: 1,
+      seqEnd: 2,
+      sourceSeqRanges: [{ startSeq: 1, endSeq: 2 }],
+      collapsed: ["assistant_merge"],
+      provider: "codex",
       timestamp: expect.any(String),
       item: {
         type: "assistant_message",
-        text: "row two",
+        text: "row onerow two",
       },
     },
   ]);
@@ -11113,6 +11110,180 @@ test("cancels a queued model concurrency wait without starting the provider turn
     controller.abort();
     await expect(run).rejects.toThrow(/aborted/i);
     expect(startSpy).not.toHaveBeenCalled();
+  } finally {
+    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("releases the model concurrency lease while waiting for permission and reacquires with high priority", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-model-lock-permission-"));
+  const releaseFirst = vi.fn(async () => {});
+  const releaseSecond = vi.fn(async () => {});
+  const acquire = vi
+    .fn()
+    .mockResolvedValueOnce({ release: releaseFirst })
+    .mockResolvedValueOnce({ release: releaseSecond });
+
+  class PermissionLeaseSession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      const turnId = "turn-perm-lease";
+      setTimeout(() => {
+        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "permission_requested",
+          provider: this.provider,
+          request: {
+            id: "perm-lease",
+            provider: this.provider,
+            kind: "tool",
+            name: "Run command",
+          },
+          turnId,
+        });
+      }, 0);
+      return { turnId };
+    }
+
+    override async respondToPermission(): Promise<void> {
+      this.pushEvent({
+        type: "permission_resolved",
+        provider: this.provider,
+        requestId: "perm-lease",
+        resolution: { behavior: "allow" },
+        turnId: "turn-perm-lease",
+      });
+      this.pushEvent({
+        type: "turn_completed",
+        provider: this.provider,
+        turnId: "turn-perm-lease",
+      });
+    }
+  }
+
+  const client = new (class extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new PermissionLeaseSession(config);
+    }
+  })();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    logger,
+    acquireModelConcurrencyLease: acquire,
+  });
+  try {
+    const agent = await manager.createAgent(
+      { provider: "codex", cwd: workdir, model: "ledger-model" },
+      undefined,
+      {},
+    );
+    const stream = manager.streamAgent(agent.id, "waiting on permission");
+    await stream.next(); // turn_started
+    await stream.next(); // permission_requested
+    expect(releaseFirst).toHaveBeenCalledOnce();
+
+    await manager.respondToPermission(agent.id, "perm-lease", { behavior: "allow" });
+    expect(acquire).toHaveBeenCalledTimes(2);
+    expect(acquire.mock.calls[1]![0]).toMatchObject({
+      agentId: agent.id,
+      model: "ledger-model",
+      priority: 100,
+    });
+    while (!(await stream.next()).done) {
+      // drain
+    }
+    expect(releaseSecond).toHaveBeenCalledOnce();
+  } finally {
+    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("releases the model concurrency lease during a long tool run and reacquires before continuing", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-model-lock-tool-"));
+  const releaseFirst = vi.fn(async () => {});
+  const releaseSecond = vi.fn(async () => {});
+  const acquire = vi
+    .fn()
+    .mockResolvedValueOnce({ release: releaseFirst })
+    .mockResolvedValueOnce({ release: releaseSecond });
+
+  class LongToolSession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      const turnId = "turn-tool-lease";
+      setTimeout(() => {
+        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "timeline",
+          provider: this.provider,
+          turnId,
+          item: {
+            type: "tool_call",
+            callId: "call-1",
+            name: "shell",
+            status: "running",
+            error: null,
+            detail: { type: "shell", command: "sleep 60" },
+          },
+        });
+      }, 0);
+      return { turnId };
+    }
+
+    completeTool(): void {
+      this.pushEvent({
+        type: "timeline",
+        provider: this.provider,
+        turnId: "turn-tool-lease",
+        item: {
+          type: "tool_call",
+          callId: "call-1",
+          name: "shell",
+          status: "completed",
+          error: null,
+          detail: { type: "shell", command: "sleep 60", exitCode: 0 },
+        },
+      });
+      this.pushEvent({
+        type: "turn_completed",
+        provider: this.provider,
+        turnId: "turn-tool-lease",
+      });
+    }
+  }
+
+  let session: LongToolSession | undefined;
+  const client = new (class extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      session = new LongToolSession(config);
+      return session;
+    }
+  })();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    logger,
+    acquireModelConcurrencyLease: acquire,
+    modelConcurrencyToolReleaseAfterMs: 20,
+  });
+  try {
+    const agent = await manager.createAgent(
+      { provider: "codex", cwd: workdir, model: "ledger-model" },
+      undefined,
+      {},
+    );
+    const stream = manager.streamAgent(agent.id, "long tool");
+    await stream.next(); // turn_started
+    await stream.next(); // tool_call running
+    expect(releaseFirst).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(releaseFirst).toHaveBeenCalledOnce());
+
+    session!.completeTool();
+    while (!(await stream.next()).done) {
+      // drain
+    }
+    expect(acquire).toHaveBeenCalledTimes(2);
+    expect(acquire.mock.calls[1]![0]).toMatchObject({ priority: 100 });
+    expect(releaseSecond).toHaveBeenCalledOnce();
   } finally {
     for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
     rmSync(workdir, { recursive: true, force: true });

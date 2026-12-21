@@ -12,9 +12,12 @@ export const UPSTREAM_BASELINE_SHA = "f8691c480fa52464e636fd61be9b5b6afc6bd5e7";
 // count of 499 before adding browser e2e coverage; the feature adds no new upstream-owned file.
 // Owner-authorized on 2026-12-20: raise the frozen ceiling from 499 to 507 for ordinary-session
 // model-scenario selection wiring in the model picker and profile picker hook.
+// Owner-authorized on 2026-12-21: align the legacy ceiling with the existing feature_paseo baseline
+// count of 513 when merging host CPU/disk tabs and process classification; the feature adds no
+// new upstream-owned file.
 // Repay the three pairing paths, 21 matrix paths, and two UI gap paths recorded in the standard,
 // then reduce toward 384, 381, 360, 358, 273, and 100. All budget checks remain enabled.
-export const LEGACY_CONFLICT_FILE_CEILING = 507;
+export const LEGACY_CONFLICT_FILE_CEILING = 513;
 
 export function parseNameStatus(output) {
   const fields = output.split("\0");

@@ -1,4 +1,5 @@
 import { StyleSheet } from "react-native-unistyles";
+import { isWeb } from "@/constants/platform";
 
 export const processStyles = StyleSheet.create((theme) => ({
   section: { gap: theme.spacing[4], marginBottom: theme.spacing[6], minWidth: 0 },
@@ -12,4 +13,44 @@ export const processStyles = StyleSheet.create((theme) => ({
   field: { flexGrow: 1, flexBasis: 180, minWidth: 0 },
   switchRow: { flexDirection: "row", gap: theme.spacing[3], alignItems: "center" },
   logs: { color: theme.colors.foreground, fontSize: theme.fontSize.sm, lineHeight: 20 },
+  mono: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
+    fontFamily: theme.fontFamily.mono,
+    flexShrink: 1,
+    ...(isWeb ? { overflowWrap: "anywhere" as const } : {}),
+  },
+  barTrack: {
+    height: 6,
+    width: "100%",
+    borderRadius: 999,
+    backgroundColor: theme.colors.surface2,
+    overflow: "hidden",
+  },
+  barFill: { height: "100%", borderRadius: 999, backgroundColor: theme.colors.primary },
+  barDanger: { backgroundColor: theme.colors.statusDanger },
+  coreGrid: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing[3] },
+  coreCard: {
+    flexGrow: 1,
+    flexBasis: 150,
+    minWidth: 0,
+    gap: theme.spacing[1],
+    padding: theme.spacing[3],
+    borderRadius: theme.borderRadius.md,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.surface1,
+  },
+  badge: {
+    fontSize: theme.fontSize.sm,
+    borderRadius: 999,
+    paddingVertical: theme.spacing[1],
+    paddingHorizontal: theme.spacing[2],
+    overflow: "hidden",
+  },
+  badgeSafe: { color: theme.colors.statusSuccess, backgroundColor: theme.colors.statusSuccessTint },
+  badgeCaution: {
+    color: theme.colors.statusWarning,
+    backgroundColor: theme.colors.statusWarningTint,
+  },
 }));

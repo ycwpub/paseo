@@ -28,6 +28,8 @@ describe("process management contract", () => {
     for (const action of [
       { type: "list" },
       { type: "system-list" },
+      { type: "system-disk-scan" },
+      { type: "system-disk-scan", refresh: true },
       { type: "system-kill", pid: 42, identityToken: "a".repeat(64), signal: "SIGTERM" },
       { type: "save", config },
       ...["remove", "start", "stop", "restart", "takeover"].map((type) => ({ type, id: "http" })),
@@ -81,6 +83,12 @@ describe("process management contract", () => {
       ServerInfoStatusPayloadSchema.parse({ ...status, features: { processManagement: true } })
         .features,
     ).not.toHaveProperty("systemProcesses");
+    expect(
+      ServerInfoStatusPayloadSchema.parse({
+        ...status,
+        features: { systemProcesses: true, systemResources: true },
+      }).features?.systemResources,
+    ).toBe(true);
   });
   it("rejects dangerous system targets, unsupported signals and missing identity", () => {
     for (const action of [
@@ -110,12 +118,58 @@ describe("process management contract", () => {
             system: {
               processes: [],
               ports: [
-                { pid: 42, application: "node", protocol: "TCP", address: "127.0.0.1", port: 8791 },
+                {
+                  pid: 42,
+                  application: "node",
+                  protocol: "TCP",
+                  address: "127.0.0.1",
+                  port: 8791,
+                  system: false,
+                },
               ],
               checkedAt: "2026-12-15T00:00:00Z",
               portError: null,
               processError: "信号已发送，但刷新失败",
               killResult: { pid: 42, signal: "SIGTERM" },
+              host: { hostname: "dev", platform: "darwin", arch: "arm64" },
+              cpu: {
+                usagePercent: 12.5,
+                coreCount: 2,
+                cores: [
+                  { index: 0, usagePercent: 10 },
+                  { index: 1, usagePercent: 15 },
+                ],
+                loadAverage: [0.5, 0.4, 0.3],
+                memoryTotalBytes: 1024,
+                memoryAvailableBytes: 512,
+                uptimeSeconds: 3600,
+              },
+              disk: {
+                volumes: [
+                  {
+                    filesystem: "/dev/disk1s1",
+                    mountPoint: "/",
+                    totalBytes: 2048,
+                    usedBytes: 1024,
+                    availableBytes: 1024,
+                    usagePercent: 50,
+                  },
+                ],
+              },
+              diskError: null,
+            },
+            diskScan: {
+              scannedAt: "2026-12-15T00:00:00Z",
+              scanError: null,
+              suggestions: [
+                {
+                  id: "paseo-cache",
+                  category: "paseo-cache",
+                  path: "/home/tester/.paseo/cache",
+                  sizeBytes: 2048,
+                  risk: "safe",
+                },
+              ],
             },
           },
         },

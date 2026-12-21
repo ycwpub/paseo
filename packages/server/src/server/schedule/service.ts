@@ -480,6 +480,8 @@ export interface ScheduleServiceOptions {
   runner?: (schedule: StoredSchedule, runId: string) => Promise<ScheduleExecutionResult>;
   notificationSender?: ScheduleNotificationSender;
   taskLockCoordinator?: TaskLockCoordinator;
+  /** Defer ticks until post-restart setup (such as the model aggregator upgrade) finishes. */
+  waitForReady?: () => Promise<void>;
 }
 
 export class ScheduleService {
@@ -506,6 +508,7 @@ export class ScheduleService {
   ) => Promise<ScheduleExecutionResult>;
   private readonly notificationSender: ScheduleNotificationSender | undefined;
   private readonly taskLockCoordinator: TaskLockCoordinator | undefined;
+  private readonly waitForReady: () => Promise<void>;
   private readonly runningScheduleIds = new Set<string>();
   private readonly heartbeatStops = new Map<string, () => Promise<void>>();
   private recovering = false;
@@ -532,6 +535,7 @@ export class ScheduleService {
     this.runner = options.runner ?? ((schedule, runId) => this.executeSchedule(schedule, runId));
     this.notificationSender = options.notificationSender;
     this.taskLockCoordinator = options.taskLockCoordinator;
+    this.waitForReady = options.waitForReady ?? (() => Promise.resolve());
   }
 
   async start(): Promise<void> {
@@ -549,7 +553,15 @@ export class ScheduleService {
     for (const schedule of await this.store.list()) {
       this.syncHeartbeat(schedule, "write");
     }
+    let ready = false;
+    void this.waitForReady()
+      .catch(() => undefined)
+      .then(() => {
+        ready = true;
+        return undefined;
+      });
     const timer = setInterval(() => {
+      if (!ready) return;
       void this.tick().catch((error) => {
         this.logger.error({ err: error }, "Failed to process schedule tick");
       });

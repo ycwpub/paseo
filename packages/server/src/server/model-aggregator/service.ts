@@ -355,6 +355,25 @@ export class ModelAggregatorService {
     return { restarted: true, state };
   }
 
+  /**
+   * Daemon restart hook: compare the live aggregator runner with this install and
+   * upgrade it when the runner version or runtime snapshot is stale.
+   */
+  async checkVersionAndUpgradeOnRestart(): Promise<{
+    checked: boolean;
+    upgraded: boolean;
+    state?: AggregatorRunnerHealthState;
+  }> {
+    const config = await loadAggregatorConfig(this.directory).catch(() => undefined);
+    if (!config || aggregatorMode(config) === "remote") return { checked: false, upgraded: false };
+    const result = await this.healStaleRunner(config);
+    return {
+      checked: true,
+      upgraded: result.restarted,
+      ...(result.state ? { state: result.state } : {}),
+    };
+  }
+
   private async ensureCurrentUnit(config: AggregatorConfig): Promise<void> {
     let content: string;
     try {

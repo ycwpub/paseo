@@ -419,6 +419,7 @@ import { mountTaskLockRoutes } from "./task-lock/routes.js";
 import { TaskLockCoordinator, isLoopbackTaskLockHost } from "./task-lock/coordinator.js";
 import { isLocalTaskLockServer } from "@getpaseo/protocol/task-lock";
 import { getModelAggregatorService } from "./model-aggregator/service.js";
+import { checkAndUpgradeModelAggregatorOnRestart } from "./startup/daemon-restart-flow.js";
 import { migrateModelGatewayHome } from "./model-gateway-home.js";
 import { buildAggregatorRuntimeExtras } from "./model-coordination/integration.js";
 import { ModelCoordinationClient } from "./model-coordination/client.js";
@@ -1125,21 +1126,11 @@ async function assemblePaseoDaemon({
       logger.warn({ err: error }, "Failed to refresh model aggregator runtime extras");
     });
   });
-  void modelAggregatorService.refreshRuntime().catch((error) => {
-    logger.warn({ err: error }, "Failed to initialize model aggregator runtime extras");
+  const modelAggregatorRestart = checkAndUpgradeModelAggregatorOnRestart({
+    aggregator: modelAggregatorService,
+    logger,
   });
-  void (async () => {
-    try {
-      const result = await modelAggregatorService.healStaleRunner();
-      if (result.restarted) {
-        logger.info({ state: result.state }, "Restarted stale model aggregator runner");
-      }
-    } catch (error) {
-      logger.warn({ err: error }, "Failed to reconcile model aggregator runner");
-    } finally {
-      modelAggregatorService.startCodexCatalogSync();
-    }
-  })();
+  const modelAggregatorReady = modelAggregatorRestart.then(() => undefined);
 
   const serverId = getOrCreateServerId(config.paseoHome, { logger });
   const daemonKeyPair = await loadOrCreateDaemonKeyPair(config.paseoHome, logger);
@@ -3810,6 +3801,7 @@ async function assemblePaseoDaemon({
       larkChannelService,
       wecomChannelManagement,
     ),
+    waitForReady: () => modelAggregatorReady,
   });
   await scheduleService.start();
   const changeRequestWatches = createChangeRequestWatches({
@@ -4458,10 +4450,15 @@ async function assemblePaseoDaemon({
             pluginService.bindPaseoSessionHost(wsServer);
             connectAgentMessageLifecycle(wsServer.agentMessages, wsServer.agentQueue);
             await wsServer.agentMessages.start({
-              waitForResume: (agentId) =>
-                restartRecovery.waitForResume(agentId, new AbortController().signal),
+              waitForResume: async (agentId) => {
+                await modelAggregatorReady;
+                await restartRecovery.waitForResume(agentId, new AbortController().signal);
+              },
             });
-            restartRecovery.resumePending();
+            void modelAggregatorReady.then(() => {
+              restartRecovery.resumePending();
+              return undefined;
+            });
             await finishSubscriptions.start();
             await changeRequestWatches.start();
             await listeners.apply(config.listen);
@@ -4498,7 +4495,7 @@ async function assemblePaseoDaemon({
       // model loading doesn't block the server from accepting connections.
       speechService.start();
       scriptHealthMonitor.start();
-      await larkChannelService.start();
+      await larkChannelService.start({ aggregatorUpgrade: await modelAggregatorRestart });
       await larkPersonalAccess.start();
       await wecomChannelManagement.initialize();
       projectAutoArchiveService.start();

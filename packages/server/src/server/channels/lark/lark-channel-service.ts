@@ -34,6 +34,11 @@ import {
 import { LarkCommandDeliveryBindings } from "./lark-command-delivery-bindings.js";
 import { LarkCommandRuntime } from "./lark-command-runtime.js";
 import { LarkCommandRecoveredDelivery } from "./lark-command-recovered-delivery.js";
+import {
+  isLarkRestartInterruptedTask,
+  resetRestartInterruptedLarkTasks,
+  type LarkTaskRecoveryWindow,
+} from "./lark-task-restart-recovery.js";
 import { larkCommandNativeRunner } from "./lark-command-native-runner.js";
 import { larkCommandBashRunner } from "./lark-command-bash.js";
 import { renderLarkTaskPrompt } from "./lark-task-prompt.js";
@@ -3507,7 +3512,7 @@ export class LarkChannelService {
     return await this.userOAuthService.disconnect(appId);
   }
 
-  async start(): Promise<void> {
+  async start(options: { aggregatorUpgrade?: LarkTaskRecoveryWindow } = {}): Promise<void> {
     this.originalsStopped = false;
     this.voiceStopped = false;
     this.groupProcessorBashExecutions.start();
@@ -3526,6 +3531,7 @@ export class LarkChannelService {
     this.syncGroupMessageProcessorPolling();
     if (bots.length === 0) {
       await this.commandRecoveredDelivery.start();
+      await this.resumeRestartInterruptedTasks(options.aggregatorUpgrade);
       await this.emitStatusChanged();
       return;
     }
@@ -3533,6 +3539,7 @@ export class LarkChannelService {
       await this.startBot(bot);
     }
     await this.commandRecoveredDelivery.start();
+    await this.resumeRestartInterruptedTasks(options.aggregatorUpgrade);
     await this.refreshDirectoryUsers(bots);
     await this.refreshDirectoryChats(bots);
     await Promise.all(
@@ -3540,6 +3547,44 @@ export class LarkChannelService {
         .list()
         .map(async (mode) => this.refreshSubstituteModeDirectory(mode)),
     );
+  }
+
+  private async resumeRestartInterruptedTasks(
+    aggregatorUpgrade?: LarkTaskRecoveryWindow,
+  ): Promise<void> {
+    const { substituteTasks, groupTasks } = await resetRestartInterruptedLarkTasks({
+      stores: {
+        substituteTasks: this.substituteTaskStore,
+        groupTasks: this.groupMessageProcessorTaskStore,
+      },
+      getSubstituteMode: (modeId) => this.substituteModeStore.get(modeId),
+      getGroupProcessor: (processorId) => this.groupMessageProcessorStore.get(processorId),
+      isBotEnabled: (botId) => this.store.getBot(botId)?.config.enabled === true,
+      ...(aggregatorUpgrade ? { aggregatorUpgrade } : {}),
+      now: new Date().toISOString(),
+    });
+    for (const task of substituteTasks) {
+      void this.executeSubstituteTaskRetry(task).catch(async (error) => {
+        const failure = formatLarkProcessingError(error);
+        await this.completeSubstituteTask(task.id, "failed", failure, retryFailureStage(task));
+        this.logger.error(
+          { err: error, taskId: task.id },
+          "Failed to resume restart-interrupted Lark substitute task",
+        );
+      });
+    }
+    for (const task of groupTasks) {
+      this.trackGroupMessageProcessorTask(task.id, this.retryGroupMessageProcessorTask(task));
+    }
+    if (substituteTasks.length > 0 || groupTasks.length > 0) {
+      this.logger.info(
+        {
+          substituteTaskIds: substituteTasks.map((task) => task.id),
+          groupTaskIds: groupTasks.map((task) => task.id),
+        },
+        "Resumed restart-interrupted Lark tasks",
+      );
+    }
   }
 
   async stop(): Promise<void> {
@@ -5198,9 +5243,7 @@ export class LarkChannelService {
 
   private async initializeTaskTopicClaims() {
     const interrupted = (task: LarkSubstituteTask | LarkGroupMessageProcessorTask) =>
-      task.status === "failed" &&
-      task.failureStage === "processing" &&
-      task.error === "Paseo daemon 重启前任务未完成";
+      isLarkRestartInterruptedTask(task);
     this.topicClaims ??= new LarkTaskTopicClaims(
       this.paseoHome,
       () => [

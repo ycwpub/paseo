@@ -684,6 +684,22 @@ test("capable hosts search group names directly and preserve selected labels acr
   await expect.element(page.getByTestId("directory-users")).toHaveTextContent("张同学");
   await expect.element(page.getByText("袁的群（456）", { exact: true })).toBeVisible();
 });
+test("bounded partial group search still selects the returned groups", async () => {
+  state.groupSearchSupported = true;
+  state.client.manageLarkUserIdentity.mockImplementation(async (action) =>
+    action.op === "chats"
+      ? {
+          ...searchResponse([{ id: "456", name: "部分群", type: "group", memberCount: 2 }], true),
+          chatQuery: { complete: false, missingTimeCount: 0, groupsOnly: true },
+        }
+      : { accounts, modes: [], error: null },
+  );
+  mount(<SearchHarness />);
+  await page.getByPlaceholder("输入群名称或群聊 ID").fill("袁");
+  await page.getByRole("button", { name: "查询群聊" }).click();
+  await expect.element(page.getByTestId("selected-chat")).toHaveTextContent("456");
+});
+
 test("direct group search retries errors and ignores late results after switching accounts", async () => {
   state.groupSearchSupported = true;
   let finish!: (value: unknown) => void;

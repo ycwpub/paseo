@@ -232,7 +232,7 @@ export function useLarkTaskDirectory({
           const response = await request({ op: "chats", accountId: id, query: normalized });
           checkScope(id);
           if (response.error) throw new Error(response.error);
-          if (!response.chatQuery?.complete) throw new Error("群聊搜索未完成，请重试。");
+          // Search may return a bounded partial page set with complete=false instead of stalling.
           const chats = personalDirectory(id, response).chats;
           setGroups((current) => ({
             scope: currentScope,

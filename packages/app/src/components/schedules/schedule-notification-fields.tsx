@@ -135,15 +135,22 @@ async function searchPersonalRecipients({
   query: string;
   groupSearchSupported: boolean;
   contactSearchSupported: boolean;
-}): Promise<{ groups: RecipientGroup[]; users: RecipientUser[]; failures: string[] }> {
-  const searchGroups = async (): Promise<RecipientGroup[]> => {
-    if (!groupSearchSupported) return [];
+}): Promise<{
+  groups: RecipientGroup[];
+  users: RecipientUser[];
+  failures: string[];
+  notices: string[];
+}> {
+  const searchGroups = async (): Promise<{ groups: RecipientGroup[]; truncated: boolean }> => {
+    if (!groupSearchSupported) return { groups: [], truncated: false };
     const response = await request({ op: "chats", accountId: identityId, query });
     if (response.error) throw new Error(response.error);
-    if (!response.chatQuery?.complete) throw new Error("群聊搜索未完成，请重试");
-    return (response.chats ?? [])
-      .filter((chat) => chat.type === "group")
-      .map((chat) => ({ id: chat.id, name: chat.name || chat.id }));
+    return {
+      groups: (response.chats ?? [])
+        .filter((chat) => chat.type === "group")
+        .map((chat) => ({ id: chat.id, name: chat.name || chat.id })),
+      truncated: response.chatQuery?.complete === false,
+    };
   };
   const searchUsers = async (): Promise<RecipientUser[]> => {
     if (!contactSearchSupported) return [];
@@ -161,14 +168,18 @@ async function searchPersonalRecipients({
   };
   const [groupResult, userResult] = await Promise.allSettled([searchGroups(), searchUsers()]);
   const failures: string[] = [];
+  const notices: string[] = [];
   if (groupResult.status === "rejected")
     failures.push(`群聊搜索失败：${failureText(groupResult.reason)}`);
+  else if (groupResult.value.truncated)
+    notices.push("匹配的群聊较多，仅显示部分结果，请输入更完整的群名称缩小搜索范围。");
   if (userResult.status === "rejected")
     failures.push(`联系人搜索失败：${failureText(userResult.reason)}`);
   return {
-    groups: groupResult.status === "fulfilled" ? dedupeById(groupResult.value) : [],
+    groups: groupResult.status === "fulfilled" ? dedupeById(groupResult.value.groups) : [],
     users: userResult.status === "fulfilled" ? dedupeById(userResult.value) : [],
     failures,
+    notices,
   };
 }
 function LarkUserRecipientSearchField({
@@ -455,10 +466,11 @@ function LarkUserRecipientFields({
         setRecipientError(result.failures.join("；"));
         return;
       }
+      const notices = [...result.failures, ...result.notices];
       setRecipientSearch({
         groups: result.groups,
         users: result.users,
-        notice: result.failures.length ? result.failures.join("；") : null,
+        notice: notices.length ? notices.join("；") : null,
       });
     } catch (error) {
       if (current === searchGeneration.current && sameScope(identityId))

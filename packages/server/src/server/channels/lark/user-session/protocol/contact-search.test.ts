@@ -148,10 +148,13 @@ it("searches groups directly with complete pagination and keeps distinct groups 
           ],
     };
   });
-  expect(await client.searchGroups(" 袁 ")).toEqual([
-    { id: "101", name: "袁的群", type: "group", memberCount: 0, nameResolved: true },
-    { id: "102", name: "袁的群", type: "group", memberCount: 0, nameResolved: true },
-  ]);
+  expect(await client.searchGroups(" 袁 ")).toEqual({
+    chats: [
+      { id: "101", name: "袁的群", type: "group", memberCount: 0, nameResolved: true },
+      { id: "102", name: "袁的群", type: "group", memberCount: 0, nameResolved: true },
+    ],
+    complete: true,
+  });
   expect(headers[0]).toMatchObject({
     query: "袁",
     search_context: { entity_items: [{ type: 3 }] },
@@ -177,15 +180,36 @@ it("finds the robot matrix group using the GROUP_CHAT search entity and excludes
       ],
     };
   });
-  expect(await client.searchGroups(" 袁昌旺的机器人矩阵 ")).toEqual([
-    {
-      id: "7663111815336873258",
-      name: "袁昌旺的机器人矩阵",
-      type: "group",
-      memberCount: 0,
-      nameResolved: true,
-    },
-  ]);
+  expect(await client.searchGroups(" 袁昌旺的机器人矩阵 ")).toEqual({
+    chats: [
+      {
+        id: "7663111815336873258",
+        name: "袁昌旺的机器人矩阵",
+        type: "group",
+        memberCount: 0,
+        nameResolved: true,
+      },
+    ],
+    complete: true,
+  });
+});
+it("returns a bounded partial group result instead of stalling on broad matches", async () => {
+  let calls = 0;
+  const client = fixture(() => {
+    calls++;
+    return {
+      header: { has_more: true, pagination_token: `page-${calls}` },
+      results: [{ id: String(100 + calls), type: 3, title_highlighted: `群${calls}` }],
+    };
+  });
+  expect(await client.searchGroups("袁")).toEqual({
+    chats: [
+      { id: "101", name: "群1", type: "group", memberCount: 0, nameResolved: true },
+      { id: "102", name: "群2", type: "group", memberCount: 0, nameResolved: true },
+    ],
+    complete: false,
+  });
+  expect(calls).toBe(2);
 });
 it.each([
   { header: { error_code: 4 } },
@@ -231,9 +255,10 @@ it("numeric group lookup reads only the requested group and rejects empty gatewa
       )
       .finish(),
   );
-  expect(await fixture(() => ({}), false, payload).searchGroups("101")).toEqual([
-    { id: "101", name: "测试群", type: "group", memberCount: 3, nameResolved: true },
-  ]);
+  expect(await fixture(() => ({}), false, payload).searchGroups("101")).toEqual({
+    chats: [{ id: "101", name: "测试群", type: "group", memberCount: 3, nameResolved: true }],
+    complete: true,
+  });
   await expect(
     fixture(() => ({}), false, Buffer.alloc(0)).searchGroups("101"),
   ).rejects.toMatchObject({ code: "LARK_GROUP_LOOKUP" });

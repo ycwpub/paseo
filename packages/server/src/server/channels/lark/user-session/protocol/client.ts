@@ -115,6 +115,11 @@ export interface LarkChatDirectoryOptions {
   onProgress?: (progress: LarkUserChatProgress) => void;
 }
 
+export interface LarkGroupSearchResult {
+  chats: LarkUserChat[];
+  complete: boolean;
+}
+
 export interface LarkProtocolClientHandlers {
   onMessage(
     message: LarkIncomingMessage,
@@ -194,7 +199,7 @@ export interface LarkProtocolClientLike {
   resolveUsers?(userIds: string[]): Promise<LarkChatterInfo[]>;
   getUserProfile?(userId: string): Promise<LarkUserProfileInfo>;
   searchUsers?(query: string): Promise<LarkContactInfo[]>;
-  searchGroups?(query: string): Promise<LarkUserChat[]>;
+  searchGroups?(query: string): Promise<LarkGroupSearchResult>;
   createP2PChat?(userId: string): Promise<LarkChatInfo>;
   messagesByIds?(messageIds: string[]): Promise<LarkIncomingMessage[]>;
   listChats?(
@@ -685,13 +690,15 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
   }
 
   /** Group names use the search index; numeric IDs read only the specified chat. */
-  async searchGroups(query: string): Promise<LarkUserChat[]> {
+  async searchGroups(query: string): Promise<LarkGroupSearchResult> {
     const trimmed = query.trim();
     if (!trimmed || trimmed.length > 256)
       throw new LarkProtocolError("LARK_GROUP_QUERY", "请输入有效的群名称或群聊 ID。");
-    if (!/^\d+$/u.test(trimmed))
-      return (await this.searchDirectory(query, LarkSearchEntityType.GROUP_CHAT)).groups;
-    return this.withDirectoryDeadline(async (signal) => {
+    if (!/^\d+$/u.test(trimmed)) {
+      const result = await this.searchDirectory(query, LarkSearchEntityType.GROUP_CHAT);
+      return { chats: result.groups, complete: result.complete };
+    }
+    const chats = await this.withDirectoryDeadline(async (signal) => {
       const payload = await this.gatewayRequest(
         CMD_PULL_CHATS,
         encodePullChatsRequest([trimmed]),
@@ -705,11 +712,12 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
         .map((chat) => ({
           id: chat.id,
           name: chat.name || chat.id,
-          type: "group",
+          type: "group" as const,
           memberCount: chat.memberCount || chat.userCount,
           nameResolved: Boolean(chat.name),
         }));
     });
+    return { chats, complete: true };
   }
 
   /** Open or create a P2P chat with a numeric user ID; also works for the current account. */
@@ -755,8 +763,12 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     const tokens = new Set<string>();
     let token = "";
     const prefix = entityType === LarkSearchEntityType.USER ? "LARK_CONTACT" : "LARK_GROUP";
+    // Broad queries such as a colleague's name match hundreds of group chats; paginating all of
+    // them exceeds the interactive budget and floods the picker. Keep the first page(s) and mark
+    // the result incomplete instead.
+    const maxPages = entityType === LarkSearchEntityType.USER ? 10 : 2;
     return this.withDirectoryDeadline(async (signal) => {
-      for (let page = 1; page <= 10; page++) {
+      for (let page = 1; page <= maxPages; page++) {
         const payload = await this.gatewayRequest(
           11021,
           encodeContactSearchRequest(trimmed, session, page, token, entityType),
@@ -767,12 +779,19 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
         if (!response.valid) throw new LarkProtocolError(`${prefix}_SEARCH`, "搜索失败。");
         for (const user of response.users) users.set(user.id, user);
         for (const group of response.groups) groups.set(group.id, group);
-        if (!response.hasMore) return { users: [...users.values()], groups: [...groups.values()] };
+        if (!response.hasMore)
+          return {
+            users: [...users.values()],
+            groups: [...groups.values()],
+            complete: true,
+          };
         if (!response.token || tokens.has(response.token))
           throw new LarkProtocolError(`${prefix}_PAGINATION`, "搜索分页失败。");
         tokens.add(response.token);
         token = response.token;
       }
+      if (entityType === LarkSearchEntityType.GROUP_CHAT)
+        return { users: [...users.values()], groups: [...groups.values()], complete: false };
       throw new LarkProtocolError(`${prefix}_LIMIT`, "请缩小搜索范围。");
     });
   }

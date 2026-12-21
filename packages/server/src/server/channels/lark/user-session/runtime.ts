@@ -15,6 +15,7 @@ import {
   LarkProtocolClient,
   type LarkProtocolClientLike,
   type LarkChatDirectoryOptions,
+  type LarkGroupSearchResult,
 } from "./protocol/client.js";
 import { LarkChatDirectory } from "./chat-directory.js";
 import type { LarkIncomingMessage } from "./protocol/proto.js";
@@ -93,9 +94,9 @@ export class LarkUserRuntime {
     Map<
       string,
       {
-        value?: LarkUserChat[];
+        value?: LarkGroupSearchResult;
         expiresAt: number;
-        pending?: Promise<LarkUserChat[]>;
+        pending?: Promise<LarkGroupSearchResult>;
       }
     >
   >();
@@ -323,20 +324,20 @@ export class LarkUserRuntime {
     let cache = this.groupSearchCache.get(connection);
     if (!cache) this.groupSearchCache.set(connection, (cache = new Map()));
     const hit = cache.get(normalized);
-    let chats: LarkUserChat[];
-    if (hit?.pending) chats = await hit.pending;
-    else if (hit?.value && hit.expiresAt > Date.now()) chats = hit.value;
+    let result: LarkGroupSearchResult;
+    if (hit?.pending) result = await hit.pending;
+    else if (hit?.value && hit.expiresAt > Date.now()) result = hit.value;
     else {
       const entry: NonNullable<typeof hit> = { expiresAt: 0 };
       const pending = connection.client
         .searchGroups(normalized)
-        .then((groups) => {
+        .then((found) => {
           this.requireConnection(accountId);
           if (this.connections.get(accountId) !== connection)
             throw new LarkUserError("账号连接已变化，请重新查询。");
-          entry.value = groups;
+          entry.value = found;
           entry.expiresAt = Date.now() + 300_000;
-          return groups;
+          return found;
         })
         .finally(() => {
           entry.pending = undefined;
@@ -350,12 +351,15 @@ export class LarkUserRuntime {
           if (cache.size <= 100) break;
         }
       }
-      chats = await pending;
+      result = await pending;
     }
     this.requireConnection(accountId);
     if (this.connections.get(accountId) !== connection)
       throw new LarkUserError("账号连接已变化，请重新查询。");
-    return { chats, chatQuery: { complete: true, missingTimeCount: 0, groupsOnly: true } };
+    return {
+      chats: result.chats,
+      chatQuery: { complete: result.complete, missingTimeCount: 0, groupsOnly: true },
+    };
   }
 
   async users(accountId: string, userIds: string[]) {

@@ -6,7 +6,11 @@ import { LarkUserModeInputSchema } from "@getpaseo/protocol/channel/lark/user-id
 import { LarkUserStore } from "./store.js";
 import { LarkUserRuntime, personalEvent } from "./runtime.js";
 import { decodeMessage } from "./protocol/proto.js";
-import type { LarkProtocolClientHandlers, LarkProtocolClientLike } from "./protocol/client.js";
+import type {
+  LarkGroupSearchResult,
+  LarkProtocolClientHandlers,
+  LarkProtocolClientLike,
+} from "./protocol/client.js";
 import type { LarkChatInfo, LarkContactInfo, LarkIncomingMessage } from "./protocol/proto.js";
 
 const cleanup: (() => Promise<void>)[] = [];
@@ -55,7 +59,10 @@ it("workbench observes original attachments, outbound and deleted messages befor
 it("direct group searches share concurrent requests, cache empty results and never read the feed", async () => {
   const s = await setup();
   const groups = [{ id: "10", name: "袁的群", type: "group" as const, memberCount: 0 }];
-  s.client.searchGroups = vi.fn(async (query) => (query === "袁" ? groups : []));
+  s.client.searchGroups = vi.fn(async (query) => ({
+    chats: query === "袁" ? groups : [],
+    complete: true,
+  }));
   s.client.listChats = vi.fn(async () => []);
   const results = await Promise.all([
     s.runtime.chats(s.account.id, { query: " 袁 " }),
@@ -83,11 +90,14 @@ it("direct group searches share concurrent requests, cache empty results and nev
 });
 it("direct group failures can retry and replaced connections reject late results", async () => {
   const s = await setup();
-  s.client.searchGroups = vi.fn().mockRejectedValueOnce(new Error("failed")).mockResolvedValue([]);
+  s.client.searchGroups = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("failed"))
+    .mockResolvedValue({ chats: [], complete: true });
   await expect(s.runtime.chats(s.account.id, { query: "袁" })).rejects.toThrow();
   await s.runtime.chats(s.account.id, { query: "袁" });
   expect(s.client.searchGroups).toHaveBeenCalledTimes(2);
-  let finish!: (value: []) => void;
+  let finish!: (value: LarkGroupSearchResult) => void;
   s.client.searchGroups = vi.fn(
     () =>
       new Promise((resolve) => {
@@ -97,10 +107,19 @@ it("direct group failures can retry and replaced connections reject late results
   const pending = s.runtime.chats(s.account.id, { query: "李" });
   await s.runtime.stop();
   await s.runtime.start();
-  finish([]);
+  finish({ chats: [], complete: true });
   await expect(pending).rejects.toThrow("连接已变化");
-  s.client.searchGroups = vi.fn(async () => []);
+  s.client.searchGroups = vi.fn(async () => ({ chats: [], complete: true }));
   await s.runtime.chats(s.account.id, { query: "袁" });
+});
+it("propagates partial group search results as incomplete queries", async () => {
+  const s = await setup();
+  const groups = [{ id: "10", name: "袁的群", type: "group" as const, memberCount: 0 }];
+  s.client.searchGroups = vi.fn(async () => ({ chats: groups, complete: false }));
+  expect(await s.runtime.chats(s.account.id, { query: "袁昌旺" })).toEqual({
+    chats: groups,
+    chatQuery: { complete: false, missingTimeCount: 0, groupsOnly: true },
+  });
 });
 it("caches only unrestricted group queries and keeps full-directory and time-range reads independent", async () => {
   const s = await setup();

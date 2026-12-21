@@ -365,6 +365,40 @@ test("shows partial search failures without blocking selectable results and repo
     .toHaveTextContent("群聊搜索失败：飞书网关请求失败，请稍后重试。；联系人搜索失败");
 });
 
+test("keeps partial group matches and explains that only part of them are shown", async () => {
+  const client = mount();
+  client.manageLarkUserIdentity.mockImplementation(async (action) => {
+    if (action.op === "chats")
+      return {
+        accounts: [],
+        chats: [{ id: "123", name: "袁昌旺的群", type: "group" }],
+        chatQuery: { complete: false, missingTimeCount: 0, groupsOnly: true },
+        error: null,
+      };
+    if (action.op === "user_search")
+      return {
+        accounts: [],
+        users: [{ id: "42", name: "袁昌旺", email: "yuan@example.com" }],
+        error: null,
+      };
+    return defaultIdentityAction(action);
+  });
+  await choose("结果通知", "飞书 · 用户身份");
+  await choose("发送身份", "个人账号 · 已连接");
+  await searchRecipient("袁");
+  await expect
+    .element(
+      page.getByText("匹配的群聊较多，仅显示部分结果，请输入更完整的群名称缩小搜索范围。", {
+        exact: true,
+      }),
+    )
+    .toBeVisible();
+  await choose("选择接收对象", "袁昌旺的群");
+  await expect
+    .element(page.getByTestId("schedule-notification-recipient-label"))
+    .toHaveTextContent("袁昌旺的群（123）");
+});
+
 test("inherits bot card policy and preserves card draft across identity switches", async () => {
   await page.viewport(390, 1300);
   mount();

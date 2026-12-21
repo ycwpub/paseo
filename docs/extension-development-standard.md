@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-21 daemon-restart-aggregator-recovery
+
+daemon 重启后的启动流程明确为：先等待 daemon 自身启动，再检查本机模型聚合代理运行器版本（`runnerHash`/`runtimePath`），版本不一致时自动升级并重启聚合服务；聚合代理就绪后才继续恢复中断任务，避免任务在聚合服务升级窗口内失败。新增 `startup/daemon-restart-flow.ts` 统一执行“刷新运行态 → 检查/升级聚合代理 → 启动模型目录同步”，失败仅记录告警不阻塞 daemon 启动；定时任务 tick 通过 `waitForReady` 延后到聚合代理就绪，Agent 重启续跑与 Agent 消息队列也等待该就绪信号，飞书渠道启动在聚合代理升级完成后进行。飞书替身任务与群消息处理任务此前在 daemon 重启时被标记为失败且只能手动重试，现在启动时自动重置并续跑因重启（错误“Paseo daemon 重启前任务未完成”）或聚合代理升级窗口内瞬态连接错误失败、且对应模式/处理器/机器人仍启用的任务；已有投递记录（`delivery`/`identityDelivery`）的任务保持不自动重发。
+
+Owned：`packages/server/src/server/startup/daemon-restart-flow.ts`、`packages/server/src/server/model-aggregator/{service.ts,service.test.ts}`、`packages/server/src/server/schedule/service.ts`、`packages/server/src/server/bootstrap.ts`、`packages/server/src/server/channels/lark/{lark-task-restart-recovery.ts,lark-task-restart-recovery.test.ts,lark-channel-service.ts,lark-substitute-task-store.ts,lark-group-message-processor-task-store.ts}`。
+
+验证：daemon 重启流程/飞书任务重启恢复/聚合服务定向测试 23 项、替身与群消息任务存储定向 37 项（29+8）、飞书渠道启动定向 1 项、定时任务重启恢复定向 2 项通过；`npm run typecheck --workspace=@getpaseo/server`、改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。未提交、未合并，未重启共享 6767 daemon。
+
 ## 2026-12-21 model-aggregator-remote-split
 
 模型聚合代理与 Agent 接入拆分为两个功能：模型聚合代理支持本机/远端两种接入方式，远端模式填写远端 IP:端口与密钥（`aggregator-remote-key`），保存后本机模型聚合代理模块仅展示远端 IP:端口与密钥，不安装/启动本地聚合服务；Agent 接入移至“Agent 与模型”页面（`ark-provider-list.tsx` 挂载 `ModelAggregatorAgentSection`），仍配置本机 Codex、Claude Code、TRAE CLI 与 OpenCode，但可使用本机或远端聚合代理并写入对应密钥。原统一模型协调服务密钥 `model-coordination` 迁移为模型聚合代理密钥 `aggregator-access-key` 并从协调服务 secrets 删除；协调服务不再生成、保存、展示独立密钥或协调地址，直接复用聚合代理本机/远端连接设置。运行器对非回环 `/v1/*`、`/v1/models` 强制校验聚合代理密钥并在转发上游前剥离，`/model/control` 使用聚合代理密钥鉴权（兼容旧协调密钥快照）；本机回环请求保持兼容。协议新增聚合模式/远端地址/密钥状态与 `localKey`/`remoteKey` 动作，状态仅显式请求时回显密钥。

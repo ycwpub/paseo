@@ -396,4 +396,35 @@ describe("ModelAggregatorService (isolated home)", () => {
     expect(status.codex?.backupPath).toBeTruthy();
     await expect(readFile(status.codex!.backupPath!, "utf8")).resolves.toContain("keep-me");
   });
+
+  it("checks and upgrades the local aggregator version on daemon restart", async () => {
+    const unconfigured = new ModelAggregatorService(home, path.join(root, "unconfigured"));
+    expect(await unconfigured.checkVersionAndUpgradeOnRestart()).toEqual({
+      checked: false,
+      upgraded: false,
+    });
+
+    await service.manage({ type: "save", config: makeConfig(), secrets: { "t1-key": SECRET } });
+    const heal = vi
+      .spyOn(service, "healStaleRunner")
+      .mockResolvedValue({ restarted: true, state: "stale-runner" });
+    expect(await service.checkVersionAndUpgradeOnRestart()).toEqual({
+      checked: true,
+      upgraded: true,
+      state: "stale-runner",
+    });
+    expect(heal).toHaveBeenCalledOnce();
+
+    heal.mockClear();
+    await service.manage({
+      type: "save",
+      config: makeConfig({ mode: "remote", remote: { url: "http://127.0.0.1:1" } }),
+      secrets: { [MODEL_AGGREGATOR_REMOTE_SECRET_KEY]: SECRET },
+    });
+    expect(await service.checkVersionAndUpgradeOnRestart()).toEqual({
+      checked: false,
+      upgraded: false,
+    });
+    expect(heal).not.toHaveBeenCalled();
+  });
 });

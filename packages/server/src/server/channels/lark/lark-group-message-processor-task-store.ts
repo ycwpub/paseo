@@ -15,6 +15,7 @@ import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../../private-fi
 import type { LarkBashResult } from "./lark-group-processor-bash.js";
 import type { LarkTaskIdentityDelivery } from "@getpaseo/protocol/channel/lark/task-identity";
 import { preconvertPersonalMessageContent } from "./user-session/protocol/proto.js";
+import { LARK_DAEMON_RESTART_INTERRUPTED_ERROR } from "./lark-task-restart-recovery.js";
 
 const STORE_VERSION = 1;
 const MAX_STORED_TASKS = 2_000;
@@ -548,7 +549,7 @@ export class LarkGroupMessageProcessorTaskStore {
             ...task,
             status: "failed",
             completedAt: now,
-            error: "Paseo daemon 重启前任务未完成",
+            error: LARK_DAEMON_RESTART_INTERRUPTED_ERROR,
             failureStage: "processing",
             updatedAt: now,
           });

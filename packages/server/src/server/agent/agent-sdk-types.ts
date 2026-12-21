@@ -16,6 +16,7 @@ import type {
   ToolPolicy,
 } from "@getpaseo/protocol/agent-types";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
+import type { ModelReviewConfig } from "@getpaseo/protocol/model-review";
 import type {
   AgentAttachment,
   AgentHookEvent,
@@ -798,6 +799,8 @@ export interface AgentSessionConfig {
   providerOptions?: ProviderOptions;
   toolPolicy?: ToolPolicy;
   mcpServers?: Record<string, McpServerConfig>;
+  /** Optional reviewer model override for this session; defaults to the owning scenario's reviewer. */
+  review?: ModelReviewConfig | null;
   /**
    * Internal agents are hidden from listings and don't trigger notifications.
    * They are used for ephemeral system tasks like commit/PR generation.

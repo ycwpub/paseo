@@ -269,7 +269,17 @@ export function applyNewAgentConfig(
   if (patch.isolation !== undefined) {
     config.isolation = patch.isolation;
   }
+  applyReviewPatch(config, patch);
   return { ...target, config };
+}
+
+function applyReviewPatch(
+  config: { review?: Extract<ScheduleTarget, { type: "new-agent" }>["config"]["review"] },
+  patch: UpdateScheduleNewAgentConfig,
+) {
+  if (patch.review === undefined) return;
+  if (patch.review === null) delete config.review;
+  else config.review = patch.review;
 }
 
 function scheduleTargetModels(target: ScheduleTarget) {
@@ -1440,7 +1450,9 @@ export class ScheduleService {
         agentId: null,
       });
       const runConfig = { ...config, cwd: workspace.cwd };
-      const usesModelRouting = Boolean(config.modelScenarioId || config.models?.length);
+      const usesModelRouting = Boolean(
+        config.modelScenarioId || config.models?.length || config.review,
+      );
       const created = await this.createAgent({
         kind: "mcp",
         provider: formatScheduleProviderModel(runConfig),
@@ -1706,6 +1718,7 @@ function buildScheduleAgentConfig(
     featureValues: config.featureValues,
     systemPrompt: config.systemPrompt,
     mcpServers: config.mcpServers as AgentSessionConfig["mcpServers"],
+    review: config.review,
   };
 }
 

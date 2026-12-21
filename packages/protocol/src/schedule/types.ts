@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { AgentProviderSchema } from "../provider-manifest.js";
 import { ModelScenarioExecutionParametersSchema, type ModelCandidate } from "../model-scenarios.js";
+import { ModelReviewConfigSchema, type ModelReviewConfig } from "../model-review.js";
 import {
   ScheduleResultNotificationSchema,
   ScheduleNotificationReceiptSchema,
@@ -52,6 +53,7 @@ export const ScheduleNewAgentTargetConfigSchema = z.object({
   webSearch: z.boolean().optional(),
   systemPrompt: z.string().optional(),
   mcpServers: z.record(z.string(), z.unknown()).optional(),
+  review: ModelReviewConfigSchema.nullable().optional(),
 });
 
 export const ScheduleBashTargetConfigSchema = z.object({
@@ -155,6 +157,7 @@ export interface UpdateScheduleNewAgentConfig {
   isolation?: "local" | "worktree";
   assistantId?: string | null;
   cwd?: string;
+  review?: ModelReviewConfig | null;
 }
 
 export interface UpdateScheduleBashConfig {

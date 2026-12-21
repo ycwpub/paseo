@@ -8989,10 +8989,7 @@ test("respondToPermission refreshes features and runtime info after provider-man
   });
 
   const persisted = await storage.get(snapshot.id);
-  expect(persisted?.features).toEqual([
-    createFeature({ id: "fast_mode", label: "Fast", value: true }),
-    createFeature({ id: "plan_mode", label: "Plan", value: false }),
-  ]);
+  expect(persisted).not.toHaveProperty("features");
 });
 
 test("respondToPermission emits refreshed state before permission_resolved", async () => {

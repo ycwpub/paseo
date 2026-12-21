@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { TaskLockConfigSchema } from "../task-lock.js";
+import { ModelReviewConfigSchema } from "../model-review.js";
 import { ScheduleResultNotificationSchema } from "./result-notifications.js";
 import {
   ScheduleBashTargetConfigSchema,
@@ -71,6 +72,7 @@ const ExtendedScheduleUpdateNewAgentConfigSchema = z.object({
   isolation: z.enum(["local", "worktree"]).optional(),
   assistantId: z.string().trim().min(1).nullable().optional(),
   cwd: z.string().trim().min(1).optional(),
+  review: ModelReviewConfigSchema.nullable().optional(),
 });
 
 const ExtendedScheduleUpdateBashConfigSchema = z.object({

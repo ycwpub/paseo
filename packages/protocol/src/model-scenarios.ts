@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ModelReviewConfigSchema, type ModelReviewConfig } from "./model-review.js";
 
 const modelParameterShape = {
   thinkingOptionId: z.string().min(1).nullable().optional(),
@@ -207,6 +208,8 @@ export const ModelScenarioSchema = z
     provider: z.string().trim().min(1).default(""),
     model: z.string().trim().min(1).default(""),
     thinkingOptionId: z.string().min(1).nullable(),
+    // Lazy keeps the model-scenarios <-> model-review module cycle safe at evaluation time.
+    review: z.lazy(() => ModelReviewConfigSchema).optional(),
   })
   .superRefine((value, ctx) => {
     if (!value.models?.length && (!value.provider || !value.model))
@@ -233,6 +236,7 @@ interface ScenarioTarget extends Omit<ModelScenarioExecutionParameters, "models"
   provider?: string | null;
   model?: string | null;
   thinkingOptionId?: string | null;
+  review?: ModelReviewConfig | null;
 }
 
 export function resolveModelScenarioTarget<T extends ScenarioTarget>(
@@ -275,6 +279,7 @@ function resolveScenarioTarget<T extends ScenarioTarget>(
     thinkingOptionId: target.thinkingOptionId ?? scenario.thinkingOptionId,
     speed: target.speed ?? scenario.speed ?? null,
     planMode: target.planMode ?? scenario.planMode ?? null,
+    review: target.review ?? scenario.review,
   };
 }
 

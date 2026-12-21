@@ -359,6 +359,7 @@ function toSerializableAgentConfig(config: AgentSessionConfig): SerializableAgen
       : {}),
     ...(config.systemPrompt ? { systemPrompt: config.systemPrompt } : {}),
     ...(config.mcpServers ? { mcpServers: config.mcpServers } : {}),
+    ...(config.review !== undefined ? { review: config.review } : {}),
   };
 }
 
@@ -569,7 +570,6 @@ function buildStoredAgentConfig(record: StoredAgentRecord): AgentSessionConfig {
   if (record.config.thinkingOptionId != null) {
     config.thinkingOptionId = record.config.thinkingOptionId;
   }
-  config.featureValues = record.config.featureValues ?? undefined;
   const projectConfig = config as ProjectAwareAgentSessionConfig;
   projectConfig.writableProjectDirectories =
     record.config.writableProjectDirectories ??
@@ -5631,7 +5631,24 @@ export class AgentManager {
     check.assertCurrent();
     let commitFixed: (() => void) | undefined;
     if (action.kind === "fixed") {
-      const config = { ...agent.config, model: action.modelId ?? undefined };
+      const temporaryPatch = this.confirmedRecovery.temporaryOptionPatch(agent.id);
+      const providerOptions = temporaryPatch
+        ? applyProviderOptionsPatch({
+            options: agent.config.providerOptions,
+            patch: temporaryPatch,
+          })
+        : agent.config.providerOptions;
+      const config = {
+        ...agent.config,
+        model: action.modelId ?? undefined,
+        ...(temporaryPatch
+          ? {
+              providerOptions: Object.keys(providerOptions ?? {}).length
+                ? providerOptions
+                : undefined,
+            }
+          : {}),
+      };
       const labels = {
         ...agent.labels,
         "paseo.recovery.model.source": "recovery-fixed",
@@ -10452,6 +10469,10 @@ export class AgentManager {
     flags: StreamEventFlags;
   }): void {
     const { agent, patch, flags } = params;
+    if (this.confirmedRecovery.recordTemporaryOptionChange(agent.id, patch)) {
+      flags.shouldDispatchEvent = false;
+      return;
+    }
     this.storeOptionsPatch({ agent, patch });
     this.updateEffectiveOptions({ agent, sent: {}, reported: patch });
     flags.shouldDispatchEvent = false;

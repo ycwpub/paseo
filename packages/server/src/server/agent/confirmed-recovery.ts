@@ -25,6 +25,7 @@ import { captureRecoveryFeatures, restoreRecoveryFeatures } from "./confirmed-re
 import { RunProgress } from "./run-progress.js";
 import { boundedRecoveryInput, recoveryError } from "./confirmed-recovery-bounds.js";
 import { claudeProviderWait, codexProviderWait, openCodeProviderWait } from "./native-wait.js";
+import type { ProviderOptionsPatch } from "./option-controls.js";
 
 export interface ConfirmedRecoveryOptions {
   now?: () => number;
@@ -70,6 +71,8 @@ interface RecoveryRequest {
   actions?: RecoveryAction[];
   input: RecoveryNativeInput;
   features: { values: ReturnType<typeof captureRecoveryFeatures>; version: number };
+  temporaryOptionKeys?: Set<string>;
+  temporaryOptionPatch?: ProviderOptionsPatch;
   dispatched?: boolean;
   failed?: boolean;
   invalidated?: boolean;
@@ -279,6 +282,21 @@ export class ConfirmedRecoveryController {
       turnId === request.turnId
     )
       throw new Error("Provider returned an invalid recovery turn ID");
+  }
+  temporaryOptionPatch(agentId: string): ProviderOptionsPatch | undefined {
+    const patch = this.overrides.get(agentId)?.request.temporaryOptionPatch;
+    return patch ? { ...patch } : undefined;
+  }
+  recordTemporaryOptionChange(agentId: string, patch: ProviderOptionsPatch): boolean {
+    const override = this.overrides.get(agentId);
+    if (!override) return false;
+    override.request.temporaryOptionKeys ??= new Set();
+    for (const key of Object.keys(patch)) override.request.temporaryOptionKeys.add(key);
+    override.request.temporaryOptionPatch = {
+      ...override.request.temporaryOptionPatch,
+      ...patch,
+    };
+    return true;
   }
   invalidate(agentId: string, explicitModel = false): (() => void) | undefined {
     const agent = this.current(agentId);
@@ -856,6 +874,8 @@ export class ConfirmedRecoveryController {
       return false;
     if (!(await this.restoreFeatures(agent, request, valid))) return false;
     if (!valid()) return false;
+    if (!(await this.restoreTemporaryOptions(agent, request, valid))) return false;
+    if (!valid()) return false;
     if (agent.runtimeInfo)
       agent.runtimeInfo = { ...agent.runtimeInfo, model: request.policy.modelId };
     if (this.persist) {
@@ -863,6 +883,23 @@ export class ConfirmedRecoveryController {
       if (!valid()) return false;
     }
     return true;
+  }
+  private async restoreTemporaryOptions(
+    agent: ManagedAgent,
+    request: RecoveryRequest,
+    valid: () => boolean,
+  ): Promise<boolean> {
+    const keys = [...(request.temporaryOptionKeys ?? [])];
+    request.temporaryOptionKeys?.clear();
+    request.temporaryOptionPatch = undefined;
+    if (keys.length === 0) return true;
+    if (this.featureVersion(agent) !== request.features.version) return true;
+    const applyOptions = agent.session?.applyOptions?.bind(agent.session);
+    if (!applyOptions) return true;
+    const original = request.config.providerOptions ?? {};
+    const patch = Object.fromEntries(keys.map((key) => [key, original[key] ?? null]));
+    await applyOptions(patch);
+    return valid();
   }
   private async restoreFeatures(
     agent: ManagedAgent,

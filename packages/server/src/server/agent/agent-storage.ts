@@ -26,6 +26,7 @@ import { AgentOwnerSchema, daemonExecutionKey, type DaemonAgentOwner } from "./a
 import type { ProjectDirectoryAgentConfig } from "./project-directory-agent-config.js";
 import { controlsFromFeatures } from "@getpaseo/protocol/option-controls";
 import { foldFeatureValues } from "./option-controls.js";
+import { ModelReviewConfigSchema } from "@getpaseo/protocol/model-review";
 import {
   AgentLaunchIdentitySchema,
   preserveAgentLaunchIdentity,
@@ -54,6 +55,7 @@ const SERIALIZABLE_CONFIG_SCHEMA = z
       .optional(),
     systemPrompt: z.string().nullable().optional(),
     mcpServers: z.record(z.string(), z.any()).nullable().optional(),
+    review: ModelReviewConfigSchema.nullable().optional(),
   })
   .nullable()
   .optional();
@@ -124,6 +126,7 @@ export type SerializableAgentConfig = Pick<
   | "toolPolicy"
   | "systemPrompt"
   | "mcpServers"
+  | "review"
 > &
   ProjectDirectoryAgentConfig;
 
@@ -132,8 +135,7 @@ type RawStoredAgentConfig = NonNullable<RawStoredAgentRecord["config"]>;
 
 /** Records carry `providerOptions` and `controls` only; legacy fields are folded when read. */
 export type StoredAgentRecord = Omit<RawStoredAgentRecord, "config" | "features"> & {
-  config?: RawStoredAgentConfig | null;
-  features?: RawStoredAgentRecord["features"];
+  config?: Omit<RawStoredAgentConfig, "featureValues"> | null;
 };
 
 // COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01.
@@ -141,10 +143,7 @@ function foldLegacyRecordFields(record: RawStoredAgentRecord): StoredAgentRecord
   const { features, config, controls, ...rest } = record;
   return {
     ...rest,
-    ...(config
-      ? { config: { ...foldFeatureValues(config), featureValues: config.featureValues } }
-      : { config }),
-    ...(features ? { features } : {}),
+    ...(config ? { config: foldFeatureValues(config) } : { config }),
     ...((controls ?? features) ? { controls: controls ?? controlsFromFeatures(features) } : {}),
   };
 }

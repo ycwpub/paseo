@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-21 model-review
+
+新增「审核模型」能力：模型场景、定时任务、飞书渠道目标与 Agent 会话配置均可设置 `review`（审核模型场景或提供方/模型、智能等级、速度、计划模式、最大审核次数 1–10 默认 2、可选审核提示词；`enabled: false` 显式关闭继承，场景级审核会随路由解析自动继承到任务与会话）。原模型完成任务后，在同一 Agent 上以只读内部审核 Agent（结构化 JSON 输出 `passed/summary/suggestions/finalAnswer`）基于原始任务请求、当前结果、本轮活动摘要、历史审核记录审核结果：通过则用审核模型生成的最终答案替换结果并追加到原 Agent 时间线；未通过且未达最大次数则把审核意见作为返工提示词发回原模型继续处理并再次审核，达到上限返回最新结果；审核调用失败或配置不可解析时 fail-open 保留原结果，修订执行失败按任务失败处理；内部 Agent、模型探针与群分类辅助 Agent 跳过审核。模型场景编辑器新增「审核模型」配置区。示例：模型场景主模型选 DeepSeek 执行任务，审核模型选 GPT 负责审核。
+
+Owned：`packages/protocol/src/{model-review.ts,model-review.test.ts,model-scenarios.ts,schedule/types.ts,schedule/rpc-schemas.ts,schedule/extended-rpc-schemas.ts,channel/lark/types.ts,messages.ts,agent-types.ts}`、`packages/server/src/server/model-review/{config.ts,reviewer.ts,review-gate.ts,review-gate.test.ts}`、`packages/server/src/server/model-scenarios/{lark-routing.ts,lark-routing-review.test.ts}`、`packages/server/src/server/schedule/service.ts`、`packages/server/src/server/agent/{agent-sdk-types.ts,agent-storage.ts,agent-manager.ts,agent-projections.ts,persisted-agent-projection.ts,project-aware-persistence-config.ts,confirmed-recovery.ts,confirmed-recovery.run-feature-repair.test.ts,confirmed-recovery.native-ack-fast.test.ts,agent-manager.test.ts}`、`packages/server/src/server/persistence-hooks.ts`、`packages/app/src/model-scenarios/{model-review-fields.tsx,model-scenario-editor.tsx}`、`docs/extension-development-standard.md`。
+
+验证：protocol 模型场景/审核配置 3 文件 22 项、server 审核门控 8 项与模型路由 32 项、定时任务模型相关定向测试通过；修复存储读取残留旧 `featureValues`/`features` 字段后 `agent-storage.test.ts` 22 项通过；确认恢复在临时切换模型时保留 provider 临时 options 调整并在恢复原模型后还原，`confirmed-recovery.run-feature-repair.test.ts` 7 项通过；迁移 `confirmed-recovery.native-ack-fast.test.ts` 的 turnId 与 options 断言后 11 项通过；`npm run typecheck --workspace=@getpaseo/protocol`、`npm run typecheck --workspace=@getpaseo/server` 通过；`@getpaseo/app` typecheck 仅剩既有 e2e 缺少 server dist 报错；改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-21 background-task-project-auto-restore
 
 后台任务（飞书工作台事项整理等 `background: true` 工作台任务、后台 Agent 工作区创建、后台定时任务）引用的 Project 被删除后，下一次执行前沿用原 projectId 自动重建为托管（无目录）Project：恢复 `~/.paseo/projects/<projectId>` 目录与默认 `paseo.json`，并发重建合并为一次写入，并广播 project 更新；已有 Project（含归档）保持原状，归档仍按不可用处理，前台任务与前台工作区创建不触发自动重建。同时修复飞书渠道停止期间保留的语音总结回调仍会广播的问题：`stop()` 在任何 await 之前先置 `voiceStopped`。

@@ -29,6 +29,17 @@ async function fixture() {
     pino.destination({ dest: join(home, "manager.log"), sync: true }),
   );
   const appServer = createFakeCodexAppServer({
+    "model/list": () => ({
+      data: [
+        {
+          id: "gpt-5.1",
+          isDefault: true,
+          defaultReasoningEffort: "medium",
+          serviceTiers: [{ id: "fast", name: "Fast", description: "Faster processing" }],
+        },
+        { id: "alternative", defaultReasoningEffort: "medium", serviceTiers: [] },
+      ],
+    }),
     "turn/start": (params) => {
       requests.push(params as Record<string, unknown>);
       const id = randomUUID();
@@ -55,7 +66,7 @@ async function fixture() {
     cwd: home,
     model: "gpt-5.1",
     thinkingOptionId: "high",
-    featureValues: { fast_mode: true },
+    providerOptions: { service_tier: "fast" },
   };
   const session = new CodexAppServerAgentSession(config, null, logger, async () => appServer.child);
   const client: AgentClient = {
@@ -112,10 +123,13 @@ async function fixture() {
   expect(actions.map((action) => action.kind)).toEqual(["once", "fixed"]);
   const selected = actions.find((action) => action.kind === "once")!;
   const receipt = await manager.confirmAgentRecoveryAction(agent.id, selected.actionId);
-  expect(receipt).toMatchObject({ status: "accepted", nativeTurnId: "codex-turn-1" });
+  expect(receipt).toMatchObject({
+    status: "accepted",
+    nativeTurnId: expect.stringMatching(/^codex-turn-.+-1$/u),
+  });
   appServer.startsTurn({ threadId: "thread-1", turnId: nativeIds[1] });
   expect(requests.map((request) => request.model)).toEqual(["gpt-5.1", "alternative"]);
-  expect(requests.map((request) => request.serviceTier ?? null)).toEqual(["fast", null]);
+  expect(requests.map((request) => request.serviceTier ?? null)).toEqual(["fast", "default"]);
   return {
     home,
     manager,
@@ -194,10 +208,12 @@ describe("F3 run-only effective feature restoration through public Manager", () 
         ]);
         expect(f.requests.map((request) => request.serviceTier ?? null)).toEqual([
           "fast",
-          null,
+          "default",
           "fast",
         ]);
-        expect(f.session.features.find((feature) => feature.id === "fast_mode")?.value).toBe(true);
+        expect(f.manager.getAgent(f.agent.id)?.effectiveOptions).toMatchObject({
+          service_tier: "fast",
+        });
         expect(f.manager.getAgent(f.agent.id)?.config).toEqual(f.originalConfig);
         expect(f.manager.getAgentRecoveryPolicy(f.agent.id)).toEqual({
           modelId: "gpt-5.1",
@@ -212,7 +228,13 @@ describe("F3 run-only effective feature restoration through public Manager", () 
         expect(f.requests[2]?.input).toEqual([
           { type: "text", text: nextPrompt, text_elements: [] },
         ]);
-        expect(f.starts).toEqual(["codex-turn-0", "codex-turn-1", "codex-turn-2"]);
+        const namespace = f.starts[0]?.match(/^codex-turn-(.+)-0$/u)?.[1];
+        expect(namespace).toBeTruthy();
+        expect(f.starts).toEqual([
+          `codex-turn-${namespace}-0`,
+          `codex-turn-${namespace}-1`,
+          `codex-turn-${namespace}-2`,
+        ]);
         expect(new Set(f.nativeIds).size).toBe(3);
         // A retired once request must not dispatch again or overwrite the new native owner.
         const before = structuredClone(f.requests);
@@ -232,7 +254,7 @@ describe("F3 run-only effective feature restoration through public Manager", () 
           expect.objectContaining({
             actionId: f.selected.actionId,
             status: "accepted",
-            nativeTurnId: "codex-turn-1",
+            nativeTurnId: f.receipt.nativeTurnId,
           }),
           expect.objectContaining({ kind: "fixed", status: "expired" }),
         ]);
@@ -273,7 +295,7 @@ describe("F3 run-only effective feature restoration through public Manager", () 
         if (model === "gpt-5.1") await gate;
         await originalSetter(model);
       });
-      const setFeature = vi.spyOn(f.session, "setFeature");
+      const applyOptions = vi.spyOn(f.session, "applyOptions");
       let mutation: Promise<unknown> | undefined;
       let next: ReturnType<AgentManager["streamAgent"]> | undefined;
       try {
@@ -284,17 +306,19 @@ describe("F3 run-only effective feature restoration through public Manager", () 
           model: () => f.manager.setAgentModel(f.agent.id, "alternative"),
           mode: () => f.manager.setAgentMode(f.agent.id, "auto"),
           thinking: () => f.manager.setAgentThinkingOption(f.agent.id, "medium"),
-          feature: () => f.manager.setAgentFeature(f.agent.id, "fast_mode", false),
+          feature: () => f.manager.setAgentOptions(f.agent.id, { service_tier: "default" }),
         };
         mutation = choose[choice]();
         release();
         await mutation;
         await f.manager.flushForShutdown();
-        expect(setFeature.mock.calls).toEqual(choice === "feature" ? [["fast_mode", false]] : []);
+        expect(applyOptions.mock.calls).toEqual(
+          choice === "feature" ? [[{ service_tier: "default" }]] : [],
+        );
         next = f.manager.streamAgent(f.agent.id, nextPrompt, options);
         await next.next();
         expect(f.requests[2]?.model).toBe(choice === "model" ? "alternative" : "gpt-5.1");
-        expect(f.requests[2]?.serviceTier).toBeUndefined();
+        expect(f.requests[2]?.serviceTier).toBe("default");
         const config = f.manager.getAgent(f.agent.id)?.config;
         if (choice === "model") expect(config?.model).toBe("alternative");
         if (choice === "mode") expect(config?.modeId).toBe("auto");
@@ -302,7 +326,9 @@ describe("F3 run-only effective feature restoration through public Manager", () 
           expect(config?.thinkingOptionId).toBe("medium");
           expect(f.requests[2]?.effort).toBe("medium");
         }
-        if (choice === "feature") expect(config?.featureValues?.fast_mode).toBe(false);
+        if (choice === "feature") {
+          expect(config?.providerOptions?.service_tier).toBe("default");
+        }
         const requests = structuredClone(f.requests);
         expect(await f.manager.confirmAgentRecoveryAction(f.agent.id, f.selected.actionId)).toEqual(
           f.receipt,

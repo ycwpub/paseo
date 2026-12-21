@@ -1,5 +1,6 @@
 import type { AgentMessage } from "./agent-message.js";
 import type { AgentAttachment } from "./messages.js";
+import type { ModelReviewConfig } from "./model-review.js";
 
 export type AgentProvider = string;
 
@@ -636,6 +637,11 @@ export interface AgentSessionConfig {
   providerOptions?: ProviderOptions;
   toolPolicy?: ToolPolicy;
   mcpServers?: Record<string, McpServerConfig>;
+  /**
+   * Optional reviewer model configuration for this session. When omitted, the owning model
+   * scenario's reviewer configuration (if any) applies.
+   */
+  review?: ModelReviewConfig | null;
   /**
    * Internal agents are hidden from listings and don't trigger notifications.
    * They are used for ephemeral system tasks like commit/PR generation.

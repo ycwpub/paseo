@@ -86,6 +86,12 @@ export function workbenchAgentRunner(options: {
     // Agent; passing the pre-resolve labels would drop multi-candidate model scenarios.
     const agentLabels = { ...labels, ...target.labels };
     let agentId = input.agentId;
+    if (agentId && input.kind === "matter" && input.background !== undefined) {
+      const stored = await options.storage.get(agentId);
+      if (stored && (stored.background === true) !== input.background) {
+        agentId = undefined;
+      }
+    }
     if (agentId) {
       const belongs = async (
         agent: { labels?: Record<string, string>; workspaceId?: string } | null,

@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-21 lark-matter-summary-background-migration
+
+飞书工作台事项总结 Agent 在复用持久化绑定时校验 `background` 是否与账号 `matterSummaryBackground` 设置一致；旧版本创建的前台绑定在升级后首次总结时自动改为新建后台 Agent 并更新绑定，避免默认后台设置对已有事项不生效。
+
+Owned：`packages/server/src/server/channels/lark/{lark-workbench-agent.ts,lark-workbench-agent.test.ts}`；文档 `docs/lark-workbench.md`。
+
+验证：飞书工作台 Agent 11 项、服务与存储 73 项定向测试通过；`npm run typecheck:server`、改动文件 oxlint 与 oxfmt 通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-21 schedule-foreground-and-lark-matter-background
 
 Paseo 定时任务新增可配置的 `background`（默认 `false` 前台）：协议 `ScheduleNewAgentTargetConfigSchema` 与更新 RPC 接受可选字段，服务端执行时按 `config.background === true` 创建 Agent，`createOrReplace` 与更新在省略时保留既有值；App 表单新增「后台任务」开关默认关闭，CLI 新增 `--background`/`--no-background`，MCP `create_schedule`/`update_schedule` 新增 `background` 参数。飞书工作台账号配置新增 `matterSummaryBackground`（默认 `true` 后台），仅作用于 `kind: "matter"` 的事项整理 Agent，设置页「整理为事项（自动总结）」下新增账号级开关；修改该设置时清理账号既有事项总结绑定，使后续总结按新运行方式创建 Agent。

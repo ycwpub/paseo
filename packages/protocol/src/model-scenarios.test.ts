@@ -30,10 +30,10 @@ const target = {
 };
 
 describe("model scenarios", () => {
-  test("keeps same-provider candidates ordered and resolves the highest priority pair", () => {
+  test("keeps same-provider candidates ordered and resolves the smallest priority number", () => {
     const models = [
-      { provider: "codex", model: "backup", priority: 10 },
-      { provider: "codex", model: "top", priority: 200 },
+      { provider: "codex", model: "backup", priority: 200 },
+      { provider: "codex", model: "top", priority: 10 },
     ];
     const scene = ModelScenariosSchema.parse([
       { id: "array", name: "array", models, thinkingOptionId: null },
@@ -45,8 +45,8 @@ describe("model scenarios", () => {
       provider: "codex",
       model: "top",
       models: [
-        { provider: "codex", model: "top", priority: 200 },
-        { provider: "codex", model: "backup", priority: 10 },
+        { provider: "codex", model: "top", priority: 10 },
+        { provider: "codex", model: "backup", priority: 200 },
       ],
     });
     expect(
@@ -59,10 +59,10 @@ describe("model scenarios", () => {
       }),
     ).toBe(true);
   });
-  test("converges legacy cross-provider candidates to the highest priority provider", () => {
+  test("converges legacy cross-provider candidates to the smallest priority provider", () => {
     const models = [
-      { provider: "codex", model: "top", priority: 200 },
-      { provider: "claude", model: "backup", priority: 10 },
+      { provider: "codex", model: "top", priority: 10 },
+      { provider: "claude", model: "backup", priority: 200 },
     ];
     // The read schema stays lenient so legacy persisted configs still load.
     const scene = ModelScenariosSchema.parse([
@@ -71,7 +71,7 @@ describe("model scenarios", () => {
     expect(scene.models).toEqual(models);
     const resolved = resolveModelScenarioTarget({ ...target, modelScenarioId: "array" }, [scene]);
     expect(resolved).toMatchObject({ provider: "codex", model: "top" });
-    expect(resolved.models).toEqual([{ provider: "codex", model: "top", priority: 200 }]);
+    expect(resolved.models).toEqual([{ provider: "codex", model: "top", priority: 10 }]);
     expect(
       convergeCandidatesToPrimaryProvider(models).map((candidate) => candidate.provider),
     ).toEqual(["codex"]);
@@ -91,7 +91,7 @@ describe("model scenarios", () => {
   });
   test("inherits ordered same-provider candidates instead of stale task model fields", () => {
     const models = [
-      { provider: "codex", model: "fallback", priority: 10 },
+      { provider: "codex", model: "fallback", priority: 200 },
       { provider: "codex", model: "primary", priority: 100 },
     ];
     const resolved = resolveModelScenarioTarget(target, [{ ...scenario, models }]);
@@ -100,7 +100,7 @@ describe("model scenarios", () => {
       model: "primary",
       models: [
         { provider: "codex", model: "primary", priority: 100 },
-        { provider: "codex", model: "fallback", priority: 10 },
+        { provider: "codex", model: "fallback", priority: 200 },
       ],
     });
   });
@@ -169,7 +169,7 @@ describe("model scenarios", () => {
         thinkingOptionId: null,
         models: [
           { provider: "codex", model: "a", priority: 100 },
-          { provider: "claude", model: "b", priority: 90 },
+          { provider: "claude", model: "b", priority: 200 },
         ],
       },
       {

@@ -18,14 +18,14 @@ const scene = {
   planMode: true,
 };
 const custom = {
-  provider: "claude",
+  provider: "codex",
   model: "custom",
-  priority: 200,
+  priority: 10,
   thinkingOptionId: "medium",
   speed: "default",
   planMode: false,
 };
-const reference = { provider: "codex", model: "stale", priority: 10, modelScenarioId: "saved" };
+const reference = { provider: "codex", model: "stale", priority: 20, modelScenarioId: "saved" };
 
 test("candidate schema preserves independent scene references and custom parameters", () => {
   expect(ModelCandidatesSchema.parse([custom, reference])).toEqual([custom, reference]);
@@ -43,7 +43,7 @@ test("candidates resolve current scene models and parameters independently", () 
     {
       provider: "codex",
       model: "current",
-      priority: 10,
+      priority: 20,
       thinkingOptionId: "high",
       speed: "priority",
       planMode: true,
@@ -64,16 +64,16 @@ test("scene candidate groups keep outer priority and inner priority order", () =
   const grouped = {
     ...scene,
     models: [
-      { provider: "codex", model: "inner-low", priority: 5 },
-      { provider: "codex", model: "inner-high", priority: 900 },
+      { provider: "codex", model: "inner-high", priority: 5 },
+      { provider: "codex", model: "inner-low", priority: 900 },
     ],
   };
   expect(
     resolveModelScenarioTarget({ models: [reference, custom] }, [grouped]).models,
   ).toMatchObject([
     custom,
-    { model: "inner-high", priority: 10 },
-    { model: "inner-low", priority: 10 },
+    { model: "inner-high", priority: 20 },
+    { model: "inner-low", priority: 20 },
   ]);
 });
 test("different scene references can target the same model while duplicates are rejected", () => {

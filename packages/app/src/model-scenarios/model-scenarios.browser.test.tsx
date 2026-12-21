@@ -399,18 +399,18 @@ test("saves a same-provider model priority array, edits priorities and removes a
     .toBeDisabled();
   await page.getByRole("button", { name: "候选 2 模型 (选择模型)", exact: true }).click();
   await page.getByRole("button", { name: "模型二", exact: true }).click();
-  await page.getByTestId("model-candidate-priority-1").fill("200");
+  await page.getByTestId("model-candidate-priority-1").fill("50");
   await page.getByTestId("model-scenario-save").click();
   expect(state.config.modelScenarios[0]).toMatchObject({
     provider: "claude",
     model: "m2",
     models: [
       { provider: "claude", model: "m1", priority: 100 },
-      { provider: "claude", model: "m2", priority: 200 },
+      { provider: "claude", model: "m2", priority: 50 },
     ],
   });
   await page.getByRole("button", { name: "编辑", exact: true }).click();
-  await expect.element(page.getByTestId("model-candidate-priority-1")).toHaveValue("200");
+  await expect.element(page.getByTestId("model-candidate-priority-1")).toHaveValue("50");
   await page.screenshot({
     path: "/Users/bytedance/paseo/model-priority-editor-20261216.png",
     fullPage: true,
@@ -435,8 +435,8 @@ test("converges a legacy mixed-provider candidate list to the primary provider",
         model: "m1",
         thinkingOptionId: null,
         models: [
-          { provider: "claude", model: "m1", priority: 200 },
-          { provider: "codex", model: "m2", priority: 100 },
+          { provider: "claude", model: "m1", priority: 100 },
+          { provider: "codex", model: "m2", priority: 200 },
         ],
       },
     ],
@@ -453,7 +453,7 @@ test("converges a legacy mixed-provider candidate list to the primary provider",
   expect(state.config.modelScenarios[0]).toMatchObject({
     provider: "claude",
     model: "m1",
-    models: [{ provider: "claude", model: "m1", priority: 200 }],
+    models: [{ provider: "claude", model: "m1", priority: 100 }],
   });
 });
 
@@ -684,8 +684,8 @@ test("task scene locks provider/model, allows intelligence override and reflects
         speed: "priority",
         planMode: true,
         models: [
-          { provider: "codex", model: "m1", priority: 100 },
-          { provider: "codex", model: "m2", priority: 10 },
+          { provider: "codex", model: "m1", priority: 10 },
+          { provider: "codex", model: "m2", priority: 100 },
         ],
       },
     ],

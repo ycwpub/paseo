@@ -9,6 +9,7 @@ export const ModelCandidateSchema = z
   .object({
     provider: z.string().trim().default(""),
     model: z.string().trim().default(""),
+    // Lower numbers run first, matching the aggregator model list convention.
     priority: z.number().int().min(0).max(1000000).default(100),
     modelScenarioId: z.string().trim().min(1).max(200).nullable().optional(),
     ...modelParameterShape,
@@ -38,7 +39,7 @@ export function orderedModelCandidates(target: {
   provider?: string | null;
   model?: string | null;
 }): ModelCandidate[] {
-  if (target.models?.length) return [...target.models].sort((a, b) => b.priority - a.priority);
+  if (target.models?.length) return [...target.models].sort((a, b) => a.priority - b.priority);
   return target.provider && target.model
     ? [{ provider: target.provider, model: target.model, priority: 100 }]
     : [];
@@ -51,9 +52,9 @@ export function orderedModelCandidates(target: {
  * not a supported failover path.
  *
  * This is the lenient read/runtime normalization: it keeps only candidates
- * sharing the highest-priority candidate's provider and converges legacy
- * mixed-provider configurations to that provider. It must never throw for
- * persisted data so old configs still load.
+ * sharing the primary (smallest priority number) candidate's provider and
+ * converges legacy mixed-provider configurations to that provider. It must
+ * never throw for persisted data so old configs still load.
  */
 export function convergeCandidatesToPrimaryProvider(
   models: readonly ModelCandidate[] | null | undefined,

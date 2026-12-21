@@ -24,8 +24,8 @@ const scenarios = [
     provider: "claude",
     model: "sonnet",
     models: [
-      { provider: "claude", model: "sonnet", priority: 150 },
-      { provider: "codex", model: "gpt", priority: 50 },
+      { provider: "claude", model: "sonnet", priority: 50 },
+      { provider: "codex", model: "gpt", priority: 150 },
     ],
   },
   {
@@ -194,7 +194,7 @@ describe("scenario resolution and patches", () => {
     });
   });
 
-  it("writes a models array with the highest-priority candidate as the top-level primary", () => {
+  it("writes a models array with the smallest priority number as the top-level primary", () => {
     const patch = modelConfigPatch(
       [
         {
@@ -211,8 +211,8 @@ describe("scenario resolution and patches", () => {
       scenarios,
     );
     expect(patch).toEqual({
-      provider: "codex",
-      model: "gpt-custom",
+      provider: "claude",
+      model: "sonnet",
       modelScenarioId: null,
       thinkingOptionId: null,
       speed: null,
@@ -307,10 +307,10 @@ describe("validation and entry keys", () => {
     );
   });
 
-  it("converges a mixed list to the highest-priority provider", () => {
+  it("converges a mixed list to the smallest priority provider", () => {
     const mixed = [
-      custom({ provider: "codex", model: "gpt", priority: 100 }),
-      custom({ provider: "claude", model: "m1", priority: 300 }),
+      custom({ provider: "codex", model: "gpt", priority: 300 }),
+      custom({ provider: "claude", model: "m1", priority: 100 }),
       custom({ provider: "claude", model: "m2", priority: 200 }),
     ];
     const converged = convergeModelConfigEntries(mixed, []);

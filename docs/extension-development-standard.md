@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-21 model-scenario-priority-ascending
+
+模型场景与任务级候选模型优先级改为数值越小越优先，与聚合代理模型列表及模型源优先级方向一致：`orderedModelCandidates` 按 `priority` 升序排列，同优先级保持数组顺序；主候选解析、跨 Provider 收敛、故障降级顺序、模型场景摘要，以及飞书、定时任务和普通会话路由统一使用该顺序。界面提示改为“数值越小越优先”，模型场景新增候选与任务模型新增条目默认取当前最大优先级之后的数值，保持追加即兜底；优先级范围仍为 0–1000000 整数，默认 100。
+
+Owned：`packages/protocol/src/model-scenarios.ts`、`packages/app/src/model-scenarios/{model-config-value.ts,model-config-box.tsx,model-candidates-fields.tsx}`、对应测试；文档 `docs/extension-development-standard.md`。
+
+验证：protocol 模型场景 3 个测试文件 27 项、server 模型场景/路由/定时任务/工作台 6 个测试文件 57 项、app 模型场景相关 5 个测试文件 58 项、Chromium 模型场景浏览器测试 13 项通过；`schedule-form-model.test.ts` 2 项既有语言断言（High/高）失败与本次改动无关。protocol/server typecheck 通过，app typecheck 仅剩既有 e2e 缺少 server dist 报错；改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-21 model-aggregator-listen-host-restart
 
 聚合代理修改监听地址/端口后确保运行器重新绑定：配置页「保存并安装/重启」改为发送 `install` 动作而非 `save`；安装流程在服务已运行时先停止再启动（避免 Linux `systemctl --user start` 对 active 单元空操作）；保存配置检测到本机模式监听地址/端口变化且服务正在运行时同样重启并等待健康检查，其余配置修改不触发重启。修复手动把监听地址改为内网 IP 后运行器仍监听 `127.0.0.1`，导致健康检查失败与统一模型协调服务显示「聚合代理未运行」的问题。

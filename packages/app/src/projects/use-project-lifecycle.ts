@@ -48,7 +48,7 @@ export function useProjectLifecycle(project: (LifecycleProject & { projectName: 
             paths,
           }),
           confirmLabel: t(`projectLifecycle.${action}`),
-          cancelLabel: t("common.cancel"),
+          cancelLabel: t("common.actions.cancel"),
           destructive: action === "delete",
         });
         if (!confirmed) return false;

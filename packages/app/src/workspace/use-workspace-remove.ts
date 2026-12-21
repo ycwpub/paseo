@@ -42,7 +42,7 @@ export function useWorkspaceRemove(options: UseWorkspaceRemoveOptions): {
           workspaceId: options.workspaceId,
         }),
         confirmLabel: t("sidebar.workspace.confirmations.removeConfirm"),
-        cancelLabel: t("common.cancel"),
+        cancelLabel: t("common.actions.cancel"),
         destructive: true,
       });
       if (!confirmed) {

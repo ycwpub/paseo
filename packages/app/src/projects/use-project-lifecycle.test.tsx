@@ -76,6 +76,7 @@ it("confirms the exact managed path and irreversible runtime shutdown before del
   expect(confirmation.message).toContain("Agent");
   expect(confirmation.message).toContain("终端");
   expect(confirmation.message).toContain("无法恢复");
+  expect(confirmation.cancelLabel).toBe("取消");
   expect(mocks.client.removeProject).toHaveBeenCalledExactlyOnceWith("one");
   expect(mocks.purge).toHaveBeenCalledWith("a:ws");
   expect(mocks.retain).not.toHaveBeenCalled();

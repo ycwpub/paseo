@@ -83,11 +83,12 @@ function resolveWithCustomWebOverlay(context, moduleName, platform) {
 }
 
 config.resolver.resolveRequest = (context, moduleName, platform) => {
-  // Shared plugin source uses NodeNext .js specifiers while Metro consumes TypeScript.
+  // Shared plugin and app TypeScript source uses NodeNext .js specifiers while Metro consumes TypeScript.
   if (
     (moduleName.startsWith("./") || moduleName.startsWith("../")) &&
     moduleName.endsWith(".js") &&
-    context.originModulePath.startsWith(path.resolve(projectRoot, "../../plugins") + path.sep)
+    (context.originModulePath.startsWith(path.resolve(projectRoot, "../../plugins") + path.sep) ||
+      context.originModulePath.startsWith(projectRoot + path.sep))
   ) {
     const stem = path.resolve(path.dirname(context.originModulePath), moduleName.slice(0, -3));
     if (!existsSync(`${stem}.js`) && (existsSync(`${stem}.ts`) || existsSync(`${stem}.tsx`))) {

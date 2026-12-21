@@ -16,6 +16,7 @@ import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.records.metadata.Device
+import androidx.health.connect.client.records.metadata.Metadata
 import androidx.health.connect.client.request.AggregateGroupByPeriodRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
@@ -423,7 +424,7 @@ internal class HealthConnectAdapter(private val context: Context) {
         val response = HealthConnectClient.getOrCreate(context).insertRecords(listOf(record))
         return mapOf(
             "saved" to true,
-            "id" to response.recordIds.firstOrNull(),
+            "id" to response.recordIdsList.firstOrNull(),
             "metric" to metric,
             "source" to "Health Connect",
         )
@@ -431,20 +432,21 @@ internal class HealthConnectAdapter(private val context: Context) {
 
     private fun buildWriteRecord(metric: String, start: Instant, end: Instant, args: JSONObject): Record {
         val maximum = mapOf("steps" to 200_000.0, "distance" to 1_000_000.0, "active_energy" to 50_000.0, "weight" to 1000.0)[metric]!!
+        val metadata = Metadata.manualEntry()
         return when (metric) {
             "steps" -> {
                 val value = finite(args.optDouble("value", Double.NaN), maximum)
                 if (value != value.toLong().toDouble()) invalid("Steps must be a whole number")
-                StepsRecord(value.toLong(), start, null, end, null)
+                StepsRecord(start, null, end, null, value.toLong(), metadata)
             }
-            "distance" -> DistanceRecord(Length.meters(finite(args.optDouble("value", Double.NaN), maximum)), start, null, end, null)
-            "active_energy" -> ActiveCaloriesBurnedRecord(Energy.kilocalories(finite(args.optDouble("value", Double.NaN), maximum)), start, null, end, null)
+            "distance" -> DistanceRecord(start, null, end, null, Length.meters(finite(args.optDouble("value", Double.NaN), maximum)), metadata)
+            "active_energy" -> ActiveCaloriesBurnedRecord(start, null, end, null, Energy.kilocalories(finite(args.optDouble("value", Double.NaN), maximum)), metadata)
             "weight" -> {
                 val value = finite(args.optDouble("value", Double.NaN), maximum)
                 if (value <= 0 || end != start) invalid("Weight must be a positive point-in-time value")
-                WeightRecord(Mass.kilograms(value), start, null)
+                WeightRecord(start, null, Mass.kilograms(value), metadata)
             }
-            "sleep" -> SleepSessionRecord(start, null, end, null)
+            "sleep" -> SleepSessionRecord(start, null, end, null, metadata)
             else -> unsupported("Only one approved steps/distance/active_energy/weight/sleep sample may be saved")
         }
     }

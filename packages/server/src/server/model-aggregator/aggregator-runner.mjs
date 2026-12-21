@@ -283,6 +283,13 @@ async function loadSnapshot(force = false) {
 const QUOTA_WINDOW_MS = Number(process.env.AGGREGATOR_QUOTA_WINDOW_MS || 60_000);
 const QUOTA_LEASE_TTL_MS = Number(process.env.AGGREGATOR_QUOTA_LEASE_TTL_MS || 600_000);
 const LOCK_LEASE_TTL_MS = Number(process.env.AGGREGATOR_LOCK_TTL_MS || 600_000);
+const DEFAULT_UPSTREAM_IDLE_TIMEOUT_MS = 120_000;
+const UPSTREAM_IDLE_TIMEOUT_MS = (() => {
+  const configured = Number(process.env.AGGREGATOR_UPSTREAM_IDLE_TIMEOUT_MS);
+  return Number.isFinite(configured) && configured >= 0
+    ? Math.floor(configured)
+    : DEFAULT_UPSTREAM_IDLE_TIMEOUT_MS;
+})();
 const COORDINATION_CONTROL_PREFIX = "/model/control";
 const QUOTA_COORDINATOR_PATHS = {
   acquire: `${COORDINATION_CONTROL_PREFIX}/quota/acquire`,
@@ -2425,7 +2432,29 @@ function forward({
 
   const started = Date.now();
   const transport = targetUrl.protocol === "https:" ? https : http;
-  const upstreamReq = transport.request(
+  let upstreamReq;
+  let upstreamIdleTimer = null;
+  const clearUpstreamIdleTimer = () => {
+    if (!upstreamIdleTimer) return;
+    clearTimeout(upstreamIdleTimer);
+    upstreamIdleTimer = null;
+  };
+  const touchUpstreamIdleTimer = () => {
+    if (UPSTREAM_IDLE_TIMEOUT_MS <= 0) return;
+    if (upstreamIdleTimer) clearTimeout(upstreamIdleTimer);
+    upstreamIdleTimer = setTimeout(() => {
+      upstreamIdleTimer = null;
+      log({
+        level: "warn",
+        msg: "upstream idle timeout",
+        target: resolved.target.id,
+        idleMs: UPSTREAM_IDLE_TIMEOUT_MS,
+      });
+      upstreamReq.destroy(new Error(`上游响应空闲超时（${UPSTREAM_IDLE_TIMEOUT_MS}ms 无数据）`));
+    }, UPSTREAM_IDLE_TIMEOUT_MS);
+    upstreamIdleTimer.unref?.();
+  };
+  upstreamReq = transport.request(
     {
       protocol: targetUrl.protocol,
       hostname: targetUrl.hostname,
@@ -2445,6 +2474,7 @@ function forward({
       const collector = quotaLease ? createUsageCollector(outHeaders["content-type"] || "") : null;
       const isSse = String(outHeaders["content-type"] || "").includes("text/event-stream");
       let upstreamCompleted = false;
+      touchUpstreamIdleTimer();
 
       const finishQuota = () => {
         if (quotaLease) {
@@ -2480,6 +2510,7 @@ function forward({
       };
 
       upstreamRes.on("error", (error) => {
+        clearUpstreamIdleTimer();
         log({
           level: "error",
           msg: "upstream stream error",
@@ -2492,6 +2523,7 @@ function forward({
         releaseConversion();
       });
       upstreamRes.on("close", () => {
+        clearUpstreamIdleTimer();
         if (upstreamCompleted) return;
         if (okStatus) settleQuotaConservative("upstream_stream_closed");
         else releaseQuota("upstream_stream_closed");
@@ -2499,8 +2531,12 @@ function forward({
         releaseConversion();
       });
 
-      if (collector) upstreamRes.on("data", (chunk) => collector.feed(chunk));
+      upstreamRes.on("data", (chunk) => {
+        touchUpstreamIdleTimer();
+        collector?.feed(chunk);
+      });
       upstreamRes.on("end", () => {
+        clearUpstreamIdleTimer();
         upstreamCompleted = true;
         finishQuota();
       });
@@ -2510,6 +2546,7 @@ function forward({
   );
 
   upstreamReq.on("error", (error) => {
+    clearUpstreamIdleTimer();
     log({
       level: "error",
       msg: "upstream error",
@@ -2532,16 +2569,18 @@ function forward({
     }
   });
 
-  // Client gone: cancel the upstream request promptly.
-  req.on("close", () => {
-    if (!res.writableEnded) {
-      releaseConcurrency("client_closed");
-      releaseConversion();
-      upstreamReq.destroy();
-    }
+  // Client gone: cancel the upstream request promptly and release every lease.
+  res.on("close", () => {
+    if (res.writableEnded) return;
+    clearUpstreamIdleTimer();
+    releaseConcurrency("client_closed");
+    releaseQuota("client_closed");
+    releaseConversion();
+    upstreamReq.destroy();
   });
 
   upstreamReq.setTimeout(0);
+  touchUpstreamIdleTimer();
   if (payload.length) upstreamReq.write(payload);
   upstreamReq.end();
 }

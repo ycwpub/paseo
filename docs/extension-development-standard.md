@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-21 model-aggregator-upstream-idle-release
+
+聚合代理转发修复悬挂上游连接长期占用并发锁：客户端断开监听由失效的 `req.on("close")`（请求体读完后 `req` 已销毁，后续客户端断开不再触发）改为 `res.on("close")`，客户端提前断开时释放并发锁、额度预留与协议转换子进程并销毁上游请求；为上游响应增加空闲超时（`AGGREGATOR_UPSTREAM_IDLE_TIMEOUT_MS`，默认 120000ms，0 关闭），收到响应头或数据时重置计时，空闲超时销毁上游请求并释放并发锁与额度，避免租约按 TTL 三分之一自动续期导致锁被永久占用。
+
+Owned：`packages/server/src/server/model-aggregator/{aggregator-runner.mjs,runner-source.ts,quota.integration.test.ts}`；文档 `docs/product-extensions/model-aggregator.md`。
+
+验证：聚合代理定向测试 38 项（quota 14、runner 19、sources 4、runner-source 1）通过；`npm run typecheck --workspace=@getpaseo/server`、改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-21 skill-sync-hub
 
 Paseo 专有 skill 目录改为 `$PASEO_HOME/skills/`：启动导入时从 `.agents/skills`、`.codex/skills`、`.claude/skills`、`.trae/skills`、`.trae-cn/skills` 复制完整 skill 目录（含资源文件）到 Paseo 目录，按规范化名称去重并记录 provider tags，跳过指向 Paseo 旧 `skills-materialized` 或新 `skills/` 的 symlink；Paseo 内同名 user/plugin skill 优先不被导入覆盖。Paseo→Agent 发布默认开启且可配置 `agents.skills.syncToAgents`（`skills.syncToAgents` 可变配置、server_info feature `skillSyncToAgents`）：只向 `.agents/skills`、`.claude/skills`、`.trae/skills`、`.trae-cn/skills` 建 symlink，不再向 `.codex/skills` 建新链接（Codex 读取 `.agents/skills`），若 Codex 原生目录已有同名 skill 则跳过 `.agents/skills` 发布以避免重复；已有 native 条目永不覆盖，清理仅删除指向 Paseo 目录或旧 `skills-materialized` 的 symlink，并移除旧 `skills-materialized` 根目录。移除 workspace 级 skill 注入，per-agent 选择改由按 provider 解析 agent 可见路径的 `disabledSkillPaths` 实现；同时修正新建会话时 selection map 被状态清理误删以及 reload 失败时未恢复选择的问题。设置页新增「同步 Paseo 技能到各 Agent」开关与导入 skill 的「本地」标签。

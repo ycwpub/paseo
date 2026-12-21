@@ -262,10 +262,12 @@ describe("aggregator form model", () => {
     expect(fields.filter((field) => field === "target:t1").length).toBeGreaterThanOrEqual(3);
   });
 
-  it("validates loopback host, port range, urls, target matches and references", () => {
+  it("allows non-loopback hosts and validates host format, port range, urls, target matches and references", () => {
     const form = validForm();
     expect(validateForm(form)).toEqual([]);
     form.host = "0.0.0.0";
+    expect(validateForm(form)).toEqual([]);
+    form.host = "bad host";
     form.port = "80";
     form.targets[0]!.baseUrl = "not-a-url";
     form.routes.push({ ...createEmptyRoute("missing"), match: "wildcard", pattern: "abc" });

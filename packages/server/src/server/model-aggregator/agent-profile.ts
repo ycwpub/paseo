@@ -25,6 +25,8 @@ import {
 export interface AggregatorEndpoint {
   host: string;
   port: number;
+  protocol?: "http" | "https";
+  apiKey?: string;
 }
 
 export interface WriteAgentProfileOptions {
@@ -32,6 +34,8 @@ export interface WriteAgentProfileOptions {
   directory: string;
   host: string;
   port: number;
+  protocol?: "http" | "https";
+  apiKey?: string;
   agent: AggregatorAgent;
   mode: "profile" | "replace";
   configPath?: string;
@@ -166,9 +170,11 @@ export async function fetchAggregatorModelCatalog(
   const timer = setTimeout(() => controller.abort(), 4000);
   timer.unref?.();
   try {
-    const url = `http://${endpoint.host}:${endpoint.port}${aggregatorModelsPath(query)}`;
+    const protocol = endpoint.protocol ?? "http";
+    const url = `${protocol}://${endpoint.host}:${endpoint.port}${aggregatorModelsPath(query)}`;
     const response = await fetchImpl(url, {
       signal: controller.signal,
+      ...(endpoint.apiKey ? { headers: { authorization: `Bearer ${endpoint.apiKey}` } } : {}),
     });
     if (!response.ok) throw new Error(`聚合代理模型列表返回 HTTP ${response.status}`);
     const json = (await response.json()) as { data?: unknown; conflicts?: unknown };
@@ -237,12 +243,17 @@ async function writeStartCommand(
   await chmod(file, 0o700);
 }
 
+function baseOrigin(endpoint: AggregatorEndpoint): string {
+  const protocol = endpoint.protocol ?? "http";
+  return `${protocol}://${endpoint.host}:${endpoint.port}`;
+}
+
 function providerBaseUrl(endpoint: AggregatorEndpoint): string {
-  return `http://${endpoint.host}:${endpoint.port}/v1`;
+  return `${baseOrigin(endpoint)}/v1`;
 }
 
 function anthropicBaseUrl(endpoint: AggregatorEndpoint): string {
-  return `http://${endpoint.host}:${endpoint.port}`;
+  return baseOrigin(endpoint);
 }
 
 function claudeEnv(
@@ -251,7 +262,7 @@ function claudeEnv(
 ): Record<string, string | undefined> {
   return {
     ANTHROPIC_BASE_URL: anthropicBaseUrl(endpoint),
-    ANTHROPIC_AUTH_TOKEN: PROVIDER,
+    ANTHROPIC_AUTH_TOKEN: endpoint.apiKey || PROVIDER,
     ANTHROPIC_API_KEY: undefined,
     ANTHROPIC_MODEL: model,
     ANTHROPIC_SMALL_FAST_MODEL: model,
@@ -282,7 +293,7 @@ function openCodeConfig(
       [PROVIDER]: {
         npm: "@ai-sdk/openai-compatible",
         name: "聚合模型",
-        options: { baseURL: providerBaseUrl(endpoint), apiKey: PROVIDER },
+        options: { baseURL: providerBaseUrl(endpoint), apiKey: endpoint.apiKey || PROVIDER },
         models: Object.fromEntries(
           entries.map((entry) => {
             const context = modelContextWindow(entry);
@@ -301,8 +312,14 @@ function openCodeConfig(
   };
 }
 
-function codexToml(host: string, port: number, model: string, catalogPath: string): string {
-  let content = renderProviderBlock(host, port);
+function codexToml(
+  host: string,
+  port: number,
+  model: string,
+  catalogPath: string,
+  options: { protocol?: "http" | "https"; apiKey?: string } = {},
+): string {
+  let content = renderProviderBlock(host, port, options);
   content = setRootKey(content, "model_provider", `"${PROVIDER}"`);
   content = setRootKey(content, "model", JSON.stringify(model));
   content = setRootKey(content, "model_catalog_json", JSON.stringify(catalogPath));
@@ -338,6 +355,8 @@ async function writeCodexAgent(
       userHome,
       host: options.host,
       port: options.port,
+      protocol: options.protocol,
+      apiKey: options.apiKey,
       makeDefault: options.makeDefault ?? true,
       configPath: configFile,
       model: selectedModel,
@@ -354,7 +373,10 @@ async function writeCodexAgent(
   }
   await writePrivateFileAtomic(
     configFile,
-    codexToml(options.host, options.port, selectedModel, catalogPath),
+    codexToml(options.host, options.port, selectedModel, catalogPath, {
+      protocol: options.protocol,
+      apiKey: options.apiKey,
+    }),
   );
   const startCommandPath = path.join(path.dirname(configFile), "start.command");
   await writeStartCommand(
@@ -461,7 +483,10 @@ async function writeTraeAgent(
   );
   const catalog = catalogFor(models, selectedModel);
   await writePrivateFileAtomic(catalogPath, JSON.stringify(catalog, null, 2));
-  const providerBlock = codexToml(options.host, options.port, selectedModel, catalogPath);
+  const providerBlock = codexToml(options.host, options.port, selectedModel, catalogPath, {
+    protocol: options.protocol,
+    apiKey: options.apiKey,
+  });
   if (profile) {
     await writePrivateFileAtomic(configFile, providerBlock);
     const startCommandPath = path.join(path.dirname(configFile), "start.command");
@@ -487,7 +512,10 @@ async function writeTraeAgent(
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  let updated = upsertAggregatorProviderToml(original, options.host, options.port);
+  let updated = upsertAggregatorProviderToml(original, options.host, options.port, {
+    protocol: options.protocol,
+    apiKey: options.apiKey,
+  });
   updated = setRootKey(updated, "model_provider", `"${PROVIDER}"`);
   updated = setRootKey(updated, "model", JSON.stringify(selectedModel));
   updated = setRootKey(updated, "model_catalog_json", JSON.stringify(catalogPath));
@@ -567,7 +595,12 @@ export async function writeAgentProfile(
   options: WriteAgentProfileOptions,
 ): Promise<AggregatorAgentProfileResult> {
   const userHome = options.userHome ?? os.homedir();
-  const endpoint = { host: options.host, port: options.port };
+  const endpoint: AggregatorEndpoint = {
+    host: options.host,
+    port: options.port,
+    ...(options.protocol ? { protocol: options.protocol } : {}),
+    ...(options.apiKey ? { apiKey: options.apiKey } : {}),
+  };
   const profileRoot = path.join(options.directory, "profiles", options.agent);
   const fetchModels =
     options.fetchModels ??

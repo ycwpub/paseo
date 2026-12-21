@@ -559,6 +559,7 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
   let fakeInterpreter: string;
   let runtimeConfig: Record<string, unknown>;
   const coordinationSecret = "embedded-coordination-secret";
+  const accessKey = "embedded-aggregator-access-key";
 
   async function readCapture() {
     return JSON.parse(await readFile(capturePath, "utf8")) as {
@@ -654,6 +655,7 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
     runtimeConfig = {
       host: "127.0.0.1",
       port: runnerPort,
+      accessKey,
       maxBodyBytes: 1024 * 1024,
       conversionRuntime: {
         interpreter: fakeInterpreter,
@@ -945,12 +947,16 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
       headers: { authorization: "Bearer wrong" },
     });
     expect(unauthorized.status).toBe(401);
+    const legacyUnauthorized = await fetch(`${baseUrl}/model/control/locks/health`, {
+      headers: { authorization: `Bearer ${coordinationSecret}` },
+    });
+    expect(legacyUnauthorized.status).toBe(401);
 
     const lock = await fetch(`${baseUrl}/model/control/locks/acquire`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        authorization: `Bearer ${coordinationSecret}`,
+        authorization: `Bearer ${accessKey}`,
       },
       body: JSON.stringify({ key: "agent:model-x", limit: 1, ttlMs: 5000, timeoutMs: 0 }),
     });
@@ -961,7 +967,7 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
       method: "POST",
       headers: {
         "content-type": "application/json",
-        authorization: `Bearer ${coordinationSecret}`,
+        authorization: `Bearer ${accessKey}`,
       },
       body: JSON.stringify({ key: "agent:model-x", token: lockBody.token }),
     });
@@ -971,7 +977,7 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
       method: "POST",
       headers: {
         "content-type": "application/json",
-        authorization: `Bearer ${coordinationSecret}`,
+        authorization: `Bearer ${accessKey}`,
       },
       body: JSON.stringify({
         groupId: "model:chat-model",
@@ -986,7 +992,7 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
       method: "POST",
       headers: {
         "content-type": "application/json",
-        authorization: `Bearer ${coordinationSecret}`,
+        authorization: `Bearer ${accessKey}`,
       },
       body: JSON.stringify({ leaseId: quotaBody.leaseId, tokens: 10 }),
     });
@@ -994,7 +1000,7 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
 
     // Legacy /__paseo paths remain as aliases on the same aggregator port.
     const legacyHealth = await fetch(`${baseUrl}/__paseo/locks/health`, {
-      headers: { authorization: `Bearer ${coordinationSecret}` },
+      headers: { authorization: `Bearer ${accessKey}` },
     });
     expect(legacyHealth.status).toBe(200);
   });

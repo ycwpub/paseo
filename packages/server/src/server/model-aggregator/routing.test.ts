@@ -43,8 +43,20 @@ describe("validateAggregatorConfig", () => {
     expect(ark?.match?.pattern).toBe("ark-");
   });
 
-  it("rejects non-loopback host", () => {
-    expect(() => validateAggregatorConfig({ ...base, host: "0.0.0.0" })).toThrow(/回环/);
+  it("accepts non-loopback listen hosts and rejects malformed hosts", () => {
+    expect(validateAggregatorConfig({ ...base, host: "0.0.0.0" }).host).toBe("0.0.0.0");
+    expect(() => validateAggregatorConfig({ ...base, host: "bad host" })).toThrow(/监听地址/u);
+  });
+
+  it("requires a remote url when mode is remote", () => {
+    expect(() => validateAggregatorConfig({ ...base, mode: "remote" })).toThrow(/远端地址/u);
+    expect(
+      validateAggregatorConfig({
+        ...base,
+        mode: "remote",
+        remote: { url: "http://10.0.0.2:8791" },
+      }).remote?.url,
+    ).toBe("http://10.0.0.2:8791");
   });
 
   it("rejects duplicate target ids", () => {

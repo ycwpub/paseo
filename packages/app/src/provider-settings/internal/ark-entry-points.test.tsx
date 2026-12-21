@@ -119,6 +119,9 @@ vi.mock("./model-aggregator-panel", () => ({ ModelAggregatorPanel: () => null })
 vi.mock("./model-aggregator-overview", () => ({
   ModelAggregatorPanel: () => <div data-testid="model-aggregator-overview" />,
 }));
+vi.mock("./model-aggregator-agent-card", () => ({
+  ModelAggregatorAgentSection: () => <div data-testid="model-aggregator-agent-section" />,
+}));
 vi.mock("@/model-api/model-api-entry-panel", () => ({ ModelApiEntryPanel: () => null }));
 vi.mock("./model-coordination-panel", () => ({
   ModelCoordinationPanel: () => <div data-testid="standalone-model-coordination-panel" />,
@@ -166,6 +169,7 @@ it("shows existing custom providers without the removed standalone API model pro
   expect(screen.queryByTestId("managed-ark-list")).toBeNull();
   expect(screen.queryByText("API 模型提供方")).toBeNull();
   expect(screen.getByTestId("model-aggregator-overview")).toBeTruthy();
+  expect(screen.getByTestId("model-aggregator-agent-section")).toBeTruthy();
   expect(screen.queryByTestId("standalone-model-gateway-panel")).toBeNull();
   expect(screen.queryByTestId("standalone-model-coordination-panel")).toBeNull();
   expect(screen.getByTestId("provider-list-add-row")).toBeTruthy();

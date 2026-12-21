@@ -24,6 +24,10 @@ export const MODEL_AGGREGATOR_MAX_MODEL_CONCURRENCY = 10_000;
 export const MODEL_AGGREGATOR_DEFAULT_MODEL_PRIORITY = 100;
 export const MODEL_AGGREGATOR_MODEL_PRIORITY_MIN = -100_000;
 export const MODEL_AGGREGATOR_MODEL_PRIORITY_MAX = 100_000;
+/** Secret snapshot key for this host's model aggregator access key. */
+export const MODEL_AGGREGATOR_ACCESS_KEY = "aggregator-access-key";
+/** Secret snapshot key for the key used to call a remote model aggregator. */
+export const MODEL_AGGREGATOR_REMOTE_SECRET_KEY = "aggregator-remote-key";
 
 export const AggregatorCredentialEnvSchema = z
   .string()
@@ -238,10 +242,39 @@ export const AggregatorQuotaSchema = z.object({
 });
 export type AggregatorQuota = z.infer<typeof AggregatorQuotaSchema>;
 
+export const AggregatorModeSchema = z.enum(["local", "remote"]);
+export type AggregatorMode = z.infer<typeof AggregatorModeSchema>;
+
+export const AggregatorRemoteConfigSchema = z.object({
+  // Remote aggregator base URL (normalized from ip:port to http://ip:port).
+  url: z
+    .string()
+    .trim()
+    .min(1)
+    .max(2048)
+    .refine((value) => {
+      try {
+        const parsed = new URL(value);
+        return (
+          (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+          Boolean(parsed.hostname) &&
+          !parsed.username &&
+          !parsed.password
+        );
+      } catch {
+        return false;
+      }
+    }, "远端模型聚合代理地址需为不含凭据的 http(s) 地址"),
+});
+export type AggregatorRemoteConfig = z.infer<typeof AggregatorRemoteConfigSchema>;
+
 export const AggregatorConfigSchema = z.object({
   version: z.literal(1),
   name: z.string().min(1).max(128),
-  // First release binds loopback only.
+  // Missing mode in legacy configs means the local aggregator runs on this host.
+  mode: AggregatorModeSchema.optional(),
+  // Remote aggregator connection used when mode is "remote".
+  remote: AggregatorRemoteConfigSchema.optional(),
   host: z.string().min(1).max(253),
   port: z.number().int().min(1024).max(65535),
   // Optional explicit Node executable; when absent the service resolves one.
@@ -400,6 +433,15 @@ export const ModelAggregatorStatusSchema = z.object({
   nodePath: z.string().optional(),
   restartRequired: z.boolean().optional(),
   config: AggregatorConfigSchema.optional(),
+  mode: AggregatorModeSchema.optional(),
+  /** Whether this host's aggregator access key is present. */
+  accessKeyConfigured: z.boolean().optional(),
+  /** Returned only for an explicit localKey request, never in regular status. */
+  localKey: z.string().optional(),
+  /** Whether the key used to call the remote aggregator is present. */
+  remoteSecretConfigured: z.boolean().optional(),
+  /** Returned only for an explicit remoteKey request, never in regular status. */
+  remoteKey: z.string().optional(),
   quotaSecretConfigured: z.boolean().optional(),
   coordinationSecretConfigured: z.boolean().optional(),
   targets: z.array(AggregatorTargetStatusSchema).optional(),
@@ -421,6 +463,8 @@ export type ModelAggregatorStatus = z.infer<typeof ModelAggregatorStatusSchema>;
 
 export const ModelAggregatorActionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("status") }),
+  z.object({ type: z.literal("localKey") }),
+  z.object({ type: z.literal("remoteKey") }),
   z.object({
     type: z.literal("save"),
     config: AggregatorConfigSchema,

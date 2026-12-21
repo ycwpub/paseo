@@ -8,6 +8,7 @@ import type { ModelAggregatorStatus } from "@getpaseo/protocol/model-aggregator"
 import { ModelAggregatorConfigPanel as ModelAggregatorPanel } from "./model-aggregator-panel";
 import { ModelAggregatorTargetPage } from "./model-aggregator-target-page";
 import { ModelAggregatorPanel as ModelAggregatorOverview } from "./model-aggregator-overview";
+import { ModelAggregatorAgentSection } from "./model-aggregator-agent-card";
 
 const fixture = vi.hoisted(() => ({
   request: vi.fn(),
@@ -126,6 +127,9 @@ const statusFixture: ModelAggregatorStatus = {
   host: "127.0.0.1",
   autostart: true,
   nodePath: "/usr/local/bin/node",
+  mode: "local",
+  accessKeyConfigured: true,
+  remoteSecretConfigured: false,
   config: {
     version: 1,
     name: "Paseo 透明聚合",
@@ -221,6 +225,12 @@ beforeEach(async () => {
   fixture.supported = true;
   fixture.copy.mockResolvedValue(undefined);
   fixture.request.mockImplementation(async (action: { type: string; endpoint?: string }) => {
+    if (action.type === "localKey") {
+      return { result: { ...statusFixture, localKey: "local-agg-key" }, error: null };
+    }
+    if (action.type === "remoteKey") {
+      return { result: { ...statusFixture, remoteKey: "remote-agg-key" }, error: null };
+    }
     if (action.type === "resolveArkModelName") {
       return {
         result: {
@@ -668,25 +678,17 @@ it("checks Python/venv/LiteLLM paths and confirms on-demand installation", async
   );
 });
 
-it("copies the local coordination secret and requires a pasted secret for remote hosts", async () => {
+it("copies the model aggregator access key and removes coordination secret controls", async () => {
   mountPanel();
-  await waitFor(() => expect(screen.getByTestId("coordination-copy-local-secret")).toBeTruthy());
+  await waitFor(() => expect(screen.getByTestId("aggregator-copy-local-key")).toBeTruthy());
+  expect(screen.queryByTestId("coordination-copy-local-secret")).toBeNull();
+  expect(screen.queryByTestId("coordination-url")).toBeNull();
+  expect(screen.queryByTestId("coordination-remote-secret")).toBeNull();
 
-  await page.getByTestId("coordination-copy-local-secret").click();
-  await waitFor(() =>
-    expect(fixture.coordinationRequest).toHaveBeenCalledWith({ type: "localSecret" }),
-  );
-  expect(fixture.copy).toHaveBeenCalledWith("local-secret");
+  await page.getByTestId("aggregator-copy-local-key").click();
+  await waitFor(() => expect(fixture.request).toHaveBeenCalledWith({ type: "localKey" }));
+  expect(fixture.copy).toHaveBeenCalledWith("local-agg-key");
 
-  await page.getByTestId("coordination-url").fill("10.0.0.2:8792");
-  await waitFor(() => expect(screen.getByTestId("coordination-remote-secret")).toBeTruthy());
-  await page.getByTestId("coordination-save").click();
-  await waitFor(() => expect(screen.getByText(/必须填写从对方主机复制的协调密钥/)).toBeTruthy());
-  expect(fixture.coordinationRequest.mock.calls.some((call) => call[0]?.type === "save")).toBe(
-    false,
-  );
-
-  await page.getByTestId("coordination-remote-secret").fill("pasted-remote-secret");
   await page.getByTestId("coordination-save").click();
   await waitFor(() =>
     expect(fixture.coordinationRequest.mock.calls.some((call) => call[0]?.type === "save")).toBe(
@@ -694,20 +696,23 @@ it("copies the local coordination secret and requires a pasted secret for remote
     ),
   );
   const saveCall = fixture.coordinationRequest.mock.calls.find((call) => call[0]?.type === "save");
-  expect(saveCall?.[0].config.coordinatorUrl).toBe("http://10.0.0.2:8792");
-  expect(saveCall?.[0].config.remoteHosts).toEqual([
-    { id: "remote-10-0-0-2-8792", url: "http://10.0.0.2:8792" },
-  ]);
-  expect(saveCall?.[0].remoteSecrets).toEqual({
-    "remote-10-0-0-2-8792": "pasted-remote-secret",
-  });
+  expect(saveCall?.[0].config.coordinatorUrl).toBeUndefined();
+  expect(saveCall?.[0].config.remoteHosts).toEqual([]);
+  expect(saveCall?.[0].remoteSecrets).toBeUndefined();
   expect(screen.queryByTestId("coordination-add-host")).toBeNull();
 });
 
-it("integrates agents at the aggregate proxy level and exposes three protocols per target", async () => {
+it("moves Agent access to the Agents & Models page and exposes three protocols per target", async () => {
   mountPanel();
   await waitFor(() => expect(screen.getByTestId("model-aggregator-panel")).toBeTruthy());
-  expect(screen.getByText("Agent 接入")).toBeTruthy();
+  expect(screen.queryByText("Agent 接入")).toBeNull();
+  cleanup();
+
+  mount(<ModelAggregatorAgentSection serverId="test" />);
+  await waitFor(() => expect(screen.getByText("Agent 接入")).toBeTruthy());
+  expect(screen.getByTestId("aggregator-agent-connection").textContent).toContain(
+    "http://127.0.0.1:8791",
+  );
   cleanup();
 
   mount(<ModelAggregatorTargetPage serverId="test" targetId="ark" />);
@@ -777,11 +782,16 @@ it("offers every aggregated model in the default model dropdown", async () => {
     id: `ferry-model-${index + 1}`,
     targetId: "ferry",
   }));
-  fixture.request.mockImplementation(async () => ({
-    result: { ...statusFixture, models: ferryModels },
-    error: null,
-  }));
-  mountPanel();
+  fixture.request.mockImplementation(async (action: { type: string }) => {
+    if (action.type === "localKey") {
+      return { result: { ...statusFixture, localKey: "local-agg-key" }, error: null };
+    }
+    if (action.type === "remoteKey") {
+      return { result: { ...statusFixture, remoteKey: "remote-agg-key" }, error: null };
+    }
+    return { result: { ...statusFixture, models: ferryModels }, error: null };
+  });
+  mount(<ModelAggregatorAgentSection serverId="test" />);
   await waitFor(() => expect(screen.getByTestId("aggregator-agent-model-select")).toBeTruthy());
   await page.getByTestId("aggregator-agent-model-select").click();
   const lastOption = page.getByRole("button", { name: "ferry-model-34", exact: true });
@@ -810,6 +820,76 @@ it("overview lists aggregated sources and exposes configuration entry", async ()
   expect(screen.getByText("Ferry")).toBeTruthy();
   expect(screen.getByRole("button", { name: "配置" })).toBeTruthy();
   expect(screen.queryByTestId("aggregator-port")).toBeNull();
+});
+
+it("remote mode only shows the remote ip:port and key and saves them", async () => {
+  const remoteUrl = "http://10.0.0.2:8791";
+  const remoteStatus: ModelAggregatorStatus = {
+    ...statusFixture,
+    mode: "remote",
+    remoteSecretConfigured: true,
+    config: {
+      ...statusFixture.config!,
+      mode: "remote",
+      remote: { url: remoteUrl },
+    },
+  };
+  fixture.request.mockImplementation(async (action: { type: string }) => {
+    if (action.type === "remoteKey") {
+      return { result: { ...remoteStatus, remoteKey: "saved-remote-key" }, error: null };
+    }
+    if (action.type === "save") {
+      return { result: { ...remoteStatus, ...action }, error: null };
+    }
+    return { result: remoteStatus, error: null };
+  });
+  mount(<ModelAggregatorOverview serverId="test" />);
+  await waitFor(() => expect(screen.getByTestId("aggregator-remote-url")).toBeTruthy());
+  expect((screen.getByTestId("aggregator-remote-url") as HTMLInputElement).value).toBe(
+    "10.0.0.2:8791",
+  );
+  await waitFor(() =>
+    expect((screen.getByTestId("aggregator-remote-key") as HTMLInputElement).value).toBe(
+      "saved-remote-key",
+    ),
+  );
+  expect(screen.queryByText("方舟")).toBeNull();
+  expect(screen.queryByRole("button", { name: "配置" })).toBeNull();
+
+  await page.getByTestId("aggregator-remote-url").fill("10.0.0.9:9000");
+  await page.getByTestId("aggregator-remote-key").fill("new-remote-key");
+  await page.getByTestId("aggregator-remote-save").click();
+  await waitFor(() =>
+    expect(fixture.request.mock.calls.some((call) => call[0]?.type === "save")).toBe(true),
+  );
+  const saveCall = fixture.request.mock.calls.find((call) => call[0]?.type === "save");
+  expect(saveCall?.[0].config).toMatchObject({
+    mode: "remote",
+    remote: { url: "http://10.0.0.9:9000" },
+  });
+  expect(saveCall?.[0].secrets).toEqual({ "aggregator-remote-key": "new-remote-key" });
+});
+
+it("requires a remote key before saving remote mode", async () => {
+  const remoteStatus: ModelAggregatorStatus = {
+    ...statusFixture,
+    mode: "remote",
+    remoteSecretConfigured: false,
+    config: {
+      ...statusFixture.config!,
+      mode: "remote",
+      remote: { url: "http://10.0.0.2:8791" },
+    },
+  };
+  fixture.request.mockImplementation(async () => ({ result: remoteStatus, error: null }));
+  mount(<ModelAggregatorOverview serverId="test" />);
+  await waitFor(() => expect(screen.getByTestId("aggregator-remote-save")).toBeTruthy());
+  await page.getByTestId("aggregator-remote-key").fill("");
+  await page.getByTestId("aggregator-remote-save").click();
+  await waitFor(() =>
+    expect(screen.getByTestId("aggregator-mode-feedback").textContent).toContain("需要密钥"),
+  );
+  expect(fixture.request.mock.calls.some((call) => call[0]?.type === "save")).toBe(false);
 });
 
 it("hides the pull models button for ark targets and only offers manual add", async () => {

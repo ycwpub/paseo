@@ -5,7 +5,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { classifyAggregatorRunnerHealth, ModelAggregatorService } from "./service.js";
 import { AGGREGATOR_RUNNER_SOURCE } from "./runner-source.js";
-import type { AggregatorConfig } from "@getpaseo/protocol/model-aggregator";
+import { coordinationDirectory } from "../model-coordination/paths.js";
+import { saveCoordinationSecrets } from "../model-coordination/store.js";
+import {
+  MODEL_AGGREGATOR_ACCESS_KEY,
+  MODEL_AGGREGATOR_REMOTE_SECRET_KEY,
+  type AggregatorConfig,
+} from "@getpaseo/protocol/model-aggregator";
+import { MODEL_COORDINATION_SECRET_KEY } from "@getpaseo/protocol/model-coordination";
 
 const SECRET = "sk-test-secret-1234567890";
 
@@ -120,10 +127,7 @@ describe("ModelAggregatorService (isolated home)", () => {
     expect(secretsOnDisk["t1-key"]).toBe(SECRET);
   });
 
-  it("rejects non-loopback hosts and bad references without persisting", async () => {
-    await expect(
-      service.manage({ type: "save", config: makeConfig({ host: "0.0.0.0" }) }),
-    ).rejects.toThrow(/回环|loopback/i);
+  it("allows non-loopback hosts and rejects bad references without persisting", async () => {
     await expect(
       service.manage({
         type: "save",
@@ -131,6 +135,55 @@ describe("ModelAggregatorService (isolated home)", () => {
       }),
     ).rejects.toThrow();
     await expect(readFile(path.join(dir, "aggregator.json"), "utf8")).rejects.toThrow();
+    const saved = await service.manage({
+      type: "save",
+      config: makeConfig({ host: "0.0.0.0" }),
+    });
+    expect(saved.config?.host).toBe("0.0.0.0");
+  });
+
+  it("requires a remote key when connecting to a remote aggregator and reveals keys only on request", async () => {
+    const remoteConfig = makeConfig({
+      mode: "remote",
+      remote: { url: "http://10.0.0.2:8791/" },
+    });
+    await expect(service.manage({ type: "save", config: remoteConfig })).rejects.toThrow(
+      /需要密钥/u,
+    );
+    const saved = await service.manage({
+      type: "save",
+      config: remoteConfig,
+      secrets: { [MODEL_AGGREGATOR_REMOTE_SECRET_KEY]: "remote-key-123" },
+    });
+    expect(saved.mode).toBe("remote");
+    expect(saved.config?.remote?.url).toBe("http://10.0.0.2:8791");
+    expect(saved.remoteSecretConfigured).toBe(true);
+    const regular = await service.manage({ type: "status" });
+    expect(regular.localKey).toBeUndefined();
+    expect(regular.remoteKey).toBeUndefined();
+    const localKey = await service.manage({ type: "localKey" });
+    expect(localKey.localKey).toMatch(/^paseo-aggregator-/u);
+    const remoteKey = await service.manage({ type: "remoteKey" });
+    expect(remoteKey.remoteKey).toBe("remote-key-123");
+  });
+
+  it("migrates the legacy coordination secret into the aggregator access key", async () => {
+    const coordDir = coordinationDirectory(home);
+    saveCoordinationSecrets(coordDir, {
+      [MODEL_COORDINATION_SECRET_KEY]: "legacy-coord-secret",
+      "remote:host-b": "keep-me",
+    });
+    const revealed = await service.manage({ type: "localKey" });
+    expect(revealed.localKey).toBe("legacy-coord-secret");
+    const aggregatorSecrets = JSON.parse(
+      await readFile(path.join(dir, "secrets.json"), "utf8"),
+    ) as Record<string, string>;
+    expect(aggregatorSecrets[MODEL_AGGREGATOR_ACCESS_KEY]).toBe("legacy-coord-secret");
+    const coordSecrets = JSON.parse(
+      await readFile(path.join(coordDir, "secrets.json"), "utf8"),
+    ) as Record<string, string>;
+    expect(coordSecrets[MODEL_COORDINATION_SECRET_KEY]).toBeUndefined();
+    expect(coordSecrets["remote:host-b"]).toBe("keep-me");
   });
 
   it("defaults a route without wireApi to the Responses URL via testRoute", async () => {

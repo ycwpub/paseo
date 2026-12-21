@@ -10,17 +10,16 @@ import {
 import { coordinationDirectory } from "./paths.js";
 import {
   defaultCoordinationConfig,
-  ensureCoordinationSecret,
   loadCoordinationConfig,
   loadCoordinationSecrets,
-  mergeCoordinationSecrets,
-  remoteCoordinationSecretKey,
   saveCoordinationConfig,
   saveCoordinationSecrets,
-  type CoordinationSecretMap,
 } from "./store.js";
 import { getModelAggregatorService } from "../model-aggregator/service.js";
-import { MODEL_AGGREGATOR_DEFAULT_PORT } from "@getpaseo/protocol/model-aggregator";
+import {
+  MODEL_AGGREGATOR_DEFAULT_PORT,
+  type ModelAggregatorStatus,
+} from "@getpaseo/protocol/model-aggregator";
 import { CoordinationAutostart } from "./autostart.js";
 import { loadAggregatorConfig } from "../model-aggregator/store.js";
 import { aggregatorDirectory } from "../model-aggregator/paths.js";
@@ -51,56 +50,23 @@ function serviceCheck(
   return { status: "fail", message: "聚合代理未安装" };
 }
 
-function connectHost(host: string): string {
-  const trimmed = host.trim();
-  if (trimmed === "0.0.0.0" || trimmed === "::" || trimmed === "[::]") return "127.0.0.1";
-  return trimmed.includes(":") && !trimmed.startsWith("[") ? `[${trimmed}]` : trimmed;
-}
-
 function normalizeUrl(url: string): string {
   return url.trim().replace(/\/+$/u, "");
 }
 
-function isLoopbackHostName(hostname: string): boolean {
-  const value = hostname
-    .trim()
-    .toLowerCase()
-    .replace(/^\[|\]$/gu, "");
-  return value === "localhost" || value === "127.0.0.1" || value === "::1";
-}
-
-function isSelfUrl(url: string, config: ModelCoordinationConfig, aggregatorPort?: number): boolean {
-  try {
-    const parsed = new URL(url);
-    if (!isLoopbackHostName(parsed.hostname)) return false;
-    const port = Number(parsed.port || (parsed.protocol === "https:" ? 443 : 80));
-    if (aggregatorPort !== undefined && port === aggregatorPort) return true;
-    // Legacy configs may still point at the old standalone coordination port.
-    return port === config.port;
-  } catch {
-    return false;
-  }
-}
-
-function remoteCoordinatorUrl(config: ModelCoordinationConfig): string | undefined {
-  const raw = config.coordinatorUrl?.trim();
-  if (!raw) return undefined;
-  try {
-    const parsed = new URL(raw);
-    if (isLoopbackHostName(parsed.hostname)) return undefined;
-    return normalizeUrl(raw);
-  } catch {
-    return undefined;
-  }
-}
-
-function localSecretField(
-  include: boolean | undefined,
-  secrets: CoordinationSecretMap,
-): { localSecret?: string } {
-  if (!include) return {};
-  const secret = secrets[MODEL_COORDINATION_SECRET_KEY];
-  return secret ? { localSecret: secret } : {};
+function coordinationOptionalStatus(
+  extra: { includeLocalSecret?: boolean },
+  localSecret: string,
+  aggregatorStatus: ModelAggregatorStatus | undefined,
+): Pick<ModelCoordinationStatus, "health" | "pid" | "linger" | "secretConfigured" | "localSecret"> {
+  const health = aggregatorStatus?.health;
+  return {
+    ...(health !== undefined ? { health } : {}),
+    ...(aggregatorStatus?.pid ? { pid: aggregatorStatus.pid } : {}),
+    ...(aggregatorStatus?.linger !== undefined ? { linger: aggregatorStatus.linger } : {}),
+    secretConfigured: Boolean(localSecret),
+    ...(extra.includeLocalSecret && localSecret ? { localSecret } : {}),
+  };
 }
 
 export class ModelCoordinationService {
@@ -114,22 +80,24 @@ export class ModelCoordinationService {
     this.legacyCleanup = new CoordinationAutostart(userHome);
   }
 
-  /** Load and, if missing, generate this host's local coordination secret. */
+  /**
+   * The coordination service no longer owns a secret: authentication uses the
+   * model aggregator access key (migrating any legacy coordination secret).
+   */
   async ensureLocalSecret(): Promise<string> {
-    const secrets = await loadCoordinationSecrets(this.directory).catch(() => ({}));
-    const ensured = ensureCoordinationSecret(secrets);
-    if (ensured.generated) saveCoordinationSecrets(this.directory, ensured.secrets);
-    return ensured.secret;
+    const key = await getModelAggregatorService(this.userHome).ensureAccessKey();
+    await this.stripLegacyCoordinationSecret();
+    return key;
   }
 
-  private async loadSecretsEnsured(): Promise<{
-    secrets: CoordinationSecretMap;
-    localSecret: string;
-  }> {
-    const existing = await loadCoordinationSecrets(this.directory).catch(() => ({}));
-    const ensured = ensureCoordinationSecret(existing);
-    if (ensured.generated) saveCoordinationSecrets(this.directory, ensured.secrets);
-    return { secrets: ensured.secrets, localSecret: ensured.secret };
+  private async stripLegacyCoordinationSecret(): Promise<void> {
+    const secrets: Record<string, string> = await loadCoordinationSecrets(this.directory).catch(
+      () => ({}),
+    );
+    if (!(MODEL_COORDINATION_SECRET_KEY in secrets)) return;
+    const next = { ...secrets };
+    delete next[MODEL_COORDINATION_SECRET_KEY];
+    saveCoordinationSecrets(this.directory, next);
   }
 
   private async aggregatorEndpoint(): Promise<{ host: string; port: number }> {
@@ -172,7 +140,6 @@ export class ModelCoordinationService {
   async clientSettings(): Promise<ModelCoordinationClientSettings> {
     const storedConfig = await loadCoordinationConfig(this.directory).catch(() => undefined);
     const config = storedConfig ?? defaultCoordinationConfig();
-    const { secrets, localSecret } = await this.loadSecretsEnsured();
     if (!config.enabled) {
       return {
         config,
@@ -181,30 +148,11 @@ export class ModelCoordinationService {
         lockWaitMs: config.lockWaitMs,
       };
     }
-    const aggregator = await this.aggregatorEndpoint();
-    const configuredUrl = config.coordinatorUrl ? normalizeUrl(config.coordinatorUrl) : undefined;
-    if (
-      !configuredUrl ||
-      !remoteCoordinatorUrl(config) ||
-      isSelfUrl(configuredUrl, config, aggregator.port)
-    ) {
-      return {
-        config,
-        url: `http://${connectHost(aggregator.host)}:${aggregator.port}`,
-        secret: localSecret,
-        fallbackLocal: config.fallbackLocal,
-        tpmWaitMs: config.tpmWaitMs,
-        lockWaitMs: config.lockWaitMs,
-      };
-    }
-    const remoteHost = config.remoteHosts.find((host) => normalizeUrl(host.url) === configuredUrl);
-    const remoteSecret = remoteHost
-      ? secrets[remoteCoordinationSecretKey(remoteHost.id)]
-      : undefined;
+    const connection = await getModelAggregatorService(this.userHome).connectionSettings();
     return {
       config,
-      url: configuredUrl,
-      ...(remoteSecret ? { secret: remoteSecret } : {}),
+      ...(connection.url ? { url: normalizeUrl(connection.url) } : {}),
+      ...(connection.secret ? { secret: connection.secret } : {}),
       fallbackLocal: config.fallbackLocal,
       tpmWaitMs: config.tpmWaitMs,
       lockWaitMs: config.lockWaitMs,
@@ -232,44 +180,23 @@ export class ModelCoordinationService {
     return config;
   }
 
-  private assertRemoteCoordinatorSecret(
-    config: ModelCoordinationConfig,
-    secrets: CoordinationSecretMap,
-  ): void {
-    const remoteUrl = remoteCoordinatorUrl(config);
-    if (!remoteUrl) return;
-    const host = config.remoteHosts.find((item) => normalizeUrl(item.url) === remoteUrl);
-    const secret = host ? secrets[remoteCoordinationSecretKey(host.id)] : undefined;
-    if (!secret?.trim()) {
-      throw new Error("协调服务地址指向其他主机时，必须填写从对方主机复制的协调密钥。");
-    }
-  }
-
   private async save(
     rawConfig: unknown,
-    incomingRemoteSecrets?: Record<string, string>,
+    _incomingRemoteSecrets?: Record<string, string>,
   ): Promise<ModelCoordinationStatus> {
     const config = this.validateConfig(rawConfig);
-    const existingSecrets = await loadCoordinationSecrets(this.directory).catch(() => ({}));
-    const merged = mergeCoordinationSecrets(existingSecrets, incomingRemoteSecrets);
-    const ensured = ensureCoordinationSecret(merged);
-    this.assertRemoteCoordinatorSecret(config, ensured.secrets);
-    saveCoordinationSecrets(this.directory, ensured.secrets);
+    await this.ensureLocalSecret().catch(() => undefined);
     saveCoordinationConfig(this.directory, config);
     return this.status();
   }
 
   private async install(
     rawConfig: unknown | undefined,
-    incomingRemoteSecrets?: Record<string, string>,
+    _incomingRemoteSecrets?: Record<string, string>,
   ): Promise<ModelCoordinationStatus> {
     const existingConfig = await loadCoordinationConfig(this.directory).catch(() => undefined);
     const config = this.validateConfig(rawConfig ?? existingConfig ?? defaultCoordinationConfig());
-    const existingSecrets = await loadCoordinationSecrets(this.directory).catch(() => ({}));
-    const merged = mergeCoordinationSecrets(existingSecrets, incomingRemoteSecrets);
-    const ensured = ensureCoordinationSecret(merged);
-    this.assertRemoteCoordinatorSecret(config, ensured.secrets);
-    saveCoordinationSecrets(this.directory, ensured.secrets);
+    await this.ensureLocalSecret().catch(() => undefined);
     saveCoordinationConfig(this.directory, config);
     // Coordination now lives inside the built-in aggregator process; remove any
     // legacy standalone unit so it cannot keep competing for the same port.
@@ -282,40 +209,34 @@ export class ModelCoordinationService {
   private async loadStatusContext(extra: { logsLines?: number }) {
     const storedConfig = await loadCoordinationConfig(this.directory).catch(() => undefined);
     const config = storedConfig ?? defaultCoordinationConfig();
-    const { secrets } = await this.loadSecretsEnsured();
+    const localSecret = await this.ensureLocalSecret().catch(() => "");
     const aggregatorStatus = await getModelAggregatorService(this.userHome)
       .status(extra.logsLines ? { logsLines: extra.logsLines } : {})
       .catch(() => undefined);
-    return { storedConfig, config, secrets, aggregatorStatus };
+    return { storedConfig, config, localSecret, aggregatorStatus };
   }
 
   async status(
     extra: { logsLines?: number; includeLocalSecret?: boolean } = {},
   ): Promise<ModelCoordinationStatus> {
-    const { storedConfig, config, secrets, aggregatorStatus } = await this.loadStatusContext(extra);
+    const { storedConfig, config, localSecret, aggregatorStatus } =
+      await this.loadStatusContext(extra);
     const aggregator = await this.aggregatorEndpoint();
     const installed = aggregatorStatus?.installed === true || storedConfig !== undefined;
     const running = aggregatorStatus?.running === true;
-    const health = aggregatorStatus?.health;
     return {
       supported: PLATFORM_SUPPORTED,
       platform: platformName(),
       directory: this.directory,
       installed,
       running,
-      ...(health !== undefined ? { health } : {}),
-      ...(aggregatorStatus?.pid ? { pid: aggregatorStatus.pid } : {}),
       port: aggregator.port,
       host: aggregator.host,
       autostart: config.autostart ?? aggregatorStatus?.autostart ?? false,
-      ...(aggregatorStatus?.linger !== undefined ? { linger: aggregatorStatus.linger } : {}),
       nodePath: config.nodePath ?? aggregatorStatus?.nodePath,
       config,
-      secretConfigured: Boolean(secrets[MODEL_COORDINATION_SECRET_KEY]),
-      ...localSecretField(extra.includeLocalSecret, secrets),
-      remoteSecretHostIds: config.remoteHosts
-        .filter((host) => Boolean(secrets[remoteCoordinationSecretKey(host.id)]))
-        .map((host) => host.id),
+      ...coordinationOptionalStatus(extra, localSecret, aggregatorStatus),
+      remoteSecretHostIds: [],
       embedded: true,
       logs: aggregatorStatus?.logs,
       checks: this.buildChecks({

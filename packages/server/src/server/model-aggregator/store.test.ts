@@ -42,8 +42,14 @@ describe("secrets", () => {
 
   it("embeds resolved secrets only in runtime snapshot and masks public targets", () => {
     const config = defaultAggregatorConfig();
-    const secrets = { ark: "super-secret", ferry: "ferry-token" };
+    const secrets = {
+      ark: "super-secret",
+      ferry: "ferry-token",
+      "aggregator-access-key": "agg-key",
+    };
     const runtime = buildRuntimeSnapshot(config, secrets);
+    expect(runtime.mode).toBe("local");
+    expect(runtime.accessKey).toBe("agg-key");
     const arkTarget = runtime.targets.find((t) => t.id === "ark");
     expect(arkTarget?.auth).toMatchObject({ type: "bearer", secret: "super-secret" });
 

@@ -1580,6 +1580,7 @@ function secretsMatch(provided, expected) {
 }
 
 function coordinationAuthSecret(snapshot) {
+  if (typeof snapshot?.accessKey === "string" && snapshot.accessKey) return snapshot.accessKey;
   const coordination = snapshot?.coordination;
   if (
     coordination &&
@@ -1600,6 +1601,48 @@ function isCoordinatorAuthorized(req, snapshot) {
   const authHeader = String(req.headers.authorization || "");
   const provided = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : "";
   return secretsMatch(provided, expectedSecret);
+}
+
+function isLoopbackAddress(address) {
+  const value = String(address || "");
+  return (
+    value === "::1" ||
+    value === "::ffff:127.0.0.1" ||
+    value === "127.0.0.1" ||
+    value.startsWith("127.")
+  );
+}
+
+function requestAggregatorKey(req, snapshot) {
+  const key = typeof snapshot?.accessKey === "string" ? snapshot.accessKey : "";
+  if (!key) return { configured: false, matched: false };
+  const authHeader = String(req.headers.authorization || "");
+  const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : "";
+  const apiKey = String(req.headers["x-api-key"] || "");
+  return {
+    configured: true,
+    matched: secretsMatch(bearer, key) || secretsMatch(apiKey, key),
+  };
+}
+
+function authorizeAggregatorRequest(req, res, snapshot) {
+  const keyState = requestAggregatorKey(req, snapshot);
+  if (keyState.configured && !isLoopbackAddress(req.socket?.remoteAddress) && !keyState.matched) {
+    sendJson(res, 401, {
+      error: { type: "aggregator_unauthorized", message: "模型聚合代理密钥无效或缺失。" },
+    });
+    return null;
+  }
+  return keyState;
+}
+
+function stripAggregatorKeyHeaders(req, snapshot) {
+  const authHeader = String(req.headers.authorization || "");
+  const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : "";
+  if (secretsMatch(bearer, snapshot.accessKey)) delete req.headers.authorization;
+  if (secretsMatch(String(req.headers["x-api-key"] || ""), snapshot.accessKey)) {
+    delete req.headers["x-api-key"];
+  }
 }
 
 async function readCoordinatorPayload(req, res) {
@@ -3035,6 +3078,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (isModelsRequest(req, pathname)) {
+    if (!authorizeAggregatorRequest(req, res, snap)) return;
     await handleModels(res, snap, url);
     return;
   }
@@ -3052,6 +3096,11 @@ const server = http.createServer(async (req, res) => {
     sendJson(res, 404, { error: { message: "not found" } });
     return;
   }
+
+  const keyState = authorizeAggregatorRequest(req, res, snap);
+  if (!keyState) return;
+  // The aggregator key authenticates this request only; never forward it upstream.
+  if (keyState.matched) stripAggregatorKeyHeaders(req, snap);
 
   await dispatchForward(req, res, snap);
 });

@@ -7,17 +7,13 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useHostFeature } from "@/runtime/host-features";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { copyToClipboard } from "@/utils/copy-to-clipboard";
 import {
-  AGGREGATOR_AGENTS,
-  type AggregatorAgent,
+  MODEL_AGGREGATOR_DEFAULT_PORT,
+  type AggregatorMode,
   type AggregatorModelEntry,
   type AggregatorSourceType,
 } from "@getpaseo/protocol/model-aggregator";
-import {
-  AGGREGATOR_AGENT_WIRE_API,
-  aggregatorModelsPath,
-} from "@getpaseo/protocol/model-aggregator-endpoint";
-import type { ModelSourceConfig } from "@getpaseo/protocol/model-sources";
 import {
   exposedModelIdsForDraft,
   formFromStatus,
@@ -28,13 +24,14 @@ import {
 } from "./model-aggregator-form";
 import {
   feedbackStyleFor,
+  syncAggregatorModelSources,
   useAggregatorHost,
   useAggregatorStyles,
   type ActionFeedback,
 } from "./model-aggregator-host";
 import { shouldRefreshAggregatorModels } from "./model-aggregator-catalog";
 import { ChoiceButton, SourceTypeBadge, StatusBadge, TextField } from "./model-aggregator-controls";
-import { AggregatorAgentCard } from "./model-aggregator-agent-card";
+import { ModelAggregatorModeCard } from "./model-aggregator-mode-card";
 import { ModelCoordinationPanel } from "./model-coordination-panel";
 import { MODEL_LIST_PAGE_SIZE, ModelListPager, paginateModelList } from "./model-list-pagination";
 import { ProtocolConversionRuntimePanel } from "./model-conversion-runtime-panel";
@@ -256,6 +253,8 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
   const [testResult, setTestResult] = useState<string | null>(null);
   const [modelQuery, setModelQuery] = useState("");
   const [modelPage, setModelPage] = useState(0);
+  const [modeDraft, setModeDraft] = useState<AggregatorMode>("local");
+  const [keyFeedback, setKeyFeedback] = useState<string | null>(null);
 
   const handleModelQuery = useCallback((value: string) => {
     setModelQuery(value);
@@ -265,6 +264,13 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
   useEffect(() => {
     if (host.status && !form) setForm(formFromStatus(host.status));
   }, [host.status, form]);
+
+  const savedMode = host.status
+    ? (host.status.mode ?? host.status.config?.mode ?? "local")
+    : undefined;
+  useEffect(() => {
+    if (savedMode) setModeDraft(savedMode);
+  }, [savedMode]);
 
   const catalogSignature = useMemo(() => {
     const targets = host.status?.config?.targets;
@@ -342,25 +348,10 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
         const saved = response.status?.config ?? config;
         let sourceSynced = false;
         try {
-          const baseUrl = `http://${saved.host.trim() || "127.0.0.1"}:${saved.port || 8791}`;
-          const patchProviders: Record<string, { modelSources: ModelSourceConfig[] }> = {};
-          for (const provider of AGGREGATOR_AGENTS) {
-            const url = `${baseUrl}${aggregatorModelsPath({
-              wireApi: AGGREGATOR_AGENT_WIRE_API[provider],
-              agent: provider,
-            })}`;
-            const existing = daemonConfig.config?.providers?.[provider]?.modelSources ?? [];
-            const current = existing.find((item) => item.id === "aggregator");
-            if (!current || current.url === url) continue;
-            const nextSources = [...existing];
-            const index = nextSources.findIndex((item) => item.id === "aggregator");
-            if (index >= 0) nextSources[index] = { ...nextSources[index]!, url };
-            patchProviders[provider] = { modelSources: nextSources };
-          }
-          if (Object.keys(patchProviders).length > 0) {
-            await daemonConfig.patchConfig({ providers: patchProviders });
-            sourceSynced = true;
-          }
+          const baseUrl = `http://${saved.host.trim() || "127.0.0.1"}:${
+            saved.port || MODEL_AGGREGATOR_DEFAULT_PORT
+          }`;
+          sourceSynced = await syncAggregatorModelSources(daemonConfig, { baseUrl });
         } catch {
           sourceSynced = false;
         }
@@ -470,39 +461,21 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
     }
   }, [host]);
 
-  const handleWriteAgentProfile = useCallback(
-    async (
-      agent: AggregatorAgent,
-      mode: "profile" | "replace",
-      configPath: string,
-      model: string,
-    ) => {
-      const response = await host.act(
-        {
-          type: "writeAgentProfile",
-          agent,
-          mode,
-          ...(configPath.trim() ? { configPath: configPath.trim() } : {}),
-          ...(model.trim() ? { model: model.trim() } : {}),
-          makeDefault: mode === "replace",
-        },
-        "agentProfile",
-      );
-      if (response.ok) {
-        const result = response.status?.agentProfile;
-        setFeedback({
-          tone: "success",
-          text:
-            mode === "profile"
-              ? `已生成 ${agent} 独立配置${result?.startCommandPath ? `：${result.startCommandPath}` : "。"}`
-              : `已替换 ${agent} 配置${result?.backupPath ? `，原配置备份在 ${result.backupPath}` : "。"}`,
-        });
-      } else {
-        setFeedback({ tone: "error", text: response.error ?? "写入 Agent 配置失败。" });
-      }
-    },
-    [host],
-  );
+  const handleCopyLocalKey = useCallback(async () => {
+    setKeyFeedback(null);
+    const response = await host.act({ type: "localKey" }, "localKey");
+    const key = response.status?.localKey;
+    if (!response.ok || !key) {
+      setKeyFeedback(response.error ?? "读取模型聚合代理密钥失败。");
+      return;
+    }
+    try {
+      await copyToClipboard(key);
+      setKeyFeedback("已复制模型聚合代理密钥，可粘贴到其他主机的远端密钥字段。");
+    } catch (cause) {
+      setKeyFeedback(cause instanceof Error ? cause.message : String(cause));
+    }
+  }, [host]);
 
   const status = host.status;
   const running = !!status?.running;
@@ -525,117 +498,127 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
   const previousModelPage = () => setModelPage(Math.max(0, currentModelPage - 1));
   const nextModelPage = () => setModelPage(Math.min(modelPageCount - 1, currentModelPage + 1));
 
+  const remoteMode = modeDraft === "remote";
   if (!enabled) return null;
 
   return (
     <ScrollView testID="model-aggregator-panel" style={styles.grow}>
       <View style={styles.grow}>
-        <SettingsCard>
-          <View style={styles.row}>
-            <Text style={styles.cardTitle}>模型聚合代理</Text>
-            <StatusBadge ok={running} okText="运行中" badText="未运行" styles={styles} />
-            <StatusBadge ok={installed} okText="已安装服务" badText="未安装" styles={styles} />
-            {running ? (
-              <StatusBadge
-                ok={healthy}
-                okText="健康检查通过"
-                badText="健康检查失败"
-                styles={styles}
-              />
-            ) : null}
-          </View>
-          <Text style={styles.hint}>
-            代理入口：{listenUrl || "—"} · 上游使用 Ferry / 方舟 / 自定义三方源模型名请求该地址。
-          </Text>
-          {status?.pid ? (
+        {!remoteMode ? (
+          <SettingsCard>
+            <View style={styles.row}>
+              <Text style={styles.cardTitle}>模型聚合代理</Text>
+              <StatusBadge ok={running} okText="运行中" badText="未运行" styles={styles} />
+              <StatusBadge ok={installed} okText="已安装服务" badText="未安装" styles={styles} />
+              {running ? (
+                <StatusBadge
+                  ok={healthy}
+                  okText="健康检查通过"
+                  badText="健康检查失败"
+                  styles={styles}
+                />
+              ) : null}
+            </View>
             <Text style={styles.hint}>
-              进程 PID：{status.pid}
-              {status.nodePath ? ` · Node：${status.nodePath}` : ""}
+              代理入口：{listenUrl || "—"} · 上游使用 Ferry / 方舟 / 自定义三方源模型名请求该地址。
             </Text>
-          ) : null}
-          {checkList.length > 0 ? (
-            <View style={styles.checksWrap}>
-              {checkList.slice(0, 6).map((check) => (
-                <Text key={check.id} style={styles.hint}>
-                  {checkGlyph(check.status)} {check.label}：{check.message}
-                </Text>
-              ))}
+            {status?.pid ? (
+              <Text style={styles.hint}>
+                进程 PID：{status.pid}
+                {status.nodePath ? ` · Node：${status.nodePath}` : ""}
+              </Text>
+            ) : null}
+            {checkList.length > 0 ? (
+              <View style={styles.checksWrap}>
+                {checkList.slice(0, 6).map((check) => (
+                  <Text key={check.id} style={styles.hint}>
+                    {checkGlyph(check.status)} {check.label}：{check.message}
+                  </Text>
+                ))}
+              </View>
+            ) : null}
+            <View style={styles.spacer} />
+            <View style={styles.row}>
+              <Button
+                size="sm"
+                variant="secondary"
+                loading={host.busyKey === "save"}
+                onPress={() => void handleSave(false)}
+                testID="aggregator-save"
+              >
+                保存配置
+              </Button>
+              <Button
+                size="sm"
+                variant="default"
+                loading={host.busyKey === "install"}
+                onPress={() => void handleSave(true)}
+              >
+                保存并安装/重启
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                loading={host.busyKey === "install"}
+                onPress={() => void handleLifecycle("install")}
+              >
+                安装并启动
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                loading={host.busyKey === "start"}
+                onPress={() => void handleLifecycle("start")}
+              >
+                启动
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                loading={host.busyKey === "stop"}
+                onPress={() => void handleLifecycle("stop")}
+              >
+                停止
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                loading={host.busyKey === "restart"}
+                onPress={() => void handleLifecycle("restart")}
+              >
+                重启
+              </Button>
+              <Button size="sm" variant="ghost" onPress={() => setShowLogs((value) => !value)}>
+                {showLogs ? "收起日志" : "查看日志"}
+              </Button>
+              <Button size="sm" variant="ghost" onPress={() => void handleImportExisting()}>
+                导入现有配置
+              </Button>
+              <Button size="sm" variant="ghost" onPress={() => void handleImportApiProviders()}>
+                导入 API 模型提供方
+              </Button>
             </View>
-          ) : null}
-          <View style={styles.spacer} />
-          <View style={styles.row}>
-            <Button
-              size="sm"
-              variant="secondary"
-              loading={host.busyKey === "save"}
-              onPress={() => void handleSave(false)}
-              testID="aggregator-save"
-            >
-              保存配置
-            </Button>
-            <Button
-              size="sm"
-              variant="default"
-              loading={host.busyKey === "install"}
-              onPress={() => void handleSave(true)}
-            >
-              保存并安装/重启
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              loading={host.busyKey === "install"}
-              onPress={() => void handleLifecycle("install")}
-            >
-              安装并启动
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              loading={host.busyKey === "start"}
-              onPress={() => void handleLifecycle("start")}
-            >
-              启动
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              loading={host.busyKey === "stop"}
-              onPress={() => void handleLifecycle("stop")}
-            >
-              停止
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              loading={host.busyKey === "restart"}
-              onPress={() => void handleLifecycle("restart")}
-            >
-              重启
-            </Button>
-            <Button size="sm" variant="ghost" onPress={() => setShowLogs((value) => !value)}>
-              {showLogs ? "收起日志" : "查看日志"}
-            </Button>
-            <Button size="sm" variant="ghost" onPress={() => void handleImportExisting()}>
-              导入现有配置
-            </Button>
-            <Button size="sm" variant="ghost" onPress={() => void handleImportApiProviders()}>
-              导入 API 模型提供方
-            </Button>
-          </View>
-          {feedback ? (
-            <Text style={[styles.feedback, feedbackStyleFor(feedback.tone, styles)]}>
-              {feedback.text}
-            </Text>
-          ) : null}
-          {showLogs ? (
-            <View style={styles.logBox}>
-              <Text style={styles.mono}>{status?.logs ?? status?.error ?? "暂无日志。"}</Text>
-            </View>
-          ) : null}
-        </SettingsCard>
+            {feedback ? (
+              <Text style={[styles.feedback, feedbackStyleFor(feedback.tone, styles)]}>
+                {feedback.text}
+              </Text>
+            ) : null}
+            {showLogs ? (
+              <View style={styles.logBox}>
+                <Text style={styles.mono}>{status?.logs ?? status?.error ?? "暂无日志。"}</Text>
+              </View>
+            ) : null}
+          </SettingsCard>
+        ) : null}
 
-        {form ? (
+        <ModelAggregatorModeCard
+          host={host}
+          serverId={serverId}
+          title={remoteMode ? "模型聚合代理" : "模型聚合代理接入方式"}
+          onModeChange={setModeDraft}
+        />
+
+        {!remoteMode && form ? (
           <>
             <SettingsCard>
               <Text style={styles.cardTitle}>监听与默认配置</Text>
@@ -919,22 +902,47 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
                 ))}
               </SettingsCard>
             ) : null}
+
+            <SettingsCard>
+              <Text style={styles.cardTitle}>模型聚合代理密钥</Text>
+              <Text style={styles.hint}>
+                用于其他主机接入本机模型聚合代理，以及 /model/control 协调接口鉴权。由 Paseo
+                自动生成，不在状态中回显；可复制后粘贴到其他主机的「远端密钥」字段。
+              </Text>
+              <View style={styles.row}>
+                <Text
+                  style={status?.accessKeyConfigured ? styles.feedbackOk : styles.hint}
+                  testID="aggregator-access-key-status"
+                >
+                  {status?.accessKeyConfigured
+                    ? "模型聚合代理密钥已生成（不回显）。"
+                    : "保存配置或启动模型聚合代理时，Paseo 会自动生成模型聚合代理密钥。"}
+                </Text>
+                <View style={styles.grow} />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  loading={host.busyKey === "localKey"}
+                  onPress={() => void handleCopyLocalKey()}
+                  testID="aggregator-copy-local-key"
+                >
+                  复制聚合代理密钥
+                </Button>
+              </View>
+              {keyFeedback ? (
+                <Text style={styles.hint} testID="aggregator-local-key-feedback">
+                  {keyFeedback}
+                </Text>
+              ) : null}
+            </SettingsCard>
+            <ProtocolConversionRuntimePanel host={host} />
           </>
-        ) : (
+        ) : null}
+        {!remoteMode && !form ? (
           <SettingsCard>
             <Text style={styles.hint}>{host.loadError ?? "正在读取模型聚合代理状态…"}</Text>
           </SettingsCard>
-        )}
-
-        {enabled ? (
-          <AggregatorAgentCard
-            models={status?.models}
-            result={status?.agentProfile}
-            busy={host.busyKey === "agentProfile"}
-            onWrite={handleWriteAgentProfile}
-          />
         ) : null}
-        <ProtocolConversionRuntimePanel host={host} />
         <View style={styles.spacer} />
       </View>
     </ScrollView>

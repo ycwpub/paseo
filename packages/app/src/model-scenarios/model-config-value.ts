@@ -133,16 +133,17 @@ export function modelConfigEntryProviders(
 }
 
 /**
- * Converge a legacy mixed-provider list to the highest-priority entry's
- * provider. Scenario-reference entries are kept only when their resolved
- * provider matches the anchor; the returned list stays priority ordered.
+ * Converge a legacy mixed-provider list to the primary (smallest priority
+ * number) entry's provider. Scenario-reference entries are kept only when
+ * their resolved provider matches the anchor; the returned list stays priority
+ * ordered.
  */
 export function convergeModelConfigEntries(
   entries: readonly ModelConfigEntry[],
   scenarios: readonly ModelScenario[],
 ): ModelConfigEntry[] {
   if (entries.length < 2) return [...entries];
-  const ordered = [...entries].sort((a, b) => b.priority - a.priority);
+  const ordered = [...entries].sort((a, b) => a.priority - b.priority);
   const anchor = modelConfigEntryProviders(ordered, scenarios)[0] ?? "";
   if (!anchor) return [...entries];
   return ordered.filter(

@@ -71,7 +71,15 @@ export function ModelCandidatesFields({
     () =>
       onChange([
         ...currentModels,
-        { provider: anchorProvider, model: "", priority: 0, ...parameters },
+        {
+          provider: anchorProvider,
+          model: "",
+          priority: Math.min(
+            1_000_000,
+            Math.max(100, ...currentModels.map((candidate) => candidate.priority + 1)),
+          ),
+          ...parameters,
+        },
       ]),
     [currentModels, anchorProvider, parameters, onChange],
   );
@@ -93,10 +101,10 @@ export function ModelCandidatesFields({
       ),
     [currentModels, onChange],
   );
-  // Legacy mixed-provider lists: drop concrete rows outside the highest
-  // priority provider while keeping scenario-reference rows intact.
+  // Legacy mixed-provider lists: drop concrete rows outside the primary
+  // provider while keeping scenario-reference rows intact.
   const convergeToPrimaryProvider = useCallback(() => {
-    const ordered = [...currentModels].sort((a, b) => b.priority - a.priority);
+    const ordered = [...currentModels].sort((a, b) => a.priority - b.priority);
     const primary = ordered.find((candidate) => candidate.provider)?.provider ?? anchorProvider;
     if (!primary) return;
     onChange(
@@ -118,7 +126,7 @@ export function ModelCandidatesFields({
     <View style={layout} testID="model-candidates">
       <Text style={settingsStyles.rowHint}>
         仅支持同一 Provider
-        下的多个模型候选：优先级数值越大越优先，同优先级按列表顺序；模型不可用时在同 Provider
+        下的多个模型候选：优先级数值越小越优先，同优先级按列表顺序；模型不可用时在同 Provider
         内自动降级，探测恢复后在下一次执行切回。跨 Provider 切换成本过高，不再作为候选。
       </Text>
       {!inherited ? (

@@ -41,7 +41,7 @@ describe("composer model scenario picker", () => {
 
     expect(resolveModelScenarioToPickerProfile("codex-fast", scenarios)).toEqual({
       provider: "codex",
-      modelId: "gpt-5-mini",
+      modelId: "gpt-5",
       modeId: "",
       thinkingOptionId: "medium",
       options: { service_tier: "priority", plan_mode: true },

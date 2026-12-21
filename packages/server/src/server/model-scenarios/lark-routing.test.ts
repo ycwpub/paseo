@@ -20,8 +20,8 @@ it("uses 继续 as the failover continuation prompt", () => {
 // Multi-model failover is constrained to one provider, so the shared fixture
 // uses two models on provider "a".
 const models = [
-  { provider: "a", model: "high", priority: 100 },
-  { provider: "a", model: "low", priority: 10 },
+  { provider: "a", model: "high", priority: 10 },
+  { provider: "a", model: "low", priority: 100 },
 ];
 function fixture(
   routingOptions: {
@@ -347,7 +347,7 @@ describe("Lark model routing adapter", () => {
       const { agent, manager, routing } = fixture();
       agent.labels[MODEL_ROUTING_LABEL] = JSON.stringify({
         cwd: "/p",
-        models: [...models, { provider: "a", model: "last", priority: 0 }],
+        models: [...models, { provider: "a", model: "last", priority: 200 }],
       });
       const prompts: unknown[] = [];
       const attempt = (prompt: unknown) => {
@@ -475,12 +475,12 @@ describe("Lark model routing adapter", () => {
         {
           provider: "a",
           model: "high",
-          priority: 100,
+          priority: 10,
           thinkingOptionId: "low",
           speed: "default",
           planMode: false,
         },
-        { provider: "a", model: "stale", priority: 10, modelScenarioId: "saved" },
+        { provider: "a", model: "stale", priority: 100, modelScenarioId: "saved" },
       ],
     };
     agent.labels[MODEL_ROUTING_LABEL] = JSON.stringify(target);
@@ -544,7 +544,7 @@ describe("Lark model routing adapter", () => {
             cwd: "/p",
             models: [
               models[0],
-              { provider: "a", model: "stale", priority: 10, modelScenarioId: "saved" },
+              { provider: "a", model: "stale", priority: 100, modelScenarioId: "saved" },
             ],
           }),
         },
@@ -635,7 +635,7 @@ describe("Lark model routing adapter", () => {
   it("changes only the model for a fallback under the same provider", async () => {
     const { agent, manager, routing } = fixture();
     agent.labels[MODEL_ROUTING_LABEL] = JSON.stringify({
-      models: [models[0], { provider: "a", model: "low", priority: 10 }],
+      models: [models[0], { provider: "a", model: "low", priority: 100 }],
       cwd: "/p",
     });
     manager.runAgent.mockImplementation(async () => {

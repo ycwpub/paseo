@@ -110,7 +110,14 @@ function draftFromEntry(entry: ModelConfigEntry, index: number | null, token: nu
   };
 }
 
-function newDraft(token: number): EntryDraft {
+function nextEntryPriority(entries: readonly ModelConfigEntry[]): number {
+  return Math.min(
+    1_000_000,
+    Math.max(MODEL_CONFIG_DEFAULT_PRIORITY, ...entries.map((entry) => entry.priority + 1)),
+  );
+}
+
+function newDraft(token: number, priority: number = MODEL_CONFIG_DEFAULT_PRIORITY): EntryDraft {
   return {
     token,
     index: null,
@@ -118,7 +125,7 @@ function newDraft(token: number): EntryDraft {
     provider: "",
     model: "",
     customModel: false,
-    priority: String(MODEL_CONFIG_DEFAULT_PRIORITY),
+    priority: String(priority),
     thinkingOptionId: "",
     speed: "",
     planMode: "",
@@ -167,7 +174,7 @@ function scenarioModelSummary(
   entries: readonly ProviderSnapshotEntry[],
 ): string {
   const candidates = scenario.models?.length
-    ? [...scenario.models].sort((a, b) => b.priority - a.priority)
+    ? [...scenario.models].sort((a, b) => a.priority - b.priority)
     : [{ provider: scenario.provider, model: scenario.model, priority: 100 }];
   return candidates
     .map(
@@ -255,8 +262,8 @@ export function ModelConfigBox({
 
   const startAdd = useCallback(() => {
     setTokenSeed((seed) => seed + 1);
-    setDraft(newDraft(tokenSeed + 1));
-  }, [tokenSeed]);
+    setDraft(newDraft(tokenSeed + 1, nextEntryPriority(configEntries)));
+  }, [configEntries, tokenSeed]);
 
   const startEdit = useCallback(
     (entry: ModelConfigEntry, index: number) => {
@@ -360,7 +367,7 @@ export function ModelConfigBox({
       <View style={styles.header}>
         <Text style={styles.title}>模型配置</Text>
         <Text style={styles.hint}>
-          按优先级依次尝试模型；优先级数值越大越优先，相同优先级按列表顺序。候选需属于同一
+          按优先级依次尝试模型；优先级数值越小越优先，相同优先级按列表顺序。候选需属于同一
           Provider。
         </Text>
       </View>
@@ -730,7 +737,7 @@ function EntryEditor({
             testIDPrefix="model-config"
             hideUnsupported
           />
-          <Field label="优先级" hint="数值越大越优先；相同优先级按列表顺序。">
+          <Field label="优先级" hint="数值越小越优先；相同优先级按列表顺序。">
             <FormTextInput
               key={draft.token}
               initialValue={draft.priority}

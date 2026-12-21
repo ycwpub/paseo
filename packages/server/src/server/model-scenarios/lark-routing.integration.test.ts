@@ -44,8 +44,8 @@ test.each(["run", "stream"] as const)(
       model: "sonnet",
       cwd,
       models: [
-        { provider: "claude", model: "sonnet", priority: 100 },
-        { provider: "claude", model: "haiku", priority: 10 },
+        { provider: "claude", model: "sonnet", priority: 10 },
+        { provider: "claude", model: "haiku", priority: 100 },
       ],
     };
     const routing = new LarkModelRouting(raw, () => [], {
@@ -133,8 +133,8 @@ test.each(["run", "stream"] as const)(
       model: "sonnet",
       cwd,
       models: [
-        { provider: "claude", model: "sonnet", priority: 100 },
-        { provider: "claude", model: "haiku", priority: 10 },
+        { provider: "claude", model: "sonnet", priority: 10 },
+        { provider: "claude", model: "haiku", priority: 100 },
       ],
     };
     const routing = new LarkModelRouting(raw, () => [], {
@@ -213,8 +213,8 @@ test.each(["run", "stream"] as const)(
       model: "sonnet",
       cwd,
       models: [
-        { provider: "claude", model: "sonnet", priority: 100 },
-        { provider: "claude", model: "haiku", priority: 10 },
+        { provider: "claude", model: "sonnet", priority: 10 },
+        { provider: "claude", model: "haiku", priority: 100 },
       ],
     };
     const routing = new LarkModelRouting(raw, () => [], { probe: async () => {} });

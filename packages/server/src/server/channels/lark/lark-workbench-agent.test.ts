@@ -236,8 +236,8 @@ it("persists admission failures in the linked Agent timeline", async () => {
 it("preserves model scenario routing labels when creating and reusing a workbench Agent", async () => {
   const route = JSON.stringify({
     models: [
-      { provider: "codex", model: "primary", priority: 100 },
-      { provider: "codex", model: "fallback", priority: 0 },
+      { provider: "codex", model: "primary", priority: 10 },
+      { provider: "codex", model: "fallback", priority: 100 },
     ],
     provider: "codex",
     model: "primary",

@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ModelFailover, isModelUnavailable } from "./failover.js";
 
 const models = [
-  { provider: "a", model: "high", priority: 100 },
-  { provider: "b", model: "low", priority: 10 },
+  { provider: "a", model: "high", priority: 10 },
+  { provider: "b", model: "low", priority: 100 },
 ];
 afterEach(() => vi.useRealTimers());
 function waitForAbort(signal: AbortSignal) {
@@ -12,7 +12,7 @@ function waitForAbort(signal: AbortSignal) {
   );
 }
 describe("model failover", () => {
-  it("chooses the highest priority, falls back, probes and returns to the recovered model", async () => {
+  it("chooses the smallest priority number, falls back, probes and returns to the recovered model", async () => {
     vi.useFakeTimers();
     const probe = vi.fn().mockResolvedValue(undefined);
     const router = new ModelFailover(probe, { probeIntervalMs: 100, probeTimeoutMs: 50 });

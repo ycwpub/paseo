@@ -499,7 +499,7 @@ describe("ModelConfigBox", () => {
       "优先级必须是 0 到 1000000 的整数",
     );
 
-    fireEvent.change(priorityInput(), { target: { value: "300" } });
+    fireEvent.change(priorityInput(), { target: { value: "50" } });
     fireEvent.click(screen.getByTestId("model-config-save"));
     expect(currentValue().models).toEqual([
       {
@@ -513,7 +513,7 @@ describe("ModelConfigBox", () => {
       {
         provider: "claude",
         model: "m2",
-        priority: 300,
+        priority: 50,
         thinkingOptionId: null,
         speed: null,
         planMode: null,

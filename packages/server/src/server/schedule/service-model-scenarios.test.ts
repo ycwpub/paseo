@@ -174,8 +174,8 @@ describe("ScheduleService model scenarios", () => {
             provider: "claude",
             model: "stale",
             models: [
-              { provider: "claude", model: "sonnet", priority: 200 },
-              { provider: "claude", model: "haiku", priority: 100 },
+              { provider: "claude", model: "sonnet", priority: 100 },
+              { provider: "claude", model: "haiku", priority: 200 },
             ],
             cwd: tempDir,
             archiveOnFinish: false,

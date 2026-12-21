@@ -21,8 +21,19 @@ export function codexProfilePath(userHome = os.homedir(), profile = "agg"): stri
 
 const PROVIDER = MODEL_AGGREGATOR_PROVIDER_ID;
 
-export function renderProviderBlock(host: string, port: number): string {
-  const baseUrl = `http://${host}:${port}/v1`;
+export interface CodexProviderOptions {
+  protocol?: "http" | "https";
+  apiKey?: string;
+}
+
+export function renderProviderBlock(
+  host: string,
+  port: number,
+  options: CodexProviderOptions = {},
+): string {
+  const protocol = options.protocol ?? "http";
+  const baseUrl = `${protocol}://${host}:${port}/v1`;
+  const credential = options.apiKey || PROVIDER;
   return [
     `[model_providers.${PROVIDER}]`,
     'name = "聚合模型（模型聚合代理）"',
@@ -34,7 +45,7 @@ export function renderProviderBlock(host: string, port: number): string {
     "",
     `[model_providers.${PROVIDER}.auth]`,
     'command = "printf"',
-    `args = ["${PROVIDER}"]`,
+    `args = [${JSON.stringify(credential)}]`,
     "",
   ].join("\n");
 }
@@ -55,7 +66,12 @@ function isAggregatorTable(name: string | undefined): boolean {
  * Remove any existing `[model_providers.aggregator...]` blocks and append the
  * freshly rendered one. Other providers, profiles and comments are preserved.
  */
-export function upsertAggregatorProviderToml(content: string, host: string, port: number): string {
+export function upsertAggregatorProviderToml(
+  content: string,
+  host: string,
+  port: number,
+  options: CodexProviderOptions = {},
+): string {
   const lines = content.split("\n");
   const kept: string[] = [];
   let skipping = false;
@@ -70,7 +86,7 @@ export function upsertAggregatorProviderToml(content: string, host: string, port
   // Trim trailing blank lines before appending.
   while (kept.length && kept[kept.length - 1]!.trim() === "") kept.pop();
   const prefix = kept.length ? kept.join("\n") + "\n\n" : "";
-  return prefix + renderProviderBlock(host, port);
+  return prefix + renderProviderBlock(host, port, options);
 }
 
 /** Set/replace a top-level (root table) key. Root keys precede the first header. */
@@ -122,6 +138,8 @@ export async function writeCodexAggregatorConfig(options: {
   userHome?: string;
   host: string;
   port: number;
+  protocol?: "http" | "https";
+  apiKey?: string;
   makeDefault?: boolean;
   writeProfileFile?: boolean;
   configPath?: string;
@@ -144,7 +162,10 @@ export async function writeCodexAggregatorConfig(options: {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
 
-  let updated = upsertAggregatorProviderToml(original, options.host, options.port);
+  let updated = upsertAggregatorProviderToml(original, options.host, options.port, {
+    protocol: options.protocol,
+    apiKey: options.apiKey,
+  });
   if (options.makeDefault) {
     updated = setRootKey(updated, "model_provider", `"${PROVIDER}"`);
   }

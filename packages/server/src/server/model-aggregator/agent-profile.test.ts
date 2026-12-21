@@ -117,6 +117,30 @@ describe("writeAgentProfile", () => {
     expect(updated.env.ANTHROPIC_AUTH_TOKEN).toBe("aggregator");
   });
 
+  it("writes remote aggregator protocol and key into generated Claude profiles", async () => {
+    const userHome = await tempDir("agg-agent-claude-remote-");
+    const directory = await tempDir("agg-agent-dir-");
+
+    const result = await writeAgentProfile({
+      userHome,
+      directory,
+      host: "10.0.0.2",
+      port: 8443,
+      protocol: "https",
+      apiKey: "remote-key-123",
+      agent: "claude",
+      mode: "profile",
+      model: "team/main",
+      fetchModels: async () => models,
+    });
+
+    const updated = JSON.parse(await readFile(result.configPath, "utf8"));
+    expect(updated.env.ANTHROPIC_BASE_URL).toBe("https://10.0.0.2:8443");
+    expect(updated.env.ANTHROPIC_AUTH_TOKEN).toBe("remote-key-123");
+    const start = await readFile(result.startCommandPath!, "utf8");
+    expect(start).toContain("ANTHROPIC_AUTH_TOKEN='remote-key-123'");
+  });
+
   it("merges OpenCode provider config without dropping other providers", async () => {
     const userHome = await tempDir("agg-agent-opencode-");
     await mkdir(path.join(userHome, ".config", "opencode"), { recursive: true });
@@ -176,6 +200,26 @@ describe("fetchAggregatorModelCatalog", () => {
       { wireApi: "messages", agent: "claude" },
     );
     expect(requested).toBe("http://127.0.0.1:8791/v1/models?wire_api=messages&agent=claude");
+    expect(catalog.models).toEqual([{ id: "m1" }]);
+  });
+
+  it("sends bearer auth over https when fetching a remote model catalog", async () => {
+    let requested = "";
+    let headers: Record<string, string> = {};
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      requested = String(input);
+      headers = (init?.headers ?? {}) as Record<string, string>;
+      return new Response(JSON.stringify({ object: "list", data: [{ id: "m1" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+    const catalog = await fetchAggregatorModelCatalog(
+      { host: "10.0.0.2", port: 8443, protocol: "https", apiKey: "remote-key-123" },
+      fetchImpl,
+    );
+    expect(requested).toBe("https://10.0.0.2:8443/v1/models");
+    expect(headers.authorization).toBe("Bearer remote-key-123");
     expect(catalog.models).toEqual([{ id: "m1" }]);
   });
 });

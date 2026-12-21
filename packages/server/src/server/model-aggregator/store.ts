@@ -5,7 +5,9 @@ import {
   ensurePrivateDirectory,
 } from "../private-files.js";
 import {
+  MODEL_AGGREGATOR_ACCESS_KEY,
   MODEL_AGGREGATOR_DEFAULT_MODEL_PRIORITY,
+  MODEL_AGGREGATOR_REMOTE_SECRET_KEY,
   type AggregatorConfig,
   type AggregatorTarget,
 } from "@getpaseo/protocol/model-aggregator";
@@ -150,6 +152,8 @@ export function buildRuntimeSnapshot(
   return {
     host: config.host,
     port: config.port,
+    mode: config.mode ?? "local",
+    accessKey: secrets[MODEL_AGGREGATOR_ACCESS_KEY] ?? "",
     maxBodyBytes: config.maxBodyBytes ?? 128 * 1024 * 1024,
     defaultTargetId: config.defaultTargetId,
     targets: config.targets.map((target) => {
@@ -243,6 +247,11 @@ export async function writeRuntimeSnapshot(
     aggregatorPaths(directory).runtime,
     JSON.stringify(snapshot, null, 2),
   );
+}
+
+/** Secret key used for calls to a configured remote model aggregator. */
+export function remoteAggregatorSecret(secrets: SecretMap): string {
+  return secrets[MODEL_AGGREGATOR_REMOTE_SECRET_KEY] ?? "";
 }
 
 /** Public target list: never includes secret material. */

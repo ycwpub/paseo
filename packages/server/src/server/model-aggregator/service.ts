@@ -1,25 +1,30 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { readFile } from "node:fs/promises";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import type {
-  ModelAggregatorAction,
-  ModelAggregatorStatus,
-  AggregatorAuth,
-  AggregatorConfig,
-  AggregatorAgentProfileResult,
-  AggregatorApiImport,
-  AggregatorModelEntry,
+import {
+  MODEL_AGGREGATOR_ACCESS_KEY,
+  MODEL_AGGREGATOR_DEFAULT_PORT,
+  type ModelAggregatorAction,
+  type ModelAggregatorStatus,
+  type AggregatorAuth,
+  type AggregatorConfig,
+  type AggregatorMode,
+  type AggregatorAgentProfileResult,
+  type AggregatorApiImport,
+  type AggregatorModelEntry,
 } from "@getpaseo/protocol/model-aggregator";
+import { MODEL_COORDINATION_SECRET_KEY } from "@getpaseo/protocol/model-coordination";
 import type { ArkConnection } from "@getpaseo/protocol/ark-models";
 import { aggregatorDirectory, aggregatorPaths } from "./paths.js";
 import {
   loadAggregatorConfig,
   loadSecrets,
   mergeSecrets,
+  remoteAggregatorSecret,
   saveAggregatorConfig,
   saveSecrets,
   publicTargets,
@@ -27,6 +32,8 @@ import {
   type AggregatorRuntimeExtras,
   type SecretMap,
 } from "./store.js";
+import { coordinationDirectory } from "../model-coordination/paths.js";
+import { loadCoordinationSecrets, saveCoordinationSecrets } from "../model-coordination/store.js";
 import { validateAggregatorConfig, explainRoute, defaultAggregatorConfig } from "./routing.js";
 import {
   AGGREGATOR_AGENT_WIRE_API,
@@ -64,6 +71,47 @@ const LOG_LIMIT_CHARS = 12_000;
 const CURRENT_RUNNER_HASH = createHash("sha256").update(AGGREGATOR_RUNNER_SOURCE).digest("hex");
 
 type CredentialResolver = (name: string) => Promise<{ value?: string }>;
+
+export interface AggregatorConnectionSettings {
+  mode: AggregatorMode;
+  /** Base URL without a trailing slash. */
+  url: string;
+  secret?: string;
+}
+
+export interface AggregatorAgentConnection {
+  host: string;
+  port: number;
+  protocol: "http" | "https";
+  apiKey: string;
+}
+
+function connectHost(host: string): string {
+  const trimmed = host.trim();
+  if (trimmed === "0.0.0.0" || trimmed === "::" || trimmed === "[::]") return "127.0.0.1";
+  return trimmed.includes(":") && !trimmed.startsWith("[") ? `[${trimmed}]` : trimmed;
+}
+
+function normalizeRemoteUrl(raw: string): string {
+  return raw.trim().replace(/\/+$/u, "");
+}
+
+function parseRemoteEndpoint(url: string): {
+  host: string;
+  port: number;
+  protocol: "http" | "https";
+} {
+  const parsed = new URL(url);
+  return {
+    host: parsed.hostname,
+    port: Number(parsed.port || (parsed.protocol === "https:" ? 443 : 80)),
+    protocol: parsed.protocol === "https:" ? "https" : "http",
+  };
+}
+
+function aggregatorMode(config?: AggregatorConfig): AggregatorMode {
+  return config?.mode === "remote" ? "remote" : "local";
+}
 
 export type AggregatorRunnerHealthState =
   | "current"
@@ -155,6 +203,66 @@ export class ModelAggregatorService {
     return aggregatorPaths(this.directory);
   }
 
+  /**
+   * Ensure this host's aggregator access key exists. Legacy coordination secrets
+   * are moved into the aggregator secret snapshot and removed from coordination.
+   */
+  async ensureAccessKey(): Promise<string> {
+    const secrets: SecretMap = await loadSecrets(this.directory).catch(() => ({}));
+    const existing = secrets[MODEL_AGGREGATOR_ACCESS_KEY]?.trim();
+    if (existing) return existing;
+    let migrated = "";
+    const coordDir = coordinationDirectory(this.userHome);
+    const coordSecrets: SecretMap = await loadCoordinationSecrets(coordDir).catch(() => ({}));
+    const legacy = coordSecrets[MODEL_COORDINATION_SECRET_KEY]?.trim();
+    if (legacy) {
+      migrated = legacy;
+      const next = { ...coordSecrets };
+      delete next[MODEL_COORDINATION_SECRET_KEY];
+      saveCoordinationSecrets(coordDir, next);
+    }
+    const key = migrated || `paseo-aggregator-${randomBytes(32).toString("base64url")}`;
+    saveSecrets(this.directory, { ...secrets, [MODEL_AGGREGATOR_ACCESS_KEY]: key });
+    return key;
+  }
+
+  async localKey(): Promise<string> {
+    return this.ensureAccessKey();
+  }
+
+  /** Resolve the aggregator endpoint and key used by agents and coordination. */
+  async connectionSettings(): Promise<AggregatorConnectionSettings> {
+    const config = await loadAggregatorConfig(this.directory).catch(() => undefined);
+    const secrets: SecretMap = await loadSecrets(this.directory).catch(() => ({}));
+    if (aggregatorMode(config) === "remote") {
+      const url = config?.remote?.url ? normalizeRemoteUrl(config.remote.url) : "";
+      const secret = remoteAggregatorSecret(secrets).trim();
+      return { mode: "remote", url, ...(secret ? { secret } : {}) };
+    }
+    const secret = await this.ensureAccessKey();
+    const host = config?.host ?? "127.0.0.1";
+    const port = config?.port ?? MODEL_AGGREGATOR_DEFAULT_PORT;
+    return { mode: "local", url: `http://${connectHost(host)}:${port}`, secret };
+  }
+
+  private async agentConnection(): Promise<AggregatorAgentConnection> {
+    const config = await loadAggregatorConfig(this.directory).catch(() => undefined);
+    const secrets: SecretMap = await loadSecrets(this.directory).catch(() => ({}));
+    if (aggregatorMode(config) === "remote") {
+      const raw = config?.remote?.url?.trim();
+      if (!raw) throw new Error("接入远端模型聚合代理时必须填写远端地址。");
+      const secret = remoteAggregatorSecret(secrets).trim();
+      if (!secret) throw new Error("接入远端模型聚合代理需要密钥，请先填写远端密钥。");
+      return { ...parseRemoteEndpoint(raw), apiKey: secret };
+    }
+    return {
+      host: connectHost(config?.host ?? "127.0.0.1"),
+      port: config?.port ?? MODEL_AGGREGATOR_DEFAULT_PORT,
+      protocol: "http",
+      apiKey: await this.ensureAccessKey(),
+    };
+  }
+
   setRuntimeExtrasProvider(
     provider: () => Promise<AggregatorRuntimeExtras> | AggregatorRuntimeExtras,
   ): void {
@@ -197,7 +305,9 @@ export class ModelAggregatorService {
     if (!match?.[1]) return 0;
     const catalogPath = path.resolve(expandHomePath(match[1], this.userHome));
     if (path.basename(catalogPath) !== "aggregator.models.json") return 0;
-    const models = await fetchAggregatorModels({ host: config.host, port: config.port }, fetch, {
+    const connection = await this.agentConnection().catch(() => undefined);
+    if (!connection) return 0;
+    const models = await fetchAggregatorModels(connection, fetch, {
       agent: "codex",
       wireApi: AGGREGATOR_AGENT_WIRE_API.codex,
     });
@@ -226,7 +336,7 @@ export class ModelAggregatorService {
   ): Promise<{ restarted: boolean; state?: AggregatorRunnerHealthState }> {
     const config =
       configOverride ?? (await loadAggregatorConfig(this.directory).catch(() => undefined));
-    if (!config) return { restarted: false };
+    if (!config || aggregatorMode(config) === "remote") return { restarted: false };
     const probe = await probeHealthInfo(config.host, config.port);
     const state = classifyAggregatorRunnerHealth(
       { runnerHash: CURRENT_RUNNER_HASH, runtimePath: this.paths().runtime },
@@ -270,7 +380,8 @@ export class ModelAggregatorService {
   async refreshRuntime(extras?: AggregatorRuntimeExtras): Promise<void> {
     const config = await loadAggregatorConfig(this.directory).catch(() => undefined);
     if (!config) return;
-    const secrets = await loadSecrets(this.directory).catch(() => ({}));
+    await this.ensureAccessKey().catch(() => undefined);
+    const secrets: SecretMap = await loadSecrets(this.directory).catch(() => ({}));
     await this.writeRuntime(config, secrets, extras);
   }
 
@@ -279,6 +390,10 @@ export class ModelAggregatorService {
     switch (action.type) {
       case "status":
         return this.status();
+      case "localKey":
+        return this.status({ includeLocalKey: true });
+      case "remoteKey":
+        return this.status({ includeRemoteKey: true });
       case "save":
         return this.save(action.config, action.secrets);
       case "install":
@@ -300,6 +415,9 @@ export class ModelAggregatorService {
         return this.status({ logsLines: action.lines ?? 200 });
       case "testRoute": {
         const config = await this.requireConfig();
+        if (aggregatorMode(config) === "remote") {
+          throw new Error("当前为远端模型聚合代理模式，请在远端主机测试本地路由。");
+        }
         const routeTest = explainRoute(config, action.model);
         return this.status({ routeTest });
       }
@@ -309,6 +427,7 @@ export class ModelAggregatorService {
         return this.resolveArkModelName(action);
       case "importExisting": {
         const imported = await buildLegacyImport(this.userHome);
+        await this.ensureAccessKey().catch(() => undefined);
         const secrets = mergeSecrets(await loadSecrets(this.directory), imported.secrets);
         saveSecrets(this.directory, secrets);
         saveAggregatorConfig(this.directory, imported.config);
@@ -325,11 +444,14 @@ export class ModelAggregatorService {
         return status;
       }
       case "writeCodexProfile": {
-        const config = await this.requireConfig();
+        await this.requireConfig();
+        const connection = await this.agentConnection();
         const result = await writeCodexAggregatorConfig({
           userHome: this.userHome,
-          host: config.host,
-          port: config.port,
+          host: connection.host,
+          port: connection.port,
+          protocol: connection.protocol,
+          apiKey: connection.apiKey,
           makeDefault: action.makeDefault,
           writeProfileFile: action.writeProfileFile,
           configPath: action.configPath,
@@ -338,19 +460,22 @@ export class ModelAggregatorService {
         return this.status({ codex: result });
       }
       case "writeAgentProfile": {
-        const config = await this.requireConfig();
+        await this.requireConfig();
+        const connection = await this.agentConnection();
         const result = await writeAgentProfile({
           userHome: this.userHome,
           directory: this.directory,
-          host: config.host,
-          port: config.port,
+          host: connection.host,
+          port: connection.port,
+          protocol: connection.protocol,
+          apiKey: connection.apiKey,
           agent: action.agent,
           mode: action.mode,
           configPath: action.configPath,
           model: action.model,
           makeDefault: action.makeDefault,
           fetchModels: () =>
-            fetchAggregatorModels({ host: config.host, port: config.port }, fetch, {
+            fetchAggregatorModels(connection, fetch, {
               agent: action.agent,
               wireApi: AGGREGATOR_AGENT_WIRE_API[action.agent],
             }),
@@ -358,11 +483,9 @@ export class ModelAggregatorService {
         return this.status({ agentProfile: result });
       }
       case "listModels": {
-        const config = await this.requireConfig();
-        const catalog = await fetchAggregatorModelCatalog({
-          host: config.host,
-          port: config.port,
-        });
+        await this.requireConfig();
+        const connection = await this.agentConnection();
+        const catalog = await fetchAggregatorModelCatalog(connection);
         return this.status({ models: catalog.models, modelConflicts: catalog.conflicts });
       }
       case "importApiProviders": {
@@ -474,13 +597,19 @@ export class ModelAggregatorService {
     rawConfig: unknown,
     incomingSecrets?: SecretMap,
   ): Promise<ModelAggregatorStatus> {
-    const config = validateAggregatorConfig(rawConfig);
+    const config = normalizeAggregatorConfig(validateAggregatorConfig(rawConfig));
+    await this.ensureAccessKey();
     const existing = await loadSecrets(this.directory);
     const secrets = mergeSecrets(existing, incomingSecrets);
+    if (aggregatorMode(config) === "remote" && !remoteAggregatorSecret(secrets).trim()) {
+      throw new Error("接入远端模型聚合代理需要密钥，请填写远端密钥。");
+    }
     saveSecrets(this.directory, secrets);
     saveAggregatorConfig(this.directory, config);
-    await this.writeRuntime(config, secrets);
-    await this.healStaleRunner(config).catch(() => undefined);
+    if (aggregatorMode(config) !== "remote") {
+      await this.writeRuntime(config, secrets);
+      await this.healStaleRunner(config).catch(() => undefined);
+    }
     this.refreshDerivedAfterConfigChange();
     return this.status();
   }
@@ -494,11 +623,21 @@ export class ModelAggregatorService {
       throw new Error("模型聚合代理目前仅支持 macOS 与 Linux。");
     }
     const existingConfig = await loadAggregatorConfig(this.directory);
-    const config = validateAggregatorConfig(
-      rawConfig ?? existingConfig ?? defaultAggregatorConfig(),
+    const config = normalizeAggregatorConfig(
+      validateAggregatorConfig(rawConfig ?? existingConfig ?? defaultAggregatorConfig()),
     );
+    await this.ensureAccessKey();
     const existingSecrets = await loadSecrets(this.directory);
     const secrets = mergeSecrets(existingSecrets, incomingSecrets);
+    if (aggregatorMode(config) === "remote") {
+      if (!remoteAggregatorSecret(secrets).trim()) {
+        throw new Error("接入远端模型聚合代理需要密钥，请填写远端密钥。");
+      }
+      saveSecrets(this.directory, secrets);
+      saveAggregatorConfig(this.directory, config);
+      this.refreshDerivedAfterConfigChange();
+      return this.status();
+    }
 
     const nodePath = nodePathOverride?.trim() || config.nodePath || (await resolveNodePath());
     if (!nodePath) {
@@ -586,9 +725,28 @@ export class ModelAggregatorService {
     );
   }
 
+  private aggregatorKeyStatus(
+    extra: { includeLocalKey?: boolean; includeRemoteKey?: boolean },
+    accessKey: string,
+    secrets: SecretMap,
+  ): Pick<
+    ModelAggregatorStatus,
+    "accessKeyConfigured" | "localKey" | "remoteSecretConfigured" | "remoteKey"
+  > {
+    const remoteKey = remoteAggregatorSecret(secrets).trim();
+    return {
+      accessKeyConfigured: Boolean(accessKey),
+      ...(extra.includeLocalKey && accessKey ? { localKey: accessKey } : {}),
+      remoteSecretConfigured: Boolean(remoteKey),
+      ...(extra.includeRemoteKey && remoteKey ? { remoteKey } : {}),
+    };
+  }
+
   async status(
     extra: {
       logsLines?: number;
+      includeLocalKey?: boolean;
+      includeRemoteKey?: boolean;
       routeTest?: ModelAggregatorStatus["routeTest"];
       targetTest?: ModelAggregatorStatus["targetTest"];
       arkModelLookup?: ModelAggregatorStatus["arkModelLookup"];
@@ -601,7 +759,9 @@ export class ModelAggregatorService {
     } = {},
   ): Promise<ModelAggregatorStatus> {
     const config = await loadAggregatorConfig(this.directory).catch(() => undefined);
+    const accessKey = await this.ensureAccessKey().catch(() => "");
     const secrets: SecretMap = await loadSecrets(this.directory).catch(() => ({}));
+    const mode = aggregatorMode(config);
     const unitExists = await fileExists(this.autostart.unitFile);
     const installed = (await fileExists(this.paths().runner)) && config !== undefined;
     const running = PLATFORM_SUPPORTED
@@ -643,6 +803,8 @@ export class ModelAggregatorService {
       linger,
       nodePath,
       config,
+      mode,
+      ...this.aggregatorKeyStatus(extra, accessKey, secrets),
       quotaSecretConfigured: isQuotaSecretConfigured(config, secrets),
       coordinationSecretConfigured,
       targets: config ? publicTargets(config, secrets) : undefined,
@@ -757,6 +919,14 @@ export class ModelAggregatorService {
     const merged = chunks.join("\n").trim();
     return merged.length > LOG_LIMIT_CHARS ? merged.slice(-LOG_LIMIT_CHARS) : merged;
   }
+}
+
+function normalizeAggregatorConfig(config: AggregatorConfig): AggregatorConfig {
+  return {
+    ...config,
+    mode: config.mode ?? "local",
+    ...(config.remote ? { remote: { url: normalizeRemoteUrl(config.remote.url) } } : {}),
+  };
 }
 
 function platformName(): ModelAggregatorStatus["platform"] {

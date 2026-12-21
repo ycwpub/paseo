@@ -1,9 +1,12 @@
 # 内置模型聚合代理
 
-Paseo 内置模型聚合代理，在“Agent 与模型”主页面展示多个聚合来源与“配置”入口，
-配置表单位于二级页面。每个转发目标是一个独立的三级页面（
+Paseo 内置模型聚合代理，在“Agent 与模型”主页面展示模型聚合代理模块：可选择接入本机模型聚合代理或接入远端模型聚合代理。
+本机模式下展示多个聚合来源与“配置”入口，配置表单位于二级页面；远端模式下仅展示远端 IP:端口与密钥。
+每个转发目标是一个独立的三级页面（
 `/settings/hosts/:serverId/model-aggregator/:targetId`），用于集中配置该下游源的基本信息、
-匹配条件、模型列表、每模型额度/并发/推理级别；Agent 接入只在聚合代理整体配置页生成，不绑定单个下游。
+匹配条件、模型列表、每模型额度/并发/推理级别。
+Agent 接入已拆分为独立功能，位于“Agent 与模型”页面的 Agent 接入卡片，仍配置本机 Codex、Claude Code、
+TRAE CLI 与 OpenCode，可使用本机或远端模型聚合代理，不绑定单个下游。
 协议转换已作为模型聚合代理内部能力提供，统一模型协调服务也与聚合代理共用同一监听端口并通过
 `/model/control` 路径区分，二者均在聚合代理二级配置页展示，不再作为独立顶层入口或独立监听端口。
 代理运行时是与 daemon 分离的零依赖 Node 服务，对上游提供 Responses、Chat Completions、
@@ -17,14 +20,26 @@ Python、venv 与 LiteLLM（已有环境直接复用），缺失时由配置页�
 
 ## 配置与路由
 
-服务配置作用于当前所选主机：名称、监听端口、Node 可执行路径、独立运行目录和
-登录自启。默认 `127.0.0.1:8791`，端口允许 1024–65535，首期仅监听回环地址。
-“转发目标”是代理实际请求的模型服务地址，支持 HTTP/HTTPS 与基础路径，
-认证方式支持无认证、Bearer 和自定义请求头，凭据可用 `secretRef` 引用私有快照，
-或用 `envKey` 指定代理进程环境变量名（运行器优先读取环境变量，缺失时回退到快照值；
-安装自启服务时会把当前可解析的环境变量写入受限的服务单元）。若调用方请求自带
-`Authorization` 或 `X-Api-Key`，代理视为上游自带密钥并原样透传，不注入目标凭据；
-Paseo 生成的 Agent 配置使用的占位凭据 `aggregator` 会被识别并忽略，避免覆盖目标凭据。
+服务配置作用于当前所选主机：名称、监听地址、监听端口、Node 可执行路径、独立运行目录和
+登录自启。默认 `127.0.0.1:8791`，端口允许 1024–65535；监听地址允许回环地址或其他可被远端访问的地址。
+模型聚合代理支持两种接入方式：
+
+- **接入本机（`mode: "local"`，默认）**：本机运行聚合代理并转发到配置的下游源。本机访问密钥保存在私有
+  `secrets.json` 的 `aggregator-access-key`，由 Paseo 自动生成，可在配置页点击「复制聚合代理密钥」获取；
+  旧统一模型协调服务密钥 `model-coordination` 首次使用时会迁移为该密钥并从协调服务 `secrets.json` 删除。
+  本机回环请求继续兼容；来自非回环地址的 `/v1/*` 与 `/v1/models` 请求必须携带正确的
+  `Authorization: Bearer <密钥>` 或 `X-Api-Key`，请求转发上游前会剥离该聚合代理密钥。
+- **接入远端（`mode: "remote"`）**：填写远端聚合代理的 `IP:端口`（或 http(s) 地址）与远端密钥，远端地址保存在
+  `config.remote.url`，远端密钥保存在 `secrets.json` 的 `aggregator-remote-key`。保存后本机模型聚合代理模块
+  仅展示远端 IP:端口与密钥；本机不安装或启动本地聚合服务，Agent 接入、模型列表拉取与统一模型协调服务均使用
+  远端聚合代理地址与密钥。保存远端配置时界面与服务端均要求远端密钥必填。
+  “转发目标”是代理实际请求的模型服务地址，支持 HTTP/HTTPS 与基础路径，
+  认证方式支持无认证、Bearer 和自定义请求头，凭据可用 `secretRef` 引用私有快照，
+  或用 `envKey` 指定代理进程环境变量名（运行器优先读取环境变量，缺失时回退到快照值；
+  安装自启服务时会把当前可解析的环境变量写入受限的服务单元）。若调用方请求自带
+  `Authorization` 或 `X-Api-Key`，代理视为上游自带密钥并原样透传，不注入目标凭据；
+  Paseo 生成的 Agent 配置会写入当前聚合代理（本机聚合代理密钥或远端聚合代理密钥），请求转发上游前会剥离聚合代理密钥，
+  避免泄露给上游；旧配置使用的占位凭据 `aggregator` 仍会被识别并忽略，避免覆盖目标凭据。
 
 每个转发目标声明模型来源类型：
 
@@ -137,8 +152,8 @@ session/thread/conversation ID、`prompt_cache_key`、`previous_response_id` 等
 保留查询参数；禁止目标指回代理本身导致转发循环。SSE 使用流式转发与
 背压，客户端断开时取消上游请求。上游状态码、错误体与 usage 字段保留。
 
-Agent 接入位于聚合代理整体配置页（不绑定单个转发目标，所有条目统一指向聚合代理入口并可使用全部下游模型），
-支持 Codex、Claude Code、TRAE CLI 与 OpenCode：选择 Agent 与接入方式
+Agent 接入已从聚合代理配置页拆分为独立功能，位于“Agent 与模型”页面（不绑定单个转发目标，所有条目统一指向当前选择的
+本机或远端聚合代理入口并使用全部下游模型），支持 Codex、Claude Code、TRAE CLI 与 OpenCode：选择 Agent 与接入方式
 （独立配置推荐 / 替换原配置自动备份），可直接点选已拉取的聚合模型或手动输入模型 ID，
 高级选项可指定配置文件路径。独立配置生成 profile 目录与 `start.command` 启动脚本；
 替换前生成带时间戳备份并保留其他 provider/字段。Codex 配置同时生成
@@ -212,12 +227,11 @@ TPM 令牌桶与任务并发锁。协调服务与聚合代理共用同一监听�
 `/model/control/locks/acquire|renew|release|health`，健康检查 `/model/control/health` 无需鉴权；
 旧 `/__paseo/*` 路径保留为同端口兼容别名。旧配置中的 host/port 与 `coordination.listenHost` /
 `coordination.listenPort` 仅兼容读取或忽略，不再监听独立端口。
-本机协调密钥由 Paseo 自动生成并保存于私有 `secrets.json`，请求本机协调服务时使用
-本机密钥。跨主机共享不再维护“其他主机”列表：在来源主机点击「复制本机密钥」（显式
-`localSecret` 操作才返回一次密钥，普通状态仍不回显），在目标主机的协调服务地址直接填写
-对方 `IP:端口`（可省略 `http://`），界面会将该地址作为其他主机并要求填写粘贴的协调密钥；
-服务端保存时同样校验远程地址必须存在对应协调密钥。`remoteHosts` 仍以单个地址对应的主机条目
-保存兼容密钥映射。
+协调服务不再单独生成、保存或展示密钥，也不再提供“复制本机密钥”、协调服务地址或其他主机密钥输入：
+本机模式直接使用模型聚合代理密钥，远端模式直接使用远端模型聚合代理地址与密钥，跟随模型聚合代理的接入方式。
+旧协调服务 `secrets.json` 中的 `model-coordination` 密钥会在迁移时转入聚合代理 `secrets.json` 的
+`aggregator-access-key` 并删除；旧配置中的 `coordinatorUrl` / `remoteHosts` / `remoteSecrets` 及协调面板旧密钥
+字段仅兼容读取或忽略，保存时清空 `remoteHosts`。
 旧配置的 `quota.coordinatorServeHost` / `coordinatorServePort` / `coordinatorSecret`
 及 `quota.coordinatorUrl` 仍兼容读取。修改聚合代理监听地址/端口需要重启聚合服务。
 
@@ -269,14 +283,15 @@ Linux 未开启 linger 时提示登录前不保证启动；其他平台明确提
   API 模型提供方导入 `import-api-providers.ts`、旧代理导入 `import-existing.ts`、
   进程管理投影 `process.ts`、路径与 Node 运行时探测 `paths.ts` / `node-runtime.ts`，
   以及会话薄接线 `session.ts`。
-- App 主页面概览位于 `model-aggregator-overview.tsx`，二级配置页位于
-  `model-aggregator-panel.tsx` 与 `model-aggregator-form.ts`（同时内嵌
-  `model-coordination-panel.tsx` 与协议转换运行环境面板 `model-conversion-runtime-panel.tsx`：展示并校验
-  Python/venv/LiteLLM 路径、检查环境与确认安装，不提供旧版 LiteLLM 独立端口管理），每个转发目标的
-  三级配置页位于
+- App 主页面概览位于 `model-aggregator-overview.tsx`，通过 `model-aggregator-mode-card.tsx` 切换本机/远端模式；
+  二级配置页位于 `model-aggregator-panel.tsx` 与 `model-aggregator-form.ts`（本机模式展示聚合代理密钥复制，
+  并内嵌 `model-coordination-panel.tsx` 与协议转换运行环境面板 `model-conversion-runtime-panel.tsx`：展示并校验
+  Python/venv/LiteLLM 路径、检查环境与确认安装，不提供旧版 LiteLLM 独立端口管理；远端模式仅展示远端 IP:端口与密钥），
+  每个转发目标的三级配置页位于
   `model-aggregator-target-page.tsx`（路由
   `packages/app/src/app/settings/hosts/[serverId]/model-aggregator/[targetId].tsx`），
-  Agent 接入卡片位于 `model-aggregator-agent-card.tsx`，挂载在现有“Agent 与模型”列表；
+  Agent 接入卡片位于 `model-aggregator-agent-card.tsx`，以 `ModelAggregatorAgentSection` 挂载在“Agent 与模型”
+  页面的 `ark-provider-list.tsx` 中；
   旧主机无 `modelAggregator` 能力时不渲染、不发起状态查询。
 - 共享 session、websocket、client 与权限表仅作薄接线。
 - 严格项目网络模式继续拒绝共享本地代理，避免绕过项目网络边界。
@@ -292,7 +307,7 @@ Python/venv/LiteLLM 已有环境复用与缺失安装计划及确认校验、密
 以及跨实例共享协调端鉴权与共享账本；模型任务并发度覆盖目标+模型隔离、别名共享、
 路由兜底、远端协调锁及未配置并发度时开启开关不生效；进程管理投影覆盖
 `model-aggregator-local` 快照与启停/日志委托；App 侧覆盖表单校验、二级面板内嵌
-协调服务与协议转换运行环境检查/确认安装、聚合模型全量字段展示、复制本机密钥、其他主机密钥必填校验、
-三级目标页交互、Ferry 模型拉取与过期模型同步清理、方舟目标隐藏拉取按钮、Agent 接入和
-390px 窄屏布局。
+协调服务与协议转换运行环境检查/确认安装、聚合模型全量字段展示、复制聚合代理密钥、远端模式仅展示远端
+IP:端口与密钥及远端密钥必填校验、三级目标页交互、Ferry 模型拉取与过期模型同步清理、方舟目标隐藏拉取按钮、
+“Agent 与模型”页面 Agent 接入（本机/远端聚合代理）和 390px 窄屏布局。
 真实 Ferry／方舟联调需避开本机既有独立代理占用的 8791 端口，并使用隔离端口。

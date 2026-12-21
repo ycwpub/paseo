@@ -1,10 +1,59 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { StyleSheet, useColorScheme } from "react-native";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
-import type {
-  ModelAggregatorAction,
-  ModelAggregatorStatus,
+import type { MutableDaemonConfig, MutableDaemonConfigPatch } from "@getpaseo/protocol/messages";
+import type { ModelSourceConfig } from "@getpaseo/protocol/model-sources";
+import {
+  AGGREGATOR_AGENTS,
+  type ModelAggregatorAction,
+  type ModelAggregatorStatus,
 } from "@getpaseo/protocol/model-aggregator";
+import {
+  AGGREGATOR_AGENT_WIRE_API,
+  aggregatorModelsPath,
+} from "@getpaseo/protocol/model-aggregator-endpoint";
+
+/** Point Paseo's per-agent model sources at the selected local or remote aggregator. */
+export async function syncAggregatorModelSources(
+  daemonConfig: {
+    config: MutableDaemonConfig | null;
+    patchConfig: (patch: MutableDaemonConfigPatch) => Promise<unknown>;
+  },
+  endpoint: { baseUrl: string; apiKey?: string },
+): Promise<boolean> {
+  const baseUrl = endpoint.baseUrl.trim().replace(/\/+$/u, "");
+  if (!baseUrl) return false;
+  const authHeaders = endpoint.apiKey ? { authorization: `Bearer ${endpoint.apiKey}` } : undefined;
+  const patchProviders: Record<string, { modelSources: ModelSourceConfig[] }> = {};
+  for (const provider of AGGREGATOR_AGENTS) {
+    const url = `${baseUrl}${aggregatorModelsPath({
+      wireApi: AGGREGATOR_AGENT_WIRE_API[provider],
+      agent: provider,
+    })}`;
+    const existing = daemonConfig.config?.providers?.[provider]?.modelSources ?? [];
+    const current = existing.find((item) => item.id === "aggregator");
+    if (!current) continue;
+    const next: ModelSourceConfig = { ...current, url };
+    if (authHeaders) {
+      next.headers = { ...current.headers, ...authHeaders };
+    } else {
+      delete next.headers;
+    }
+    if (
+      current.url === next.url &&
+      JSON.stringify(current.headers ?? null) === JSON.stringify(next.headers ?? null)
+    ) {
+      continue;
+    }
+    const nextSources = [...existing];
+    const index = nextSources.findIndex((item) => item.id === "aggregator");
+    if (index >= 0) nextSources[index] = next;
+    patchProviders[provider] = { modelSources: nextSources };
+  }
+  if (Object.keys(patchProviders).length === 0) return false;
+  await daemonConfig.patchConfig({ providers: patchProviders });
+  return true;
+}
 
 export interface AggregatorCallResult {
   ok: boolean;

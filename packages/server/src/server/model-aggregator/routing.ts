@@ -43,11 +43,11 @@ export function validateAggregatorConfig(input: unknown): AggregatorConfig {
   }
   const config = parsed.data;
 
-  if (!LOOPBACK_HOSTS.has(config.host)) {
-    throw new AggregatorConfigError(
-      "首期仅支持监听本机回环地址（127.0.0.1 / localhost / ::1）。",
-      "host",
-    );
+  if (!/^[A-Za-z0-9.\-:[\]]+$/u.test(config.host)) {
+    throw new AggregatorConfigError("聚合代理监听地址格式无效。", "host");
+  }
+  if (config.mode === "remote" && !config.remote?.url) {
+    throw new AggregatorConfigError("接入远端模型聚合代理时必须填写远端地址。", "remote");
   }
 
   const targetIds = new Set<string>();
@@ -570,6 +570,7 @@ export function defaultAggregatorConfig(port = 8791): AggregatorConfig {
   return {
     version: 1,
     name: "聚合模型",
+    mode: "local",
     host: "127.0.0.1",
     port,
     autostart: true,

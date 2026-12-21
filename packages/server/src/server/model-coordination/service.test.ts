@@ -3,11 +3,16 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { ArkConnection } from "@getpaseo/protocol/ark-models";
-import { MODEL_AGGREGATOR_DEFAULT_PORT } from "@getpaseo/protocol/model-aggregator";
+import {
+  MODEL_AGGREGATOR_ACCESS_KEY,
+  MODEL_AGGREGATOR_DEFAULT_PORT,
+  MODEL_AGGREGATOR_REMOTE_SECRET_KEY,
+} from "@getpaseo/protocol/model-aggregator";
+import { getModelAggregatorService } from "../model-aggregator/service.js";
+import { aggregatorDirectory } from "../model-aggregator/paths.js";
 import {
   MODEL_COORDINATION_DEFAULT_LOCK_WAIT_MS,
   MODEL_COORDINATION_DEFAULT_PORT,
-  MODEL_COORDINATION_DEFAULT_TPM_WAIT_MS,
   MODEL_COORDINATION_SECRET_KEY,
 } from "@getpaseo/protocol/model-coordination";
 import { renderCoordinationLaunchAgent, renderCoordinationSystemdUnit } from "./autostart.js";
@@ -15,7 +20,7 @@ import { buildAggregatorRuntimeExtras } from "./integration.js";
 import { getModelCoordinationService, ModelCoordinationService } from "./service.js";
 
 describe("ModelCoordinationService", () => {
-  it("auto-generates the local secret and resolves per-host remote secrets", async () => {
+  it("uses the aggregator access key and follows the aggregator connection settings", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "model-coordination-home-"));
     try {
       const service = new ModelCoordinationService(home);
@@ -27,12 +32,15 @@ describe("ModelCoordinationService", () => {
         embedded: true,
       });
       const localSecret = await service.ensureLocalSecret();
-      expect(localSecret).toMatch(/^paseo-coordination-/u);
+      expect(localSecret).toMatch(/^paseo-aggregator-/u);
       expect(await service.ensureLocalSecret()).toBe(localSecret);
-      const storedSecrets = JSON.parse(
-        await readFile(path.join(service.directory, "secrets.json"), "utf8"),
+      const aggregatorSecrets = JSON.parse(
+        await readFile(path.join(aggregatorDirectory(home), "secrets.json"), "utf8"),
       ) as Record<string, string>;
-      expect(storedSecrets[MODEL_COORDINATION_SECRET_KEY]).toBe(localSecret);
+      expect(aggregatorSecrets[MODEL_AGGREGATOR_ACCESS_KEY]).toBe(localSecret);
+      await expect(
+        readFile(path.join(service.directory, "secrets.json"), "utf8"),
+      ).rejects.toThrow();
 
       const saved = await service.manage({
         type: "save",
@@ -48,12 +56,11 @@ describe("ModelCoordinationService", () => {
           tpmWaitMs: 30_000,
           lockWaitMs: 0,
         },
-        // Manual local secrets are ignored; the local secret stays the generated one.
         secret: "manual-secret",
         remoteSecrets: { "host-b": "remote-secret-b" },
       });
       expect(saved.secretConfigured).toBe(true);
-      expect(saved.remoteSecretHostIds).toEqual(["host-b"]);
+      expect(saved.remoteSecretHostIds).toEqual([]);
       expect(await service.ensureLocalSecret()).toBe(localSecret);
       expect(await service.clientSettings()).toMatchObject({
         url: `http://127.0.0.1:${MODEL_AGGREGATOR_DEFAULT_PORT}`,
@@ -63,25 +70,25 @@ describe("ModelCoordinationService", () => {
         lockWaitMs: 0,
       });
 
-      await service.manage({
+      await getModelAggregatorService(home).manage({
         type: "save",
         config: {
           version: 1,
-          enabled: true,
+          name: "remote-agg",
+          mode: "remote",
+          remote: { url: "http://10.0.0.2:8791" },
           host: "127.0.0.1",
-          port: MODEL_COORDINATION_DEFAULT_PORT,
-          autostart: true,
-          coordinatorUrl: "http://10.0.0.2:8792",
-          remoteHosts: [{ id: "host-b", name: "开发机 B", url: "http://10.0.0.2:8792" }],
-          fallbackLocal: true,
-          tpmWaitMs: MODEL_COORDINATION_DEFAULT_TPM_WAIT_MS,
-          lockWaitMs: MODEL_COORDINATION_DEFAULT_LOCK_WAIT_MS,
+          port: MODEL_AGGREGATOR_DEFAULT_PORT,
+          autostart: false,
+          targets: [],
+          routes: [],
         },
+        secrets: { [MODEL_AGGREGATOR_REMOTE_SECRET_KEY]: "remote-secret-b" },
       });
       expect(await service.clientSettings()).toMatchObject({
-        url: "http://10.0.0.2:8792",
+        url: "http://10.0.0.2:8791",
         secret: "remote-secret-b",
-        fallbackLocal: true,
+        fallbackLocal: false,
       });
     } finally {
       await rm(home, { recursive: true, force: true });
@@ -175,7 +182,7 @@ describe("ModelCoordinationService", () => {
     }
   });
 
-  it("requires a pasted remote secret when the coordinator address points at another host", async () => {
+  it("ignores legacy coordination remote secrets and follows remote aggregator mode", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "model-coordination-home-"));
     try {
       const service = new ModelCoordinationService(home);
@@ -191,19 +198,36 @@ describe("ModelCoordinationService", () => {
         tpmWaitMs: 30_000,
         lockWaitMs: 0,
       };
-      await expect(service.manage({ type: "save", config: baseConfig })).rejects.toThrow(
-        "必须填写从对方主机复制的协调密钥",
-      );
-      await service.manage({
+      const saved = await service.manage({
         type: "save",
         config: baseConfig,
         remoteSecrets: { "remote-10-0-0-2-8792": "remote-secret-b" },
       });
-      await expect(service.manage({ type: "save", config: baseConfig })).resolves.toMatchObject({
-        remoteSecretHostIds: ["remote-10-0-0-2-8792"],
+      expect(saved.remoteSecretHostIds).toEqual([]);
+      await expect(
+        readFile(path.join(service.directory, "secrets.json"), "utf8"),
+      ).rejects.toThrow();
+      expect(await service.clientSettings()).toMatchObject({
+        url: `http://127.0.0.1:${MODEL_AGGREGATOR_DEFAULT_PORT}`,
+        secret: await service.ensureLocalSecret(),
+      });
+      await getModelAggregatorService(home).manage({
+        type: "save",
+        config: {
+          version: 1,
+          name: "remote-agg",
+          mode: "remote",
+          remote: { url: "http://10.0.0.2:8791" },
+          host: "127.0.0.1",
+          port: MODEL_AGGREGATOR_DEFAULT_PORT,
+          autostart: false,
+          targets: [],
+          routes: [],
+        },
+        secrets: { [MODEL_AGGREGATOR_REMOTE_SECRET_KEY]: "remote-secret-b" },
       });
       expect(await service.clientSettings()).toMatchObject({
-        url: "http://10.0.0.2:8792",
+        url: "http://10.0.0.2:8791",
         secret: "remote-secret-b",
       });
     } finally {

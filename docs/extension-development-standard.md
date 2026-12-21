@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-21 model-aggregator-remote-split
+
+模型聚合代理与 Agent 接入拆分为两个功能：模型聚合代理支持本机/远端两种接入方式，远端模式填写远端 IP:端口与密钥（`aggregator-remote-key`），保存后本机模型聚合代理模块仅展示远端 IP:端口与密钥，不安装/启动本地聚合服务；Agent 接入移至“Agent 与模型”页面（`ark-provider-list.tsx` 挂载 `ModelAggregatorAgentSection`），仍配置本机 Codex、Claude Code、TRAE CLI 与 OpenCode，但可使用本机或远端聚合代理并写入对应密钥。原统一模型协调服务密钥 `model-coordination` 迁移为模型聚合代理密钥 `aggregator-access-key` 并从协调服务 secrets 删除；协调服务不再生成、保存、展示独立密钥或协调地址，直接复用聚合代理本机/远端连接设置。运行器对非回环 `/v1/*`、`/v1/models` 强制校验聚合代理密钥并在转发上游前剥离，`/model/control` 使用聚合代理密钥鉴权（兼容旧协调密钥快照）；本机回环请求保持兼容。协议新增聚合模式/远端地址/密钥状态与 `localKey`/`remoteKey` 动作，状态仅显式请求时回显密钥。
+
+Owned：`packages/protocol/src/model-aggregator.ts`、`packages/server/src/server/model-aggregator/{service.ts,store.ts,routing.ts,agent-profile.ts,codex-profile.ts,aggregator-runner.mjs,runner-source.ts}` 及定向测试、`packages/server/src/server/model-coordination/{service.ts,store.ts}` 及定向测试、`packages/app/src/provider-settings/internal/model-aggregator-{mode-card,overview,panel,form,agent-card,host}.ts(x)`、`model-coordination-panel.tsx`、`ark-provider-list.tsx` 及定向测试；文档 `docs/product-extensions/model-aggregator.md`、`model-gateway.md`。
+
+验证：聚合代理/协调服务定向单测与 runner 集成测试通过；聚合面板 Chromium 浏览器 25 项与入口单测 2 项通过；protocol/server typecheck 通过（app 仅剩既有 e2e 缺少 server dist 报错）；oxlint/oxfmt 通过。未合并、未安装，未重启共享 6767 daemon。
+
 ## 2026-12-20 lark-workbench-ui-refresh
 
 参考飞书桌面 App 视觉重构飞书工作台界面：导航栏改为带图标、标签与计数角标的侧边/横向胶囊项，列表列改为浅色底卡片行（身份色头像、标题与时间、预览、分类标签、圆形选择框），关注区与筛选区收进分组卡片；详情头部操作改为带图标的紧凑按钮，窄屏以「原始消息 / AI 面板」分段控件切换并保留返回列表入口；原始消息以聊天气泡卡片展示，消息与 AI 输入区改为圆角输入框并补充发送/图片图标；事项总结、子事项、AI 对话改为分区卡片。保留既有文案、无障碍名称、testID 与交互逻辑，使用主题 token 与身份色表，不新增依赖。

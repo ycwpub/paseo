@@ -1,12 +1,22 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop -- Agent controls and model suggestion chips bind to the current card draft. */
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { SettingsCard } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
-import type { AggregatorAgent, ModelAggregatorStatus } from "@getpaseo/protocol/model-aggregator";
+import { useHostFeature } from "@/runtime/host-features";
+import {
+  MODEL_AGGREGATOR_DEFAULT_PORT,
+  type AggregatorAgent,
+  type ModelAggregatorStatus,
+} from "@getpaseo/protocol/model-aggregator";
 import { ChoiceButton, TextField } from "./model-aggregator-controls";
-import { useAggregatorStyles } from "./model-aggregator-host";
+import {
+  feedbackStyleFor,
+  useAggregatorHost,
+  useAggregatorStyles,
+  type ActionFeedback,
+} from "./model-aggregator-host";
 
 const AGENT_OPTIONS: Array<{
   id: AggregatorAgent;
@@ -44,6 +54,7 @@ export interface AggregatorAgentCardProps {
   models: ModelAggregatorStatus["models"];
   result: ModelAggregatorStatus["agentProfile"];
   busy: boolean;
+  connectionHint?: string;
   onWrite: (
     agent: AggregatorAgent,
     mode: "profile" | "replace",
@@ -53,7 +64,13 @@ export interface AggregatorAgentCardProps {
 }
 
 // oxlint-disable-next-line complexity -- The card coordinates agent selection, profile mode, model suggestions, advanced path, and result rendering.
-export function AggregatorAgentCard({ models, result, busy, onWrite }: AggregatorAgentCardProps) {
+export function AggregatorAgentCard({
+  models,
+  result,
+  busy,
+  connectionHint,
+  onWrite,
+}: AggregatorAgentCardProps) {
   const styles = useAggregatorStyles();
   const [agent, setAgent] = useState<AggregatorAgent>("codex");
   const [mode, setMode] = useState<"profile" | "replace">("profile");
@@ -91,8 +108,14 @@ export function AggregatorAgentCard({ models, result, busy, onWrite }: Aggregato
     <SettingsCard>
       <Text style={styles.cardTitle}>Agent 接入</Text>
       <Text style={styles.hint}>
-        接入整个透明聚合代理（指向聚合入口并使用全部下游模型，不绑定单个转发目标）。推荐使用独立配置，不会修改现有客户端；替换原配置前会自动备份。
+        接入本机 Codex / Claude Code / TRAE CLI /
+        OpenCode，可使用本机或远端模型聚合代理（使用全部下游模型，不绑定单个转发目标）。推荐使用独立配置，不会修改现有客户端；替换原配置前会自动备份。
       </Text>
+      {connectionHint ? (
+        <Text style={styles.hint} testID="aggregator-agent-connection">
+          {connectionHint}
+        </Text>
+      ) : null}
       <View style={styles.spacer} />
       <View style={styles.row}>
         <Button size="sm" variant={agent === "codex" ? "default" : "outline"} onPress={pickCodex}>
@@ -215,5 +238,89 @@ export function AggregatorAgentCard({ models, result, busy, onWrite }: Aggregato
         </View>
       ) : null}
     </SettingsCard>
+  );
+}
+
+/** Agent access section shown on the top-level Agents & Models page. */
+export function ModelAggregatorAgentSection({ serverId }: { serverId: string }) {
+  const enabled = useHostFeature(serverId, "modelAggregator");
+  const host = useAggregatorHost(serverId, enabled);
+  const styles = useAggregatorStyles();
+  const [feedback, setFeedback] = useState<ActionFeedback | null>(null);
+  const [modelsRequested, setModelsRequested] = useState(false);
+  const status = host.status;
+  const hostAct = host.act;
+
+  useEffect(() => {
+    if (!enabled || !status || modelsRequested) return;
+    setModelsRequested(true);
+    if (status.models === undefined) void hostAct({ type: "listModels" }, "listModels");
+  }, [enabled, hostAct, modelsRequested, status]);
+
+  const handleWrite = useCallback(
+    async (
+      agent: AggregatorAgent,
+      mode: "profile" | "replace",
+      configPath: string,
+      model: string,
+    ) => {
+      setFeedback(null);
+      const response = await host.act(
+        {
+          type: "writeAgentProfile",
+          agent,
+          mode,
+          ...(configPath.trim() ? { configPath: configPath.trim() } : {}),
+          ...(model.trim() ? { model: model.trim() } : {}),
+          makeDefault: mode === "replace",
+        },
+        "agentProfile",
+      );
+      if (response.ok) {
+        const result = response.status?.agentProfile;
+        setFeedback({
+          tone: "success",
+          text:
+            mode === "profile"
+              ? `已生成 ${agent} 独立配置${
+                  result?.startCommandPath ? `：${result.startCommandPath}` : "。"
+                }`
+              : `已替换 ${agent} 配置${
+                  result?.backupPath ? `，原配置备份在 ${result.backupPath}` : "。"
+                }`,
+        });
+      } else {
+        setFeedback({ tone: "error", text: response.error ?? "写入 Agent 配置失败。" });
+      }
+    },
+    [host],
+  );
+
+  if (!enabled) return null;
+  const mode = status?.mode ?? status?.config?.mode ?? "local";
+  const remoteUrl = status?.config?.remote?.url;
+  const localUrl = `http://${status?.host ?? "127.0.0.1"}:${
+    status?.port ?? MODEL_AGGREGATOR_DEFAULT_PORT
+  }`;
+  const connectionHint =
+    mode === "remote"
+      ? `当前接入远端模型聚合代理：${remoteUrl ?? "未配置"}。`
+      : `当前接入本机模型聚合代理：${localUrl}。`;
+
+  return (
+    <View>
+      <AggregatorAgentCard
+        models={status?.models}
+        result={status?.agentProfile}
+        busy={host.busyKey === "agentProfile"}
+        connectionHint={connectionHint}
+        onWrite={handleWrite}
+      />
+      {feedback ? (
+        <Text style={[styles.feedback, feedbackStyleFor(feedback.tone, styles)]}>
+          {feedback.text}
+        </Text>
+      ) : null}
+    </View>
   );
 }

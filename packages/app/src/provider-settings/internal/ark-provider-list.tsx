@@ -1,6 +1,7 @@
 import { ModelScenarioList } from "@/model-scenarios/model-scenario-list";
 import { ModelApiEntryPanel } from "@/model-api/model-api-entry-panel";
 import { ModelAggregatorPanel } from "./model-aggregator-overview";
+import { ModelAggregatorAgentSection } from "./model-aggregator-agent-card";
 import { ProviderList, type ProviderListProps } from "./provider-list";
 
 /**
@@ -15,6 +16,7 @@ export function ArkProviderList(props: ProviderListProps) {
       <ProviderList {...props} />
       <ModelScenarioList serverId={props.serverId} />
       <ModelAggregatorPanel serverId={props.serverId} />
+      <ModelAggregatorAgentSection serverId={props.serverId} />
       <ModelApiEntryPanel serverId={props.serverId} />
     </>
   );

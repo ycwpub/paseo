@@ -799,8 +799,8 @@ export interface FormIssue {
 function validateListen(form: AggregatorFormState): FormIssue[] {
   const issues: FormIssue[] = [];
   const host = form.host.trim();
-  if (host !== "127.0.0.1" && host !== "localhost") {
-    issues.push({ field: "host", message: "首期仅支持回环地址 127.0.0.1 / localhost。" });
+  if (!/^[A-Za-z0-9.\-:[\]]+$/u.test(host)) {
+    issues.push({ field: "host", message: "监听地址格式无效。" });
   }
   const port = Number.parseInt(form.port, 10);
   if (!Number.isInteger(port) || port < 1024 || port > 65535) {

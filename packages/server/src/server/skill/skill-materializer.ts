@@ -6,6 +6,15 @@ import type { Skill } from "@getpaseo/protocol/messages";
 import { writePrivateFileAtomic } from "../private-files.js";
 import { AsyncQueue, ensurePrivateDirectoryAsync, pathExists } from "../plugin/async-io.js";
 import { copyPluginSkillSource } from "./plugin-skill-source.js";
+import {
+  canonicalSkillName,
+  isValidSkillName,
+  legacySkillsMaterializedRoot,
+  paseoSkillsRoot,
+  sanitizeSkillDirName,
+  type SkillAgentDir,
+  type SkillAgentProvider,
+} from "./skill-paths.js";
 
 export interface SkillMaterializerSyncOptions {
   /**
@@ -22,31 +31,18 @@ export interface SkillMaterializerOptions {
   logger: pino.Logger;
   homeDir?: string;
   codexHome?: string;
+  /** Agent skill directories. Defaults to the local agents, Codex, Claude and Trae roots. */
+  agentDirs?: SkillAgentDir[];
+  /** Legacy test override: each directory is inferred as one agent provider root. */
   targetDirs?: string[];
+  /** Publish Paseo skills into agent directories. Defaults to enabled. */
+  syncToAgents?: boolean | (() => boolean);
 }
 
 interface MaterializedSkill {
   skill: Skill;
   sourceDir: string;
   linkName: string;
-}
-
-function canonicalSkillName(name: string): string {
-  return name.trim().toLowerCase();
-}
-
-function isValidSkillName(name: string): boolean {
-  const trimmed = name.trim();
-  return trimmed.length > 0 && !/[\s/]/u.test(trimmed);
-}
-
-function sanitizePathSegment(value: string): string {
-  const sanitized = value
-    .trim()
-    .replace(/[^\w.-]+/gu, "-")
-    .replace(/^-+|-+$/gu, "")
-    .slice(0, 80);
-  return sanitized || "skill";
 }
 
 function yamlQuoted(value: string): string {
@@ -79,126 +75,211 @@ function formatSkillMarkdown(skill: Skill): string {
   ].join("\n");
 }
 
-function pathContains(parent: string, child: string): boolean {
+function pathContainsOrEquals(parent: string, child: string): boolean {
   const relative = path.relative(parent, child);
-  return Boolean(relative) && !relative.startsWith("..") && !path.isAbsolute(relative);
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 }
 
 function resolveSymlinkTarget(linkPath: string, rawTarget: string): string {
   return path.resolve(path.dirname(linkPath), rawTarget);
 }
 
+function inferProvider(dir: string): SkillAgentProvider {
+  const normalized = dir.toLowerCase().replaceAll("\\", "/");
+  if (normalized.includes("/.codex/") || normalized.endsWith("/.codex/skills")) return "codex";
+  if (normalized.includes("/.claude/")) return "claude";
+  if (normalized.includes("/.trae-cn/") || normalized.includes("/.trae/")) return "trae";
+  return "agents";
+}
+
+function defaultAgentDirs(homeDir: string, codexHome: string): SkillAgentDir[] {
+  return [
+    { provider: "agents", dir: path.join(homeDir, ".agents", "skills") },
+    { provider: "codex", dir: path.join(codexHome, "skills") },
+    { provider: "claude", dir: path.join(homeDir, ".claude", "skills") },
+    { provider: "trae", dir: path.join(homeDir, ".trae", "skills") },
+    { provider: "trae", dir: path.join(homeDir, ".trae-cn", "skills") },
+  ];
+}
+
 export class SkillMaterializer {
   private readonly operations = new AsyncQueue();
   private readonly logger: pino.Logger;
   private readonly warnedLinkPaths = new Set<string>();
-  private readonly sourceRoot: string;
-  private readonly targetDirs: string[];
+  private readonly paseoRoot: string;
+  private readonly legacyRoot: string;
+  private readonly agentDirs: SkillAgentDir[];
+  private readonly syncToAgents: boolean | (() => boolean);
 
   constructor(options: SkillMaterializerOptions) {
     this.logger = options.logger.child({ module: "skill-materializer" });
     const homeDir = options.homeDir ?? os.homedir();
     const codexHome = options.codexHome ?? process.env.CODEX_HOME ?? path.join(homeDir, ".codex");
-    this.sourceRoot = path.join(options.paseoHome, "skills-materialized");
-    this.targetDirs = options.targetDirs ?? [
-      path.join(homeDir, ".agents", "skills"),
-      path.join(codexHome, "skills"),
-      path.join(homeDir, ".claude", "skills"),
-      path.join(homeDir, ".trae", "skills"),
-    ];
+    this.paseoRoot = paseoSkillsRoot(options.paseoHome);
+    this.legacyRoot = legacySkillsMaterializedRoot(options.paseoHome);
+    this.agentDirs =
+      options.agentDirs ??
+      (options.targetDirs
+        ? options.targetDirs.map((dir) => ({ provider: inferProvider(dir), dir }))
+        : defaultAgentDirs(homeDir, codexHome));
+    this.syncToAgents = options.syncToAgents ?? true;
   }
 
   async sync(skills: readonly Skill[], options: SkillMaterializerSyncOptions = {}): Promise<void> {
     return this.operations.run(async () => {
-      const materialized = await this.materializeEnabledSkills(skills);
+      const materialized = await this.materializeSkills(skills);
       await this.cleanupMaterializedSources(new Set(materialized.map((entry) => entry.sourceDir)));
-      await this.syncLinksToTargetDirs(materialized, this.targetDirs, options);
-    });
-  }
-
-  async syncForWorkspace(
-    cwd: string,
-    skills: readonly Skill[],
-    selectedSkillIds: readonly string[],
-    options: SkillMaterializerSyncOptions = {},
-  ): Promise<void> {
-    return this.operations.run(async () => {
-      const selected = new Set(selectedSkillIds);
-      const materialized = (await this.materializeEnabledSkills(skills)).filter((entry) =>
-        selected.has(entry.skill.id),
-      );
-      await this.syncLinksToTargetDirs(materialized, this.workspaceTargetDirs(cwd), {
-        ...options,
-        ensureNativeDirs: true,
-      });
+      await this.syncLinksToAgentDirs(materialized, options);
+      await rm(this.legacyRoot, { recursive: true, force: true });
     });
   }
 
   async disabledSkillPaths(
     skills: readonly Skill[],
     selectedSkillIds: readonly string[],
+    provider?: string,
   ): Promise<string[]> {
     const selected = new Set(selectedSkillIds);
-    const materialized = await this.materializeEnabledSkills(skills);
-    return materialized
-      .filter((entry) => !selected.has(entry.skill.id))
-      .map((entry) => path.join(entry.sourceDir, "SKILL.md"));
+    const candidateDirs = this.disabledCandidateDirs(provider);
+    const result: string[] = [];
+    const seen = new Set<string>();
+    for (const skill of skills) {
+      if (selected.has(skill.id)) continue;
+      const linkName = sanitizeSkillDirName(skill.name);
+      let resolved: string | null = null;
+      for (const dir of candidateDirs) {
+        const candidate = path.join(dir, linkName, "SKILL.md");
+        if (await pathExists(candidate)) {
+          resolved = candidate;
+          break;
+        }
+      }
+      if (!resolved) {
+        const paseoPath = path.join(this.paseoRoot, linkName, "SKILL.md");
+        if (await pathExists(paseoPath)) resolved = paseoPath;
+      }
+      if (resolved && !seen.has(resolved)) {
+        seen.add(resolved);
+        result.push(resolved);
+      }
+    }
+    return result;
   }
 
-  private async syncLinksToTargetDirs(
+  private isSyncToAgentsEnabled(): boolean {
+    return typeof this.syncToAgents === "function"
+      ? this.syncToAgents()
+      : this.syncToAgents !== false;
+  }
+
+  private isPaseoManagedTarget(target: string): boolean {
+    return (
+      pathContainsOrEquals(this.paseoRoot, target) || pathContainsOrEquals(this.legacyRoot, target)
+    );
+  }
+
+  private publishCandidateDirs(): SkillAgentDir[] {
+    const hasAgentsDir = this.agentDirs.some((entry) => entry.provider === "agents");
+    return this.agentDirs.filter((entry) => entry.provider !== "codex" || !hasAgentsDir);
+  }
+
+  private disabledCandidateDirs(provider?: string): string[] {
+    const normalized = (provider ?? "").toLowerCase();
+    const allDirs = this.agentDirs.map((entry) => entry.dir);
+    if (normalized.includes("codex")) {
+      const codexDirs = this.agentDirs
+        .filter((entry) => entry.provider === "codex" || entry.provider === "agents")
+        .map((entry) => entry.dir);
+      return codexDirs.length > 0 ? codexDirs : allDirs;
+    }
+    if (normalized.includes("claude")) {
+      const claudeDirs = this.agentDirs
+        .filter((entry) => entry.provider === "claude")
+        .map((entry) => entry.dir);
+      return claudeDirs.length > 0 ? claudeDirs : allDirs;
+    }
+    if (normalized.includes("trae")) {
+      const traeDirs = this.agentDirs
+        .filter((entry) => entry.provider === "trae")
+        .map((entry) => entry.dir);
+      return traeDirs.length > 0 ? traeDirs : allDirs;
+    }
+    return allDirs;
+  }
+
+  private async syncLinksToAgentDirs(
     materialized: readonly MaterializedSkill[],
-    targetDirs: readonly string[],
-    options: SkillMaterializerSyncOptions = {},
+    options: SkillMaterializerSyncOptions,
   ): Promise<void> {
-    const shouldEnsureTargetDirs = options.ensureNativeDirs === true || materialized.length > 0;
-    if (!shouldEnsureTargetDirs) {
-      for (const targetDir of targetDirs) {
-        await this.cleanupProviderLinks(new Set(), targetDir);
-      }
-      return;
+    const syncEnabled = this.isSyncToAgentsEnabled();
+    const enabledEntries = syncEnabled ? materialized.filter((entry) => entry.skill.enabled) : [];
+    const desiredByDir = new Map<string, Set<string>>();
+    const entryByLinkPath = new Map<string, MaterializedSkill>();
+    for (const agentDir of this.agentDirs) {
+      desiredByDir.set(agentDir.dir, new Set());
     }
 
-    for (const targetDir of targetDirs) {
-      await mkdir(targetDir, { recursive: true });
-      const desiredLinkPaths = new Set<string>();
-      for (const entry of materialized) {
-        const linkPath = path.join(targetDir, entry.linkName);
-        desiredLinkPaths.add(linkPath);
-        await this.ensureSymlink(linkPath, entry.sourceDir, entry.skill.name);
+    const codexDir = this.agentDirs.find((entry) => entry.provider === "codex")?.dir;
+    for (const entry of enabledEntries) {
+      for (const agentDir of this.publishCandidateDirs()) {
+        if (await this.hasNativeEntry(agentDir.dir, entry.linkName)) continue;
+        if (
+          agentDir.provider === "agents" &&
+          codexDir &&
+          (await this.hasNativeEntry(codexDir, entry.linkName))
+        ) {
+          continue;
+        }
+        const linkPath = path.join(agentDir.dir, entry.linkName);
+        desiredByDir.get(agentDir.dir)?.add(linkPath);
+        entryByLinkPath.set(linkPath, entry);
       }
-      await this.cleanupProviderLinks(desiredLinkPaths, targetDir);
+    }
+
+    const shouldEnsureDirs =
+      options.ensureNativeDirs === true || (syncEnabled && enabledEntries.length > 0);
+    for (const agentDir of this.agentDirs) {
+      const desired = desiredByDir.get(agentDir.dir) ?? new Set<string>();
+      if (shouldEnsureDirs) {
+        await mkdir(agentDir.dir, { recursive: true });
+      }
+      for (const linkPath of desired) {
+        const entry = entryByLinkPath.get(linkPath);
+        if (entry) {
+          await this.ensureSymlink(linkPath, entry.sourceDir, entry.skill.name);
+        }
+      }
+      await this.cleanupProviderLinks(desired, agentDir.dir);
     }
   }
 
-  private workspaceTargetDirs(cwd: string): string[] {
-    return [
-      path.join(cwd, ".agents", "skills"),
-      path.join(cwd, ".codex", "skills"),
-      path.join(cwd, ".claude", "skills"),
-      path.join(cwd, ".trae", "skills"),
-    ];
+  private async hasNativeEntry(dir: string, linkName: string): Promise<boolean> {
+    const entryPath = path.join(dir, linkName);
+    try {
+      const stats = await lstat(entryPath);
+      if (!stats.isSymbolicLink()) return true;
+      const target = resolveSymlinkTarget(entryPath, await readlink(entryPath));
+      return !this.isPaseoManagedTarget(target);
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code !== "ENOENT";
+    }
   }
 
-  private async materializeEnabledSkills(skills: readonly Skill[]): Promise<MaterializedSkill[]> {
-    await ensurePrivateDirectoryAsync(this.sourceRoot);
+  private async materializeSkills(skills: readonly Skill[]): Promise<MaterializedSkill[]> {
+    await ensurePrivateDirectoryAsync(this.paseoRoot);
     const seenNames = new Set<string>();
     const result: MaterializedSkill[] = [];
 
     for (const skill of skills) {
       const name = skill.name.trim();
       const canonical = canonicalSkillName(name);
-      if (
-        !skill.enabled ||
-        !isValidSkillName(name) ||
-        !skill.content?.trim() ||
-        seenNames.has(canonical)
-      ) {
+      if (!isValidSkillName(name) || !skill.content?.trim() || seenNames.has(canonical)) {
         continue;
       }
       seenNames.add(canonical);
 
-      const linkName = sanitizePathSegment(name);
-      const sourceDir = path.join(this.sourceRoot, `${linkName}-${skill.id}`);
+      const linkName = sanitizeSkillDirName(name);
+      const sourceDir = path.join(this.paseoRoot, linkName);
       if (!(await copyPluginSkillSource(skill, sourceDir))) {
         await ensurePrivateDirectoryAsync(sourceDir);
       }
@@ -228,7 +309,7 @@ export class SkillMaterializer {
         if (existingTarget === sourceDir) {
           return;
         }
-        if (pathContains(this.sourceRoot, existingTarget)) {
+        if (this.isPaseoManagedTarget(existingTarget)) {
           await rm(linkPath, { force: true });
         } else {
           this.warnLinkOnce(
@@ -256,9 +337,9 @@ export class SkillMaterializer {
   }
 
   private async cleanupMaterializedSources(desiredSourceDirs: ReadonlySet<string>): Promise<void> {
-    if (!(await pathExists(this.sourceRoot))) return;
-    for (const entry of await readdir(this.sourceRoot, { withFileTypes: true })) {
-      const entryPath = path.join(this.sourceRoot, entry.name);
+    if (!(await pathExists(this.paseoRoot))) return;
+    for (const entry of await readdir(this.paseoRoot, { withFileTypes: true })) {
+      const entryPath = path.join(this.paseoRoot, entry.name);
       if (desiredSourceDirs.has(entryPath)) continue;
       if (entry.isDirectory() || entry.isSymbolicLink()) {
         await rm(entryPath, { recursive: true, force: true });
@@ -268,23 +349,20 @@ export class SkillMaterializer {
 
   private async cleanupProviderLinks(
     desiredLinkPaths: ReadonlySet<string>,
-    targetDir?: string,
+    targetDir: string,
   ): Promise<void> {
-    const dirs = targetDir ? [targetDir] : this.targetDirs;
-    for (const dir of dirs) {
-      if (!(await pathExists(dir))) continue;
-      for (const entry of await readdir(dir, { withFileTypes: true })) {
-        const linkPath = path.join(dir, entry.name);
-        if (desiredLinkPaths.has(linkPath) || !entry.isSymbolicLink()) continue;
-        let target: string;
-        try {
-          target = resolveSymlinkTarget(linkPath, await readlink(linkPath));
-        } catch {
-          continue;
-        }
-        if (target === this.sourceRoot || pathContains(this.sourceRoot, target)) {
-          await rm(linkPath, { force: true });
-        }
+    if (!(await pathExists(targetDir))) return;
+    for (const entry of await readdir(targetDir, { withFileTypes: true })) {
+      const linkPath = path.join(targetDir, entry.name);
+      if (desiredLinkPaths.has(linkPath) || !entry.isSymbolicLink()) continue;
+      let target: string;
+      try {
+        target = resolveSymlinkTarget(linkPath, await readlink(linkPath));
+      } catch {
+        continue;
+      }
+      if (this.isPaseoManagedTarget(target)) {
+        await rm(linkPath, { force: true });
       }
     }
   }

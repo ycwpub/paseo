@@ -559,7 +559,12 @@ export const MutableDaemonConfigSchema = z
     // COMPAT(modelScenarios): older hosts omit the registry.
     modelScenarios: ModelScenariosSchema.optional(),
     agentProfiles: z.array(AgentProfileSchema).optional(),
-    skills: z.object({ selection: AgentSkillSelectionSchema.optional() }).optional(),
+    skills: z
+      .object({
+        selection: AgentSkillSelectionSchema.optional(),
+        syncToAgents: z.boolean().optional(),
+      })
+      .optional(),
     pluginsEnabled: z.boolean().optional(),
     plugins: z.record(PluginIdSchema, PluginSourceSchema).optional(),
     // COMPAT(speechSettings): added in v0.12.0, optional because older daemons omit it.
@@ -626,6 +631,13 @@ export const MutableDaemonConfigPatchSchema = z
     terminalProfiles: z.array(TerminalProfileSchema).optional(),
     modelScenarios: ModelScenariosSchema.optional(),
     agentProfiles: z.array(AgentProfileSchema).optional(),
+    skills: z
+      .object({
+        selection: AgentSkillSelectionSchema.optional(),
+        syncToAgents: z.boolean().optional(),
+      })
+      .partial()
+      .optional(),
     pluginsEnabled: z.boolean().optional(),
     plugins: z.record(PluginIdSchema, PluginSourceSchema).optional(),
     features: SpeechSettingsPatchSchema.optional(),
@@ -5140,6 +5152,8 @@ export const ServerInfoStatusPayloadSchema = z
         usageReportUpdates: z.boolean().optional(),
         // COMPAT(skillManagement): added in v0.4.0, remove gate after 2027-08-16.
         skillManagement: z.boolean().optional(),
+        // COMPAT(skillSyncToAgents): added on 2026-12-21, remove gate after 2027-12-21.
+        skillSyncToAgents: z.boolean().optional(),
         // COMPAT(idleRuntimeCleanupSetting): added in v0.13.0, remove gate after 2027-04-26.
         idleRuntimeCleanupSetting: z.boolean().optional(),
         // COMPAT(restartRecovery): added in v0.14.0, remove gate after 2027-04-28.

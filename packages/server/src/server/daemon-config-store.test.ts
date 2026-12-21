@@ -1487,6 +1487,37 @@ describe("DaemonConfigStore", () => {
     });
   });
 
+  test("patch persists skill sync-to-agents setting and emits its field change", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    const store = new DaemonConfigStore(
+      paseoHome,
+      {
+        mcp: { injectIntoAgents: false },
+        browserTools: { enabled: false },
+        providers: {},
+        autoArchiveAfterMerge: false,
+        enableTerminalAgentHooks: false,
+        appendSystemPrompt: "",
+        metadataGeneration: { providers: [] },
+        skills: { syncToAgents: true },
+      },
+      undefined,
+    );
+    const changes: unknown[] = [];
+    store.onFieldChange("skills.syncToAgents", (value) => {
+      changes.push(value);
+    });
+
+    expect((await store.patch({ skills: { syncToAgents: false } })).skills?.syncToAgents).toBe(
+      false,
+    );
+    expect(store.get().skills?.syncToAgents).toBe(false);
+    expect(changes).toEqual([false]);
+    expect(loadPersistedConfig(paseoHome).agents?.skills).toEqual({ syncToAgents: false });
+    expect(loadConfig(paseoHome, { env: {} }).skillSyncToAgents).toBe(false);
+  });
+
   test("patch persists custom ACP provider overrides into config.json", async () => {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
     tempDirs.push(paseoHome);

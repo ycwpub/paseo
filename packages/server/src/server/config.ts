@@ -544,6 +544,15 @@ export function resolveUserHome(
   return path.resolve(paseoHome) === path.resolve(defaultPaseoHome) ? os.homedir() : paseoHome;
 }
 
+function resolvePersistedSkillsConfig(
+  persisted: PersistedConfig,
+): Pick<PaseoDaemonConfig, "skillSelection" | "skillSyncToAgents"> {
+  return {
+    skillSelection: persisted.agents?.skills?.selection,
+    skillSyncToAgents: persisted.agents?.skills?.syncToAgents,
+  };
+}
+
 export function resolveConfigFromPersisted(
   paseoHome: string,
   persisted: PersistedConfig,
@@ -628,7 +637,7 @@ export function resolveConfigFromPersisted(
     modelScenarios,
     arkConnections,
     agentProfiles,
-    skillSelection: persisted.agents?.skills?.selection,
+    ...resolvePersistedSkillsConfig(persisted),
     pluginsEnabled: persisted.pluginsEnabled ?? false,
     plugins: persisted.plugins,
     mcpDebug: env.MCP_DEBUG === "1",

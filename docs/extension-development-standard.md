@@ -1,5 +1,12 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-21 skill-sync-hub
+
+Paseo 专有 skill 目录改为 `$PASEO_HOME/skills/`：启动导入时从 `.agents/skills`、`.codex/skills`、`.claude/skills`、`.trae/skills`、`.trae-cn/skills` 复制完整 skill 目录（含资源文件）到 Paseo 目录，按规范化名称去重并记录 provider tags，跳过指向 Paseo 旧 `skills-materialized` 或新 `skills/` 的 symlink；Paseo 内同名 user/plugin skill 优先不被导入覆盖。Paseo→Agent 发布默认开启且可配置 `agents.skills.syncToAgents`（`skills.syncToAgents` 可变配置、server_info feature `skillSyncToAgents`）：只向 `.agents/skills`、`.claude/skills`、`.trae/skills`、`.trae-cn/skills` 建 symlink，不再向 `.codex/skills` 建新链接（Codex 读取 `.agents/skills`），若 Codex 原生目录已有同名 skill 则跳过 `.agents/skills` 发布以避免重复；已有 native 条目永不覆盖，清理仅删除指向 Paseo 目录或旧 `skills-materialized` 的 symlink，并移除旧 `skills-materialized` 根目录。移除 workspace 级 skill 注入，per-agent 选择改由按 provider 解析 agent 可见路径的 `disabledSkillPaths` 实现；同时修正新建会话时 selection map 被状态清理误删以及 reload 失败时未恢复选择的问题。设置页新增「同步 Paseo 技能到各 Agent」开关与导入 skill 的「本地」标签。
+
+Owned：`packages/server/src/server/skill/{skill-paths.ts,skill-materializer.ts,skill-materializer.test.ts}`、`packages/server/src/server/shared-resource-importer.ts`、`packages/server/src/server/agent/agent-manager.ts`、`packages/server/src/server/{bootstrap.ts,config.ts,daemon-config-store.ts,persisted-config.ts,websocket-server.ts,extension-service-wiring.capability-regressions.test.ts}`、`packages/protocol/src/{messages.ts,extension-capabilities.capability-regressions.test.ts}`、`packages/app/src/screens/settings/skills/skills-section.tsx`、`packages/app/src/screens/settings/shared/resource-list-sections-pagination.test.tsx`、`packages/server/src/server/agent/{create-agent/create.test.ts,providers/codex-app-server-agent.skill-selection.test.ts,shared-agent-resources.test.ts}`；文档 `docs/data-model.md`。
+验证：skill-materializer 7 项、shared-resource-importer 9 项、create 14 项、codex skill-selection 1 项与 daemon-config-store 新增 skills 同步配置 1 项定向测试通过；`shared-agent-resources.test.ts` 在本次改动前基线即大量失败（引用已不存在的 `callerEnvByAgent` 等内部字段），本次仅移除已删除的 `syncForWorkspace` spy 与 workspace 链接断言，未新增失败类型；`daemon-config-store.test.ts` 既有 2 项失败（`idleRuntimeCleanup`/`usageEnabled`）在基线同样失败；server/protocol typecheck、改动文件 oxlint 与 oxfmt 通过，App typecheck 仅剩既有 e2e 缺少 server dist 报错。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-20 lark-workbench-ui-refresh
 
 参考飞书桌面 App 视觉重构飞书工作台界面：导航栏改为带图标、标签与计数角标的侧边/横向胶囊项，列表列改为浅色底卡片行（身份色头像、标题与时间、预览、分类标签、圆形选择框），关注区与筛选区收进分组卡片；详情头部操作改为带图标的紧凑按钮，窄屏以「原始消息 / AI 面板」分段控件切换并保留返回列表入口；原始消息以聊天气泡卡片展示，消息与 AI 输入区改为圆角输入框并补充发送/图片图标；事项总结、子事项、AI 对话改为分区卡片。保留既有文案、无障碍名称、testID 与交互逻辑，使用主题 token 与身份色表，不新增依赖。

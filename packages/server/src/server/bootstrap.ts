@@ -710,6 +710,7 @@ export interface PaseoDaemonConfig {
   agentProviderSettings?: AgentProviderRuntimeSettingsMap;
   providerCatalogRefreshTimeoutMs?: number;
   skillSelection?: NonNullable<MutableDaemonConfig["skills"]>["selection"];
+  skillSyncToAgents?: boolean;
   pluginsEnabled?: boolean;
   plugins?: MutableDaemonConfig["plugins"];
   pluginRegistries?: PluginRegistries;
@@ -904,7 +905,10 @@ function createInitialMutableDaemonConfig(config: PaseoDaemonConfig): MutableDae
     modelScenarios: config.modelScenarios ?? [],
     pluginsEnabled: config.pluginsEnabled ?? false,
     plugins: config.plugins ?? {},
-    skills: { selection: config.skillSelection },
+    skills: {
+      selection: config.skillSelection,
+      ...(config.skillSyncToAgents !== undefined ? { syncToAgents: config.skillSyncToAgents } : {}),
+    },
   };
 
   if (config.terminalProfiles !== undefined) {
@@ -1934,11 +1938,21 @@ async function assemblePaseoDaemon({
   const skillMaterializer = new SkillMaterializer({
     paseoHome: config.paseoHome,
     logger,
+    syncToAgents: () => daemonConfigStore.get().skills?.syncToAgents !== false,
   });
   const skillStore = new SkillStore({
     paseoHome: config.paseoHome,
     logger,
     onChanged: (skills) => skillMaterializer.sync(skills),
+  });
+  daemonConfigStore.onFieldChange("skills.syncToAgents", () => {
+    void (async () => {
+      try {
+        await skillMaterializer.sync(await skillStore.list());
+      } catch (error) {
+        logger.warn({ err: error }, "Failed to resync skill links after sync setting changed");
+      }
+    })();
   });
   try {
     await importProviderResourcesOnStartup({

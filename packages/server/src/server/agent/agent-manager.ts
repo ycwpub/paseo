@@ -794,10 +794,7 @@ export interface AgentManagerOptions {
   > | null>;
   mcpStore?: Pick<McpStore, "list"> | null;
   skillStore?: Pick<SkillStore, "list"> | null;
-  skillMaterializer?: Pick<
-    SkillMaterializer,
-    "sync" | "syncForWorkspace" | "disabledSkillPaths"
-  > | null;
+  skillMaterializer?: Pick<SkillMaterializer, "sync" | "disabledSkillPaths"> | null;
   daemonKnowledgePromptComposer?: () =>
     | Promise<string | null | undefined>
     | string
@@ -2801,12 +2798,6 @@ export class AgentManager {
     { history }: { history: "discard" | "keep" } = { history: "discard" },
   ): Promise<ManagedAgent> {
     this.assertAcceptingAgentRegistrations();
-    if (options.selectedMcpServerIds !== undefined) {
-      this.selectedMcpServerIdsByAgent.set(resolvedAgentId, options.selectedMcpServerIds);
-    }
-    if (options.selectedSkillIds !== undefined) {
-      this.selectedSkillIdsByAgent.set(resolvedAgentId, options.selectedSkillIds);
-    }
     const effectiveEnv =
       options.env || options.launchEnvOverlay
         ? { ...options.env, ...options.launchEnvOverlay }
@@ -2834,6 +2825,34 @@ export class AgentManager {
     }
     if (history === "keep") this.discardRuntimeState(resolvedAgentId);
     else await this.deleteAgentState(resolvedAgentId);
+    if (options.selectedMcpServerIds !== undefined) {
+      this.selectedMcpServerIdsByAgent.set(resolvedAgentId, options.selectedMcpServerIds);
+    }
+    if (options.selectedSkillIds !== undefined) {
+      this.selectedSkillIdsByAgent.set(resolvedAgentId, options.selectedSkillIds);
+    }
+    try {
+      return await this.createAgentSessionWithSelection(
+        config,
+        resolvedAgentId,
+        options,
+        effectiveEnv,
+        history,
+      );
+    } catch (error) {
+      this.selectedMcpServerIdsByAgent.delete(resolvedAgentId);
+      this.selectedSkillIdsByAgent.delete(resolvedAgentId);
+      throw error;
+    }
+  }
+
+  private async createAgentSessionWithSelection(
+    config: AgentSessionConfig,
+    resolvedAgentId: string,
+    options: CreateAgentOptions,
+    effectiveEnv: Record<string, string> | undefined,
+    history: "discard" | "keep",
+  ): Promise<ManagedAgent> {
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       config,
       resolvedAgentId,
@@ -11485,6 +11504,7 @@ export class AgentManager {
       context.disabledSkillPaths = await this.skillMaterializer.disabledSkillPaths(
         await this.skillStore.list(),
         selectedSkillIds,
+        client.provider,
       );
     }
     this.launchEgressEpochs.set(context, epoch);
@@ -11760,10 +11780,7 @@ export class AgentManager {
 
   private readonly skillStore: Pick<SkillStore, "list"> | null;
 
-  private readonly skillMaterializer: Pick<
-    SkillMaterializer,
-    "sync" | "syncForWorkspace" | "disabledSkillPaths"
-  > | null;
+  private readonly skillMaterializer: Pick<SkillMaterializer, "sync" | "disabledSkillPaths"> | null;
 
   private readonly selectedMcpServerIdsByAgent = new Map<string, readonly string[]>();
 
@@ -11813,10 +11830,7 @@ export class AgentManager {
   private configureSharedResources(options: AgentManagerOptions): {
     mcpStore: Pick<McpStore, "list"> | null;
     skillStore: Pick<SkillStore, "list"> | null;
-    skillMaterializer: Pick<
-      SkillMaterializer,
-      "sync" | "syncForWorkspace" | "disabledSkillPaths"
-    > | null;
+    skillMaterializer: Pick<SkillMaterializer, "sync" | "disabledSkillPaths"> | null;
   } {
     return {
       mcpStore: options.mcpStore ?? null,
@@ -11957,38 +11971,59 @@ export class AgentManager {
       ? await this.defaultEnabledMcpServerIds()
       : undefined;
     const defaultSkillIds = selectedSkillIds ? await this.defaultEnabledSkillIds() : undefined;
-    let agent = this.requireSessionAgent(agentId);
+    this.requireSessionAgent(agentId);
+    const previousMcpServerIds = this.selectedMcpServerIdsByAgent.get(agentId);
+    const previousSkillIds = this.selectedSkillIdsByAgent.get(agentId);
 
     if (selectedMcpServerIds) {
-      const previous = this.selectedMcpServerIdsByAgent.get(agentId);
       this.selectedMcpServerIdsByAgent.set(agentId, selectedMcpServerIds);
-      if (!sameSelection(previous, selectedMcpServerIds)) {
+      if (!sameSelection(previousMcpServerIds, selectedMcpServerIds)) {
         reloadRequired = !(
-          previous === undefined && sameSelection(defaultMcpIds, selectedMcpServerIds)
+          previousMcpServerIds === undefined && sameSelection(defaultMcpIds, selectedMcpServerIds)
         );
       }
     }
 
     if (selectedSkillIds) {
-      const previous = this.selectedSkillIdsByAgent.get(agentId);
       this.selectedSkillIdsByAgent.set(agentId, selectedSkillIds);
-      await this.syncSelectedSkillsForAgent(agent, selectedSkillIds);
-      if (!sameSelection(previous, selectedSkillIds)) {
+      if (!sameSelection(previousSkillIds, selectedSkillIds)) {
         reloadRequired ||= !(
-          previous === undefined && sameSelection(defaultSkillIds, selectedSkillIds)
+          previousSkillIds === undefined && sameSelection(defaultSkillIds, selectedSkillIds)
         );
       }
     }
 
     if (reloadRequired) {
-      await this.reconcilePendingProviderSwitchUnlocked(agentId);
-      await this.reloadSession(agentId);
-      agent = this.requireSessionAgent(agentId);
-      const currentSelectedSkillIds = this.selectedSkillIdsByAgent.get(agentId);
-      if (currentSelectedSkillIds) {
-        await this.syncSelectedSkillsForAgent(agent, currentSelectedSkillIds);
+      try {
+        await this.reconcilePendingProviderSwitchUnlocked(agentId);
+        await this.reloadSession(agentId);
+      } catch (error) {
+        this.restoreSelectionEntry(
+          this.selectedMcpServerIdsByAgent,
+          agentId,
+          previousMcpServerIds,
+          selectedMcpServerIds,
+        );
+        this.restoreSelectionEntry(
+          this.selectedSkillIdsByAgent,
+          agentId,
+          previousSkillIds,
+          selectedSkillIds,
+        );
+        throw error;
       }
     }
+  }
+
+  private restoreSelectionEntry(
+    map: Map<string, readonly string[]>,
+    agentId: string,
+    previous: readonly string[] | undefined,
+    attempted: readonly string[] | undefined,
+  ): void {
+    if (!attempted || map.get(agentId) !== attempted) return;
+    if (previous === undefined) map.delete(agentId);
+    else map.set(agentId, previous);
   }
 
   listDraftFeatures(config: AgentSessionConfig): Promise<AgentFeature[]> {
@@ -12306,25 +12341,6 @@ export class AgentManager {
       await this.skillMaterializer.sync(await this.skillStore.list(), options);
     } catch (error) {
       this.logger.warn({ err: error }, "Failed to sync shared skill symlinks");
-    }
-  }
-
-  private async syncSelectedSkillsForAgent(
-    agent: LiveManagedAgent,
-    selectedSkillIds: readonly string[],
-  ): Promise<void> {
-    if (!this.skillStore || !this.skillMaterializer) return;
-    try {
-      await this.skillMaterializer.syncForWorkspace(
-        agent.config.cwd,
-        await this.skillStore.list(),
-        selectedSkillIds,
-        {
-          ensureNativeDirs: true,
-        },
-      );
-    } catch (error) {
-      this.logger.warn({ err: error, agentId: agent.id }, "Failed to sync selected skill symlinks");
     }
   }
 

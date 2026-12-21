@@ -8,6 +8,7 @@ import { Switch } from "@/components/ui/switch";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { settingsStyles } from "@/styles/settings";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useSkills } from "@/hooks/use-skills";
 import { useHostFeature } from "@/runtime/host-features";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -62,9 +63,58 @@ function formatTags(tags: string[] | undefined): string {
 }
 
 function skillSourceLabel(skill: Skill): string {
+  if (skill.tags?.includes("imported")) return "本地";
   if (skill.source === "builtin") return "内置";
   if (skill.source === "marketplace") return skill.pluginName ?? "插件";
   return "自定义";
+}
+
+function SkillSyncToAgentsRow({ serverId }: { serverId: string }) {
+  const supported = useHostFeature(serverId, "skillSyncToAgents");
+  const { config, patchConfig } = useDaemonConfig(serverId);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const handleValueChange = useCallback(
+    (next: boolean) => {
+      setPending(true);
+      setError(null);
+      void (async () => {
+        try {
+          const result = await patchConfig({ skills: { syncToAgents: next } });
+          if (!result) throw new Error("主机未连接");
+        } catch (err) {
+          setError(err instanceof Error ? err.message : String(err));
+        } finally {
+          setPending(false);
+        }
+      })();
+    },
+    [patchConfig],
+  );
+
+  if (!supported || !config) return null;
+
+  return (
+    <View style={settingsStyles.card} testID="host-page-skill-sync-to-agents-card">
+      <View style={settingsStyles.row}>
+        <View style={settingsStyles.rowContent}>
+          <Text style={settingsStyles.rowTitle}>同步 Paseo 技能到各 Agent</Text>
+          <Text style={settingsStyles.rowHint}>
+            开启后会把 Paseo 中的技能同步到本机各 Agent 的技能目录，保证各 Agent
+            技能一致；关闭后仅在 Paseo 中管理。
+          </Text>
+        </View>
+        <Switch
+          value={config.skills?.syncToAgents !== false}
+          onValueChange={handleValueChange}
+          disabled={pending}
+          accessibilityLabel="同步 Paseo 技能到各 Agent"
+          testID="host-page-skill-sync-to-agents-switch"
+        />
+      </View>
+      {error ? <Text style={settingsStyles.rowError}>{error}</Text> : null}
+    </View>
+  );
 }
 
 function SkillRow({
@@ -281,6 +331,7 @@ export function SkillsSection({ serverId, onCreate, onEdit }: SkillsSectionProps
             </Button>
           </View>
         </View>
+        <SkillSyncToAgentsRow serverId={serverId} />
       </SettingsSection>
 
       <SettingsSection title={`可用技能（${skills.skills.length}）`}>

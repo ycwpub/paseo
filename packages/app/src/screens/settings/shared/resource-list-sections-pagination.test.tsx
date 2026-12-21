@@ -50,6 +50,10 @@ vi.mock("@/runtime/host-features", () => ({
   useHostFeature: () => true,
 }));
 
+vi.mock("@/hooks/use-daemon-config", () => ({
+  useDaemonConfig: () => ({ config: null, isLoading: false, patchConfig: vi.fn() }),
+}));
+
 vi.mock("@/hooks/use-skills", () => ({
   useSkills: () => ({
     skills: resourceState.skills,

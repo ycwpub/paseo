@@ -2,11 +2,12 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readlinkSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
@@ -35,7 +36,7 @@ function realLinkTarget(linkPath: string): string {
 }
 
 describe("SkillMaterializer", () => {
-  test("materializes enabled skills and links them into shared provider skill dirs", async () => {
+  test("materializes into Paseo's skill root and links shared agent dirs without duplicating Codex", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "paseo-skill-materializer-"));
     const paseoHome = path.join(root, "paseo-home");
     const homeDir = path.join(root, "home");
@@ -49,26 +50,22 @@ describe("SkillMaterializer", () => {
 
     await materializer.sync([makeSkill()]);
 
-    const sourceSkillPath = path.join(
-      paseoHome,
-      "skills-materialized",
-      "review-skill-review",
-      "SKILL.md",
-    );
+    const sourceSkillPath = path.join(paseoHome, "skills", "review", "SKILL.md");
     expect(readFileSync(sourceSkillPath, "utf8")).toContain('name: "review"');
     expect(readFileSync(sourceSkillPath, "utf8")).toContain('description: "Review code changes"');
     expect(readFileSync(sourceSkillPath, "utf8")).toContain("Original body.");
 
     for (const targetDir of [
       path.join(homeDir, ".agents", "skills"),
-      path.join(codexHome, "skills"),
       path.join(homeDir, ".claude", "skills"),
       path.join(homeDir, ".trae", "skills"),
+      path.join(homeDir, ".trae-cn", "skills"),
     ]) {
       const linkPath = path.join(targetDir, "review");
       expect(lstatSync(linkPath).isSymbolicLink()).toBe(true);
       expect(realLinkTarget(linkPath)).toBe(path.dirname(sourceSkillPath));
     }
+    expect(existsSync(path.join(codexHome, "skills", "review"))).toBe(false);
   });
 
   test("keeps native provider roots available before an agent starts", async () => {
@@ -88,9 +85,10 @@ describe("SkillMaterializer", () => {
     expect(existsSync(path.join(codexHome, "skills"))).toBe(true);
     expect(existsSync(path.join(homeDir, ".claude", "skills"))).toBe(true);
     expect(existsSync(path.join(homeDir, ".trae", "skills"))).toBe(true);
+    expect(existsSync(path.join(homeDir, ".trae-cn", "skills"))).toBe(true);
   });
 
-  test("removes stale Paseo-managed symlinks but never clobbers user entries", async () => {
+  test("removes stale Paseo-managed symlinks but never clobbers native entries", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "paseo-skill-materializer-cleanup-"));
     const paseoHome = path.join(root, "paseo-home");
     const homeDir = path.join(root, "home");
@@ -112,46 +110,106 @@ describe("SkillMaterializer", () => {
 
     expect(existsSync(path.join(targetDir, "review"))).toBe(false);
     expect(existsSync(userEntry)).toBe(true);
-    expect(existsSync(path.join(paseoHome, "skills-materialized", "review-skill-review"))).toBe(
-      false,
-    );
+    expect(existsSync(path.join(paseoHome, "skills", "review", "SKILL.md"))).toBe(true);
   });
-  test("links only selected skills into workspace provider dirs", async () => {
-    const root = mkdtempSync(path.join(tmpdir(), "paseo-skill-materializer-workspace-"));
+
+  test("skips shared .agents link when Codex has a native copy with the same name", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "paseo-skill-materializer-codex-native-"));
     const paseoHome = path.join(root, "paseo-home");
-    const workspace = path.join(root, "workspace");
+    const homeDir = path.join(root, "home");
+    const codexHome = path.join(root, "codex-home");
+    const nativeCodexSkill = path.join(codexHome, "skills", "review");
+    mkdirSync(nativeCodexSkill, { recursive: true });
+    writeFileSync(path.join(nativeCodexSkill, "SKILL.md"), "native codex skill");
     const materializer = new SkillMaterializer({
       paseoHome,
-      homeDir: path.join(root, "home"),
-      codexHome: path.join(root, "codex-home"),
+      homeDir,
+      codexHome,
       logger: createTestLogger(),
     });
 
-    await materializer.syncForWorkspace(
-      workspace,
-      [makeSkill(), makeSkill({ id: "skill-test", name: "test" })],
-      ["skill-test"],
-    );
+    await materializer.sync([makeSkill()]);
 
+    expect(existsSync(path.join(homeDir, ".agents", "skills", "review"))).toBe(false);
+    expect(existsSync(path.join(homeDir, ".claude", "skills", "review"))).toBe(true);
+    expect(existsSync(path.join(homeDir, ".trae", "skills", "review"))).toBe(true);
+    expect(existsSync(path.join(codexHome, "skills", "review"))).toBe(true);
+  });
+
+  test("cleans legacy materialized links and root when sync is enabled or disabled", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "paseo-skill-materializer-legacy-"));
+    const paseoHome = path.join(root, "paseo-home");
+    const homeDir = path.join(root, "home");
+    const codexHome = path.join(root, "codex-home");
+    const legacyDir = path.join(paseoHome, "skills-materialized", "review-skill-review");
+    mkdirSync(legacyDir, { recursive: true });
+    writeFileSync(path.join(legacyDir, "SKILL.md"), "legacy");
     for (const targetDir of [
-      path.join(workspace, ".agents", "skills"),
-      path.join(workspace, ".codex", "skills"),
-      path.join(workspace, ".claude", "skills"),
-      path.join(workspace, ".trae", "skills"),
+      path.join(homeDir, ".agents", "skills"),
+      path.join(codexHome, "skills"),
     ]) {
-      expect(existsSync(path.join(targetDir, "review"))).toBe(false);
-      const linkPath = path.join(targetDir, "test");
-      expect(lstatSync(linkPath).isSymbolicLink()).toBe(true);
-      expect(realLinkTarget(linkPath)).toBe(
-        path.join(paseoHome, "skills-materialized", "test-skill-test"),
-      );
+      mkdirSync(targetDir, { recursive: true });
+      symlinkSync(legacyDir, path.join(targetDir, "review"), "dir");
     }
+    let syncToAgents = false;
+    const materializer = new SkillMaterializer({
+      paseoHome,
+      homeDir,
+      codexHome,
+      syncToAgents: () => syncToAgents,
+      logger: createTestLogger(),
+    });
 
-    await materializer.syncForWorkspace(
-      workspace,
-      [makeSkill({ id: "skill-test", name: "test" })],
-      [],
-    );
-    expect(existsSync(path.join(workspace, ".agents", "skills", "test"))).toBe(false);
+    await materializer.sync([makeSkill()]);
+
+    expect(existsSync(path.join(paseoHome, "skills-materialized"))).toBe(false);
+    expect(existsSync(path.join(homeDir, ".agents", "skills", "review"))).toBe(false);
+    expect(existsSync(path.join(codexHome, "skills", "review"))).toBe(false);
+    expect(existsSync(path.join(paseoHome, "skills", "review", "SKILL.md"))).toBe(true);
+
+    syncToAgents = true;
+    await materializer.sync([makeSkill()]);
+    expect(existsSync(path.join(homeDir, ".agents", "skills", "review"))).toBe(true);
+  });
+
+  test("does not publish to agent dirs when syncToAgents is disabled", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "paseo-skill-materializer-disabled-sync-"));
+    const paseoHome = path.join(root, "paseo-home");
+    const homeDir = path.join(root, "home");
+    const codexHome = path.join(root, "codex-home");
+    const materializer = new SkillMaterializer({
+      paseoHome,
+      homeDir,
+      codexHome,
+      syncToAgents: false,
+      logger: createTestLogger(),
+    });
+
+    await materializer.sync([makeSkill()]);
+
+    expect(existsSync(path.join(paseoHome, "skills", "review", "SKILL.md"))).toBe(true);
+    expect(existsSync(path.join(homeDir, ".agents", "skills", "review"))).toBe(false);
+    expect(existsSync(path.join(homeDir, ".claude", "skills", "review"))).toBe(false);
+  });
+
+  test("resolves disabled skill paths to the provider-visible location", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "paseo-skill-materializer-disabled-paths-"));
+    const paseoHome = path.join(root, "paseo-home");
+    const homeDir = path.join(root, "home");
+    const codexHome = path.join(root, "codex-home");
+    const materializer = new SkillMaterializer({
+      paseoHome,
+      homeDir,
+      codexHome,
+      logger: createTestLogger(),
+    });
+    const skills = [makeSkill(), makeSkill({ id: "skill-test", name: "test" })];
+
+    await materializer.sync(skills);
+
+    const codexPaths = await materializer.disabledSkillPaths(skills, ["skill-test"], "codex");
+    expect(codexPaths).toEqual([path.join(homeDir, ".agents", "skills", "review", "SKILL.md")]);
+    const claudePaths = await materializer.disabledSkillPaths(skills, ["skill-test"], "claude");
+    expect(claudePaths).toEqual([path.join(homeDir, ".claude", "skills", "review", "SKILL.md")]);
   });
 });

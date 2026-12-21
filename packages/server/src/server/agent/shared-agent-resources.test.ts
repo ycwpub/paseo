@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentManager, type CreateAgentOptions } from "./agent-manager.js";
@@ -81,7 +81,6 @@ function setupS1() {
     targetDirs: [join(root, "global")],
     logger,
   });
-  const sync = vi.spyOn(materializer, "syncForWorkspace");
   let overlay = "host-1";
   const manager = new AgentManager({
     clients: { codex: client },
@@ -112,7 +111,6 @@ function setupS1() {
     create,
     resume,
     materializer,
-    sync,
     manager,
     createAgent,
     updateOverlay: () => {
@@ -238,8 +236,6 @@ test("S1 F2 cancel timeout recovery keeps old native resources when outer resume
     };
     expect(state.selectedMcpServerIdsByAgent.get(agent.id)).toEqual(["old"]);
     expect(state.selectedSkillIdsByAgent.get(agent.id)).toEqual(["old"]);
-    expect(existsSync(join(f.root, ".agents/skills/old"))).toBe(true);
-    expect(existsSync(join(f.root, ".agents/skills/new"))).toBe(false);
   } finally {
     await stream.return(undefined);
   }
@@ -382,8 +378,6 @@ test.each([
         JSON.parse(JSON.stringify(persisted)),
       );
       expect(JSON.stringify(persisted)).not.toContain("secret");
-      expect(existsSync(join(f.root, ".agents/skills/old"))).toBe(false);
-      expect(existsSync(join(f.root, ".agents/skills/new"))).toBe(false);
       expect(closeNew).not.toHaveBeenCalled();
       expect(closeLate).toHaveBeenCalledTimes(1);
       expect(state.lifecycleMutationTails.size).toBe(0);
@@ -440,7 +434,6 @@ test("R2 close reclaims a reload paused between removal and registration", async
     finish();
     await f.storage.flush();
     expect(await f.storage.get(agent.id)).toEqual(expected);
-    expect(existsSync(join(f.root, ".agents/skills/new"))).toBe(false);
   } finally {
     finish();
     await selection;
@@ -634,49 +627,41 @@ test("S1 F3-B same-thread nested metadata changes persist without repeat state e
   }
 });
 
-test.each(["resume", "materialize"])(
-  "S1 %s failure restores maps and physical links and allows retry",
-  async (failure) => {
-    const f = setupS1();
-    const agent = await f.createAgent();
-    await f.manager.applySessionResourceSelection(agent.id, {
-      selectedMcpServerIds: ["old"],
-      selectedSkillIds: ["old"],
-    });
-    const link = join(f.root, ".agents/skills/old");
-    const before = readlinkSync(link);
-    const closed = vi.spyOn(
-      (f.manager.getAgent(agent.id) as unknown as { session: AgentSession }).session,
-      "close",
-    );
-    if (failure === "resume") f.resume.mockRejectedValueOnce(new Error("resume failed"));
-    else
-      f.sync.mockImplementationOnce((...args) => {
-        SkillMaterializer.prototype.syncForWorkspace.apply(f.materializer, args);
-        throw new Error("materialize failed");
-      });
-    await expect(
-      f.manager.applySessionResourceSelection(agent.id, {
-        selectedMcpServerIds: ["new"],
-        selectedSkillIds: ["new"],
-      }),
-    ).rejects.toThrow(`${failure} failed`);
-    expect(readlinkSync(link)).toBe(before);
-    expect(existsSync(join(f.root, ".agents/skills/new"))).toBe(false);
-    expect((await f.manager.listCommandsForAgent(agent.id)).map((c) => c.name)).toContain("old");
-    expect((await f.manager.listCommandsForAgent(agent.id)).map((c) => c.name)).not.toContain(
-      "new",
-    );
-    expect(closed).not.toHaveBeenCalled();
-    const calls = f.resume.mock.calls.length;
-    await f.manager.applySessionResourceSelection(agent.id, {
+test("S1 resume failure restores maps and allows retry", async () => {
+  const f = setupS1();
+  const agent = await f.createAgent();
+  await f.manager.applySessionResourceSelection(agent.id, {
+    selectedMcpServerIds: ["old"],
+    selectedSkillIds: ["old"],
+  });
+  const closed = vi.spyOn(
+    (f.manager.getAgent(agent.id) as unknown as { session: AgentSession }).session,
+    "close",
+  );
+  f.resume.mockRejectedValueOnce(new Error("resume failed"));
+  await expect(
+    f.manager.applySessionResourceSelection(agent.id, {
       selectedMcpServerIds: ["new"],
       selectedSkillIds: ["new"],
-    });
-    expect(f.resume.mock.calls.length).toBe(calls + 1);
-    expect(Object.keys(f.resume.mock.calls.at(-1)![1]?.mcpServers ?? {})).toEqual(["new"]);
-  },
-);
+    }),
+  ).rejects.toThrow("resume failed");
+  const state = f.manager as unknown as {
+    selectedMcpServerIdsByAgent: Map<string, unknown>;
+    selectedSkillIdsByAgent: Map<string, unknown>;
+  };
+  expect(state.selectedMcpServerIdsByAgent.get(agent.id)).toEqual(["old"]);
+  expect(state.selectedSkillIdsByAgent.get(agent.id)).toEqual(["old"]);
+  expect((await f.manager.listCommandsForAgent(agent.id)).map((c) => c.name)).toContain("old");
+  expect((await f.manager.listCommandsForAgent(agent.id)).map((c) => c.name)).not.toContain("new");
+  expect(closed).not.toHaveBeenCalled();
+  const calls = f.resume.mock.calls.length;
+  await f.manager.applySessionResourceSelection(agent.id, {
+    selectedMcpServerIds: ["new"],
+    selectedSkillIds: ["new"],
+  });
+  expect(f.resume.mock.calls.length).toBe(calls + 1);
+  expect(Object.keys(f.resume.mock.calls.at(-1)![1]?.mcpServers ?? {})).toEqual(["new"]);
+});
 
 test("S1 failed resource switch cannot roll back a later queued successful switch", async () => {
   const f = setupS1();
@@ -709,8 +694,6 @@ test("S1 failed resource switch cannot roll back a later queued successful switc
   await second;
   expect(callsBeforeRelease).toBe(2);
   expect(selectedWhilePending).toEqual(["new"]);
-  expect(existsSync(join(f.root, ".agents/skills/old"))).toBe(false);
-  expect(existsSync(join(f.root, ".agents/skills/new"))).toBe(false);
   expect((await f.manager.listCommandsForAgent(agent.id)).map((c) => c.name)).not.toContain("old");
 });
 
@@ -780,24 +763,7 @@ test("S1 close and delete release caller env memory", async () => {
   expect(state.callerEnvByAgent?.has(second.id)).toBe(false);
 });
 
-test("S1 rollback failure is visible and does not claim the new selection", async () => {
-  const f = setupS1();
-  const agent = await f.createAgent();
-  await f.manager.applySessionResourceSelection(agent.id, { selectedSkillIds: ["old"] });
-  f.resume.mockRejectedValueOnce(new Error("resume failed"));
-  f.sync.mockImplementationOnce((...args) =>
-    SkillMaterializer.prototype.syncForWorkspace.apply(f.materializer, args),
-  );
-  f.sync.mockImplementationOnce(() => {
-    throw new Error("rollback failed");
-  });
-  await expect(
-    f.manager.applySessionResourceSelection(agent.id, { selectedSkillIds: ["new"] }),
-  ).rejects.toThrow(/rollback/i);
-  expect((await f.manager.listCommandsForAgent(agent.id)).map((c) => c.name)).not.toContain("new");
-});
-
-test("S1 failed switch from defaults restores default workspace links and maps", async () => {
+test("S1 failed switch from defaults restores maps", async () => {
   const f = setupS1();
   const agent = await f.createAgent();
   f.resume.mockRejectedValueOnce(new Error("resume failed"));
@@ -813,8 +779,6 @@ test("S1 failed switch from defaults restores default workspace links and maps",
   };
   expect(state.selectedMcpServerIdsByAgent.has(agent.id)).toBe(false);
   expect(state.selectedSkillIdsByAgent.has(agent.id)).toBe(false);
-  expect(existsSync(join(f.root, ".agents/skills/old"))).toBe(true);
-  expect(existsSync(join(f.root, ".agents/skills/new"))).toBe(true);
   await f.manager.applySessionResourceSelection(agent.id, {
     selectedMcpServerIds: [],
     selectedSkillIds: [],

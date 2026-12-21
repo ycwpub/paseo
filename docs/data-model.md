@@ -72,6 +72,9 @@ $PASEO_HOME/
 ├── plugins/
 │   ├── sources.json                      # Managed kind and Git acquisition remote
 │   └── {pluginId}/{uuid}/                # Git checkout or npm package/lockfile/dependency tree
+├── skills/
+│   └── {skill-name}/                     # Paseo skill hub copy (SKILL.md and resources)
+├── skills.json                           # Paseo skill store index
 └── push-tokens.json                     # Expo push notification tokens
 ```
 
@@ -241,6 +244,17 @@ and serializes configuration and filesystem convergence through one owner. Codex
 discover `~/.agents/skills`, while Antigravity discovers `~/.gemini/config/skills`. Updates retire
 unchanged files from Paseo-managed copies in `~/.codex/skills` and preserve user edits and
 untracked files.
+
+`agents.skills.syncToAgents` controls whether Paseo publishes its skills from `$PASEO_HOME/skills/`
+back into agent skill directories (`~/.agents/skills`, `~/.claude/skills`, `~/.trae/skills`,
+`~/.trae-cn/skills`). It defaults to `true`. Paseo never creates new `~/.codex/skills` links because
+Codex discovers `~/.agents/skills`; when a native Codex skill has the same name, the shared
+`~/.agents/skills` link is skipped to avoid duplicates. Native entries in agent directories are
+never overwritten, and Paseo only cleans symlinks that point into its own skill roots (including
+the retired `$PASEO_HOME/skills-materialized/`). Agent-native skills are imported into
+`$PASEO_HOME/skills/` and deduplicated by canonical name, with provider tags recorded on the
+imported skill. Per-session skill selection is applied by disabling unselected skills through the
+provider-visible paths instead of injecting workspace-level symlinks.
 
 `paseo reload` reads and validates this file once inside the daemon. That snapshot drives resolution,
 classification, application, and reload bookkeeping. `DaemonConfigStore` owns applying runtime-safe

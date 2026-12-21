@@ -471,7 +471,10 @@ export const PersistedConfigSchema = z
         catalogRefreshTimeoutMs: z.number().int().positive().max(2_147_483_647).optional(),
         metadataGeneration: AgentMetadataGenerationSchema.optional(),
         skills: z
-          .object({ selection: ConfigAgentSkillSelectionSchema.optional() })
+          .object({
+            selection: ConfigAgentSkillSelectionSchema.optional(),
+            syncToAgents: z.boolean().optional(),
+          })
           .strict()
           .optional(),
       })

@@ -27,6 +27,16 @@ const REMOTE_SLICE_MS = 60_000;
 const MAX_SLICE_MS = 300_000;
 const RENEW_REQUEST_TIMEOUT_MS = 5000;
 
+class ModelCoordinationHttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ModelCoordinationHttpError";
+  }
+}
+
 export class ModelCoordinationTimeoutError extends Error {
   constructor(readonly key: string) {
     super(`Timed out waiting for model concurrency lock "${key}"`);
@@ -207,6 +217,13 @@ export class ModelCoordinationClient {
         this.concurrencyCache = { models, expiresAt: this.now() + 30_000 };
         return models;
       } catch (error) {
+        if (error instanceof ModelCoordinationHttpError && error.status === 404) {
+          // A legacy aggregator without the grants endpoint still enforces its
+          // own request-level concurrency lock, so no client-side grants are needed.
+          const models: ModelCoordinationConcurrencyGrant[] = [];
+          this.concurrencyCache = { models, expiresAt: this.now() + 30_000 };
+          return models;
+        }
         throw new ModelCoordinationUnavailableError(
           `模型并发令牌配置不可用：${(error as Error)?.message ?? "未知错误"}`,
           error,
@@ -663,7 +680,10 @@ export class ModelCoordinationClient {
         json = {};
       }
       if (!response.ok) {
-        throw new Error(`model coordination HTTP ${response.status}: ${text.slice(0, 200)}`);
+        throw new ModelCoordinationHttpError(
+          response.status,
+          `model coordination HTTP ${response.status}: ${text.slice(0, 200)}`,
+        );
       }
       return json ?? {};
     } finally {

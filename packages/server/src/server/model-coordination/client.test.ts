@@ -106,6 +106,32 @@ describe("ModelCoordinationClient", () => {
     client.close();
   });
 
+  it("treats a legacy aggregator 404 on concurrency grants as no client-owned grants", async () => {
+    const fetchImpl = vi.fn(async () => {
+      return new Response(JSON.stringify({ error: { message: "not found" } }), { status: 404 });
+    });
+    const client = new ModelCoordinationClient({
+      settingsProvider: async () => settings(),
+      fetch: fetchImpl as unknown as typeof fetch,
+    });
+    await expect(client.listModelConcurrency()).resolves.toEqual([]);
+    client.close();
+  });
+
+  it("reports concurrency grant failures instead of falling back on non-404 errors", async () => {
+    const fetchImpl = vi.fn(async () => {
+      return new Response("boom", { status: 500 });
+    });
+    const client = new ModelCoordinationClient({
+      settingsProvider: async () => settings(),
+      fetch: fetchImpl as unknown as typeof fetch,
+    });
+    await expect(client.listModelConcurrency()).rejects.toBeInstanceOf(
+      ModelCoordinationUnavailableError,
+    );
+    client.close();
+  });
+
   it("waits for a local lock until timeout and honors abort", async () => {
     const fetchImpl = vi.fn(async () => {
       throw new Error("ECONNREFUSED");

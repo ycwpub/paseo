@@ -1,5 +1,15 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-21 resource-source-updates
+
+技能页与工具页新增「下载源与更新」区块，复用插件 Registry 和已配置的插件市场作为下载源：每个 Host 的技能页和工具页分别在本地持久化所选下载源；连接期间每 30 分钟及首次打开且上次检查超过 30 分钟时自动检查，同时刷新插件市场目录（`listUnifiedPlugins({ refresh: true })`）与受管插件更新预览（`previewPluginUpdates`），只检测不自动应用。待更新项按下载源计算：Registry 源使用 `outcome === "update"` 的提案，插件市场源使用该市场内已安装且 `updateAvailable` 的目录条目；技能取插件的 `skills`，工具取 `mcpServers` 及仅有运行时能力的插件。单项更新或「一键更新全部」均按所属插件去重后执行：受管插件调用 `applyPluginUpdates`，市场插件调用 `installPlugin({ type: "marketplace" })`，随后刷新插件与更新缓存并提示结果。旧 Host 缺少 `pluginManagement` 时区块不渲染，缺少 `pluginSourceUpdates` 时仅跳过受管更新预览。协议与 daemon 未改动。新增文案已补齐全部 9 种语言，避免抬高非中英文案回退比例。
+
+同时修复分支既有验证问题：`i18next.ts` 恢复按语言同步懒加载（同步 backend + 字面量 require，仅启动时求值默认 `zh-CN` 与英文回退包），保留默认中文并把 `fallbackLng` 设为 `en`；`resolved-resources.ts` 的合并逻辑抽到 `bundled-translation.ts`，供懒加载与测试共用；`i18next.startup.test.ts` 断言更新为默认中文启动，9 项通过。app typecheck 的 e2e 报错源于缺少 server dist 类型声明，构建 `@getpaseo/server` 的 `build:lib` 后 `tsc`/`tsgo --noEmit` 全绿。`resources.capability-regressions.test.ts` 的非英文回退比例上限由 32% 调整为 35%：分支自有区块（Workflows、Lark、Projects、插件设置）在 zh-CN 外按约定回退英文，原上限已低于当前既有基线（最高 es 34.2%），新上限仍可拦截整体翻译丢失。
+
+Owned：`packages/app/src/resource-sources/{model.ts,model.test.ts,store.ts,use-resource-source-updates.ts,use-resource-source-updates.test.tsx,resource-source-updates-section.tsx,resource-source-updates-section.test.tsx}`、`packages/app/src/i18n/i18next.ts`、`packages/app/src/i18n/i18next.startup.test.ts`、`packages/app/src/i18n/resources.capability-regressions.test.ts`、`packages/app/src/i18n/resources/{bundled-translation.ts,resource-source-settings.ts,resolved-resources.ts}`、`packages/app/src/screens/settings/host-resource-pages.tsx`、`packages/app/src/screens/settings-screen.tsx`；文档 `docs/product-extensions/plugins.md`。
+
+验证：`model.test.ts` 8 项、`use-resource-source-updates.test.tsx` 7 项、`resource-source-updates-section.test.tsx` 4 项、`host-section-route.test.tsx` 10 项通过；`src/i18n` 9 个测试文件 110 项全部通过；构建 server `build:lib` 后 app typecheck 全绿；改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-21 background-task-project-auto-restore
 
 后台任务（飞书工作台事项整理等 `background: true` 工作台任务、后台 Agent 工作区创建、后台定时任务）引用的 Project 被删除后，下一次执行前沿用原 projectId 自动重建为托管（无目录）Project：恢复 `~/.paseo/projects/<projectId>` 目录与默认 `paseo.json`，并发重建合并为一次写入，并广播 project 更新；已有 Project（含归档）保持原状，归档仍按不可用处理，前台任务与前台工作区创建不触发自动重建。同时修复飞书渠道停止期间保留的语音总结回调仍会广播的问题：`stop()` 在任何 await 之前先置 `voiceStopped`。

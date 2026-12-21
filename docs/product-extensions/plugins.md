@@ -61,6 +61,21 @@ missing newly bundled apps or other components. For user-added local marketplace
 **Refresh**, then use **Update** to copy a new package version. Start a new Agent session when a
 provider does not reload Skills or MCP configuration dynamically.
 
+## Resource download sources and updates
+
+**Host Settings → Skills** and **Host Settings → Tools** reuse the plugin registry and configured
+plugin marketplaces as download sources instead of defining a second package format. Each page
+stores its selected source per host in app storage: the plugin registry checks managed plugin
+sources through `plugin.source.update.preview`, while a plugin marketplace checks installed
+catalog entries whose package version differs from the installed copy. Skills come from a plugin's
+`skills`, tools come from its `mcpServers`, and a runtime-only plugin is listed as a runtime tool.
+
+A connected app re-checks the selected source every 30 minutes and on first open when the stored
+check is older than that, refreshing both the marketplace catalog and managed update previews.
+Checks only detect updates; applying one is always manual through the row action or **Update all**.
+Updating refreshes the owning plugin, so every Skill or MCP server that plugin provides updates
+together, and both the Skills and Tools pages see the refreshed resources.
+
 ## Workflow-backed HTTP services
 
 Paseo extends the Codex package format with an optional `httpServices` manifest field:

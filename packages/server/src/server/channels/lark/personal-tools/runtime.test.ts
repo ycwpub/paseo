@@ -717,7 +717,7 @@ it("uses the real runtime query paths with an isolated protocol client", async (
   const s = await setup();
   const groups = [{ id: "10", name: "Group", type: "group" as const, memberCount: 2 }];
   const users = [{ id: "2", name: "User", email: "user@example.test" }];
-  const searchGroups = vi.fn(async () => groups);
+  const searchGroups = vi.fn(async () => ({ chats: groups, complete: true }));
   const searchUsers = vi.fn(async () => users);
   s.client.searchGroups = searchGroups;
   s.client.searchUsers = searchUsers;

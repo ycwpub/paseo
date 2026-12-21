@@ -775,6 +775,14 @@ daemon；合入时新增 `packages/protocol/src/schedule/rpc-schemas.ts` 一条�
 
 验收：协议/客户端/服务端/浏览器与模型定向测试共 73 项通过，协议、客户端、服务端与 App 类型检查、改动文件 lint 与格式检查通过；真实账号只读探测 `p2p_chat` 305ms、`searchUsers` 567ms、`searchGroups` 615ms，未发送消息、未重启共享 daemon、未做真实投递验收。
 
+## 2026-12-21 schedule-recipient-search-bound
+
+飞书用户群聊搜索改为有界分页：最多读取前两页（100 个群聊），仍有后续分页时返回已收集的群聊并以 `chatQuery.complete=false` 标记结果不完整，不再因宽泛关键词（如本人姓名匹配数百个群聊）耗尽 15 秒搜索预算而报超时。定时任务接收对象与任务身份群聊选择器保留部分结果并提示输入更完整的群名称；联系人搜索维持十页上限与超限报错。
+
+归属：`server/src/server/channels/lark/user-session/protocol/client.ts`、`server/src/server/channels/lark/user-session/runtime.ts`、`app/src/components/schedules/schedule-notification-fields.tsx`、`app/src/screens/settings/channels/use-lark-task-directory.ts`。使用说明：[定时任务结果通知](./product-extensions/schedule-result-notifications.md)。
+
+验收：服务端协议/运行时/个人工具 134 项测试、定时任务通知 9 项浏览器测试、身份与群聊选择 47 项浏览器测试通过；服务端与 App 类型检查、改动文件 lint 与格式检查通过；未合并主工作区、未重启共享 daemon。
+
 ## 2026-12-17 lark-personal-agent-tools
 
 普通 Agent 与外部 MCP/CLI 可通过既有飞书网页版个人身份发送文本、提及和话题回复。

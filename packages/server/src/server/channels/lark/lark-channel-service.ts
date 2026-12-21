@@ -1088,6 +1088,7 @@ export class LarkChannelService {
   constructor(options: {
     paseoHome?: string;
     getModelScenarios?: () => readonly ModelScenario[];
+    resolveModelLockMaxWaitMs?: () => Promise<number | undefined> | number | undefined;
     taskLockCoordinator?: TaskLockCoordinator;
     store: LarkChannelStore;
     adapter: LarkChannelClientAdapter;
@@ -1131,6 +1132,7 @@ export class LarkChannelService {
     this.getModelScenarios = options.getModelScenarios ?? (() => []);
     this.adapter = options.adapter;
     this.modelRouting = new LarkModelRouting(options.agentManager, this.getModelScenarios, {
+      resolveModelLockMaxWaitMs: options.resolveModelLockMaxWaitMs,
       refreshTarget: (labels) => {
         if (labels["lark.commandConfigId"] || labels["lark.userModeId"]) return undefined;
         if (labels["lark.groupProcessorId"])

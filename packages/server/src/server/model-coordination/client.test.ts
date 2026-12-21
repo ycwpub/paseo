@@ -1,10 +1,12 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ModelCoordinationClient,
   ModelCoordinationTimeoutError,
   ModelCoordinationUnavailableError,
 } from "./client.js";
 import type { ModelCoordinationClientSettings } from "./service.js";
+
+afterEach(() => vi.useRealTimers());
 
 function settings(overrides: Partial<ModelCoordinationClientSettings> = {}) {
   return {
@@ -25,7 +27,7 @@ describe("ModelCoordinationClient", () => {
       calls.push({ url, body });
       if (url.endsWith("/locks/acquire")) {
         return new Response(
-          JSON.stringify({ status: "granted", token: "tok-1", expiresAt: Date.now() + 600_000 }),
+          JSON.stringify({ status: "granted", token: "tok-1", expiresAt: Date.now() + 70_000 }),
           { status: 200 },
         );
       }
@@ -42,7 +44,7 @@ describe("ModelCoordinationClient", () => {
       "/model/control/locks/acquire",
       "/model/control/locks/release",
     ]);
-    expect(calls[0]!.body).toMatchObject({ key: "model:ark:ep", limit: 2, ttlMs: 600_000 });
+    expect(calls[0]!.body).toMatchObject({ key: "model:ark:ep", limit: 2, ttlMs: 70_000 });
     client.close();
   });
 
@@ -116,6 +118,109 @@ describe("ModelCoordinationClient", () => {
       client.acquireLock({ key: "model:capped", limit: 1, waitTimeoutMs: 5000 }),
     ).rejects.toBeInstanceOf(ModelCoordinationTimeoutError);
     expect(Date.now() - started).toBeLessThan(1000);
+    await first.release();
+    client.close();
+  });
+
+  it("uses a 70s lock TTL and renews every 20s while held", async () => {
+    vi.useFakeTimers();
+    const fetchImpl = vi.fn(async () => {
+      throw new Error("ECONNREFUSED");
+    });
+    const client = new ModelCoordinationClient({
+      settingsProvider: async () =>
+        settings({ fallbackLocal: true, url: undefined, secret: undefined }),
+      fetch: fetchImpl as unknown as typeof fetch,
+    });
+    const startedAt = Date.now();
+    const lease = await client.acquireLock({ key: "model:ttl", limit: 1 });
+    expect(lease.expiresAt - startedAt).toBe(70_000);
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(lease.expiresAt).toBe(startedAt + 70_000);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(lease.expiresAt).toBe(startedAt + 20_000 + 70_000);
+    await lease.release();
+    client.close();
+  });
+
+  it("retries lock acquisition every interval until max wait and then stops", async () => {
+    vi.useFakeTimers();
+    const fetchImpl = vi.fn(async () => {
+      throw new Error("ECONNREFUSED");
+    });
+    const client = new ModelCoordinationClient({
+      settingsProvider: async () =>
+        settings({ fallbackLocal: true, url: undefined, secret: undefined }),
+      fetch: fetchImpl as unknown as typeof fetch,
+    });
+    const first = await client.acquireLock({ key: "model:retry", limit: 1 });
+    const pending = client.acquireLockWithRetry({
+      key: "model:retry",
+      limit: 1,
+      attemptTimeoutMs: 60_000,
+      retryIntervalMs: 60_000,
+      maxWaitMs: 150_000,
+    });
+    const assertion = expect(pending).rejects.toBeInstanceOf(ModelCoordinationTimeoutError);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await assertion;
+    await first.release();
+    client.close();
+  });
+
+  it("acquires the lock on a later retry after the holder releases it", async () => {
+    vi.useFakeTimers();
+    const fetchImpl = vi.fn(async () => {
+      throw new Error("ECONNREFUSED");
+    });
+    const client = new ModelCoordinationClient({
+      settingsProvider: async () =>
+        settings({ fallbackLocal: true, url: undefined, secret: undefined }),
+      fetch: fetchImpl as unknown as typeof fetch,
+    });
+    const first = await client.acquireLock({ key: "model:retry-ok", limit: 1 });
+    const pending = client.acquireLockWithRetry({
+      key: "model:retry-ok",
+      limit: 1,
+      attemptTimeoutMs: 60_000,
+      retryIntervalMs: 60_000,
+      maxWaitMs: 300_000,
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await first.release();
+    await vi.advanceTimersByTimeAsync(60_000);
+    const lease = await pending;
+    expect(lease.key).toBe("model:retry-ok");
+    await lease.release();
+    client.close();
+  });
+
+  it("aborts a lock retry wait promptly", async () => {
+    vi.useFakeTimers();
+    const fetchImpl = vi.fn(async () => {
+      throw new Error("ECONNREFUSED");
+    });
+    const client = new ModelCoordinationClient({
+      settingsProvider: async () =>
+        settings({ fallbackLocal: true, url: undefined, secret: undefined }),
+      fetch: fetchImpl as unknown as typeof fetch,
+    });
+    const first = await client.acquireLock({ key: "model:retry-abort", limit: 1 });
+    const controller = new AbortController();
+    const pending = client.acquireLockWithRetry({
+      key: "model:retry-abort",
+      limit: 1,
+      attemptTimeoutMs: 60_000,
+      retryIntervalMs: 60_000,
+      maxWaitMs: 300_000,
+      signal: controller.signal,
+    });
+    const assertion = expect(pending).rejects.toThrow(/aborted/i);
+    await vi.advanceTimersByTimeAsync(60_000);
+    controller.abort();
+    await assertion;
     await first.release();
     client.close();
   });

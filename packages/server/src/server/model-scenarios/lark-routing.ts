@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { MODEL_COORDINATION_DEFAULT_LOCK_WAIT_MS } from "@getpaseo/protocol/model-coordination";
 import {
   orderedModelCandidates,
   resolveModelScenarioTarget,
@@ -24,11 +25,14 @@ import type {
   AgentStreamEvent,
 } from "../agent/agent-sdk-types.js";
 import { ForegroundPromptStart, type PendingForegroundRun } from "../agent/agent-run-state.js";
+import {
+  MODEL_LOCK_ATTEMPT_TIMEOUT_MS,
+  MODEL_LOCK_RETRY_INTERVAL_MS,
+} from "../model-coordination/lock-policy.js";
 import { ModelFailover, isModelConcurrencyLockTimeout } from "./failover.js";
 
 export const MODEL_ROUTING_LABEL = "lark.modelRouting";
 export const MODEL_FAILOVER_CONTINUATION_PROMPT = "继续";
-const DEFAULT_MULTI_MODEL_LOCK_WAIT_MS = 60_000;
 
 function withModelConcurrencyWait(
   options: AgentPromptSubmissionOptions | undefined,
@@ -36,6 +40,31 @@ function withModelConcurrencyWait(
 ): AgentPromptSubmissionOptions | undefined {
   if (waitMs === undefined) return options;
   return { ...options, modelConcurrencyLockWaitMs: waitMs };
+}
+
+function candidateKey(candidate: ModelCandidate): string {
+  return `${candidate.provider}\u0000${candidate.model}`;
+}
+
+function waitForRetry(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) {
+    signal?.throwIfAborted();
+    return Promise.resolve();
+  }
+  signal?.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onAbort = () => {
+      if (timer) clearTimeout(timer);
+      reject(signal?.reason ?? new Error("Aborted"));
+    };
+    timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    (timer as unknown as { unref?: () => void }).unref?.();
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 function continuationOptions(options?: AgentPromptSubmissionOptions) {
@@ -117,6 +146,13 @@ interface Run {
   pending: Array<{ event: AgentManagerEvent; deliver: () => void }>;
   submitted: boolean;
 }
+interface LockRetryState {
+  ordered: ModelCandidate[];
+  skipped: Set<string>;
+  deadlines: Map<string, number>;
+  lockErrors: Map<string, unknown>;
+  maxWaitMs: number;
+}
 function terminal(event: AgentManagerEvent) {
   return (
     (event.type === "agent_state" && ["error", "idle", "closed"].includes(event.agent.lifecycle)) ||
@@ -174,12 +210,17 @@ export class LarkModelRouting {
       probeIntervalMs?: number;
       probeTimeoutMs?: number;
       modelConcurrencyLockWaitMs?: number;
+      modelConcurrencyLockRetryIntervalMs?: number;
+      resolveModelLockMaxWaitMs?: () => Promise<number | undefined> | number | undefined;
     } = {},
   ) {
     this.refreshTarget = options.refreshTarget;
     this.inferRoute = options.inferRoute;
     this.modelConcurrencyLockWaitMs =
-      options.modelConcurrencyLockWaitMs ?? DEFAULT_MULTI_MODEL_LOCK_WAIT_MS;
+      options.modelConcurrencyLockWaitMs ?? MODEL_LOCK_ATTEMPT_TIMEOUT_MS;
+    this.modelConcurrencyLockRetryIntervalMs =
+      options.modelConcurrencyLockRetryIntervalMs ?? MODEL_LOCK_RETRY_INTERVAL_MS;
+    this.resolveModelLockMaxWaitMs = options.resolveModelLockMaxWaitMs;
     this.health = new ModelFailover(
       options.probe ?? ((candidate, cwd, signal) => this.probe(candidate, cwd, signal)),
       options,
@@ -226,6 +267,11 @@ export class LarkModelRouting {
   ) => (Partial<Omit<Route, "cwd">> & { cwd?: string | null }) | undefined;
   private readonly inferRoute?: (agent: ManagedAgent) => Route | null | undefined;
   private readonly modelConcurrencyLockWaitMs: number;
+  private readonly modelConcurrencyLockRetryIntervalMs: number;
+  private readonly resolveModelLockMaxWaitMs?: () =>
+    | Promise<number | undefined>
+    | number
+    | undefined;
   routeLabels(target: Route): Record<string, string> {
     if (!target.models?.length && !target.modelScenarioId) return {};
     return { [MODEL_ROUTING_LABEL]: JSON.stringify(target) };
@@ -392,6 +438,166 @@ export class LarkModelRouting {
       item.deliver();
     }
   }
+  private async modelLockMaxWaitMs(): Promise<number> {
+    const configured = await this.resolveModelLockMaxWaitMs?.();
+    return typeof configured === "number" && Number.isFinite(configured) && configured >= 0
+      ? Math.floor(configured)
+      : MODEL_COORDINATION_DEFAULT_LOCK_WAIT_MS;
+  }
+  private attemptLockWaitMs(deadline: number | undefined): number {
+    if (deadline === undefined || deadline === Infinity) return this.modelConcurrencyLockWaitMs;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return 0;
+    return Math.min(this.modelConcurrencyLockWaitMs, remaining);
+  }
+  private candidateFailureError(
+    ordered: readonly ModelCandidate[],
+    cwd: string,
+    lockErrors: ReadonlyMap<string, unknown>,
+  ): Error {
+    const failures = ordered.map((candidate) => {
+      const error = lockErrors.get(candidateKey(candidate)) ?? this.health.errorFor(candidate, cwd);
+      const message = error instanceof Error ? error.message : String(error ?? "unavailable");
+      return `${candidate.provider}/${candidate.model}: ${message}`;
+    });
+    return new Error(`所有候选模型不可用：${failures.join("; ")}`);
+  }
+  private async attemptRunCandidate(params: {
+    id: string;
+    run: Run;
+    route: Route;
+    candidate: ModelCandidate;
+    prompt: AgentPromptInput;
+    options?: AgentPromptSubmissionOptions;
+    lockWaitMs?: number;
+  }): Promise<AgentRunResult> {
+    const { id, run, route, candidate, prompt, options, lockWaitMs } = params;
+    options?.startupSignal?.throwIfAborted();
+    const nextPrompt = await this.prepare(
+      id,
+      candidate,
+      route,
+      run.submitted ? MODEL_FAILOVER_CONTINUATION_PROMPT : prompt,
+      run.submitted,
+    );
+    options?.startupSignal?.throwIfAborted();
+    // Clear only after prepare: settling a failed startup can flush late terminal state
+    // (e.g. an error lifecycle emitted while switching model/provider drains events) during
+    // prepare. Those snapshots belong to the superseded attempt and must not be delivered
+    // with the successful fallback.
+    run.pending = [];
+    const submission = withModelConcurrencyWait(
+      run.submitted ? continuationOptions(options) : options,
+      lockWaitMs,
+    );
+    // Mark before invoking the provider: even a rejected start can have accepted
+    // input remotely. A later candidate must never resend that input.
+    const wasSubmitted = run.submitted;
+    run.submitted = true;
+    try {
+      return await this.raw.runAgent(id, nextPrompt, submission);
+    } catch (error) {
+      // 获取任务并发锁失败发生在 Provider 接收输入之前，下一个候选可以继续提交原始任务。
+      if (!wasSubmitted && isModelConcurrencyLockTimeout(error)) run.submitted = false;
+      throw error;
+    }
+  }
+  private async createLockRetryState(ordered: ModelCandidate[]): Promise<LockRetryState> {
+    return {
+      ordered,
+      skipped: new Set<string>(),
+      deadlines: new Map<string, number>(),
+      lockErrors: new Map<string, unknown>(),
+      maxWaitMs: await this.modelLockMaxWaitMs(),
+    };
+  }
+  private pendingLockCandidates(state: LockRetryState, cwd: string): ModelCandidate[] {
+    return this.health
+      .candidates(state.ordered, cwd)
+      .filter((candidate) => !state.skipped.has(candidateKey(candidate)));
+  }
+  private beginLockAttempt(state: LockRetryState, candidate: ModelCandidate): number | undefined {
+    const key = candidateKey(candidate);
+    const deadline = state.deadlines.get(key);
+    if (deadline !== undefined && Date.now() >= deadline) {
+      state.skipped.add(key);
+      return undefined;
+    }
+    if (!state.deadlines.has(key)) {
+      state.deadlines.set(key, state.maxWaitMs > 0 ? Date.now() + state.maxWaitMs : Infinity);
+    }
+    const lockWaitMs = this.attemptLockWaitMs(state.deadlines.get(key));
+    if (lockWaitMs <= 0) {
+      state.skipped.add(key);
+      return undefined;
+    }
+    return lockWaitMs;
+  }
+  private expireLockDeadlines(state: LockRetryState): void {
+    const now = Date.now();
+    for (const candidate of state.ordered) {
+      const deadline = state.deadlines.get(candidateKey(candidate));
+      if (deadline !== undefined && now >= deadline) state.skipped.add(candidateKey(candidate));
+    }
+  }
+  private handleLockCandidateError(
+    run: Run,
+    state: LockRetryState,
+    candidate: ModelCandidate,
+    route: Route,
+    error: unknown,
+    wasSubmitted: boolean,
+  ): void {
+    if (isModelConcurrencyLockTimeout(error)) {
+      run.submitted = wasSubmitted;
+      state.lockErrors.set(candidateKey(candidate), error);
+      return;
+    }
+    if (!this.health.fail(candidate, route.cwd, error)) throw error;
+  }
+  private async runMultiModel(params: {
+    id: string;
+    run: Run;
+    route: Route;
+    ordered: ModelCandidate[];
+    prompt: AgentPromptInput;
+    options?: AgentPromptSubmissionOptions;
+  }): Promise<AgentRunResult> {
+    const { id, run, route, ordered, prompt, options } = params;
+    const state = await this.createLockRetryState(ordered);
+    for (;;) {
+      options?.startupSignal?.throwIfAborted();
+      const candidates = this.pendingLockCandidates(state, route.cwd);
+      if (!candidates.length) {
+        throw this.candidateFailureError(ordered, route.cwd, state.lockErrors);
+      }
+      for (const candidate of candidates) {
+        options?.startupSignal?.throwIfAborted();
+        const lockWaitMs = this.beginLockAttempt(state, candidate);
+        if (lockWaitMs === undefined) continue;
+        const wasSubmitted = run.submitted;
+        try {
+          return await this.attemptRunCandidate({
+            id,
+            run,
+            route,
+            candidate,
+            prompt,
+            options,
+            lockWaitMs,
+          });
+        } catch (error) {
+          options?.startupSignal?.throwIfAborted();
+          this.handleLockCandidateError(run, state, candidate, route, error, wasSubmitted);
+        }
+      }
+      this.expireLockDeadlines(state);
+      if (!this.pendingLockCandidates(state, route.cwd).length) {
+        throw this.candidateFailureError(ordered, route.cwd, state.lockErrors);
+      }
+      await waitForRetry(this.modelConcurrencyLockRetryIntervalMs, options?.startupSignal);
+    }
+  }
   private async run(id: string, prompt: AgentPromptInput, options?: AgentPromptSubmissionOptions) {
     const agent = this.raw.getAgent(id);
     const route = this.read(agent?.labels, agent);
@@ -399,44 +605,17 @@ export class LarkModelRouting {
     const run = this.begin(id);
     try {
       const ordered = orderedModelCandidates(route);
-      const multiModel = ordered.length > 1;
-      const result = await this.health.execute(
-        ordered,
-        route.cwd,
-        async (candidate) => {
-          options?.startupSignal?.throwIfAborted();
-          const nextPrompt = await this.prepare(
-            id,
-            candidate,
-            route,
-            run.submitted ? MODEL_FAILOVER_CONTINUATION_PROMPT : prompt,
-            run.submitted,
-          );
-          options?.startupSignal?.throwIfAborted();
-          // Clear only after prepare: settling a failed startup can flush late terminal state
-          // (e.g. an error lifecycle emitted while switching model/provider drains events) during
-          // prepare. Those snapshots belong to the superseded attempt and must not be delivered
-          // with the successful fallback.
-          run.pending = [];
-          const submission = withModelConcurrencyWait(
-            run.submitted ? continuationOptions(options) : options,
-            multiModel ? this.modelConcurrencyLockWaitMs : undefined,
-          );
-          // Mark before invoking the provider: even a rejected start can have accepted
-          // input remotely. A later candidate must never resend that input.
-          const wasSubmitted = run.submitted;
-          run.submitted = true;
-          try {
-            return await this.raw.runAgent(id, nextPrompt, submission);
-          } catch (error) {
-            // 获取任务并发锁失败发生在 Provider 接收输入之前，下一个候选可以继续提交原始任务。
-            if (!wasSubmitted && isModelConcurrencyLockTimeout(error)) run.submitted = false;
-            throw error;
-          }
-        },
-        options?.startupSignal,
-        { shouldFailover: (error) => multiModel || !isModelConcurrencyLockTimeout(error) },
-      );
+      const result =
+        ordered.length > 1
+          ? await this.runMultiModel({ id, run, route, ordered, prompt, options })
+          : await this.health.execute(
+              ordered,
+              route.cwd,
+              (candidate) =>
+                this.attemptRunCandidate({ id, run, route, candidate, prompt, options }),
+              options?.startupSignal,
+              { shouldFailover: (error) => !isModelConcurrencyLockTimeout(error) },
+            );
       this.finish(id, run);
       return result;
     } catch (error) {
@@ -488,20 +667,104 @@ export class LarkModelRouting {
       canceled: false,
     };
   }
-  private failAttempt(
+  private async *streamMultiModel(
+    id: string,
     run: Run,
-    candidate: ModelCandidate,
     route: Route,
-    error: unknown,
-    wasSubmitted: boolean,
-    multiModel: boolean,
-  ): void {
-    if (isModelConcurrencyLockTimeout(error)) {
-      // 获取任务并发锁失败发生在 Provider 接收输入之前，单模型直接失败，多模型恢复原始提交状态后切换。
-      run.submitted = wasSubmitted;
-      if (!multiModel) throw error;
+    ordered: ModelCandidate[],
+    prompt: AgentPromptInput,
+    options: AgentPromptSubmissionOptions | undefined,
+    start: ForegroundPromptStart | undefined,
+    setLastStart: (start: RoutingPromptStart | undefined) => void,
+  ): AsyncGenerator<AgentStreamEvent> {
+    const state = await this.createLockRetryState(ordered);
+    for (;;) {
+      options?.startupSignal?.throwIfAborted();
+      const candidates = this.pendingLockCandidates(state, route.cwd);
+      if (!candidates.length) {
+        throw this.candidateFailureError(ordered, route.cwd, state.lockErrors);
+      }
+      for (const candidate of candidates) {
+        options?.startupSignal?.throwIfAborted();
+        const lockWaitMs = this.beginLockAttempt(state, candidate);
+        if (lockWaitMs === undefined) continue;
+        const attemptStart = start ? new RoutingPromptStart(id, start) : undefined;
+        setLastStart(attemptStart);
+        const wasSubmitted = run.submitted;
+        try {
+          const nextPrompt = await this.prepare(
+            id,
+            candidate,
+            route,
+            run.submitted ? MODEL_FAILOVER_CONTINUATION_PROMPT : prompt,
+            run.submitted,
+          );
+          options?.startupSignal?.throwIfAborted();
+          // Drop late terminal state from the previous attempt's settlement that flushed during
+          // prepare (see run() for the full rationale) before streaming this candidate.
+          run.pending = [];
+          const submission = withModelConcurrencyWait(
+            run.submitted ? continuationOptions(options) : options,
+            lockWaitMs,
+          );
+          run.submitted = true;
+          yield* this.streamAttempt(id, nextPrompt, submission, attemptStart);
+          return;
+        } catch (error) {
+          options?.startupSignal?.throwIfAborted();
+          this.handleLockCandidateError(run, state, candidate, route, error, wasSubmitted);
+        }
+      }
+      this.expireLockDeadlines(state);
+      if (!this.pendingLockCandidates(state, route.cwd).length) {
+        throw this.candidateFailureError(ordered, route.cwd, state.lockErrors);
+      }
+      await waitForRetry(this.modelConcurrencyLockRetryIntervalMs, options?.startupSignal);
     }
-    if (!this.health.fail(candidate, route.cwd, error)) throw error;
+  }
+  private async *streamSingleModel(
+    id: string,
+    run: Run,
+    route: Route,
+    ordered: ModelCandidate[],
+    prompt: AgentPromptInput,
+    options: AgentPromptSubmissionOptions | undefined,
+    start: ForegroundPromptStart | undefined,
+    setLastStart: (start: RoutingPromptStart | undefined) => void,
+  ): AsyncGenerator<AgentStreamEvent> {
+    const candidates = this.health.candidates(ordered, route.cwd);
+    if (!candidates.length) await this.health.execute(ordered, route.cwd, async () => {});
+    for (const candidate of candidates) {
+      options?.startupSignal?.throwIfAborted();
+      const attemptStart = start ? new RoutingPromptStart(id, start) : undefined;
+      setLastStart(attemptStart);
+      const wasSubmitted = run.submitted;
+      try {
+        const nextPrompt = await this.prepare(
+          id,
+          candidate,
+          route,
+          run.submitted ? MODEL_FAILOVER_CONTINUATION_PROMPT : prompt,
+          run.submitted,
+        );
+        options?.startupSignal?.throwIfAborted();
+        // Drop late terminal state from the previous attempt's settlement that flushed during
+        // prepare (see run() for the full rationale) before streaming this candidate.
+        run.pending = [];
+        const submission = run.submitted ? continuationOptions(options) : options;
+        run.submitted = true;
+        yield* this.streamAttempt(id, nextPrompt, submission, attemptStart);
+        return;
+      } catch (error) {
+        options?.startupSignal?.throwIfAborted();
+        if (isModelConcurrencyLockTimeout(error)) {
+          run.submitted = wasSubmitted;
+          throw error;
+        }
+        if (!this.health.fail(candidate, route.cwd, error)) throw error;
+      }
+    }
+    throw this.health.failureError(ordered, route.cwd);
   }
   private async *stream(
     id: string,
@@ -518,41 +781,17 @@ export class LarkModelRouting {
     const run = this.begin(id);
     let failure: unknown;
     let lastStart: RoutingPromptStart | undefined;
+    const setLastStart = (next: RoutingPromptStart | undefined) => {
+      lastStart = next;
+    };
     try {
       options?.startupSignal?.throwIfAborted();
       const ordered = orderedModelCandidates(route);
-      const multiModel = ordered.length > 1;
-      const candidates = this.health.candidates(ordered, route.cwd);
-      if (!candidates.length) await this.health.execute(ordered, route.cwd, async () => {});
-      for (const candidate of candidates) {
-        options?.startupSignal?.throwIfAborted();
-        lastStart = start ? new RoutingPromptStart(id, start) : undefined;
-        const wasSubmitted = run.submitted;
-        try {
-          const nextPrompt = await this.prepare(
-            id,
-            candidate,
-            route,
-            run.submitted ? MODEL_FAILOVER_CONTINUATION_PROMPT : prompt,
-            run.submitted,
-          );
-          options?.startupSignal?.throwIfAborted();
-          // Drop late terminal state from the previous attempt's settlement that flushed during
-          // prepare (see run() for the full rationale) before streaming this candidate.
-          run.pending = [];
-          const submission = withModelConcurrencyWait(
-            run.submitted ? continuationOptions(options) : options,
-            multiModel ? this.modelConcurrencyLockWaitMs : undefined,
-          );
-          run.submitted = true;
-          yield* this.streamAttempt(id, nextPrompt, submission, lastStart);
-          return;
-        } catch (error) {
-          options?.startupSignal?.throwIfAborted();
-          this.failAttempt(run, candidate, route, error, wasSubmitted, multiModel);
-        }
+      if (ordered.length > 1) {
+        yield* this.streamMultiModel(id, run, route, ordered, prompt, options, start, setLastStart);
+        return;
       }
-      throw this.health.failureError(ordered, route.cwd);
+      yield* this.streamSingleModel(id, run, route, ordered, prompt, options, start, setLastStart);
     } catch (error) {
       const decision = await this.resolveStreamFailure(id, run, error, lastStart);
       if (decision.status === "completed") {

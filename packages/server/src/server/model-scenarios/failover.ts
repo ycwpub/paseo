@@ -104,6 +104,9 @@ export class ModelFailover {
     });
     return new Error(`所有候选模型不可用：${failures.join("; ")}`);
   }
+  errorFor(candidate: ModelCandidate, cwd: string): string | undefined {
+    return this.unavailable.get(this.key(candidate, cwd))?.error;
+  }
   private schedule(key: string, entry: Unavailable) {
     if (this.stopped) return;
     entry.timer = setTimeout(() => {

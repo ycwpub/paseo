@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-21 model-lock-token-policy
+
+模型任务并发锁令牌按固定策略执行：Paseo 调用模型前申请锁令牌，单次等待上限 60 秒；令牌 TTL 70 秒，持有期间每 20 秒续期，模型最终回答完成后立即释放。多模型场景单次 60 秒获取失败立即切换下一候选并重新获取该候选锁；所有候选都尝试过后每隔 60 秒重试一轮，单个候选超过配置的 `lockWaitMs` 最大等待时间后在下一轮跳过；所有候选都跳过则报错并停止重试。单模型通过 `ModelCoordinationClient.acquireLockWithRetry` 按 60 秒尝试、每 60 秒重试直到超过 `lockWaitMs`；锁超时不再写入健康不可用缓存，避免提前跳过或后台持续探测。
+
+Owned：`packages/server/src/server/model-coordination/{lock-policy.ts,client.ts,client.test.ts}`、`packages/server/src/server/model-scenarios/{failover.ts,lark-routing.ts,lark-routing.test.ts,lark-routing.integration.test.ts}`、`packages/server/src/server/agent/{agent-manager.ts,agent-manager.test.ts}`、`packages/server/src/server/bootstrap.ts`、`packages/server/src/server/channels/lark/lark-channel-service.ts`；文档 `docs/product-extensions/model-aggregator.md`。
+
+验证：模型场景/协调客户端/协调服务/定时任务模型场景定向测试 61 项、`agent-manager.test.ts` 并发锁相关测试 4 项通过；`npm run typecheck --workspace=@getpaseo/server`、改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-21 model-continuation-prompt
 
 模型故障切换或跨候选续接时，续接提示词由较长的防重复说明精简为单个 `继续`；会话上下文、工具结果与原始请求均保留在同一会话中，模型可直接从中断处继续。续接识别仍按精确文本匹配，且恢复链仍要求该行无 `clientMessageId`。

@@ -813,8 +813,10 @@ export interface AgentManagerOptions {
     provider: string;
     model?: string | null;
     signal: AbortSignal;
-    /** 本次等待并发锁的上限；缺省按协调服务配置的 lockWaitMs 等待。 */
+    /** 本次等待并发锁的上限；缺省由获取实现按默认 60 秒尝试并重试。 */
     waitTimeoutMs?: number;
+    /** 为 true 时只尝试一次，不在获取层内部重试（多模型由路由层切换候选与重试）。 */
+    singleAttempt?: boolean;
   }) => Promise<{ release: () => Promise<void> } | null>;
 }
 
@@ -7230,7 +7232,7 @@ export class AgentManager {
         model: agent.runtimeInfo?.model ?? agent.config.model ?? null,
         signal: controller.signal,
         ...(options?.modelConcurrencyLockWaitMs !== undefined
-          ? { waitTimeoutMs: options.modelConcurrencyLockWaitMs }
+          ? { waitTimeoutMs: options.modelConcurrencyLockWaitMs, singleAttempt: true }
           : {}),
       });
     } finally {

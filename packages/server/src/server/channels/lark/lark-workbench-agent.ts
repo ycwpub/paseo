@@ -136,7 +136,7 @@ export function workbenchAgentRunner(options: {
           systemPrompt: systemPromptForKind(input.kind),
         },
         labels: agentLabels,
-        background: false,
+        background: input.background ?? false,
         notifyOnFinish: false,
         promptFailure: "throw",
       });

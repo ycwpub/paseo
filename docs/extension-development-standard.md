@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-21 schedule-foreground-and-lark-matter-background
+
+Paseo 定时任务新增可配置的 `background`（默认 `false` 前台）：协议 `ScheduleNewAgentTargetConfigSchema` 与更新 RPC 接受可选字段，服务端执行时按 `config.background === true` 创建 Agent，`createOrReplace` 与更新在省略时保留既有值；App 表单新增「后台任务」开关默认关闭，CLI 新增 `--background`/`--no-background`，MCP `create_schedule`/`update_schedule` 新增 `background` 参数。飞书工作台账号配置新增 `matterSummaryBackground`（默认 `true` 后台），仅作用于 `kind: "matter"` 的事项整理 Agent，设置页「整理为事项（自动总结）」下新增账号级开关；修改该设置时清理账号既有事项总结绑定，使后续总结按新运行方式创建 Agent。
+
+Owned：`packages/protocol/src/schedule/{types.ts,rpc-schemas.ts,extended-rpc-schemas.ts}`、`packages/protocol/src/channel/lark/{workbench-types.ts,workbench.ts,workbench.test.ts}`、`packages/protocol/src/paseo-tool-presentation/{catalog.ts,detail-sections.ts}`、`packages/client/src/daemon-client-core.ts`、`packages/server/src/server/schedule/{service.ts,store.ts,service.test.ts}`、`packages/server/src/server/agent/tools/paseo-tools.ts`、`packages/server/src/server/channels/lark/{lark-workbench-agent.ts,lark-workbench-agent.test.ts,lark-workbench-service.ts,lark-workbench-service.test.ts,lark-workbench-store.ts}`、`packages/app/src/schedules/{schedule-form-model.ts,schedule-form-model.test.ts,schedule-form-model.capability-regressions.test.ts}`、`packages/app/src/components/schedules/schedule-form-sheet.tsx`、`packages/app/src/lark-workbench/{settings.tsx,quality.test.tsx}`、`packages/cli/src/commands/schedule/{shared.ts,bash-schedule-input.ts,create.ts,update.ts,index.ts,schema.ts,shared.test.ts,shared.capability-regressions.test.ts,command-input.integration.test.ts}`；文档 `public-docs/schedules.zh-CN.md`、`docs/lark-workbench.md`。
+
+验证：protocol workbench 28 项、server 定时任务 84 项、飞书工作台 Agent/服务/存储 82 项、CLI 定时任务 74 项、App 定时任务表单 28 项与工作台设置 7 项定向测试通过；`npm run typecheck:server` 与 `@getpaseo/app` typecheck、改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-21 schedules-all-filter
 
 定时任务列表状态筛选第二个选项由「已结束」改为「全部任务」，同时展示进行中、暂停、已完成、已过期和目标不存在的任务；默认筛选仍为「进行中」，全部任务无匹配时显示「暂无定时任务」。

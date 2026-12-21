@@ -76,9 +76,10 @@ function targetIdentity(target: ScheduleTarget): unknown {
     return { type: target.type, config: target.config };
   }
 
-  // Archive on finish decides what happens after a run, not what runs, so a
-  // repeated create that only changes it refreshes the existing schedule.
-  const { archiveOnFinish: _archiveOnFinish, ...config } = target.config;
+  // Archive on finish and background visibility decide how a run is surfaced,
+  // not what runs, so a repeated create that only changes them refreshes the
+  // existing schedule.
+  const { archiveOnFinish: _archiveOnFinish, background: _background, ...config } = target.config;
   return {
     type: target.type,
     config,

@@ -75,6 +75,7 @@ export interface ScheduleDisclosureState {
   showModeField: boolean;
   showIsolationField: boolean;
   showArchiveOnFinishField: boolean;
+  showBackgroundField: boolean;
 }
 
 export interface ScheduleProviderSnapshotRequest {
@@ -126,9 +127,11 @@ export interface ScheduleFormState {
   modeOptions: AgentMode[];
   availableThinkingOptions: NonNullable<AgentModelDefinition["thinkingOptions"]>;
   archiveOnFinish: boolean;
+  background: boolean;
   isolation: "local" | "worktree";
   effectiveIsolation: "local" | "worktree";
   submitArchiveOnFinish: boolean | undefined;
+  submitBackground: boolean | undefined;
   submitIsolation: "local" | "worktree" | undefined;
   canUseWorktreeIsolation: boolean;
   providerResolutionByServerId: Record<string, ProviderResolutionStatus>;
@@ -163,6 +166,7 @@ export interface ScheduleFormModel {
   setCadence: (value: ScheduleCadence) => void;
   setIsolation: (value: "local" | "worktree") => void;
   setArchiveOnFinish: (value: boolean) => void;
+  setBackground: (value: boolean) => void;
   setSubmitError: (value: string | null) => void;
 }
 
@@ -571,6 +575,7 @@ function resolveDisclosure(state: ScheduleFormState): ScheduleDisclosureState {
       showModeField: false,
       showIsolationField: false,
       showArchiveOnFinishField: false,
+      showBackgroundField: false,
     };
   }
 
@@ -583,6 +588,7 @@ function resolveDisclosure(state: ScheduleFormState): ScheduleDisclosureState {
       showModeField: false,
       showIsolationField: false,
       showArchiveOnFinishField: false,
+      showBackgroundField: false,
     };
   }
 
@@ -603,6 +609,7 @@ function resolveDisclosure(state: ScheduleFormState): ScheduleDisclosureState {
         hosts: state.hosts,
         selectedServerId: state.selectedServerId,
       }),
+    showBackgroundField: hasProject,
   };
 }
 
@@ -693,6 +700,7 @@ function updateDerivedState(input: {
     submitArchiveOnFinish: canSubmitWorkspaceLifecycleOptions
       ? input.state.archiveOnFinish
       : undefined,
+    submitBackground: input.state.targetKind === "new-agent" ? input.state.background : undefined,
     submitIsolation: canSubmitWorkspaceLifecycleOptions ? effectiveIsolation : undefined,
   };
   const disclosure = resolveDisclosure(nextState);
@@ -802,9 +810,11 @@ function buildInitialState(snapshot: ScheduleFormSnapshot): ScheduleFormState {
     modeOptions: [],
     availableThinkingOptions: [],
     archiveOnFinish: config?.archiveOnFinish ?? true,
+    background: config?.background ?? false,
     isolation: resolveInitialIsolation({ config, preferences: snapshot.defaults.preferences }),
     effectiveIsolation: "local",
     submitArchiveOnFinish: undefined,
+    submitBackground: undefined,
     submitIsolation: undefined,
     canUseWorktreeIsolation: false,
     providerResolutionByServerId: buildInitialProviderResolution(providerSnapshotRequest),
@@ -816,6 +826,7 @@ function buildInitialState(snapshot: ScheduleFormSnapshot): ScheduleFormState {
       showModeField: false,
       showIsolationField: false,
       showArchiveOnFinishField: false,
+      showBackgroundField: false,
     },
     canSubmit: false,
     submitError: null,
@@ -1338,6 +1349,9 @@ export function openScheduleForm(snapshot: ScheduleFormSnapshot): ScheduleFormMo
     },
     setArchiveOnFinish(value) {
       publish({ ...state, archiveOnFinish: value });
+    },
+    setBackground(value) {
+      publish({ ...state, background: value });
     },
     setSubmitError(value) {
       publish({ ...state, submitError: value });

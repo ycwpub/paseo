@@ -113,6 +113,46 @@ test.each([
   expect(close).toHaveBeenCalledTimes(1);
 });
 
+test.each([
+  ["--background", true],
+  ["--no-background", false],
+] as const)("create and update forward %s to the RPC", async (flag, background) => {
+  await createScheduleCommand()
+    .exitOverride()
+    .parseAsync(
+      [
+        "create",
+        "task",
+        "--every",
+        "5m",
+        "--cwd",
+        "/repo",
+        "--provider",
+        "claude",
+        flag,
+        "--home",
+        "/fixture/home",
+      ],
+      { from: "user" },
+    );
+  expect(scheduleCreate).toHaveBeenCalledWith({
+    prompt: "task",
+    cadence: { type: "cron", expression: "*/5 * * * *" },
+    target: {
+      type: "new-agent",
+      config: { provider: "claude", cwd: "/repo", background },
+    },
+    runOnCreate: false,
+  });
+  await createScheduleCommand()
+    .exitOverride()
+    .parseAsync(["update", "schedule-1", flag, "--home", "/fixture/home"], { from: "user" });
+  expect(scheduleUpdate).toHaveBeenCalledWith({
+    id: "schedule-1",
+    newAgentConfig: { background },
+  });
+});
+
 test("update forwards explicit false values for assistant, archive and cleared limits", async () => {
   await createScheduleCommand()
     .exitOverride()

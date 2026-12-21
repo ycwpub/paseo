@@ -132,6 +132,10 @@ export function createScheduleInspectRows(schedule: ScheduleRecord): ScheduleIns
             key: "ArchiveOnFinish",
             value: `${schedule.target.config.archiveOnFinish ?? true}`,
           },
+          {
+            key: "Background",
+            value: `${schedule.target.config.background === true}`,
+          },
         ]
       : []),
     { key: "Status", value: schedule.status },

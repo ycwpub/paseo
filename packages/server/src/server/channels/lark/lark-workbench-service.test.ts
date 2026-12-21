@@ -1743,6 +1743,78 @@ it("routes matter summaries and other AI tasks separately and applies matter ove
     model: "matter-ai-model",
   });
 });
+it("runs matter summaries in background by default and foreground when configured", async () => {
+  const s = await setup({
+    debounceMs: 5,
+    runAI: async (input) => ({
+      agentId: `agent-${input.kind}`,
+      summary:
+        input.kind === "matter"
+          ? JSON.stringify({ action: "final", summary: "新总结", subMatters: [] })
+          : "AI 结果",
+    }),
+  });
+  await s.service.manage("cfg", {
+    op: "configure",
+    accountId: s.account.id,
+    config: { defaultProjectId: "project-a" },
+  });
+  s.service.start();
+  const waitForCall = async (count: number) => {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      if (s.runAI.mock.calls.length >= count) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error("等待 AI 调用超时");
+  };
+  const waitForSummary = async () => {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const listed = await s.service.manage("matters", { op: "matters", accountId: s.account.id });
+      const found = listed.matters?.find((entry) => entry.chatId === "10");
+      if (found?.summaryStatus === "ready") return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error("等待事项总结超时");
+  };
+  await s.identity.runtime.receive(
+    s.account.id,
+    s.account.version,
+    { ...message("901"), fromId: "2", raw: { fromType: 1, senderName: "小王" } },
+    "realtime",
+  );
+  await waitForCall(1);
+  expect(s.runAI.mock.calls[0]![0]).toMatchObject({ kind: "matter", background: true });
+  await waitForSummary();
+
+  const summaryKey = JSON.stringify([
+    "matter-summary",
+    s.account.id,
+    "10",
+    "project-a",
+    "",
+    "",
+    "",
+  ]);
+  const otherKey = JSON.stringify(["matter-handle", s.account.id, "10", "project-a", "", "", ""]);
+  await s.service.store.bind(summaryKey, "agent-summary");
+  await s.service.store.bind(otherKey, "agent-handle");
+  await s.service.manage("cfg-foreground", {
+    op: "configure",
+    accountId: s.account.id,
+    config: { matterSummaryBackground: false },
+  });
+  expect(s.service.store.binding(summaryKey)).toBeUndefined();
+  expect(s.service.store.binding(otherKey)).toBe("agent-handle");
+
+  await s.identity.runtime.receive(
+    s.account.id,
+    s.account.version,
+    { ...message("902"), fromId: "2", raw: { fromType: 1, senderName: "小王" } },
+    "realtime",
+  );
+  await waitForCall(2);
+  expect(s.runAI.mock.calls[1]![0]).toMatchObject({ kind: "matter", background: false });
+});
 it("applies conversation summary and AI overrides independently with legacy summary fallback", async () => {
   const s = await setup({
     debounceMs: 5,

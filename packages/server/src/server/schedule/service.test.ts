@@ -1185,6 +1185,48 @@ describe("ScheduleService", () => {
     );
   });
 
+  test("new-agent schedules run in foreground by default and background when configured", async () => {
+    const manager = new AgentManager({
+      logger: createTestLogger(),
+      clients: createTestAgentClients(),
+      registry: agentStorage,
+    });
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+    });
+    const runOnce = async (background?: boolean) => {
+      const created = await service.create({
+        prompt: "check visibility",
+        cadence: { type: "every", everyMs: 60_000 },
+        target: {
+          type: "new-agent",
+          config: {
+            provider: "claude",
+            model: "test-model",
+            cwd: tempDir,
+            ...(background === undefined ? {} : { background }),
+          },
+        },
+        maxRuns: 1,
+      });
+      await service.tick();
+      const inspected = await service.inspect(created.id);
+      return agentStorage.get(inspected.runs[0]!.agentId!);
+    };
+
+    const foreground = await runOnce();
+    expect(foreground?.background).not.toBe(true);
+
+    now = new Date(now.getTime() + 60_000);
+    const background = await runOnce(true);
+    expect(background?.background).toBe(true);
+  });
+
   test("archives the run workspace when scheduled agent creation fails before archive opt-out can preserve an agent", async () => {
     const {
       workspaceRegistry,
@@ -3962,6 +4004,43 @@ describe("ScheduleService", () => {
 
     expect(repeated.id).toBe(created.id);
     expect(repeated.target).toMatchObject({ config: { archiveOnFinish: false } });
+  });
+
+  test("createOrReplace refreshes background visibility and preserves it when omitted", async () => {
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: async () => ({ agentId: null, output: "ok" }),
+    });
+    const nightly = (background?: boolean) =>
+      ({
+        name: "nightly",
+        prompt: "audit",
+        cadence: { type: "every", everyMs: 60_000 },
+        target: {
+          type: "new-agent",
+          config: {
+            provider: "claude",
+            cwd: tempDir,
+            ...(background === undefined ? {} : { background }),
+          },
+        },
+      }) satisfies CreateScheduleInput;
+
+    const created = await service.createOrReplace(nightly());
+    await service.update({ id: created.id, newAgentConfig: { background: true } });
+    const repeated = await service.createOrReplace(nightly());
+    expect(repeated.id).toBe(created.id);
+    expect(repeated.target).toMatchObject({ config: { background: true } });
+
+    const foreground = await service.createOrReplace(nightly(false));
+    expect(foreground.id).toBe(created.id);
+    expect(foreground.target).toMatchObject({ config: { background: false } });
+    expect(await service.list()).toHaveLength(1);
   });
 
   test("createOrReplace prefers the schedule whose archive on finish matches exactly", async () => {

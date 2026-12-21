@@ -56,6 +56,7 @@ export interface WorkbenchAIInput extends LarkWorkbenchSourceScope {
   modelScenarioId?: string | null;
   prompt: string;
   kind: "summary" | "reply" | "matter" | "handle" | "assistant";
+  background?: boolean;
   messages: LarkWorkbenchMessage[];
   contextMessages?: LarkWorkbenchMessage[];
   assistantId?: string;
@@ -584,6 +585,7 @@ export class LarkWorkbenchService {
             mustFinalize,
           }),
           kind: "matter",
+          background: config.matterSummaryBackground !== false,
           awaitResult: true,
           messages: [],
           agentId: this.store.binding(summaryBindingKey),
@@ -903,6 +905,12 @@ export class LarkWorkbenchService {
           accountId: action.accountId,
         });
         const nextConfig = this.store.config(action.accountId);
+        if (
+          (previousConfig.matterSummaryBackground !== false) !==
+          (nextConfig.matterSummaryBackground !== false)
+        ) {
+          await this.store.unbindMatterSummary(action.accountId);
+        }
         const conversations = this.store.conversations(action.accountId);
         for (const matter of this.store.mattersForAccount(action.accountId)) {
           if (matter.completed) continue;

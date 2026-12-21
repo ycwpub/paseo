@@ -30,6 +30,7 @@ export interface ScheduleUpdateOptions extends ScheduleCommandOptions {
   mode?: string;
   assistant?: string | false;
   archiveOnFinish?: boolean;
+  background?: boolean;
   cwd?: string;
   shell?: string;
   timeout?: string;
@@ -63,6 +64,8 @@ export async function runUpdateCommand(
       command.getOptionValueSource("archiveOnFinish") === "cli"
         ? options.archiveOnFinish
         : undefined,
+    background:
+      command.getOptionValueSource("background") === "cli" ? options.background : undefined,
     cwd: options.cwd,
     shell: options.shell,
     timeout: options.timeout,

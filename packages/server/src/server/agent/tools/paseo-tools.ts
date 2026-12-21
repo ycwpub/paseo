@@ -539,6 +539,7 @@ interface ScheduleUpdateToolInput {
   shell?: string | null;
   timeoutMs?: number | null;
   archiveOnFinish?: boolean;
+  background?: boolean;
   expiresIn?: string;
   clearExpires?: boolean;
 }
@@ -680,6 +681,7 @@ function buildScheduleUpdateInput(input: ScheduleUpdateToolInput): UpdateSchedul
           ...(input.archiveOnFinish !== undefined
             ? { archiveOnFinish: input.archiveOnFinish }
             : {}),
+          ...(input.background !== undefined ? { background: input.background } : {}),
         };
   const bashConfig: UpdateScheduleBashConfig =
     input.scheduleType === "bash"
@@ -1338,9 +1340,11 @@ function createToolCatalog(
     cwd?: string;
     isolation?: "local" | "worktree";
     archiveOnFinish?: boolean;
+    background?: boolean;
   }) => {
     const archiveOnFinish =
       params?.archiveOnFinish === undefined ? {} : { archiveOnFinish: params.archiveOnFinish };
+    const background = params?.background === undefined ? {} : { background: params.background };
     const callerAgent = resolveCallerAgent();
     if (callerAgent) {
       return {
@@ -1349,6 +1353,7 @@ function createToolCatalog(
           ...buildCallerAgentScheduleConfig(callerAgent, params),
           ...(params?.isolation ? { isolation: params.isolation } : {}),
           ...archiveOnFinish,
+          ...background,
         },
       };
     }
@@ -1369,6 +1374,7 @@ function createToolCatalog(
         ...(resolvedProviderModel.model ? { model: resolvedProviderModel.model } : {}),
         ...(params?.isolation ? { isolation: params.isolation } : {}),
         ...archiveOnFinish,
+        ...background,
       },
     };
   };
@@ -3502,6 +3508,10 @@ function createToolCatalog(
             .describe(
               "Archive each run's workspace and agent when the run ends. Defaults to true; pass false to keep them active.",
             ),
+          background: z
+            .boolean()
+            .optional()
+            .describe("Run each new agent as a background task. Defaults to false (foreground)."),
           maxRuns: z.number().int().positive().optional(),
           expiresIn: scheduleDurationInputSchema.optional(),
         })
@@ -3517,6 +3527,7 @@ function createToolCatalog(
       cwd,
       isolation,
       archiveOnFinish,
+      background,
       maxRuns,
       expiresIn,
     }) => {
@@ -3525,7 +3536,13 @@ function createToolCatalog(
       }
 
       const expiresAt = buildScheduleExpiry(expiresIn);
-      const target = resolveNewAgentScheduleTarget({ provider, cwd, isolation, archiveOnFinish });
+      const target = resolveNewAgentScheduleTarget({
+        provider,
+        cwd,
+        isolation,
+        archiveOnFinish,
+        background,
+      });
       await callerPolicy.assertWithinCeiling({
         provider: target.config.provider,
         cwd: target.config.cwd,
@@ -3947,6 +3964,7 @@ function createToolCatalog(
             .boolean()
             .optional()
             .describe("Archive the workspace and agent of later runs when each run ends."),
+          background: z.boolean().optional().describe("Run later new agents as background tasks."),
           expiresIn: scheduleDurationInputSchema
             .optional()
             .describe("New relative expiry duration (for example: 1h, 2d)."),

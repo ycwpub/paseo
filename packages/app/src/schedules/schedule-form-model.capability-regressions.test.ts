@@ -139,6 +139,7 @@ describe("schedule form model", () => {
       showModeField: false,
       showIsolationField: false,
       showArchiveOnFinishField: false,
+      showBackgroundField: false,
     });
     form.setProject(buildProjectOptionId("host-a", "project-a"), { label: "Project A" });
     expect(form.getState().disclosure).toEqual({
@@ -148,6 +149,7 @@ describe("schedule form model", () => {
       showModeField: false,
       showIsolationField: true,
       showArchiveOnFinishField: true,
+      showBackgroundField: true,
     });
     form.applyProviderSnapshot("host-a", providerSnapshot(HOST_B_MODELS));
     form.setModel("mock", "model-b");
@@ -158,6 +160,7 @@ describe("schedule form model", () => {
       showModeField: true,
       showIsolationField: true,
       showArchiveOnFinishField: true,
+      showBackgroundField: true,
     });
   });
   it("supports bash schedules without provider resolution", () => {

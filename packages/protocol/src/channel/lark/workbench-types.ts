@@ -18,6 +18,7 @@ export interface LarkWorkbenchConfig {
   summaryProvider?: string | null;
   summaryModel?: string | null;
   summaryModelScenarioId?: string | null;
+  matterSummaryBackground?: boolean;
   watchedChatIds?: string[];
   contactChatIds?: string[];
   contactUserIds?: string[];

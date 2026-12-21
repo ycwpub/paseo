@@ -123,11 +123,26 @@ it("awaits JSON matter summaries from a dedicated summary Agent label", async ()
   expect(create).toHaveBeenCalledWith(
     expect.objectContaining({
       labels: expect.objectContaining({ "lark.workbenchKind": "matter-summary" }),
+      background: false,
       config: expect.objectContaining({
         systemPrompt: expect.stringContaining("Return only the requested JSON"),
       }),
     }),
   );
+  await runner({
+    accountId: "account",
+    chatId: "chat",
+    threadId: "",
+    projectId: "project",
+    messageIds: ["source"],
+    kind: "matter",
+    background: true,
+    awaitResult: true,
+    prompt: "Return JSON",
+    messages: [],
+    onAgent: vi.fn(async () => {}),
+  });
+  expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ background: true }));
 });
 
 function storedRunner() {

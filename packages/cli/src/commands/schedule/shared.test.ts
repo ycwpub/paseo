@@ -190,6 +190,21 @@ describe("parseScheduleUpdateInput", () => {
     });
   });
 
+  test.each([false, true])("stores background=%s on the new-agent target", (background) => {
+    const input = parseScheduleCreateInput({ ...baseOptions, cwd: "/project", background });
+    expect(input.target).toEqual({
+      type: "new-agent",
+      config: { provider: "claude", cwd: "/project", background },
+    });
+  });
+
+  test.each([false, true])("patches background to %s", (background) => {
+    expect(parseScheduleUpdateInput({ id: "abc", background })).toEqual({
+      id: "abc",
+      newAgentConfig: { background },
+    });
+  });
+
   test("rejects calls with no fields to update", () => {
     expect(() => parseScheduleUpdateInput({ id: "abc" })).toThrow(
       expect.objectContaining({ code: "NO_UPDATES" }),

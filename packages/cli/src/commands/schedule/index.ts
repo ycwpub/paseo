@@ -47,6 +47,8 @@ export function createScheduleCommand(runList: typeof runLsCommand = runLsComman
       .option("--run-now", "Fire one immediate run on creation")
       .option("--archive-on-finish", "Archive each run's workspace when the run ends (default)")
       .option("--no-archive-on-finish", "Keep each run's workspace and agent active")
+      .option("--background", "Run each new agent as a background task")
+      .option("--no-background", "Run each new agent as a foreground task (default)")
       .option("--max-runs <n>", "Maximum number of runs")
       .option("--expires-in <duration>", "Time to live for the schedule"),
   ).action(withOutput(runCreateCommand));
@@ -118,6 +120,8 @@ export function createScheduleCommand(runList: typeof runLsCommand = runLsComman
       .option("--no-assistant", "Clear the assistant for a new-agent schedule")
       .option("--archive-on-finish", "Archive later runs' workspaces when each run ends")
       .option("--no-archive-on-finish", "Keep later runs' workspaces and agents active")
+      .option("--background", "Run later new agents as background tasks")
+      .option("--no-background", "Run later new agents as foreground tasks")
       .option("--cwd <path>", "New working directory (for new-agent or --type bash)")
       .option("--shell <path>", "New shell (only with --type bash)")
       .option("--timeout <duration>", "New timeout (only with --type bash)")

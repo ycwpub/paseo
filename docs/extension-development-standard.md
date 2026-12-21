@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-21 model-continuation-prompt
+
+模型故障切换或跨候选续接时，续接提示词由较长的防重复说明精简为单个 `继续`；会话上下文、工具结果与原始请求均保留在同一会话中，模型可直接从中断处继续。续接识别仍按精确文本匹配，且恢复链仍要求该行无 `clientMessageId`。
+
+Owned：`packages/server/src/server/model-scenarios/lark-routing.ts`、`packages/server/src/server/model-scenarios/lark-routing.test.ts`。
+
+验证：模型路由、集成与命令恢复投递定向测试通过；`npm run typecheck --workspace=@getpaseo/server`、改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-21 model-aggregator-upstream-idle-release
 
 聚合代理转发修复悬挂上游连接长期占用并发锁：客户端断开监听由失效的 `req.on("close")`（请求体读完后 `req` 已销毁，后续客户端断开不再触发）改为 `res.on("close")`，客户端提前断开时释放并发锁、额度预留与协议转换子进程并销毁上游请求；为上游响应增加空闲超时（`AGGREGATOR_UPSTREAM_IDLE_TIMEOUT_MS`，默认 120000ms，0 关闭），收到响应头或数据时重置计时，空闲超时销毁上游请求并释放并发锁与额度，避免租约按 TTL 三分之一自动续期导致锁被永久占用。

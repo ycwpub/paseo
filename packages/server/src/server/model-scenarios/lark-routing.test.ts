@@ -7,8 +7,16 @@ import type {
   ArkOverloadRetryOutcome,
 } from "../agent/agent-manager.js";
 import type { BoundCreateAgentCommand } from "../agent/create-agent/create.js";
-import { LarkModelRouting, MODEL_ROUTING_LABEL, inferModelScenarioRoute } from "./lark-routing.js";
+import {
+  LarkModelRouting,
+  MODEL_FAILOVER_CONTINUATION_PROMPT,
+  MODEL_ROUTING_LABEL,
+  inferModelScenarioRoute,
+} from "./lark-routing.js";
 
+it("uses 继续 as the failover continuation prompt", () => {
+  expect(MODEL_FAILOVER_CONTINUATION_PROMPT).toBe("继续");
+});
 // Multi-model failover is constrained to one provider, so the shared fixture
 // uses two models on provider "a".
 const models = [
@@ -131,7 +139,7 @@ describe("Lark model routing adapter", () => {
         expect(payments).toBe(1);
         expect(submissions).toHaveLength(2);
         expect(submissions[0]).toBe(prompt);
-        expect(submissions[1]).toEqual(expect.stringContaining("继续"));
+        expect(submissions[1]).toBe(MODEL_FAILOVER_CONTINUATION_PROMPT);
         expect(submissions[1]).not.toEqual(expect.stringContaining("Append one payment record"));
         expect(submissionOptions[0]).toEqual({
           ...options,

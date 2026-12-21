@@ -201,6 +201,7 @@ describe("LarkProtocolClient websocket auth", () => {
       chatId: "10",
       threadId: "omt_thread",
       messageIds: ["103"],
+      maxPosition: -1,
       threadMaxPosition: 7,
     });
   });

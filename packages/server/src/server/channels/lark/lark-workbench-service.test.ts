@@ -316,6 +316,20 @@ it("marks Feishu chat and thread read positions separately and tolerates sync fa
       raw: { threadId: "omt_thread" },
     },
   });
+  await s.service.store.ingest({
+    accountId: s.account.id,
+    accountVersion: s.account.version,
+    userId: "1",
+    source: "realtime",
+    message: {
+      ...message("303"),
+      chatId: "10",
+      chatType: 1,
+      fromId: "2",
+      threadId: "303",
+      raw: { threadId: "303" },
+    },
+  });
   const listed = await s.service.manage("r", {
     op: "matters",
     accountId: s.account.id,
@@ -332,8 +346,8 @@ it("marks Feishu chat and thread read positions separately and tolerates sync fa
   expect(s.markRead).toHaveBeenCalledTimes(2);
   expect(s.markRead).toHaveBeenCalledWith({
     chatId: "10",
-    messageIds: ["301"],
-    maxPosition: 301,
+    messageIds: ["301", "303"],
+    maxPosition: 303,
   });
   expect(s.markRead).toHaveBeenCalledWith({
     chatId: "10",

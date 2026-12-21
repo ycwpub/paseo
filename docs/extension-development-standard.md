@@ -8,6 +8,14 @@ Owned：`packages/protocol/src/model-scenarios.ts`、`packages/app/src/model-sce
 
 验证：protocol 模型场景 3 个测试文件 27 项、server 模型场景/路由/定时任务/工作台 6 个测试文件 57 项、app 模型场景相关 5 个测试文件 58 项、Chromium 模型场景浏览器测试 13 项通过；`schedule-form-model.test.ts` 2 项既有语言断言（High/高）失败与本次改动无关。protocol/server typecheck 通过，app typecheck 仅剩既有 e2e 缺少 server dist 报错；改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
 
+## 2026-12-21 model-source-prune-stale
+
+模型源面板拆分两个同步入口：原「立即同步」更名为「仅同步新模型」，只刷新模型源缓存并合并新增/更新模型，不删除已配置的旧模型；新增「同步并删除旧模型」按钮，同步成功且该 Provider 的全部启用模型源均返回非空目录后，先返回 `staleModels` 预览，经确认弹窗列出待删模型（label · id）后再调用新 RPC `provider.model_sources.prune.request` 删除 `providers.<id>.models` 中已不在任何模型源中的条目。删除时保留 `additionalModels`、`modelAliases`（含别名目标模型）、`excludedModels`，并同步清理被删模型的 `modelLabels` 与 `shownModels`；任一模型源同步失败或无模型、或 Provider 无启用模型源时拒绝删除。`provider.model_sources.sync.response` 新增可选 `staleModels` 预览字段；新增 `provider.model_sources.prune.response`；权限均为 `daemon.manage` / `daemon.read`；新增能力门控 `server_info.features.modelSourcePrune`，旧 Host 不显示删除按钮。
+
+Owned：`packages/server/src/server/agent/model-sources/{stale-models.ts,stale-models.test.ts,rpc.ts,rpc.test.ts}`、`packages/protocol/src/messages.ts`、`packages/server/src/server/{session.ts,websocket-server.ts,authorization/operation-permissions.ts}`、`packages/client/src/daemon-client-core.ts`、`packages/app/src/provider-settings/internal/{model-sources-section.tsx,model-sources-section.test.tsx,model-source-sync-state.ts,model-source-sync-panel.tsx,model-source-prune-sheet.tsx}`、`packages/app/src/i18n/resources/model-management.ts`、`packages/protocol/{codegen/generated/ws-outbound.compile.ts,src/generated/validation/ws-outbound-schema-metadata.ts}`。
+
+验证：模型源/聚合器定向测试 8 文件 37 项（含新增 stale-models 4 项、rpc 5 项、面板 2 项、protocol 模型源 3 项）与 protocol outbound 校验 16 项通过；protocol/client 构建与 server typecheck 通过，app typecheck 仅剩既有 e2e 缺少 server dist 的 19 项报错；改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-21 model-aggregator-listen-host-restart
 
 聚合代理修改监听地址/端口后确保运行器重新绑定：配置页「保存并安装/重启」改为发送 `install` 动作而非 `save`；安装流程在服务已运行时先停止再启动（避免 Linux `systemctl --user start` 对 active 单元空操作）；保存配置检测到本机模式监听地址/端口变化且服务正在运行时同样重启并等待健康检查，其余配置修改不触发重启。修复手动把监听地址改为内网 IP 后运行器仍监听 `127.0.0.1`，导致健康检查失败与统一模型协调服务显示「聚合代理未运行」的问题。

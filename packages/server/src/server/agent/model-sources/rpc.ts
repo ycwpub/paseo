@@ -8,6 +8,21 @@ import type { ModelSourceService } from "./service.js";
 export interface ModelSourcesRpcDeps {
   emit(msg: SessionOutboundMessage): void;
   getService(): ModelSourceService | null;
+  staleModelIds?(provider: string, sourceModelIds: ReadonlySet<string>): string[];
+  pruneStaleModels?(
+    provider: string,
+    sourceModelIds: ReadonlySet<string>,
+  ): Promise<{ removed: string[] }>;
+}
+
+function healthySourceModelIds(service: ModelSourceService, provider: string): Set<string> | null {
+  const statuses = service.getStatus().filter((status) => status.provider === provider);
+  if (statuses.length === 0) return null;
+  if (statuses.some((status) => !status.ok || status.modelCount === 0)) return null;
+  const sourceModelIds = new Set(
+    (service.getModelsByProvider()[provider] ?? []).map((model) => model.id),
+  );
+  return sourceModelIds.size > 0 ? sourceModelIds : null;
 }
 
 export interface ModelSourceAgentRewriteResult {
@@ -50,6 +65,11 @@ export async function handleModelSourcesSyncRequest(
     const service = deps.getService();
     if (!service) throw new Error("Model sources are not enabled on this daemon");
     const reports = await service.sync({ provider: msg.provider, sourceId: msg.sourceId });
+    const sourceModelIds = msg.provider ? healthySourceModelIds(service, msg.provider) : null;
+    const staleModels =
+      msg.provider && sourceModelIds && deps.staleModelIds
+        ? deps.staleModelIds(msg.provider, sourceModelIds)
+        : undefined;
     deps.emit({
       type: "provider.model_sources.sync.response",
       payload: {
@@ -57,6 +77,7 @@ export async function handleModelSourcesSyncRequest(
         reports,
         sources: service.getStatus(),
         error: null,
+        ...(staleModels !== undefined ? { staleModels } : {}),
       },
     });
   } catch (error) {
@@ -66,6 +87,42 @@ export async function handleModelSourcesSyncRequest(
         requestId: msg.requestId,
         reports: [],
         sources: deps.getService()?.getStatus() ?? [],
+        error: error instanceof Error ? error.message : String(error),
+      },
+    });
+  }
+}
+
+export async function handleModelSourcesPruneRequest(
+  deps: ModelSourcesRpcDeps,
+  msg: Extract<SessionInboundMessage, { type: "provider.model_sources.prune.request" }>,
+): Promise<void> {
+  try {
+    const service = deps.getService();
+    if (!service) throw new Error("Model sources are not enabled on this daemon");
+    if (!deps.pruneStaleModels) throw new Error("Host does not support pruning stale models");
+    const statuses = service.getStatus().filter((status) => status.provider === msg.provider);
+    if (statuses.length === 0) throw new Error("该 Provider 没有启用的模型源");
+    if (statuses.some((status) => !status.ok || status.modelCount === 0)) {
+      throw new Error("模型源未全部同步成功或没有可用模型，已取消删除旧模型");
+    }
+    const sourceModelIds = healthySourceModelIds(service, msg.provider);
+    if (!sourceModelIds) throw new Error("模型源未全部同步成功或没有可用模型，已取消删除旧模型");
+    const result = await deps.pruneStaleModels(msg.provider, sourceModelIds);
+    deps.emit({
+      type: "provider.model_sources.prune.response",
+      payload: {
+        requestId: msg.requestId,
+        removed: result.removed,
+        error: null,
+      },
+    });
+  } catch (error) {
+    deps.emit({
+      type: "provider.model_sources.prune.response",
+      payload: {
+        requestId: msg.requestId,
+        removed: [],
         error: error instanceof Error ? error.message : String(error),
       },
     });

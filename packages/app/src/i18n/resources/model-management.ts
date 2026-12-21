@@ -8,7 +8,18 @@ export const modelManagementEnglish = {
     remove: "Remove",
     save: "Save",
     cancel: "Cancel",
-    syncNow: "Sync now",
+    syncNow: "Sync new models only",
+    syncAndPrune: "Sync and remove old models",
+    syncHint:
+      "Sync new models only adds or updates models from sources without deleting configured old models. Sync and remove old models also removes configured models that are no longer in any source; additional models, aliases and exclusions are kept.",
+    pruneConfirmTitle: "Remove old models",
+    pruneConfirmDescription:
+      "These {{count}} configured models are no longer in any model source. Confirming removes them from this provider's configured models. Additional models, aliases and exclusions are unchanged.",
+    pruneConfirmAction: "Remove {{count}} old models",
+    pruneNothing: "No configured models need to be removed.",
+    pruneResult: "Removed {{removed}} old models.",
+    pruneUnavailable:
+      "Model sources are not fully synced or returned no models; nothing was removed.",
     rewriteAgents: "Rewrite active agents",
     applyAlias: "Apply & rewrite",
     rewriteResult: "Rewrote {{rewritten}} active agents; skipped {{skipped}} archived agents.",
@@ -86,7 +97,17 @@ export const modelManagementChinese = {
     remove: "删除",
     save: "保存",
     cancel: "取消",
-    syncNow: "立即同步",
+    syncNow: "仅同步新模型",
+    syncAndPrune: "同步并删除旧模型",
+    syncHint:
+      "仅同步新模型只新增或更新模型源里的模型，不删除已配置的旧模型；同步并删除旧模型会额外删除已不在任何模型源中的已配置模型，手动添加的模型、别名和排除列表保持不变。",
+    pruneConfirmTitle: "删除旧模型",
+    pruneConfirmDescription:
+      "以下 {{count}} 个已配置模型已不在任何模型源中，确认后将从此 Provider 的已配置模型中删除。手动添加的模型、别名和排除列表不受影响。",
+    pruneConfirmAction: "删除 {{count}} 个旧模型",
+    pruneNothing: "没有需要删除的旧模型。",
+    pruneResult: "已删除 {{removed}} 个旧模型。",
+    pruneUnavailable: "模型源未全部同步成功或没有可用模型，未删除任何旧模型。",
     rewriteAgents: "改写活跃 Agent",
     applyAlias: "应用并改写",
     rewriteResult: "已改写 {{rewritten}} 个活跃 Agent，跳过 {{skipped}} 个归档 Agent。",

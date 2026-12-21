@@ -140,11 +140,16 @@ import {
   loadAgentHistory,
 } from "./agent/agent-loading.js";
 import {
+  handleModelSourcesPruneRequest,
   handleModelSourcesRewriteAgentsRequest,
   handleModelSourcesStatusRequest,
   handleModelSourcesSyncRequest,
   rewriteAgentsForModelAliases,
 } from "./agent/model-sources/rpc.js";
+import {
+  buildPruneStaleModelsPatch,
+  staleConfiguredModelIds,
+} from "./agent/model-sources/stale-models.js";
 import {
   sendPromptToAgent,
   waitForAgentRunStartWithTimeout,
@@ -4601,6 +4606,24 @@ export class Session {
     return {
       emit: (msg: Parameters<Session["emit"]>[0]) => this.emit(msg),
       getService: () => this.providerSnapshotManager.getModelSourceService(),
+      staleModelIds: (provider: string, sourceModelIds: ReadonlySet<string>) =>
+        staleConfiguredModelIds(this.daemonConfigStore.get().providers[provider], sourceModelIds),
+      pruneStaleModels: async (provider: string, sourceModelIds: ReadonlySet<string>) => {
+        let removed: string[] = [];
+        await this.daemonConfigStore.patch((current) => {
+          const result = buildPruneStaleModelsPatch(current.providers[provider], sourceModelIds);
+          if (!result) return {};
+          removed = result.removed;
+          return { providers: { [provider]: result.patch } };
+        });
+        if (removed.length > 0) {
+          this.sessionLogger.info(
+            { provider, removed: removed.length },
+            "Pruned stale configured models",
+          );
+        }
+        return { removed };
+      },
     };
   }
 
@@ -4632,6 +4655,8 @@ export class Session {
         return handleModelSourcesStatusRequest(this.modelSourcesRpcDeps(), msg);
       case "provider.model_sources.sync.request":
         return handleModelSourcesSyncRequest(this.modelSourcesRpcDeps(), msg);
+      case "provider.model_sources.prune.request":
+        return handleModelSourcesPruneRequest(this.modelSourcesRpcDeps(), msg);
       case "provider.model_sources.rewrite_agents.request":
         return handleModelSourcesRewriteAgentsRequest(
           this.modelSourcesRpcDeps(),

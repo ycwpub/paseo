@@ -8,15 +8,17 @@ import type {
   ModelSourceFormat,
   ModelSourceMapping,
   ModelSourceStatus,
-  ModelSourceSyncReport,
 } from "@getpaseo/protocol/model-sources";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { SelectField } from "@/components/ui/select-field";
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
+import { useModelSourceSyncState } from "./model-source-sync-state";
+import { ModelSourceSyncPanel } from "./model-source-sync-panel";
 
 interface DraftSource {
   id: string;
@@ -142,7 +144,9 @@ export function ModelSourcesSection({
   const { t: rawT } = useTranslation();
   const t = rawT as unknown as (key: string, options?: Record<string, unknown>) => string;
   const supported = useHostFeature(serverId, "modelSources");
+  const canPrune = useHostFeature(serverId, "modelSourcePrune");
   const { config, patchConfig } = useDaemonConfig(serverId);
+  const { refresh: refreshSnapshot } = useProvidersSnapshot(serverId);
   const client = useHostRuntimeClient(serverId);
   const providerConfig = config?.providers?.[provider];
   const savedSources = useMemo(
@@ -154,11 +158,27 @@ export function ModelSourcesSection({
   const [draft, setDraft] = useState<DraftSource | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
-  const [statuses, setStatuses] = useState<ModelSourceStatus[]>([]);
-  const [syncError, setSyncError] = useState<string | null>(null);
-  const [syncing, setSyncing] = useState(false);
-  const [reports, setReports] = useState<ModelSourceSyncReport[]>([]);
   const [rewriteMessage, setRewriteMessage] = useState<string | null>(null);
+  const {
+    statuses,
+    setStatuses,
+    reports,
+    syncing,
+    syncError,
+    setSyncError,
+    pruneMessage,
+    pruneTargets,
+    syncNow,
+    syncAndPreviewPrune,
+    confirmPrune,
+    closePrune,
+  } = useModelSourceSyncState({
+    client,
+    provider,
+    configuredModels: providerConfig?.models,
+    refreshSnapshot,
+    t,
+  });
 
   useEffect(() => {
     setSources(savedSources);
@@ -169,7 +189,7 @@ export function ModelSourcesSection({
     const result = await client.getModelSourcesStatus();
     if (result.error) throw new Error(result.error);
     setStatuses(result.sources.filter((status) => status.provider === provider));
-  }, [client, provider]);
+  }, [client, provider, setStatuses]);
 
   useEffect(() => {
     void loadStatus().catch(() => undefined);
@@ -210,23 +230,6 @@ export function ModelSourcesSection({
     [saveSources, sources],
   );
 
-  const syncNow = useCallback(async () => {
-    if (!client) return;
-    setSyncing(true);
-    setSyncError(null);
-    setRewriteMessage(null);
-    try {
-      const result = await client.syncModelSources({ provider });
-      if (result.error) throw new Error(result.error);
-      setStatuses(result.sources.filter((status) => status.provider === provider));
-      setReports(result.reports);
-    } catch (error) {
-      setSyncError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setSyncing(false);
-    }
-  }, [client, provider]);
-
   const rewriteAgents = useCallback(
     async (aliasMap: Record<string, string>) => {
       if (!client || Object.keys(aliasMap).length === 0) return;
@@ -244,7 +247,7 @@ export function ModelSourcesSection({
         setSyncError(error instanceof Error ? error.message : String(error));
       }
     },
-    [client, provider, t],
+    [client, provider, setSyncError, t],
   );
 
   const applySuggestion = useCallback(
@@ -422,87 +425,31 @@ export function ModelSourcesSection({
         </View>
       ) : null}
 
-      <View style={styles.actions}>
-        {!draft ? (
-          <Button
-            variant="outline"
-            size="sm"
-            onPress={() => {
-              setEditingId(null);
-              setDraft(emptyDraft());
-              setFormError(null);
-            }}
-            testID="model-source-add"
-          >
-            {t("modelSources.add")}
-          </Button>
-        ) : null}
-        <Button
-          variant="default"
-          size="sm"
-          loading={syncing}
-          disabled={!client || syncing}
-          onPress={() => void syncNow()}
-          testID="model-source-sync"
-        >
-          {t("modelSources.syncNow")}
-        </Button>
-        {Object.keys(aliases).length > 0 ? (
-          <Button
-            variant="outline"
-            size="sm"
-            onPress={() => void rewriteAgents(aliases)}
-            testID="model-source-rewrite-agents"
-          >
-            {t("modelSources.rewriteAgents")}
-          </Button>
-        ) : null}
-      </View>
-
-      {syncError ? (
-        <Text accessibilityRole="alert" style={styles.error} testID="model-source-error">
-          {syncError}
-        </Text>
-      ) : null}
-      {rewriteMessage ? (
-        <Text style={styles.hint} testID="model-source-rewrite-result">
-          {rewriteMessage}
-        </Text>
-      ) : null}
-      {suggestions.length > 0 ? (
-        <SettingsCard>
-          {suggestions.map((suggestion) => (
-            <SettingsRow
-              key={`${suggestion.sourceId}-${suggestion.from}-${suggestion.to}`}
-              label={`${suggestion.from} → ${suggestion.to}`}
-              hint={suggestion.reason}
-            >
-              <Button
-                size="sm"
-                variant="outline"
-                onPress={() => void applySuggestion(suggestion.from, suggestion.to)}
-                testID={`model-source-apply-alias-${suggestion.from}`}
-              >
-                {t("modelSources.applyAlias")}
-              </Button>
-            </SettingsRow>
-          ))}
-        </SettingsCard>
-      ) : null}
-      {reports.length > 0 ? (
-        <Text style={styles.hint} testID="model-source-last-sync">
-          {reports
-            .map((report) =>
-              t("modelSources.syncSummary", {
-                source: report.sourceId,
-                added: report.added.length,
-                removed: report.removed.length,
-                updated: report.updated.length,
-              }),
-            )
-            .join("\n")}
-        </Text>
-      ) : null}
+      <ModelSourceSyncPanel
+        showAdd={!draft}
+        onAdd={() => {
+          setEditingId(null);
+          setDraft(emptyDraft());
+          setFormError(null);
+        }}
+        clientReady={Boolean(client)}
+        canPrune={canPrune}
+        sourceCount={sources.length}
+        aliases={aliases}
+        syncing={syncing}
+        syncError={syncError}
+        pruneMessage={pruneMessage}
+        rewriteMessage={rewriteMessage}
+        pruneTargets={pruneTargets}
+        reports={reports}
+        suggestions={suggestions}
+        onSync={() => void syncNow()}
+        onSyncAndPrune={() => void syncAndPreviewPrune()}
+        onRewriteAgents={(aliasMap) => void rewriteAgents(aliasMap)}
+        onApplySuggestion={(from, to) => void applySuggestion(from, to)}
+        onConfirmPrune={confirmPrune}
+        onClosePrune={closePrune}
+      />
     </SettingsSection>
   );
 }

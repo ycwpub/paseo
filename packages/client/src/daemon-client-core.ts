@@ -7505,6 +7505,23 @@ export class DaemonClientCore {
     });
   }
 
+  /** Remove configured models that are no longer present in any synced model source. */
+  async pruneStaleModels(options: {
+    provider: AgentProvider;
+    requestId?: string;
+  }): Promise<
+    Extract<SessionOutboundMessage, { type: "provider.model_sources.prune.response" }>["payload"]
+  > {
+    return this.sendNamespacedCorrelatedSessionRequest<"provider.model_sources.prune.response">({
+      requestId: options.requestId,
+      message: {
+        type: "provider.model_sources.prune.request",
+        provider: options.provider,
+      },
+      timeout: 30_000,
+    });
+  }
+
   /** Rewrite active agents bound to retired model IDs. Archived agents are skipped and reported. */
   async rewriteAgentsForModelAliases(
     provider: AgentProvider,

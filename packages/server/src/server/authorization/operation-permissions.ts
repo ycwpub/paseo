@@ -195,6 +195,7 @@ const INBOUND_PERMISSION = {
   "provider.installation.inspect.request": "daemon.read",
   "provider.model_sources.status.request": "daemon.manage",
   "provider.model_sources.sync.request": "daemon.manage",
+  "provider.model_sources.prune.request": "daemon.manage",
   "provider.model_sources.rewrite_agents.request": "daemon.manage",
   "provider.installation.check_updates.request": "daemon.read",
   // Runs the provider's updater on the host.
@@ -531,6 +532,7 @@ const OUTBOUND_PERMISSION = {
   "provider.installation.inspect.response": "daemon.read",
   "provider.model_sources.status.response": "daemon.read",
   "provider.model_sources.sync.response": "daemon.read",
+  "provider.model_sources.prune.response": "daemon.read",
   "provider.model_sources.rewrite_agents.response": "daemon.read",
   "provider.installation.check_updates.response": "daemon.read",
   "provider.installation.update.response": "daemon.manage",

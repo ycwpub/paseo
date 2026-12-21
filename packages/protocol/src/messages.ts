@@ -2488,6 +2488,12 @@ export const ProviderModelSourcesSyncRequestMessageSchema = z.object({
   requestId: z.string(),
 });
 
+export const ProviderModelSourcesPruneRequestMessageSchema = z.object({
+  type: z.literal("provider.model_sources.prune.request"),
+  provider: AgentProviderSchema,
+  requestId: z.string(),
+});
+
 export const ProviderModelSourcesRewriteAgentsRequestMessageSchema = z.object({
   type: z.literal("provider.model_sources.rewrite_agents.request"),
   provider: AgentProviderSchema,
@@ -4364,6 +4370,7 @@ export type SessionInboundSchemaOptions = [
   typeof ProviderInstallationUpdateSubscribeRequestMessageSchema,
   typeof ProviderModelSourcesStatusRequestMessageSchema,
   typeof ProviderModelSourcesSyncRequestMessageSchema,
+  typeof ProviderModelSourcesPruneRequestMessageSchema,
   typeof ProviderModelSourcesRewriteAgentsRequestMessageSchema,
   typeof ProviderUsageListRequestMessageSchema,
   typeof UsageListReportsRequestMessageSchema,
@@ -4653,6 +4660,7 @@ export const SessionInboundMessageSchema: z.ZodDiscriminatedUnion<
   ProviderInstallationUpdateSubscribeRequestMessageSchema,
   ProviderModelSourcesStatusRequestMessageSchema,
   ProviderModelSourcesSyncRequestMessageSchema,
+  ProviderModelSourcesPruneRequestMessageSchema,
   ProviderModelSourcesRewriteAgentsRequestMessageSchema,
   ProviderUsageListRequestMessageSchema,
   UsageListReportsRequestMessageSchema,
@@ -5058,6 +5066,8 @@ export const ServerInfoStatusPayloadSchema = z
         providerInstallation: z.boolean().optional(),
         // COMPAT(modelSources): added in v0.20.0; hosts without it lack model source RPCs.
         modelSources: z.boolean().optional(),
+        // COMPAT(modelSourcePrune): added in v0.20.0; hosts without it lack stale-model prune RPC.
+        modelSourcePrune: z.boolean().optional(),
         // COMPAT(providersSnapshotCwd): added in v0.3.2, remove gate after 2027-02-10.
         providersSnapshotCwd: z.boolean().optional(),
         // COMPAT(directorySync): added in v0.3.x, remove gate after 2027-02-12.
@@ -8544,6 +8554,16 @@ export const ProviderModelSourcesSyncResponseMessageSchema = z.object({
     requestId: z.string(),
     reports: z.array(ModelSourceSyncReportSchema),
     sources: z.array(ModelSourceStatusSchema),
+    staleModels: z.array(z.string()).optional(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const ProviderModelSourcesPruneResponseMessageSchema = z.object({
+  type: z.literal("provider.model_sources.prune.response"),
+  payload: z.object({
+    requestId: z.string(),
+    removed: z.array(z.string()),
     error: z.string().nullable(),
   }),
 });
@@ -9570,6 +9590,7 @@ type SessionOutboundSchemaTuple = [
   typeof ProviderInstallationUpdateClearedMessageSchema,
   typeof ProviderModelSourcesStatusResponseMessageSchema,
   typeof ProviderModelSourcesSyncResponseMessageSchema,
+  typeof ProviderModelSourcesPruneResponseMessageSchema,
   typeof ProviderModelSourcesRewriteAgentsResponseMessageSchema,
   typeof ProviderUsageListResponseMessageSchema,
   typeof UsageListReportsUpdateMessageSchema,
@@ -9890,6 +9911,7 @@ export const SessionOutboundMessageSchema: z.ZodDiscriminatedUnion<
   ProviderInstallationUpdateClearedMessageSchema,
   ProviderModelSourcesStatusResponseMessageSchema,
   ProviderModelSourcesSyncResponseMessageSchema,
+  ProviderModelSourcesPruneResponseMessageSchema,
   ProviderModelSourcesRewriteAgentsResponseMessageSchema,
   ProviderUsageListResponseMessageSchema,
   UsageListReportsUpdateMessageSchema,

@@ -71,7 +71,7 @@ import {
 import { LarkCommandIdentityTransport } from "./lark-command-identity-transport.js";
 import { commandArchiveProtected, commandRetention } from "./lark-command-retention.js";
 import { ensureUnarchivedAgentLoaded } from "../../agent/agent-loading.js";
-import type { ProjectRegistry } from "../../workspace-registry.js";
+import type { PersistedProjectRecord, ProjectRegistry } from "../../workspace-registry.js";
 import type { ProviderSnapshotManager } from "../../agent/provider-snapshot-manager.js";
 import type { LarkCommandConfig } from "@getpaseo/protocol/channel/lark/command-types";
 import { getLarkAudienceRuleTree } from "@getpaseo/protocol/channel/lark/rule-tree";
@@ -472,6 +472,10 @@ export type LarkChannelRequest = Extract<
 export interface LarkChannelServiceHost {
   createCommandHistoryTransport?: typeof createLarkHistoryTransport;
   getCommandProject?: ProjectRegistry["get"];
+  ensureBackgroundTaskProject?: (input: {
+    projectId: string;
+    displayName?: string;
+  }) => Promise<PersistedProjectRecord | null>;
   getCommandWorkspace?: import("../../workspace-registry.js").WorkspaceRegistry["get"];
   validateCommandAgent?: ProviderSnapshotManager["validateAgentConfiguration"];
   getCommandProvider?: ProviderSnapshotManager["getProvider"];
@@ -3590,12 +3594,12 @@ export class LarkChannelService {
   }
 
   async stop(): Promise<void> {
+    this.voiceStopped = true;
     this.workbench.stop();
     this.modelRouting.stop();
     await this.commandTasks.stop();
     this.substituteScanJobs.stop();
     this.originalsStopped = true;
-    this.voiceStopped = true;
     for (const timer of this.personalSubstituteTimers.values()) clearInterval(timer);
     this.personalSubstituteTimers.clear();
     for (const timer of this.scheduledIdentitySubstituteTasks.values()) clearTimeout(timer);
@@ -10649,15 +10653,30 @@ export class LarkChannelService {
     });
   }
 
+  private async resolveWorkbenchProject(input: {
+    projectId: string;
+    background?: boolean;
+  }): Promise<PersistedProjectRecord> {
+    let project = await this.host.getCommandProject?.(input.projectId);
+    if (!project && input.background === true) {
+      project =
+        (await this.host.ensureBackgroundTaskProject?.({
+          projectId: input.projectId,
+          displayName: "飞书工作台",
+        })) ?? undefined;
+    }
+    if (!project || project.archivedAt)
+      throw new LarkUserError("工作台 Project 已删除、归档或不可用。");
+    return project;
+  }
+
   private async workbenchTarget(
     input: Pick<
       WorkbenchAIInput,
-      "projectId" | "provider" | "model" | "modelScenarioId" | "assistantId"
+      "projectId" | "provider" | "model" | "modelScenarioId" | "assistantId" | "background"
     >,
   ): Promise<StoredLarkChannelConfig["target"]> {
-    const project = await this.host.getCommandProject?.(input.projectId);
-    if (!project || project.archivedAt)
-      throw new LarkUserError("工作台 Project 已删除、归档或不可用。");
+    const project = await this.resolveWorkbenchProject(input);
     const cwd =
       project.rootPath ?? resolveManagedProjectStorageRoot(this.paseoHome, input.projectId);
     let target: Extract<StoredLarkChannelConfig["target"], { kind: "workspace" }> =

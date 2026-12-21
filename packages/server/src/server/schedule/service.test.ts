@@ -1,4 +1,5 @@
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { statSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -40,6 +41,7 @@ import {
 } from "./service.js";
 import { ScheduleStore } from "./store.js";
 import { TaskLockService } from "../task-lock/service.js";
+import { ensureBackgroundTaskProject as ensureBackgroundTaskProjectRecord } from "../project/background-task-project.js";
 import { TaskLockCoordinator } from "../task-lock/coordinator.js";
 import { ForegroundPromptStart } from "../agent/agent-run-state.js";
 import type {
@@ -1225,6 +1227,106 @@ describe("ScheduleService", () => {
     now = new Date(now.getTime() + 60_000);
     const background = await runOnce(true);
     expect(background?.background).toBe(true);
+  });
+
+  test("background new-agent schedule restores a deleted managed Project before running", async () => {
+    const projectId = "prj_0123456789abcdef";
+    const managedRoot = join(tempDir, "projects", projectId);
+    const projectRegistry = new FileBackedProjectRegistry(
+      join(tempDir, "projects", "projects.json"),
+      createTestLogger(),
+    );
+    await projectRegistry.initialize();
+    const ensureBackgroundTaskProject = vi.fn(
+      async (input: { projectId: string; displayName?: string }) => {
+        await ensureBackgroundTaskProjectRecord({
+          paseoHome: tempDir,
+          projectId: input.projectId,
+          displayName: input.displayName,
+          projectRegistry,
+          logger: createTestLogger(),
+        });
+      },
+    );
+    const manager = new AgentManager({
+      logger: createTestLogger(),
+      clients: createTestAgentClients(),
+      registry: agentStorage,
+    });
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      ensureBackgroundTaskProject,
+      now: () => now,
+    });
+    const created = await service.create({
+      name: "nightly audit",
+      prompt: "check restored project",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: {
+        type: "new-agent",
+        config: {
+          provider: "claude",
+          model: "test-model",
+          cwd: managedRoot,
+          background: true,
+        },
+      },
+      maxRuns: 1,
+    });
+
+    await service.tick();
+
+    const inspected = await service.inspect(created.id);
+    expect(ensureBackgroundTaskProject).toHaveBeenCalledWith({
+      projectId,
+      displayName: "nightly audit",
+    });
+    expect(inspected.runs[0]?.status).toBe("succeeded");
+    expect(await projectRegistry.get(projectId)).toMatchObject({
+      projectId,
+      rootPath: null,
+      displayName: "nightly audit",
+      archivedAt: null,
+    });
+    expect(statSync(managedRoot).isDirectory()).toBe(true);
+  });
+
+  test("foreground new-agent schedule does not restore a deleted managed Project", async () => {
+    const projectId = "prj_abcdef0123456789";
+    const managedRoot = join(tempDir, "projects", projectId);
+    const ensureBackgroundTaskProject = vi.fn(async () => undefined);
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      ensureBackgroundTaskProject,
+      now: () => now,
+    });
+    const created = await service.create({
+      prompt: "foreground in deleted project",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: {
+        type: "new-agent",
+        config: {
+          provider: "claude",
+          model: "test-model",
+          cwd: managedRoot,
+        },
+      },
+    });
+
+    await service.tick();
+
+    const inspected = await service.inspect(created.id);
+    expect(ensureBackgroundTaskProject).not.toHaveBeenCalled();
+    expect(inspected.status).toBe("completed");
+    expect(inspected.runs[0]?.error).toContain("no longer exists");
   });
 
   test("archives the run workspace when scheduled agent creation fails before archive opt-out can preserve an agent", async () => {

@@ -42,7 +42,7 @@ export function workbenchAgentRunner(options: {
   target: (
     input: Pick<
       WorkbenchAIInput,
-      "projectId" | "provider" | "model" | "modelScenarioId" | "assistantId"
+      "projectId" | "provider" | "model" | "modelScenarioId" | "assistantId" | "background"
     >,
   ) => Promise<LarkChannelTarget>;
   resolve: (

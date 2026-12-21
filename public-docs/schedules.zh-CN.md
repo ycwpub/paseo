@@ -46,4 +46,4 @@ cron 是标准的节奏表示。CLI 接受 `5m` 或 `1h` 这样的简单预设�
 
 新建 Agent 的定时任务默认作为**前台任务**运行：每次运行创建的 Agent 会出现在默认任务列表、标签页与完成提醒中。可在定时任务表单关闭「后台任务」开关以保持前台，或开启后作为后台任务运行；后台任务不在默认任务列表中展示，也不触发完成提醒。
 
-在 CLI 中使用 `--no-background` / `--background`，通过 MCP 传入 `background: false` / `true`。存储的选项是 `target.config.background`，一个布尔值，省略时默认为 `false`（前台）。
+在 CLI 中使用 `--no-background` / `--background`，通过 MCP 传入 `background: false` / `true`。存储的选项是 `target.config.background`，一个布尔值，省略时默认为 `false`（前台）。后台定时任务如果指向已删除的托管 Project 目录，会在下次运行前沿用原 projectId 自动重建该托管 Project；前台任务和归档 Project 不自动重建。

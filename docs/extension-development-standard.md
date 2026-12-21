@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-21 background-task-project-auto-restore
+
+后台任务（飞书工作台事项整理等 `background: true` 工作台任务、后台 Agent 工作区创建、后台定时任务）引用的 Project 被删除后，下一次执行前沿用原 projectId 自动重建为托管（无目录）Project：恢复 `~/.paseo/projects/<projectId>` 目录与默认 `paseo.json`，并发重建合并为一次写入，并广播 project 更新；已有 Project（含归档）保持原状，归档仍按不可用处理，前台任务与前台工作区创建不触发自动重建。同时修复飞书渠道停止期间保留的语音总结回调仍会广播的问题：`stop()` 在任何 await 之前先置 `voiceStopped`。
+
+Owned：`packages/server/src/server/project/{background-task-project.ts,background-task-project.test.ts}`、`packages/server/src/server/channels/lark/{lark-channel-service.ts,lark-channel-service.test.ts,lark-workbench-agent.ts}`、`packages/server/src/server/session/workspace-provisioning/{workspace-provisioning-service.ts,workspace-provisioning-service.test.ts}`、`packages/server/src/server/schedule/{service.ts,service.test.ts}`、`packages/server/src/server/bootstrap.ts`；文档 `docs/lark-workbench.md`、`public-docs/schedules.zh-CN.md`。
+
+验证：Project 重建 4 项、工作区创建 66 项、定时任务 86 项、飞书工作台 Agent/服务 55 项、飞书渠道 `voice changed uses persisted service facts...` 及新增 2 项定向测试通过；`lark-channel-service.test.ts` 全量运行仍剩既有 `command delivery records the actual transport error...` 在未改动基线上同样失败；`@getpaseo/server` typecheck、改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-21 lark-matter-summary-background-migration
 
 飞书工作台事项总结 Agent 在复用持久化绑定时校验 `background` 是否与账号 `matterSummaryBackground` 设置一致；旧版本创建的前台绑定在升级后首次总结时自动改为新建后台 Agent 并更新绑定，避免默认后台设置对已有事项不生效。

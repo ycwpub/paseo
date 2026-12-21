@@ -24,6 +24,7 @@ import { type BoundCreateAgentCommand, formatProviderModel } from "../agent/crea
 import { buildAssistantInitialPrompt } from "../assistants/assistant-prompt.js";
 import type { AssistantStore } from "../assistants/assistant-store.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
+import { getManagedProjectIdForSourceDirectory } from "../project/managed-project-source-identity.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../worktree-session.js";
 import { ScheduleStore } from "./store.js";
 export { InvalidScheduleIdError } from "./store.js";
@@ -480,6 +481,10 @@ export interface ScheduleServiceOptions {
     input: ScheduleWorkspaceCreateInput,
   ) => Promise<CreatePaseoWorktreeWorkflowResult>;
   archiveWorkspace: (workspaceId: string) => Promise<void>;
+  ensureBackgroundTaskProject?: (input: {
+    projectId: string;
+    displayName?: string;
+  }) => Promise<unknown>;
   assistantStore?: Pick<AssistantStore, "get">;
   workflowService?: {
     runScript: (input: {
@@ -518,6 +523,9 @@ export class ScheduleService {
     input: ScheduleWorkspaceCreateInput,
   ) => Promise<CreatePaseoWorktreeWorkflowResult>;
   private readonly archiveWorkspace: (workspaceId: string) => Promise<void>;
+  private readonly ensureBackgroundTaskProject:
+    | ((input: { projectId: string; displayName?: string }) => Promise<unknown>)
+    | undefined;
   private readonly assistantStore: Pick<AssistantStore, "get"> | null;
   private readonly workflowService: ScheduleServiceOptions["workflowService"];
   private readonly now: () => Date;
@@ -548,6 +556,7 @@ export class ScheduleService {
     this.createDirectoryWorkspace = options.createDirectoryWorkspace;
     this.createPaseoWorktreeWorkspace = options.createPaseoWorktreeWorkspace;
     this.archiveWorkspace = options.archiveWorkspace;
+    this.ensureBackgroundTaskProject = options.ensureBackgroundTaskProject;
     this.assistantStore = options.assistantStore ?? null;
     this.workflowService = options.workflowService ?? null;
     this.now = options.now ?? (() => new Date());
@@ -1408,6 +1417,15 @@ export class ScheduleService {
     const config = schedule.target.type === "new-agent" ? schedule.target.config : null;
     if (!config) {
       throw new Error(`Schedule ${schedule.id} target changed during execution`);
+    }
+    if (config.background === true) {
+      const managedProjectId = getManagedProjectIdForSourceDirectory(this.paseoHome, config.cwd);
+      if (managedProjectId) {
+        await this.ensureBackgroundTaskProject?.({
+          projectId: managedProjectId,
+          displayName: schedule.name?.trim() || undefined,
+        });
+      }
     }
     await this.assertScheduleCwdDirectory(config.cwd, "Working directory");
     const assistantContext = this.resolveNewAgentAssistantContext(config, schedule.prompt);

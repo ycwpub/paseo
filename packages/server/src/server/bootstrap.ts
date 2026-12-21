@@ -162,6 +162,7 @@ import {
   loadOrCreateMitmCa,
 } from "./project-call-permissions/project-mitm-ca.js";
 import { subscribeProjectHttpPolicyChanges } from "./project/project-config-storage.js";
+import { ensureBackgroundTaskProject as ensureBackgroundTaskProjectRecord } from "./project/background-task-project.js";
 import { subscribeProjectArchiveChanges } from "./project/project-config-storage.js";
 import { ProjectAutoArchiveSettings } from "./project/project-auto-archive.js";
 import { ProjectQuietCompletionResolver } from "./project/project-quiet-completion.js";
@@ -3448,6 +3449,23 @@ async function assemblePaseoDaemon({
         providerSnapshotManager.getAgentManagerProviderState().clients[provider]?.capabilities
           .supportsMcpServers === true,
       getCommandProject: (projectId) => projectRegistry.get(projectId),
+      ensureBackgroundTaskProject: async (input) => {
+        try {
+          return await ensureBackgroundTaskProjectRecord({
+            paseoHome: config.paseoHome,
+            projectId: input.projectId,
+            displayName: input.displayName,
+            projectRegistry,
+            logger,
+          });
+        } catch (error) {
+          logger.warn(
+            { err: error, projectId: input.projectId },
+            "Failed to recreate deleted Project for background task",
+          );
+          return null;
+        }
+      },
       getCommandWorkspace: (workspaceId) => workspaceRegistry.get(workspaceId),
       validateCommandAgent: (input) => providerSnapshotManager.validateAgentConfiguration(input),
       getCommandProvider: (input) => providerSnapshotManager.getProvider(input),
@@ -3843,6 +3861,22 @@ async function assemblePaseoDaemon({
     createDirectoryWorkspace: createScheduleLocalWorkspaceExternal,
     createPaseoWorktreeWorkspace: createSchedulePaseoWorktreeExternal,
     archiveWorkspace: archiveScheduleWorkspaceExternal,
+    ensureBackgroundTaskProject: async (input) => {
+      try {
+        await ensureBackgroundTaskProjectRecord({
+          paseoHome: config.paseoHome,
+          projectId: input.projectId,
+          displayName: input.displayName,
+          projectRegistry,
+          logger,
+        });
+      } catch (error) {
+        logger.warn(
+          { err: error, projectId: input.projectId },
+          "Failed to recreate deleted Project for scheduled background task",
+        );
+      }
+    },
     assistantStore,
     workflowService,
     taskLockCoordinator,

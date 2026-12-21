@@ -12,7 +12,7 @@ export class LarkUserIdentityRpcClient {
   constructor(private readonly request: FeatureRpcRequest) {}
   manage(action: LarkUserIdentityAction, options: LarkUserIdentityRequestOptions = {}) {
     let timeout = 60_000;
-    if (action.op === "user_search") timeout = 20_000;
+    if (action.op === "user_search" || action.op === "p2p_chat") timeout = 20_000;
     if (action.op === "chats") {
       if (action.query !== undefined) timeout = 20_000;
       else if (!action.background && !action.queryId && !action.cancel) timeout = 900_000;

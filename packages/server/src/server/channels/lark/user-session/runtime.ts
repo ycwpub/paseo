@@ -375,6 +375,26 @@ export class LarkUserRuntime {
       }));
   }
 
+  async p2pChat(accountId: string, userId: string): Promise<LarkUserChat> {
+    this.requireConnection(accountId);
+    const connection = this.connections.get(accountId)!;
+    if (!connection.client.createP2PChat)
+      throw new LarkUserError("当前连接不支持按用户打开私聊，请更新 daemon。");
+    const chat = await connection.client.createP2PChat(userId);
+    this.requireConnection(accountId);
+    if (this.connections.get(accountId) !== connection)
+      throw new LarkUserError("账号连接已变化，请重新查询。");
+    if (!/^\d+$/u.test(chat.id)) throw new LarkUserError("飞书未返回有效的私聊会话。");
+    return {
+      id: chat.id,
+      name: chat.name || "",
+      type: "private",
+      memberCount: chat.memberCount || (chat.type === 1 ? 2 : 0),
+      nameResolved: Boolean(chat.name),
+      counterpartId: userId,
+    };
+  }
+
   async searchUsers(accountId: string, queries: string[]) {
     this.requireConnection(accountId);
     const connection = this.connections.get(accountId)!;

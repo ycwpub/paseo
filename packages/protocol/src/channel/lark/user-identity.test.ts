@@ -58,6 +58,30 @@ describe("personal substitute protocol", () => {
       }).payload.users,
     ).toEqual(users);
   });
+  it("accepts P2P chat lookups by numeric user ID and returns the resolved chat", () => {
+    const action = { op: "p2p_chat", accountId: "a", userId: "6709267287976706308" };
+    const request = { type: "channel.lark.user_identity.manage.request", requestId: "r", action };
+    expect(LarkUserIdentityRequestSchema.parse(request).action).toEqual(action);
+    expect(
+      LarkUserIdentityRequestSchema.safeParse({
+        ...request,
+        action: { ...action, userId: "ou_application_open_id" },
+      }).success,
+    ).toBe(false);
+    const p2pChat = {
+      id: "6709277967958147336",
+      name: "",
+      type: "private",
+      memberCount: 1,
+      counterpartId: "6709267287976706308",
+    };
+    expect(
+      LarkUserIdentityResponseSchema.parse({
+        type: "channel.lark.user_identity.manage.response",
+        payload: { requestId: "r", accounts: [], modes: [], error: null, p2pChat },
+      }).payload.p2pChat,
+    ).toEqual(p2pChat);
+  });
   it("preserves optional group-only scope on both requests and query responses", () => {
     const action = { op: "chats", accountId: "personal-1", background: true, groupsOnly: true };
     expect(

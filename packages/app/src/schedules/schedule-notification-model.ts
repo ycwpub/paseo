@@ -68,7 +68,7 @@ export function buildScheduleNotification(
   if (!draft.identityId) throw new Error("请选择发送身份");
   if (!draft.chatId.trim()) throw new Error("请选择或填写接收对象");
   if (draft.channel === "lark-user" && !/^\d+$/.test(draft.chatId))
-    throw new Error("飞书用户身份使用个人目录中的数字会话 ID");
+    throw new Error("飞书用户身份请选择接收对象");
   if (draft.channel === "lark-bot" && !draft.chatId.startsWith("oc_"))
     throw new Error("飞书机器人使用 oc_ 开头的 chat_id");
   const destination: ScheduleResultNotification["destination"] =

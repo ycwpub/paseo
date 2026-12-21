@@ -175,6 +175,11 @@ export const LarkUserIdentityActionSchema = z.discriminatedUnion("op", [
     cancel: z.boolean().optional(),
   }),
   z.object({
+    op: z.literal("p2p_chat"),
+    accountId: z.string(),
+    userId: PersonalId,
+  }),
+  z.object({
     op: z.literal("save"),
     modeId: z.string().optional(),
     mode: LarkUserModeInputSchema,
@@ -232,6 +237,7 @@ export const LarkUserIdentityResponseSchema = z.object({
     tasks: z.array(LarkUserTaskSchema).optional(),
     login: LarkUserLoginSchema.optional(),
     chats: z.array(LarkUserChatSchema).optional(),
+    p2pChat: LarkUserChatSchema.optional(),
     users: z
       .array(z.object({ id: PersonalId, name: z.string(), email: z.string().optional() }))
       .optional(),

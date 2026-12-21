@@ -119,9 +119,12 @@ async function readStreamBytes(stream: NodeJS.ReadableStream, limit: number): Pr
 
 function matterReadThreadId(message: LarkWorkbenchMessage): string {
   const rawThreadId = typeof message.raw?.threadId === "string" ? message.raw.threadId.trim() : "";
-  if (rawThreadId) return rawThreadId;
-  // 普通群引用回复也会带 rootId，只有真实 threadId 才按话题已读上报。
-  return message.threadId && message.threadId !== message.rootId ? message.threadId : "";
+  const threadId = (message.threadId ?? "").trim() || rawThreadId;
+  if (!threadId) return "";
+  // 网页协议里顶层消息也会带 threadId = 自身消息 ID，但没有 thread_entity；
+  // 按话题已读会被网关以 no thread_entity 拒绝，应走会话级 maxPosition。
+  if (threadId === message.messageId) return "";
+  return threadId;
 }
 
 function matterReadGroups(

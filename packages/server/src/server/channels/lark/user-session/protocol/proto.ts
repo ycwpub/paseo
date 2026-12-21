@@ -526,7 +526,8 @@ export const encodePutReadMessagesRequest = (input: LarkMarkReadInput): Buffer =
   encodeObject("messages.PutReadMessagesRequest", {
     chatId: input.chatId,
     ...(input.messageIds?.length ? { messageIds: input.messageIds } : {}),
-    ...(input.maxPosition !== undefined ? { maxPosition: input.maxPosition } : {}),
+    // 网页端把 maxPosition 视为必填，话题已读默认传 -1；缺字段会被网关拒绝为 PB payload unmarshal failed。
+    maxPosition: input.maxPosition ?? -1,
     ...(input.threadId ? { threadId: input.threadId } : {}),
     ...(input.threadMaxPosition !== undefined
       ? { threadMaxPosition: input.threadMaxPosition }

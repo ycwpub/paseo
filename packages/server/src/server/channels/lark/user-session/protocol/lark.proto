@@ -373,13 +373,14 @@ message messages {
   }
   message PullMessagesByPositionsResponse { map<int32, entities.Message> messages = 1; }
   // x-command 40 PUT_READ_MESSAGES，字段来自 Lark 147.0.7727.149 网页端 proto 定义。
+  // maxPosition 在网页端定义里是必填（默认 -1），缺少时网关会报 PB payload in packet unmarshal failed。
   message PutReadMessagesRequest {
     string chatId = 1;
     repeated string messageIds = 2;
     int32 maxPosition = 3;
     string threadId = 4;
     int32 threadMaxPosition = 5;
-    repeated int64 foldIds = 6;
+    repeated int64 foldIds = 6 [packed = false];
   }
   message PutReadMessagesResponse {
     int32 lastMessagePosition = 1;

@@ -1,9 +1,14 @@
 import {
+  MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_PERCENTILE,
+  MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_TIERS,
+  MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_UPDATE_INTERVAL_MS,
+  MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_WINDOW_MS,
   MODEL_AGGREGATOR_DEFAULT_OUTPUT_RESERVE_TOKENS,
   MODEL_AGGREGATOR_DEFAULT_PORT,
   MODEL_AGGREGATOR_DEFAULT_QUOTA_MAX_WAIT_MS,
   MODEL_AGGREGATOR_DEFAULT_QUOTA_SAFETY_RATIO,
   MODEL_AGGREGATOR_MAX_BODY_BYTES,
+  MODEL_AGGREGATOR_MAX_DYNAMIC_CONCURRENCY_TIERS,
   MODEL_AGGREGATOR_MAX_MODEL_CONCURRENCY,
   MODEL_AGGREGATOR_MAX_QUOTA_WAIT_MS,
   MODEL_AGGREGATOR_MODEL_PRIORITY_MAX,
@@ -73,6 +78,11 @@ export interface AggregatorTargetDraft {
 
 export type AggregatorQuotaCoordinatorMode = "local" | "client" | "host";
 
+export interface AggregatorDynamicConcurrencyTierDraft {
+  usageRatePercent: string;
+  concurrency: string;
+}
+
 export interface AggregatorRouteDraft {
   id: string;
   name: string;
@@ -101,6 +111,11 @@ export interface AggregatorFormState {
   quotaMaxWaitMs: string;
   quotaSafetyRatio: string;
   quotaOutputReserveTokens: string;
+  quotaDynamicConcurrencyEnabled: boolean;
+  quotaDynamicUpdateIntervalMinutes: string;
+  quotaDynamicWindowMinutes: string;
+  quotaDynamicPercentile: string;
+  quotaDynamicTiers: AggregatorDynamicConcurrencyTierDraft[];
   quotaCoordinatorMode: AggregatorQuotaCoordinatorMode;
   quotaCoordinatorUrl: string;
   quotaCoordinatorServeHost: string;
@@ -212,6 +227,18 @@ export function createDefaultFormState(): AggregatorFormState {
     quotaMaxWaitMs: String(MODEL_AGGREGATOR_DEFAULT_QUOTA_MAX_WAIT_MS),
     quotaSafetyRatio: String(MODEL_AGGREGATOR_DEFAULT_QUOTA_SAFETY_RATIO),
     quotaOutputReserveTokens: String(MODEL_AGGREGATOR_DEFAULT_OUTPUT_RESERVE_TOKENS),
+    quotaDynamicConcurrencyEnabled: false,
+    quotaDynamicUpdateIntervalMinutes: String(
+      MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_UPDATE_INTERVAL_MS / 60_000,
+    ),
+    quotaDynamicWindowMinutes: String(
+      MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_WINDOW_MS / 60_000,
+    ),
+    quotaDynamicPercentile: String(MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_PERCENTILE),
+    quotaDynamicTiers: MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_TIERS.map((tier) => ({
+      usageRatePercent: String(tier.usageRatePercent),
+      concurrency: String(tier.concurrency),
+    })),
     quotaCoordinatorMode: "local",
     quotaCoordinatorUrl: "",
     quotaCoordinatorServeHost: "127.0.0.1",
@@ -475,6 +502,7 @@ export function targetFromDraft(draft: AggregatorTargetDraft): AggregatorTarget 
 }
 
 /** Build the save payload. `secrets` only contains newly typed non-empty secrets. */
+// oxlint-disable-next-line complexity -- Projects all quota, coordinator and dynamic concurrency drafts into one config payload.
 export function buildSavePayload(form: AggregatorFormState): {
   config: AggregatorConfig;
   secrets: Record<string, string>;
@@ -503,6 +531,13 @@ export function buildSavePayload(form: AggregatorFormState): {
   const outputReserveTokens = Number.parseInt(form.quotaOutputReserveTokens, 10);
   const coordinatorUrl = form.quotaCoordinatorUrl.trim();
   const servePort = Number.parseInt(form.quotaCoordinatorServePort, 10);
+  const dynamicIntervalMinutes = Number.parseInt(form.quotaDynamicUpdateIntervalMinutes, 10);
+  const dynamicWindowMinutes = Number.parseInt(form.quotaDynamicWindowMinutes, 10);
+  const dynamicPercentile = Number.parseFloat(form.quotaDynamicPercentile);
+  const dynamicTiers = form.quotaDynamicTiers.map((tier) => ({
+    usageRatePercent: Number.parseFloat(tier.usageRatePercent),
+    concurrency: Number.parseInt(tier.concurrency, 10),
+  }));
   const quota: NonNullable<AggregatorConfig["quota"]> = {
     enabled: form.quotaEnabled,
     concurrencyEnabled: form.quotaConcurrencyEnabled,
@@ -513,6 +548,23 @@ export function buildSavePayload(form: AggregatorFormState): {
     outputReserveTokens: Number.isFinite(outputReserveTokens)
       ? outputReserveTokens
       : MODEL_AGGREGATOR_DEFAULT_OUTPUT_RESERVE_TOKENS,
+    ...(form.quotaDynamicConcurrencyEnabled
+      ? {
+          dynamicConcurrency: {
+            enabled: true,
+            updateIntervalMs: Number.isFinite(dynamicIntervalMinutes)
+              ? dynamicIntervalMinutes * 60_000
+              : MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_UPDATE_INTERVAL_MS,
+            windowMs: Number.isFinite(dynamicWindowMinutes)
+              ? dynamicWindowMinutes * 60_000
+              : MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_WINDOW_MS,
+            percentile: Number.isFinite(dynamicPercentile)
+              ? dynamicPercentile
+              : MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_PERCENTILE,
+            tiers: dynamicTiers,
+          },
+        }
+      : {}),
     groups: [],
     ...(form.quotaCoordinatorMode === "client"
       ? {
@@ -555,7 +607,20 @@ function coordinatorModeFromQuota(
   return "local";
 }
 
+function dynamicTierDraftsFromConfig(
+  dynamic: NonNullable<AggregatorConfig["quota"]>["dynamicConcurrency"],
+): AggregatorDynamicConcurrencyTierDraft[] {
+  const tiers = dynamic?.tiers?.length
+    ? dynamic.tiers
+    : MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_TIERS;
+  return tiers.map((tier) => ({
+    usageRatePercent: String(tier.usageRatePercent),
+    concurrency: String(tier.concurrency),
+  }));
+}
+
 function quotaLimitsDraftFromStatus(quota: AggregatorConfig["quota"]) {
+  const dynamic = quota?.dynamicConcurrency;
   return {
     quotaEnabled: quota?.enabled ?? false,
     quotaConcurrencyEnabled: quota?.concurrencyEnabled ?? false,
@@ -564,6 +629,28 @@ function quotaLimitsDraftFromStatus(quota: AggregatorConfig["quota"]) {
     quotaOutputReserveTokens: String(
       quota?.outputReserveTokens ?? MODEL_AGGREGATOR_DEFAULT_OUTPUT_RESERVE_TOKENS,
     ),
+    quotaDynamicConcurrencyEnabled: dynamic?.enabled ?? false,
+    quotaDynamicUpdateIntervalMinutes: String(
+      Math.max(
+        1,
+        Math.round(
+          (dynamic?.updateIntervalMs ??
+            MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_UPDATE_INTERVAL_MS) / 60_000,
+        ),
+      ),
+    ),
+    quotaDynamicWindowMinutes: String(
+      Math.max(
+        1,
+        Math.round(
+          (dynamic?.windowMs ?? MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_WINDOW_MS) / 60_000,
+        ),
+      ),
+    ),
+    quotaDynamicPercentile: String(
+      dynamic?.percentile ?? MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_PERCENTILE,
+    ),
+    quotaDynamicTiers: dynamicTierDraftsFromConfig(dynamic),
   };
 }
 
@@ -1112,8 +1199,97 @@ function validateCoordinatorFields(form: AggregatorFormState): FormIssue[] {
   return issues;
 }
 
+function validateDynamicTierRows(tiers: AggregatorFormState["quotaDynamicTiers"]): FormIssue[] {
+  const issues: FormIssue[] = [];
+  if (tiers.length < 1 || tiers.length > MODEL_AGGREGATOR_MAX_DYNAMIC_CONCURRENCY_TIERS) {
+    issues.push({
+      field: "quotaDynamicTiers",
+      message: `动态并发度档位需为 1–${MODEL_AGGREGATOR_MAX_DYNAMIC_CONCURRENCY_TIERS} 行。`,
+    });
+  }
+  let previousPercent = -Infinity;
+  let previousConcurrency = Infinity;
+  for (const tier of tiers) {
+    const usageRatePercent = Number(tier.usageRatePercent);
+    if (
+      tier.usageRatePercent.trim() === "" ||
+      !Number.isFinite(usageRatePercent) ||
+      usageRatePercent < 0 ||
+      usageRatePercent > 100
+    ) {
+      issues.push({
+        field: "quotaDynamicTiers",
+        message: "档位的 token 使用率上限需在 0–100 之间。",
+      });
+    } else if (usageRatePercent <= previousPercent) {
+      issues.push({
+        field: "quotaDynamicTiers",
+        message: "动态并发度档位的 token 使用率上限必须严格递增。",
+      });
+      previousPercent = usageRatePercent;
+    } else {
+      previousPercent = usageRatePercent;
+    }
+    const concurrency = Number.parseInt(tier.concurrency, 10);
+    if (
+      !Number.isInteger(concurrency) ||
+      concurrency < 1 ||
+      concurrency > MODEL_AGGREGATOR_MAX_MODEL_CONCURRENCY
+    ) {
+      issues.push({
+        field: "quotaDynamicTiers",
+        message: `档位并发令牌需为 1–${MODEL_AGGREGATOR_MAX_MODEL_CONCURRENCY} 的整数。`,
+      });
+    } else if (concurrency > previousConcurrency) {
+      issues.push({
+        field: "quotaDynamicTiers",
+        message: "动态并发度档位必须随 token 使用率升高保持并发令牌不增。",
+      });
+      previousConcurrency = concurrency;
+    } else {
+      previousConcurrency = concurrency;
+    }
+  }
+  return issues;
+}
+
+function validateDynamicConcurrency(form: AggregatorFormState): FormIssue[] {
+  if (!form.quotaDynamicConcurrencyEnabled) return [];
+  const issues: FormIssue[] = [];
+  if (!form.quotaConcurrencyEnabled) {
+    issues.push({
+      field: "quotaDynamicConcurrency",
+      message: "启用动态并发度前需先启用任务并发度。",
+    });
+  }
+  const maxMinutes = MODEL_AGGREGATOR_MAX_QUOTA_WAIT_MS / 60_000;
+  const interval = Number.parseInt(form.quotaDynamicUpdateIntervalMinutes, 10);
+  if (!Number.isInteger(interval) || interval < 1 || interval > maxMinutes) {
+    issues.push({
+      field: "quotaDynamicUpdateIntervalMinutes",
+      message: `更新间隔需为 1–${maxMinutes} 分钟的整数。`,
+    });
+  }
+  const window = Number.parseInt(form.quotaDynamicWindowMinutes, 10);
+  if (!Number.isInteger(window) || window < 1 || window > maxMinutes) {
+    issues.push({
+      field: "quotaDynamicWindowMinutes",
+      message: `统计窗口需为 1–${maxMinutes} 分钟的整数。`,
+    });
+  }
+  const percentile = Number(form.quotaDynamicPercentile);
+  if (!Number.isFinite(percentile) || percentile < 1 || percentile > 100) {
+    issues.push({ field: "quotaDynamicPercentile", message: "分位需在 1–100 之间。" });
+  }
+  return [...issues, ...validateDynamicTierRows(form.quotaDynamicTiers)];
+}
+
 function validateQuota(form: AggregatorFormState): FormIssue[] {
-  return [...validateQuotaLimits(form), ...validateCoordinatorFields(form)];
+  return [
+    ...validateQuotaLimits(form),
+    ...validateDynamicConcurrency(form),
+    ...validateCoordinatorFields(form),
+  ];
 }
 
 /** Lightweight client-side validation; the daemon repeats the authoritative checks. */

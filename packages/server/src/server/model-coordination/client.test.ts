@@ -286,6 +286,47 @@ describe("ModelCoordinationClient", () => {
     client.close();
   });
 
+  it("stops single-model lock retries after five rounds even when max wait is longer", async () => {
+    vi.useFakeTimers();
+    const fetchImpl = vi.fn(async () => {
+      throw new Error("ECONNREFUSED");
+    });
+    const client = new ModelCoordinationClient({
+      settingsProvider: async () =>
+        settings({
+          fallbackLocal: true,
+          url: undefined,
+          secret: undefined,
+          lockWaitMs: 60_000,
+        }),
+      fetch: fetchImpl as unknown as typeof fetch,
+    });
+    const first = await client.acquireLock({ key: "model:rounds", limit: 1 });
+    let settled = false;
+    const pending = client
+      .acquireLockWithRetry({
+        key: "model:rounds",
+        limit: 1,
+        attemptTimeoutMs: 60_000,
+        retryIntervalMs: 60_000,
+        maxWaitMs: 10_000_000,
+      })
+      .catch((error) => {
+        settled = true;
+        throw error;
+      });
+    const assertion = expect(pending).rejects.toBeInstanceOf(ModelCoordinationTimeoutError);
+    await vi.advanceTimersByTimeAsync(0);
+    for (let round = 0; round < 8; round += 1) {
+      await vi.advanceTimersByTimeAsync(60_000);
+    }
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await assertion;
+    await first.release();
+    client.close();
+  });
+
   it("polls remote quota in slices and settles the granted lease", async () => {
     let acquireCalls = 0;
     const paths: string[] = [];

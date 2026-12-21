@@ -11,6 +11,24 @@ const d2: DefaultsNode = {
       k: "o",
       p: {
         concurrencyEnabled: { k: "d", v: false },
+        dynamicConcurrency: {
+          k: "o",
+          p: {
+            enabled: { k: "d", v: false },
+            updateIntervalMs: { k: "d", v: 3600000 },
+            windowMs: { k: "d", v: 3600000 },
+            percentile: { k: "d", v: 90 },
+            tiers: {
+              k: "d",
+              v: [
+                { usageRatePercent: 10, concurrency: 5 },
+                { usageRatePercent: 20, concurrency: 3 },
+                { usageRatePercent: 30, concurrency: 2 },
+                { usageRatePercent: 100, concurrency: 1 },
+              ],
+            },
+          },
+        },
         maxWaitMs: { k: "d", v: 86400000 },
         safetyRatio: { k: "d", v: 0.85 },
         outputReserveTokens: { k: "d", v: 4096 },

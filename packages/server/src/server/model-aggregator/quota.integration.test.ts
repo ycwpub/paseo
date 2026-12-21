@@ -1369,4 +1369,254 @@ describe("aggregator model task concurrency", () => {
       await mock.close();
     }
   }, 20000);
+
+  it("derives dynamic client concurrency grants from TPM tiers, clamps to static limits and downgrades immediately on a spike", async () => {
+    const mock = await startMockUpstream(async (_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(responsesSse(120));
+    });
+    const port = await freePort();
+    const secret = "coordination-secret";
+    const runtime = {
+      host: "127.0.0.1",
+      port,
+      maxBodyBytes: 1024 * 1024,
+      targets: [
+        {
+          id: "mock",
+          name: "Mock Ark",
+          baseUrl: `http://127.0.0.1:${mock.port}/v1`,
+          wireApis: ["responses"],
+          auth: { type: "bearer", secret: "upstream-key" },
+          modelQuotas: { "ep-dyn": 100 },
+          modelConcurrency: { "ep-dyn": 3 },
+        },
+      ],
+      routes: [
+        {
+          id: "r1",
+          name: "all",
+          enabled: true,
+          match: "wildcard",
+          pattern: "*",
+          priority: 100,
+          targetId: "mock",
+        },
+      ],
+      defaultTargetId: "mock",
+      quota: {
+        enabled: true,
+        concurrencyEnabled: true,
+        concurrencyOwner: "client",
+        maxWaitMs: 2000,
+        safetyRatio: 1,
+        outputReserveTokens: 10,
+        groups: [],
+        dynamicConcurrency: {
+          enabled: true,
+          updateIntervalMs: 600_000,
+          windowMs: 600_000,
+          percentile: 90,
+          tiers: [
+            { usageRatePercent: 10, concurrency: 5 },
+            { usageRatePercent: 30, concurrency: 2 },
+            { usageRatePercent: 100, concurrency: 1 },
+          ],
+        },
+      },
+      coordination: {
+        enabled: true,
+        secret,
+        fallbackLocal: true,
+        lockWaitMs: 1000,
+        tpmWaitMs: 1000,
+      },
+    };
+    const runner = await startRunner({ runtime, env: { AGGREGATOR_USAGE_BUCKET_MS: "50" } });
+    try {
+      const readGrants = async () => {
+        const response = await fetch(`${runner.baseUrl}/model/control/concurrency`, {
+          headers: { authorization: `Bearer ${secret}` },
+        });
+        expect(response.status).toBe(200);
+        return (await response.json()) as {
+          models: Array<{ key: string; limit: number; models: string[] }>;
+        };
+      };
+      expect((await readGrants()).models).toEqual([
+        { key: "turn:model:ep-dyn", limit: 3, models: ["ep-dyn"] },
+      ]);
+
+      const response = await fetch(
+        `${runner.baseUrl}/v1/responses`,
+        POST_JSON({ model: "ep-dyn", input: "hi" }),
+      );
+      expect(response.status).toBe(200);
+      await response.text();
+      await runner.waitForLog(
+        (entry) =>
+          entry.msg === "dynamic concurrency downgrade" &&
+          entry.key === "turn:model:ep-dyn" &&
+          entry.limit === 1,
+        "dynamic concurrency downgrade",
+      );
+      expect((await readGrants()).models).toEqual([
+        { key: "turn:model:ep-dyn", limit: 1, models: ["ep-dyn"] },
+      ]);
+
+      const lockPayload = JSON.stringify({
+        key: "turn:model:ep-dyn",
+        limit: 5,
+        ttlMs: 5000,
+        timeoutMs: 150,
+      });
+      const first = await fetch(`${runner.baseUrl}/model/control/locks/acquire`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
+        body: lockPayload,
+      });
+      const firstBody = (await first.json()) as { status: string; token?: string };
+      expect(firstBody.status).toBe("granted");
+      const second = await fetch(`${runner.baseUrl}/model/control/locks/acquire`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
+        body: lockPayload,
+      });
+      expect(((await second.json()) as { status: string }).status).toBe("timeout");
+      if (firstBody.token) {
+        await fetch(`${runner.baseUrl}/model/control/locks/release`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
+          body: JSON.stringify({ key: "turn:model:ep-dyn", token: firstBody.token }),
+        });
+      }
+    } finally {
+      await runner.close();
+      await mock.close();
+    }
+  }, 20000);
+
+  it("recalculates the dynamic tier from the p90 of per-minute usage samples on schedule", async () => {
+    let count = 0;
+    const mock = await startMockUpstream(async (_req, res) => {
+      count += 1;
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(responsesSse(count <= 9 ? 50 : 500));
+    });
+    const port = await freePort();
+    const secret = "coordination-secret";
+    const runtime = {
+      host: "127.0.0.1",
+      port,
+      maxBodyBytes: 1024 * 1024,
+      targets: [
+        {
+          id: "mock",
+          name: "Mock Ark",
+          baseUrl: `http://127.0.0.1:${mock.port}/v1`,
+          wireApis: ["responses"],
+          auth: { type: "bearer", secret: "upstream-key" },
+          modelQuotas: { "ep-p90": 1000 },
+        },
+      ],
+      routes: [
+        {
+          id: "r1",
+          name: "all",
+          enabled: true,
+          match: "wildcard",
+          pattern: "*",
+          priority: 100,
+          targetId: "mock",
+        },
+      ],
+      defaultTargetId: "mock",
+      quota: {
+        enabled: true,
+        concurrencyEnabled: true,
+        concurrencyOwner: "client",
+        maxWaitMs: 2000,
+        safetyRatio: 1,
+        outputReserveTokens: 10,
+        groups: [],
+        dynamicConcurrency: {
+          enabled: true,
+          updateIntervalMs: 1000,
+          windowMs: 60_000,
+          percentile: 90,
+          tiers: [
+            { usageRatePercent: 10, concurrency: 5 },
+            { usageRatePercent: 20, concurrency: 3 },
+            { usageRatePercent: 30, concurrency: 2 },
+            { usageRatePercent: 100, concurrency: 1 },
+          ],
+        },
+      },
+      coordination: {
+        enabled: true,
+        secret,
+        fallbackLocal: true,
+        lockWaitMs: 1000,
+        tpmWaitMs: 1000,
+      },
+    };
+    const runner = await startRunner({
+      runtime,
+      env: {
+        AGGREGATOR_USAGE_BUCKET_MS: "100",
+        AGGREGATOR_USAGE_RECENT_WINDOW_MS: "50",
+        AGGREGATOR_QUOTA_WINDOW_MS: "100",
+      },
+    });
+    try {
+      const readGrants = async () => {
+        const response = await fetch(`${runner.baseUrl}/model/control/concurrency`, {
+          headers: { authorization: `Bearer ${secret}` },
+        });
+        expect(response.status).toBe(200);
+        return (await response.json()) as {
+          models: Array<{ key: string; limit: number; models: string[] }>;
+        };
+      };
+      expect((await readGrants()).models).toEqual([
+        { key: "turn:model:ep-p90", limit: 5, models: ["ep-p90"] },
+      ]);
+      for (let index = 0; index < 10; index += 1) {
+        const response = await fetch(
+          `${runner.baseUrl}/v1/responses`,
+          POST_JSON({ model: "ep-p90", input: "hi" }),
+        );
+        expect(response.status).toBe(200);
+        await response.text();
+        if (index < 9) await sleep(120);
+      }
+      await runner.waitForLog(
+        (entry) =>
+          entry.msg === "dynamic concurrency downgrade" &&
+          entry.key === "turn:model:ep-p90" &&
+          entry.limit === 1,
+        "spike downgrade",
+      );
+      expect((await readGrants()).models).toEqual([
+        { key: "turn:model:ep-p90", limit: 1, models: ["ep-p90"] },
+      ]);
+      await sleep(1200);
+      expect((await readGrants()).models).toEqual([
+        { key: "turn:model:ep-p90", limit: 5, models: ["ep-p90"] },
+      ]);
+      const scheduleUpdate = await runner.waitForLog(
+        (entry) =>
+          entry.msg === "dynamic concurrency update" &&
+          entry.source === "schedule" &&
+          entry.key === "turn:model:ep-p90" &&
+          entry.previous === 1 &&
+          entry.limit === 5,
+        "scheduled p90 update",
+      );
+      expect(Number(scheduleUpdate.usageRatePercent)).toBeLessThanOrEqual(10);
+    } finally {
+      await runner.close();
+      await mock.close();
+    }
+  }, 20000);
 });

@@ -549,6 +549,74 @@ describe("aggregator form model", () => {
     expect(roundTripped.quotaCoordinatorSecretInput).toBe("");
   });
 
+  it("builds, validates and round-trips dynamic concurrency tiers", () => {
+    const form = validForm();
+    form.quotaEnabled = true;
+    form.quotaConcurrencyEnabled = true;
+    form.quotaDynamicConcurrencyEnabled = true;
+    form.quotaDynamicUpdateIntervalMinutes = "30";
+    form.quotaDynamicWindowMinutes = "120";
+    form.quotaDynamicPercentile = "95";
+    form.quotaDynamicTiers = [
+      { usageRatePercent: "10", concurrency: "5" },
+      { usageRatePercent: "25", concurrency: "2" },
+      { usageRatePercent: "100", concurrency: "1" },
+    ];
+    expect(validateForm(form)).toEqual([]);
+    const { config } = buildSavePayload(form);
+    expect(config.quota?.dynamicConcurrency).toEqual({
+      enabled: true,
+      updateIntervalMs: 1_800_000,
+      windowMs: 7_200_000,
+      percentile: 95,
+      tiers: [
+        { usageRatePercent: 10, concurrency: 5 },
+        { usageRatePercent: 25, concurrency: 2 },
+        { usageRatePercent: 100, concurrency: 1 },
+      ],
+    });
+    const roundTripped = formFromStatus({
+      config,
+      targets: [],
+      quotaSecretConfigured: false,
+    } as unknown as ModelAggregatorStatus);
+    expect(roundTripped.quotaDynamicConcurrencyEnabled).toBe(true);
+    expect(roundTripped.quotaDynamicUpdateIntervalMinutes).toBe("30");
+    expect(roundTripped.quotaDynamicWindowMinutes).toBe("120");
+    expect(roundTripped.quotaDynamicPercentile).toBe("95");
+    expect(roundTripped.quotaDynamicTiers).toEqual(form.quotaDynamicTiers);
+
+    const withoutConcurrency = validForm();
+    withoutConcurrency.quotaDynamicConcurrencyEnabled = true;
+    expect(validateForm(withoutConcurrency).map((issue) => issue.field)).toContain(
+      "quotaDynamicConcurrency",
+    );
+
+    const badTiers = validForm();
+    badTiers.quotaConcurrencyEnabled = true;
+    badTiers.quotaDynamicConcurrencyEnabled = true;
+    badTiers.quotaDynamicTiers = [
+      { usageRatePercent: "20", concurrency: "2" },
+      { usageRatePercent: "10", concurrency: "3" },
+    ];
+    const tierFields = validateForm(badTiers)
+      .filter((issue) => issue.field === "quotaDynamicTiers")
+      .map((issue) => issue.message);
+    expect(tierFields.join(";")).toMatch(/严格递增/);
+    expect(tierFields.join(";")).toMatch(/并发令牌不增/);
+
+    const badScalars = validForm();
+    badScalars.quotaConcurrencyEnabled = true;
+    badScalars.quotaDynamicConcurrencyEnabled = true;
+    badScalars.quotaDynamicUpdateIntervalMinutes = "0";
+    badScalars.quotaDynamicWindowMinutes = "99999";
+    badScalars.quotaDynamicPercentile = "101";
+    const scalarFields = validateForm(badScalars).map((issue) => issue.field);
+    expect(scalarFields).toContain("quotaDynamicUpdateIntervalMinutes");
+    expect(scalarFields).toContain("quotaDynamicWindowMinutes");
+    expect(scalarFields).toContain("quotaDynamicPercentile");
+  });
+
   it("parses legacy multiline helpers", () => {
     expect(parseModelRenames("a=b\nc=d")).toEqual({ renames: { a: "b", c: "d" }, errors: [] });
     expect(parseModelQuotas("ep=1000")).toEqual({ quotas: { ep: 1000 }, errors: [] });

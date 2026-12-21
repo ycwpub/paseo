@@ -304,6 +304,71 @@ const LOCK_COORDINATOR_PATHS = {
   health: `${COORDINATION_CONTROL_PREFIX}/locks/health`,
 };
 const CONCURRENCY_COORDINATOR_PATH = `${COORDINATION_CONTROL_PREFIX}/concurrency`;
+const USAGE_BUCKET_MS = (() => {
+  const configured = Number(process.env.AGGREGATOR_USAGE_BUCKET_MS);
+  return Number.isFinite(configured) && configured > 0 ? Math.floor(configured) : 60_000;
+})();
+const USAGE_RECENT_WINDOW_MS = (() => {
+  const configured = Number(process.env.AGGREGATOR_USAGE_RECENT_WINDOW_MS);
+  return Number.isFinite(configured) && configured > 0 ? Math.floor(configured) : 60_000;
+})();
+const USAGE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Per-model settled token history used by dynamic concurrency tiers. */
+class ModelUsageTracker {
+  constructor() {
+    this.buckets = new Map();
+  }
+
+  record(groupId, tokens) {
+    const id = String(groupId || "");
+    const value = Number(tokens);
+    if (!id || !Number.isFinite(value) || value <= 0) return;
+    const now = Date.now();
+    let bucket = this.buckets.get(id);
+    if (!bucket) {
+      bucket = { samples: new Map(), recent: [] };
+      this.buckets.set(id, bucket);
+    }
+    const slot = Math.floor(now / USAGE_BUCKET_MS) * USAGE_BUCKET_MS;
+    bucket.samples.set(slot, (bucket.samples.get(slot) || 0) + value);
+    bucket.recent.push({ at: now, tokens: value });
+    const recentCutoff = now - USAGE_RECENT_WINDOW_MS;
+    while (bucket.recent.length && bucket.recent[0].at <= recentCutoff) bucket.recent.shift();
+    const retentionCutoff = now - USAGE_RETENTION_MS;
+    for (const at of bucket.samples.keys()) {
+      if (at <= retentionCutoff) bucket.samples.delete(at);
+    }
+  }
+
+  recentTokens(groupId) {
+    const bucket = this.buckets.get(String(groupId || ""));
+    if (!bucket) return 0;
+    const cutoff = Date.now() - USAGE_RECENT_WINDOW_MS;
+    while (bucket.recent.length && bucket.recent[0].at <= cutoff) bucket.recent.shift();
+    let total = 0;
+    for (const entry of bucket.recent) total += entry.tokens;
+    return total;
+  }
+
+  percentileRate(groupId, { from, to, percentile, limitTokens }) {
+    const bucket = this.buckets.get(String(groupId || ""));
+    if (!bucket || !Number.isFinite(limitTokens) || limitTokens <= 0) return 0;
+    const rates = [];
+    for (const [at, tokens] of bucket.samples) {
+      if (at + USAGE_BUCKET_MS <= from || at > to) continue;
+      if (tokens > 0) rates.push(tokens / limitTokens);
+    }
+    if (!rates.length) return 0;
+    rates.sort((a, b) => a - b);
+    const rank = Math.min(
+      rates.length - 1,
+      Math.max(0, Math.ceil((percentile / 100) * rates.length) - 1),
+    );
+    return rates[rank] || 0;
+  }
+}
+const modelUsageTracker = new ModelUsageTracker();
 
 function normalizeCoordinatorPathname(pathname) {
   if (pathname.startsWith(`${COORDINATION_CONTROL_PREFIX}/`)) return pathname;
@@ -353,12 +418,25 @@ class QuotaLedger {
     return `q_${Date.now().toString(36)}_${this.counter}_${Math.random().toString(36).slice(2, 8)}`;
   }
 
-  _grant(group, groupId, tokens, now) {
+  _grant(group, groupId, tokens, now, limitTokens) {
     const leaseId = this._newLeaseId();
-    const entry = { tokens, expiresAt: now + QUOTA_LEASE_TTL_MS, pending: true };
+    const entry = {
+      tokens,
+      limitTokens: Number.isFinite(limitTokens) && limitTokens > 0 ? limitTokens : 0,
+      expiresAt: now + QUOTA_LEASE_TTL_MS,
+      pending: true,
+      settled: false,
+    };
     group.entries.set(leaseId, entry);
     this.leaseIndex.set(leaseId, { groupId, leaseId, entry });
     return leaseId;
+  }
+
+  usageTokens(groupId) {
+    const group = this.groups.get(String(groupId || ""));
+    if (!group) return 0;
+    this._prune(group, Date.now());
+    return this._used(group);
   }
 
   acquire({ groupId, limitTokens, tokens, timeoutMs, signal }) {
@@ -376,7 +454,13 @@ class QuotaLedger {
     this._prune(group, now);
     const available = Math.max(0, normalized.limit - this._used(group));
     if (normalized.tokens <= available) {
-      const leaseId = this._grant(group, normalized.groupId, normalized.tokens, now);
+      const leaseId = this._grant(
+        group,
+        normalized.groupId,
+        normalized.tokens,
+        now,
+        normalized.limit,
+      );
       return Promise.resolve({ status: "granted", leaseId, waitedMs: 0 });
     }
     if (normalized.timeoutMs <= 0) return Promise.resolve({ status: "timeout", waitedMs: 0 });
@@ -429,6 +513,10 @@ class QuotaLedger {
     if (Number.isFinite(numeric)) {
       record.entry.tokens = Math.max(0, Math.ceil(numeric));
     }
+    if (!record.entry.settled) {
+      record.entry.settled = true;
+      modelUsageTracker.record(record.groupId, record.entry.tokens);
+    }
     record.entry.pending = false;
     record.entry.expiresAt = now + QUOTA_WINDOW_MS;
     const group = this.groups.get(record.groupId);
@@ -471,7 +559,7 @@ class QuotaLedger {
         const available = Math.max(0, waiter.limit - used);
         if (waiter.tokens <= available) {
           group.waiters.splice(i, 1);
-          const leaseId = this._grant(group, groupId, waiter.tokens, now);
+          const leaseId = this._grant(group, groupId, waiter.tokens, now, waiter.limit);
           used += waiter.tokens;
           waiter.finish({
             status: "granted",
@@ -528,9 +616,27 @@ class LockManager {
   constructor() {
     this.keys = new Map();
     this.leaseIndex = new Map();
+    this.limits = new Map();
     this.counter = 0;
     this.timer = null;
     this.closed = false;
+  }
+
+  setLimit(key, limit) {
+    const id = String(key || "").slice(0, 256);
+    const value = Math.floor(Number(limit));
+    if (!id || !Number.isFinite(value) || value <= 0) return;
+    const previous = this.limits.get(id);
+    if (previous === value) return;
+    this.limits.set(id, value);
+    this._refresh();
+  }
+
+  _effectiveLimit(key, requestedLimit) {
+    const current = this.limits.get(key);
+    return Number.isFinite(current) && current > 0
+      ? Math.min(requestedLimit, current)
+      : requestedLimit;
   }
 
   _state(key) {
@@ -579,7 +685,8 @@ class LockManager {
     const state = this._state(normalized.key);
     const now = Date.now();
     this._prune(state, now);
-    if (state.leases.size < normalized.limit) {
+    const effectiveLimit = this._effectiveLimit(normalized.key, normalized.limit);
+    if (state.leases.size < effectiveLimit) {
       return Promise.resolve({
         status: "granted",
         ...this._grant(state, normalized.key, normalized.ttlMs, now),
@@ -659,7 +766,7 @@ class LockManager {
       }
       for (let i = 0; i < state.waiters.length; ) {
         const waiter = state.waiters[i];
-        if (state.leases.size < waiter.limit) {
+        if (state.leases.size < this._effectiveLimit(key, waiter.limit)) {
           state.waiters.splice(i, 1);
           waiter.finish({
             status: "granted",
@@ -1004,30 +1111,317 @@ function coordinationLockTimeoutMs(snapshot) {
     : 24 * 60 * 60 * 1000;
 }
 
-function resolveModelConcurrency(snapshot, resolved, incomingModel) {
-  if (snapshot?.quota?.concurrencyEnabled !== true) return undefined;
-  // Client-owned model concurrency: Paseo acquires the model-level turn lock
-  // before starting a turn, so the proxy must not add a second request-level lock
-  // on the same permit (it would deadlock or double-serialize).
-  if (snapshot?.quota?.concurrencyOwner === "client") return undefined;
-  const target = resolved?.target;
-  if (!target) return undefined;
-  const upstreamModel =
-    (typeof resolved.upstreamModel === "string" && resolved.upstreamModel) || incomingModel || "";
+const DEFAULT_DYNAMIC_CONCURRENCY_TIERS = [
+  { usageRatePercent: 10, concurrency: 5 },
+  { usageRatePercent: 20, concurrency: 3 },
+  { usageRatePercent: 30, concurrency: 2 },
+  { usageRatePercent: 100, concurrency: 1 },
+];
+
+function dynamicConcurrencyConfig(snapshot) {
+  const raw = snapshot?.quota?.dynamicConcurrency;
+  if (!raw || raw.enabled !== true) return null;
+  const clampInt = (value, fallback, min, max) => {
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) return fallback;
+    return Math.max(min, Math.min(max, Math.floor(numeric)));
+  };
+  const updateIntervalMs = clampInt(
+    raw.updateIntervalMs,
+    60 * 60 * 1000,
+    1000,
+    7 * 24 * 60 * 60 * 1000,
+  );
+  const windowMs = clampInt(raw.windowMs, 60 * 60 * 1000, 1000, 7 * 24 * 60 * 60 * 1000);
+  const percentile = clampInt(raw.percentile, 90, 1, 100);
+  const tiers = [];
+  for (const tier of Array.isArray(raw.tiers) ? raw.tiers : []) {
+    const usageRatePercent = Number(tier?.usageRatePercent);
+    const concurrency = Math.floor(Number(tier?.concurrency));
+    if (
+      Number.isFinite(usageRatePercent) &&
+      usageRatePercent >= 0 &&
+      usageRatePercent <= 100 &&
+      Number.isFinite(concurrency) &&
+      concurrency >= 1
+    ) {
+      tiers.push({ usageRatePercent, concurrency });
+    }
+  }
+  tiers.sort((a, b) => a.usageRatePercent - b.usageRatePercent);
+  for (let index = 1; index < tiers.length; index += 1) {
+    tiers[index].concurrency = Math.min(tiers[index].concurrency, tiers[index - 1].concurrency);
+  }
+  const resolvedTiers = tiers.length
+    ? tiers
+    : DEFAULT_DYNAMIC_CONCURRENCY_TIERS.map((tier) => ({
+        usageRatePercent: tier.usageRatePercent,
+        concurrency: tier.concurrency,
+      }));
+  return { updateIntervalMs, windowMs, percentile, tiers: resolvedTiers };
+}
+
+function tierIndexForRatePercent(tiers, ratePercent) {
+  for (let index = 0; index < tiers.length; index += 1) {
+    if (ratePercent <= tiers[index].usageRatePercent) return index;
+  }
+  return tiers.length - 1;
+}
+
+/** Derives concurrency limits from TPM usage rate with scheduled p90 updates and immediate downgrades. */
+class DynamicConcurrencyPolicy {
+  constructor() {
+    this.states = new Map();
+  }
+
+  evaluate({ key, buckets, staticLimit, config }) {
+    if (!config || !buckets.length) return staticLimit;
+    const valid = buckets.filter(
+      (bucket) =>
+        bucket && bucket.bucketId && Number.isFinite(bucket.limitTokens) && bucket.limitTokens > 0,
+    );
+    if (!valid.length) return staticLimit;
+    const now = Date.now();
+    const signature = JSON.stringify({
+      updateIntervalMs: config.updateIntervalMs,
+      windowMs: config.windowMs,
+      percentile: config.percentile,
+      tiers: config.tiers,
+      buckets: valid.map((bucket) => [bucket.bucketId, bucket.limitTokens]),
+    });
+    let state = this.states.get(key);
+    if (!state || state.signature !== signature) {
+      state = { signature, tierIndex: -1, limit: null, nextUpdateAt: 0 };
+      this.states.set(key, state);
+    }
+    if (state.limit === null || now >= state.nextUpdateAt) {
+      const rate = this.percentileRate(valid, config, now);
+      const tierIndex = tierIndexForRatePercent(config.tiers, rate * 100);
+      const nextLimit = config.tiers[tierIndex].concurrency;
+      const previous = state.limit;
+      state.tierIndex = tierIndex;
+      state.limit = nextLimit;
+      state.nextUpdateAt = now + config.updateIntervalMs;
+      if (previous !== nextLimit) {
+        log({
+          level: "info",
+          msg: "dynamic concurrency update",
+          key,
+          source: "schedule",
+          limit: nextLimit,
+          ...(previous === null ? {} : { previous }),
+          usageRatePercent: Number((rate * 100).toFixed(2)),
+          percentile: config.percentile,
+          tierIndex,
+        });
+      }
+    }
+    const currentRate = this.currentRate(valid);
+    const currentTierIndex = tierIndexForRatePercent(config.tiers, currentRate * 100);
+    if (currentTierIndex > state.tierIndex) {
+      const nextLimit = Math.min(state.limit, config.tiers[currentTierIndex].concurrency);
+      if (nextLimit < state.limit) {
+        log({
+          level: "info",
+          msg: "dynamic concurrency downgrade",
+          key,
+          source: "spike",
+          limit: nextLimit,
+          previous: state.limit,
+          usageRatePercent: Number((currentRate * 100).toFixed(2)),
+          tierIndex: currentTierIndex,
+        });
+        state.limit = nextLimit;
+      }
+      state.tierIndex = currentTierIndex;
+    }
+    const dynamicLimit = state.limit;
+    if (Number.isFinite(staticLimit) && staticLimit > 0) {
+      return Math.min(staticLimit, dynamicLimit);
+    }
+    return dynamicLimit;
+  }
+
+  percentileRate(buckets, config, now) {
+    const from = now - config.windowMs;
+    let maxRate = 0;
+    for (const bucket of buckets) {
+      const rate = modelUsageTracker.percentileRate(bucket.bucketId, {
+        from,
+        to: now,
+        percentile: config.percentile,
+        limitTokens: bucket.limitTokens,
+      });
+      if (rate > maxRate) maxRate = rate;
+    }
+    return maxRate;
+  }
+
+  currentRate(buckets) {
+    let maxRate = 0;
+    for (const bucket of buckets) {
+      const tokens = Math.max(
+        quotaLedger.usageTokens(bucket.bucketId),
+        modelUsageTracker.recentTokens(bucket.bucketId),
+      );
+      const rate = tokens / bucket.limitTokens;
+      if (rate > maxRate) maxRate = rate;
+    }
+    return maxRate;
+  }
+}
+const dynamicConcurrencyPolicy = new DynamicConcurrencyPolicy();
+
+function targetConcurrencyModels(target) {
+  const models = new Set();
+  for (const model of Object.keys(target?.modelConcurrency || {})) {
+    if (model) models.add(model);
+  }
+  for (const model of Object.keys(target?.modelQuotas || {})) {
+    if (model) models.add(model);
+  }
+  for (const model of Array.isArray(target?.models) ? target.models : []) {
+    if (typeof model === "string" && model) models.add(model);
+    else if (model && typeof model === "object" && typeof model.endpoint === "string") {
+      models.add(model.endpoint);
+    }
+  }
+  return [...models];
+}
+
+function modelAliasesForTarget(target, upstreamModel, routes) {
+  const aliases = new Set();
+  if (upstreamModel) aliases.add(upstreamModel);
+  const exposed = mapUpstreamModelId(target, upstreamModel);
+  if (exposed) aliases.add(exposed);
+  for (const route of routes) {
+    if (!route || route.enabled === false || route.targetId !== target.id) continue;
+    if (route.modelOverride === upstreamModel) {
+      if (route.match === "exact" && typeof route.pattern === "string") aliases.add(route.pattern);
+      continue;
+    }
+    if (routeMatches(route, exposed)) aliases.add(exposed);
+  }
+  return aliases;
+}
+
+// oxlint-disable-next-line complexity -- Resolves the TPM bucket from injected limits, target quotas or route fallback.
+function resolveConcurrencyBinding(snapshot, target, upstreamModel, aliases, routes) {
+  const settings = quotaSettings(snapshot, "target-model");
+  const names = new Set([upstreamModel, ...aliases]);
+  for (const limit of Array.isArray(snapshot?.modelLimits) ? snapshot.modelLimits : []) {
+    if (!limit || typeof limit !== "object") continue;
+    const models = Array.isArray(limit.models) ? limit.models : [];
+    if (!models.some((name) => typeof name === "string" && names.has(name))) continue;
+    const tpm = Number(limit.tokensPerMinute);
+    if (!Number.isFinite(tpm) || tpm <= 0) continue;
+    return {
+      bucketId: String(limit.key || `model:${upstreamModel}`),
+      limitTokens: Math.max(1, Math.floor(tpm * settings.safetyRatio)),
+    };
+  }
+  if (snapshot?.quota?.enabled !== true) return undefined;
+  const quotas =
+    target.modelQuotas && typeof target.modelQuotas === "object" ? target.modelQuotas : {};
+  let tpm = upstreamModel ? Number(quotas[upstreamModel]) : Number.NaN;
+  if (!Number.isFinite(tpm) || tpm <= 0) {
+    const exposed = mapUpstreamModelId(target, upstreamModel);
+    for (const route of routes) {
+      if (!route || route.enabled === false || route.targetId !== target.id) continue;
+      const routeTpm = Number(route.quotaTpm);
+      if (!Number.isFinite(routeTpm) || routeTpm <= 0) continue;
+      if (route.modelOverride === upstreamModel || routeMatches(route, exposed)) {
+        tpm = routeTpm;
+        break;
+      }
+    }
+  }
+  if (!Number.isFinite(tpm) || tpm <= 0) return undefined;
+  return {
+    bucketId: modelQuotaBucketId(target, upstreamModel),
+    limitTokens: Math.max(1, Math.floor(tpm * settings.safetyRatio)),
+  };
+}
+
+function staticTargetConcurrencyLimit(target, model, routes) {
   const limits =
     target.modelConcurrency && typeof target.modelConcurrency === "object"
       ? target.modelConcurrency
       : {};
-  let limit = upstreamModel ? Number(limits[upstreamModel]) : Number.NaN;
-  if (!Number.isFinite(limit) || limit <= 0) {
-    limit = Number(resolved?.route?.quotaMaxConcurrency);
+  let limit = model ? Number(limits[model]) : Number.NaN;
+  if (Number.isFinite(limit) && limit > 0) return Math.max(1, Math.floor(limit));
+  const exposed = mapUpstreamModelId(target, model);
+  for (const route of routes) {
+    if (!route || route.enabled === false || route.targetId !== target.id) continue;
+    const routeLimit = Number(route.quotaMaxConcurrency);
+    if (!Number.isFinite(routeLimit) || routeLimit <= 0) continue;
+    if (route.modelOverride === model || routeMatches(route, exposed)) {
+      return Math.max(1, Math.floor(routeLimit));
+    }
   }
-  if (!Number.isFinite(limit) || limit <= 0) return undefined;
-  return {
-    key: concurrencyLockId(target, upstreamModel),
-    limit: Math.max(1, Math.floor(limit)),
-    maxWaitMs: coordinationLockTimeoutMs(snapshot),
+  return undefined;
+}
+
+// oxlint-disable-next-line complexity -- Merges target models, injected limits and aliases into grant candidates.
+function collectConcurrencyGrantCandidates(snapshot) {
+  const targets = Array.isArray(snapshot?.targets) ? snapshot.targets : [];
+  const routes = effectiveRoutes(snapshot);
+  const config = dynamicConcurrencyConfig(snapshot);
+  const candidates = new Map();
+  const add = (key, models, staticLimit, bucket) => {
+    let entry = candidates.get(key);
+    if (!entry) {
+      entry = { key, models: new Set(), staticLimit: undefined, buckets: [] };
+      candidates.set(key, entry);
+    }
+    for (const model of models) entry.models.add(model);
+    if (Number.isFinite(staticLimit) && staticLimit > 0) {
+      const value = Math.max(1, Math.floor(staticLimit));
+      entry.staticLimit =
+        entry.staticLimit === undefined ? value : Math.min(entry.staticLimit, value);
+    }
+    if (bucket) {
+      const existing = entry.buckets.find((item) => item.bucketId === bucket.bucketId);
+      if (existing) existing.limitTokens = Math.min(existing.limitTokens, bucket.limitTokens);
+      else entry.buckets.push({ ...bucket });
+    }
   };
+  for (const target of targets) {
+    if (!target || !isTargetEnabled(target)) continue;
+    const limits =
+      target.modelConcurrency && typeof target.modelConcurrency === "object"
+        ? target.modelConcurrency
+        : {};
+    for (const model of targetConcurrencyModels(target)) {
+      const rawLimit = Number(limits[model]);
+      const staticLimit =
+        Number.isFinite(rawLimit) && rawLimit > 0 ? Math.max(1, Math.floor(rawLimit)) : undefined;
+      const aliases = modelAliasesForTarget(target, model, routes);
+      const binding = config
+        ? resolveConcurrencyBinding(snapshot, target, model, aliases, routes)
+        : undefined;
+      if (!config && staticLimit === undefined) continue;
+      if (config && staticLimit === undefined && !binding) continue;
+      add(`turn:model:${model}`, aliases, staticLimit, binding);
+    }
+  }
+  if (config) {
+    const settings = quotaSettings(snapshot, "model");
+    for (const limit of Array.isArray(snapshot?.modelLimits) ? snapshot.modelLimits : []) {
+      if (!limit || typeof limit !== "object") continue;
+      const models = Array.isArray(limit.models)
+        ? limit.models.filter((model) => typeof model === "string" && model)
+        : [];
+      const tpm = Number(limit.tokensPerMinute);
+      if (!models.length || !Number.isFinite(tpm) || tpm <= 0) continue;
+      const key = `turn:model:${models[0]}`;
+      add(key, models, undefined, {
+        bucketId: String(limit.key || key),
+        limitTokens: Math.max(1, Math.floor(tpm * settings.safetyRatio)),
+      });
+    }
+  }
+  return { config, candidates };
 }
 
 /**
@@ -1037,45 +1431,107 @@ function resolveModelConcurrency(snapshot, resolved, incomingModel) {
  */
 function resolveModelConcurrencyGrants(snapshot) {
   if (snapshot?.quota?.concurrencyEnabled !== true) return [];
-  const targets = Array.isArray(snapshot?.targets) ? snapshot.targets : [];
+  const { config, candidates } = collectConcurrencyGrantCandidates(snapshot);
+  const grants = [];
+  for (const entry of candidates.values()) {
+    let limit = entry.staticLimit;
+    if (config && entry.buckets.length) {
+      limit = dynamicConcurrencyPolicy.evaluate({
+        key: entry.key,
+        buckets: entry.buckets,
+        staticLimit: entry.staticLimit,
+        config,
+      });
+    }
+    if (!Number.isFinite(limit) || limit <= 0) continue;
+    grants.push({
+      key: entry.key,
+      limit: Math.max(1, Math.floor(limit)),
+      models: [...entry.models],
+    });
+  }
+  return grants;
+}
+
+// oxlint-disable-next-line complexity -- Syncs client grants and request-level lock limits in one pass.
+function syncDynamicConcurrencyLimits(snapshot) {
+  if (!snapshot || snapshot.quota?.concurrencyEnabled !== true) return;
+  const grants = resolveModelConcurrencyGrants(snapshot);
+  for (const grant of grants) lockManager.setLimit(grant.key, grant.limit);
+  if (snapshot.quota?.concurrencyOwner === "client") return;
   const routes = effectiveRoutes(snapshot);
-  const grants = new Map();
-  for (const target of targets) {
+  const config = dynamicConcurrencyConfig(snapshot);
+  for (const target of Array.isArray(snapshot?.targets) ? snapshot.targets : []) {
     if (!target || !isTargetEnabled(target)) continue;
-    const limits =
-      target.modelConcurrency && typeof target.modelConcurrency === "object"
-        ? target.modelConcurrency
-        : {};
-    for (const [model, rawLimit] of Object.entries(limits)) {
-      const limit = Number(rawLimit);
-      if (!model || !Number.isFinite(limit) || limit <= 0) continue;
-      const key = `turn:model:${model}`;
-      const existing = grants.get(key);
-      const grant = existing ?? { key, limit: Math.floor(limit), models: new Set() };
-      grant.limit = Math.min(grant.limit, Math.floor(limit));
-      grant.models.add(model);
-      const mapping = target.modelMapping || {};
-      const prefix = typeof mapping.prefix === "string" ? mapping.prefix : "";
-      let exposed = `${prefix}${model}`;
-      for (const [upstream, renamed] of Object.entries(mapping.renames || {})) {
-        if (upstream === model && typeof renamed === "string" && renamed) exposed = renamed;
+    for (const model of targetConcurrencyModels(target)) {
+      const key = concurrencyLockId(target, model);
+      const staticLimit = staticTargetConcurrencyLimit(target, model, routes);
+      if (!config && staticLimit === undefined) continue;
+      const aliases = modelAliasesForTarget(target, model, routes);
+      const binding = config
+        ? resolveConcurrencyBinding(snapshot, target, model, aliases, routes)
+        : undefined;
+      if (config && staticLimit === undefined && !binding) continue;
+      let limit = staticLimit;
+      if (config && binding) {
+        limit = dynamicConcurrencyPolicy.evaluate({
+          key,
+          buckets: [binding],
+          staticLimit,
+          config,
+        });
       }
-      for (const route of routes) {
-        if (!route || route.enabled === false || route.targetId !== target.id) continue;
-        if (route.modelOverride === model) {
-          if (route.match === "exact" && typeof route.pattern === "string") grant.models.add(route.pattern);
-          continue;
-        }
-        if (routeMatches(route, exposed)) grant.models.add(exposed);
-      }
-      grants.set(key, grant);
+      if (Number.isFinite(limit) && limit > 0) lockManager.setLimit(key, limit);
     }
   }
-  return [...grants.values()].map((grant) => ({
-    key: grant.key,
-    limit: grant.limit,
-    models: [...grant.models],
-  }));
+}
+
+// oxlint-disable-next-line complexity -- Combines static limits and dynamic tiers for one routed request.
+function resolveModelConcurrency(snapshot, resolved, incomingModel) {
+  if (snapshot?.quota?.concurrencyEnabled !== true) return undefined;
+  // Client-owned model concurrency: Paseo acquires the model-level turn lock
+  // before starting a turn, so the proxy must not add a second request-level lock
+  // on the same permit (it would deadlock or double-serialize).
+  if (snapshot?.quota?.concurrencyOwner === "client") return undefined;
+  const target = resolved?.target;
+  if (!target) return undefined;
+  const upstreamModel =
+    (typeof resolved?.upstreamModel === "string" && resolved.upstreamModel) || incomingModel || "";
+  const routes = effectiveRoutes(snapshot);
+  const aliases = modelAliasesForTarget(target, upstreamModel, routes);
+  const limits =
+    target.modelConcurrency && typeof target.modelConcurrency === "object"
+      ? target.modelConcurrency
+      : {};
+  let staticLimit = upstreamModel ? Number(limits[upstreamModel]) : Number.NaN;
+  if (!Number.isFinite(staticLimit) || staticLimit <= 0) {
+    staticLimit = Number(resolved?.route?.quotaMaxConcurrency);
+  }
+  const normalizedStatic =
+    Number.isFinite(staticLimit) && staticLimit > 0
+      ? Math.max(1, Math.floor(staticLimit))
+      : undefined;
+  const config = dynamicConcurrencyConfig(snapshot);
+  const key = concurrencyLockId(target, upstreamModel);
+  let limit = normalizedStatic;
+  if (config) {
+    const binding = resolveConcurrencyBinding(snapshot, target, upstreamModel, aliases, routes);
+    if (binding) {
+      limit = dynamicConcurrencyPolicy.evaluate({
+        key,
+        buckets: [binding],
+        staticLimit: normalizedStatic,
+        config,
+      });
+      lockManager.setLimit(key, limit);
+    }
+  }
+  if (!Number.isFinite(limit) || limit <= 0) return undefined;
+  return {
+    key,
+    limit: Math.max(1, Math.floor(limit)),
+    maxWaitMs: coordinationLockTimeoutMs(snapshot),
+  };
 }
 
 function resolveQuota(snapshot, resolved, body, incomingModel) {
@@ -1329,6 +1785,7 @@ const quotaGate = {
     if (!lease) return;
     if (!lease.remote) {
       quotaLedger.settle(lease.id, actualTokens);
+      syncDynamicConcurrencyLimits(currentSnapshot);
       return;
     }
     if (!lease.coordinatorUrl || !lease.coordinatorSecret) return;
@@ -1724,7 +2181,7 @@ function isValidAcquirePayload(groupId, limitTokens, tokens, timeoutMs) {
   return Number.isFinite(timeoutMs) && timeoutMs >= 0 && timeoutMs <= 300_000;
 }
 
-async function handleCoordinatorAcquire(res, payload) {
+async function handleCoordinatorAcquire(res, payload, snapshot) {
   const groupId = typeof payload.groupId === "string" ? payload.groupId.slice(0, 128) : "";
   const limitTokens = Number(payload.limitTokens);
   const tokens = Number(payload.tokens);
@@ -1746,6 +2203,7 @@ async function handleCoordinatorAcquire(res, payload) {
   });
   if (res.writableEnded || res.destroyed || controller.signal.aborted) return;
   if (result.status === "granted") {
+    syncDynamicConcurrencyLimits(snapshot);
     sendJson(res, 200, { status: "granted", leaseId: result.leaseId });
     return;
   }
@@ -1756,7 +2214,7 @@ async function handleCoordinatorAcquire(res, payload) {
   sendJson(res, 400, { status: "invalid" });
 }
 
-function handleCoordinatorSettle(res, payload) {
+function handleCoordinatorSettle(res, payload, snapshot) {
   const leaseId = typeof payload.leaseId === "string" ? payload.leaseId : "";
   if (!leaseId) {
     sendJson(res, 400, { error: { message: "missing leaseId" } });
@@ -1764,6 +2222,7 @@ function handleCoordinatorSettle(res, payload) {
   }
   const tokens = Number(payload.tokens);
   const ok = quotaLedger.settle(leaseId, Number.isFinite(tokens) ? tokens : undefined);
+  if (ok) syncDynamicConcurrencyLimits(snapshot);
   sendJson(res, 200, { ok });
 }
 
@@ -1784,7 +2243,8 @@ function abortCoordinatorOnClose(res) {
   return controller;
 }
 
-async function handleCoordinatorLockAcquire(res, payload) {
+async function handleCoordinatorLockAcquire(res, payload, snapshot) {
+  syncDynamicConcurrencyLimits(snapshot);
   const key = typeof payload.key === "string" ? payload.key.slice(0, 256) : "";
   const limit = Number(payload.limit);
   const ttlMs = Number(payload.ttlMs);
@@ -1876,6 +2336,7 @@ async function handleQuotaCoordinatorRequest(req, res) {
       return;
     }
     if (pathname === CONCURRENCY_COORDINATOR_PATH) {
+      syncDynamicConcurrencyLimits(snapshot);
       sendJson(res, 200, { models: resolveModelConcurrencyGrants(snapshot) });
       return;
     }
@@ -1889,11 +2350,11 @@ async function handleQuotaCoordinatorRequest(req, res) {
   const payload = await readCoordinatorPayload(req, res);
   if (!payload) return;
   if (pathname === QUOTA_COORDINATOR_PATHS.acquire) {
-    await handleCoordinatorAcquire(res, payload);
+    await handleCoordinatorAcquire(res, payload, snapshot);
     return;
   }
   if (pathname === QUOTA_COORDINATOR_PATHS.settle) {
-    handleCoordinatorSettle(res, payload);
+    handleCoordinatorSettle(res, payload, snapshot);
     return;
   }
   if (pathname === QUOTA_COORDINATOR_PATHS.release) {
@@ -1901,7 +2362,7 @@ async function handleQuotaCoordinatorRequest(req, res) {
     return;
   }
   if (pathname === LOCK_COORDINATOR_PATHS.acquire) {
-    await handleCoordinatorLockAcquire(res, payload);
+    await handleCoordinatorLockAcquire(res, payload, snapshot);
     return;
   }
   if (pathname === LOCK_COORDINATOR_PATHS.renew) {
@@ -3026,6 +3487,7 @@ async function dispatchForward(req, res, snap) {
       return;
     }
     lease = result.lease;
+    syncDynamicConcurrencyLimits(snap);
     log({
       level: "info",
       msg: "quota granted",

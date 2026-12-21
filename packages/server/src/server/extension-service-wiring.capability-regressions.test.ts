@@ -37,6 +37,7 @@ describe("extension server integration regressions", () => {
       "mcpServers",
       "skills",
       "skillManagement",
+      "skillSyncToAgents",
       "plugins",
       "pluginManagement",
       "pluginProjectScopedApps",

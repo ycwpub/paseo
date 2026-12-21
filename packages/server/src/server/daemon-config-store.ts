@@ -355,6 +355,7 @@ const RELOADABLE_PATHS = [
   "agents.catalogRefreshTimeoutMs",
   "agents.metadataGeneration",
   "agents.skills.selection",
+  "agents.skills.syncToAgents",
   "pluginsEnabled",
 ] as const;
 
@@ -401,6 +402,7 @@ const PERSISTED_TO_MUTABLE_PATH = new Map<string, string>([
   ["agents.catalogRefreshTimeoutMs", "catalogRefreshTimeoutMs"],
   ["agents.metadataGeneration", "metadataGeneration"],
   ["agents.skills.selection", "skills.selection"],
+  ["agents.skills.syncToAgents", "skills.syncToAgents"],
   ["pluginsEnabled", "pluginsEnabled"],
 ]);
 
@@ -495,6 +497,7 @@ function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMut
       ? { removeArkConnections: patch.removeArkConnections }
       : {}),
     ...(patch.agentProfiles !== undefined ? { agentProfiles: patch.agentProfiles } : {}),
+    ...(patch.skills !== undefined ? { skills: patch.skills } : {}),
     ...(patch.pluginsEnabled !== undefined ? { pluginsEnabled: patch.pluginsEnabled } : {}),
     ...(patch.plugins !== undefined ? { plugins: patch.plugins } : {}),
     ...(patch.features !== undefined ? { features: patch.features } : {}),
@@ -860,8 +863,8 @@ export class DaemonConfigStore {
     merged.providers = withNormalizedProvidersShownModels(merged.providers);
     syncToolsConfigOnMerged(merged, this.current, patch);
     if (speechPatch !== undefined) Object.assign(merged, this.readPatchedSpeech(speechPatch));
-    if (parsedPatch.skills?.selection !== undefined) {
-      merged.skills = { selection: parsedPatch.skills.selection };
+    if (parsedPatch.skills !== undefined) {
+      merged.skills = { ...this.current.skills, ...parsedPatch.skills };
     }
     if (parsedPatch.plugins !== undefined) merged.plugins = parsedPatch.plugins;
     const next = MutableDaemonConfigSchema.parse(
@@ -1290,6 +1293,19 @@ function applyChangedPluginEntries(params: {
   return next;
 }
 
+function mergePersistedSkillsPatch(
+  existingSkills: NonNullable<PersistedConfig["agents"]>["skills"],
+  patchSkills: SupportedMutableConfigPatch["skills"],
+): NonNullable<PersistedConfig["agents"]>["skills"] {
+  const selection = patchSkills?.selection ?? existingSkills?.selection;
+  const syncToAgents = patchSkills?.syncToAgents ?? existingSkills?.syncToAgents;
+  if (selection === undefined && syncToAgents === undefined) return undefined;
+  return {
+    ...(selection !== undefined ? { selection } : {}),
+    ...(syncToAgents !== undefined ? { syncToAgents } : {}),
+  };
+}
+
 function mergeMutableAgentPatch(
   persistedAgents: PersistedConfig["agents"],
   patch: Omit<SupportedMutableConfigPatch, "removeProviders">,
@@ -1327,9 +1343,8 @@ function mergeMutableAgentPatch(
   if (metadata) next["metadataGeneration"] = metadata;
   else delete next["metadataGeneration"];
 
-  if (patch.skills?.selection !== undefined) {
-    next["skills"] = { selection: patch.skills.selection };
-  }
+  const skills = mergePersistedSkillsPatch(persistedAgents?.skills, patch.skills);
+  if (skills !== undefined) next["skills"] = skills;
   if (patch.resumeOnStartup !== undefined) next["resumeOnStartup"] = patch.resumeOnStartup;
   if (patch.resumePrompt !== undefined) next["resumePrompt"] = patch.resumePrompt;
   if (patch.idleRuntimeCleanup !== undefined) next["idleRuntimeCleanup"] = patch.idleRuntimeCleanup;

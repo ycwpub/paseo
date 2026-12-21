@@ -76,6 +76,7 @@ describe("extension protocol capability regressions", () => {
       "mcpServers",
       "skills",
       "skillManagement",
+      "skillSyncToAgents",
       "plugins",
       "pluginManagement",
       "pluginProjectScopedApps",

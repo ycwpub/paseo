@@ -1,4 +1,14 @@
-import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  readlink,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,6 +17,11 @@ import type { McpServerCreateInput, McpTransport } from "@getpaseo/protocol/mess
 import type { McpStore } from "./mcp/mcp-store.js";
 import type { SkillStore } from "./skill/skill-store.js";
 import { pathExists } from "./plugin/async-io.js";
+import {
+  legacySkillsMaterializedRoot,
+  paseoSkillsRoot,
+  sanitizeSkillDirName,
+} from "./skill/skill-paths.js";
 
 export interface SharedResourceImportResult {
   skillsImported: number;
@@ -33,6 +48,7 @@ interface DiscoveredSkill {
   description?: string;
   content: string;
   path: string;
+  sourceDir: string;
   provider: ProviderImportSource["provider"];
 }
 
@@ -124,10 +140,13 @@ async function discoverSkillsFromDir(input: {
   logger: pino.Logger;
 }): Promise<DiscoveredSkill[]> {
   if (!(await pathExists(input.dir))) return [];
-  const materializedRootPath = path.join(input.paseoHome, "skills-materialized");
-  const materializedRoot = (await pathExists(materializedRootPath))
-    ? await realpath(materializedRootPath)
-    : materializedRootPath;
+  const paseoRoot = paseoSkillsRoot(input.paseoHome);
+  const legacyRoot = legacySkillsMaterializedRoot(input.paseoHome);
+  const paseoRoots = (
+    await Promise.all(
+      [paseoRoot, legacyRoot].map(async (root) => [root, await realpath(root).catch(() => root)]),
+    )
+  ).flat();
   const result: DiscoveredSkill[] = [];
   let entries: Dirent[];
   try {
@@ -143,13 +162,18 @@ async function discoverSkillsFromDir(input: {
       if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
       const entryStats = await lstat(entryPath);
       if (entryStats.isSymbolicLink()) {
-        const targetPath = await realpath(entryPath);
-        if (pathContainsOrEquals(materializedRoot, targetPath)) {
+        const rawTarget = await readlink(entryPath);
+        const targetPath = path.resolve(path.dirname(entryPath), rawTarget);
+        const resolvedTarget = await realpath(entryPath).catch(() => targetPath);
+        if (
+          paseoRoots.some((root) => pathContainsOrEquals(root, targetPath)) ||
+          paseoRoots.some((root) => pathContainsOrEquals(root, resolvedTarget))
+        ) {
           continue;
         }
       }
       const resolvedEntryPath = await realpath(entryPath);
-      if (pathContainsOrEquals(materializedRoot, resolvedEntryPath)) {
+      if (paseoRoots.some((root) => pathContainsOrEquals(root, resolvedEntryPath))) {
         continue;
       }
       const skillPath = path.join(entryPath, "SKILL.md");
@@ -162,6 +186,7 @@ async function discoverSkillsFromDir(input: {
         description: frontMatter.description,
         content,
         path: skillPath,
+        sourceDir: path.dirname(skillPath),
         provider: input.provider,
       });
     } catch (error) {
@@ -169,6 +194,34 @@ async function discoverSkillsFromDir(input: {
     }
   }
   return result;
+}
+
+async function mirrorSkillDirectory(sourceDir: string, destinationDir: string): Promise<void> {
+  await mkdir(destinationDir, { recursive: true });
+  const sourceNames = new Set<string>();
+  for (const entry of await readdir(sourceDir, { withFileTypes: true })) {
+    if (entry.name === ".paseo-managed-files.json") continue;
+    const sourcePath = path.join(sourceDir, entry.name);
+    const destinationPath = path.join(destinationDir, entry.name);
+    if (entry.isDirectory()) {
+      sourceNames.add(entry.name);
+      await mirrorSkillDirectory(sourcePath, destinationPath);
+      continue;
+    }
+    if (!entry.isFile()) continue;
+    sourceNames.add(entry.name);
+    const [sourceContent, destinationContent] = await Promise.all([
+      readFile(sourcePath),
+      readFile(destinationPath).catch(() => null),
+    ]);
+    if (!destinationContent || !sourceContent.equals(destinationContent)) {
+      await writeFile(destinationPath, sourceContent);
+    }
+  }
+  for (const entry of await readdir(destinationDir, { withFileTypes: true })) {
+    if (sourceNames.has(entry.name)) continue;
+    await rm(path.join(destinationDir, entry.name), { recursive: true, force: true });
+  }
 }
 
 function stripTomlComment(line: string): string {
@@ -516,7 +569,10 @@ export async function importProviderResources(
   const codexHome = options.codexHome ?? process.env.CODEX_HOME ?? path.join(homeDir, ".codex");
   const logger = options.logger.child({ module: "shared-resource-importer" });
   const sources = createProviderSources(homeDir, codexHome);
-  const seenSkillNames = new Set<string>();
+  const discoveredSkills = new Map<
+    string,
+    { skill: DiscoveredSkill; providers: Set<ProviderImportSource["provider"]> }
+  >();
   const seenMcpNames = new Set<string>();
   let skillsImported = 0;
   let mcpServersImported = 0;
@@ -530,18 +586,12 @@ export async function importProviderResources(
         logger,
       })) {
         const canonical = canonicalName(skill.name);
-        if (seenSkillNames.has(canonical)) continue;
-        seenSkillNames.add(canonical);
-        await options.skillStore.upsertImported({
-          name: skill.name,
-          description: skill.description,
-          content: skill.content,
-          path: skill.path,
-          source: "builtin",
-          enabled: true,
-          tags: ["imported", skill.provider],
-        });
-        skillsImported += 1;
+        const existing = discoveredSkills.get(canonical);
+        if (existing) {
+          existing.providers.add(source.provider);
+          continue;
+        }
+        discoveredSkills.set(canonical, { skill, providers: new Set([source.provider]) });
       }
     }
 
@@ -558,6 +608,39 @@ export async function importProviderResources(
         mcpServersImported += 1;
       }
     }
+  }
+
+  const existingSkills = await options.skillStore.list();
+  const existingByCanonical = new Map(
+    existingSkills.map((skill) => [canonicalName(skill.name), skill]),
+  );
+  const paseoRoot = paseoSkillsRoot(options.paseoHome);
+  for (const { skill, providers } of discoveredSkills.values()) {
+    const canonical = canonicalName(skill.name);
+    const existing = existingByCanonical.get(canonical);
+    if (
+      existing &&
+      ((existing.source === "user" && !(existing.tags ?? []).includes("imported")) ||
+        Boolean(existing.pluginId))
+    ) {
+      logger.warn(
+        { name: skill.name, existingSkillId: existing.id },
+        "Skipping imported skill because a Paseo-owned skill with the same name already exists",
+      );
+      continue;
+    }
+    const destinationDir = path.join(paseoRoot, sanitizeSkillDirName(skill.name));
+    await mirrorSkillDirectory(skill.sourceDir, destinationDir);
+    await options.skillStore.upsertImported({
+      name: skill.name,
+      description: skill.description,
+      content: skill.content,
+      path: path.join(destinationDir, "SKILL.md"),
+      source: "builtin",
+      enabled: true,
+      tags: ["imported", ...providers],
+    });
+    skillsImported += 1;
   }
 
   if (skillsImported > 0 || mcpServersImported > 0) {

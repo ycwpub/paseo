@@ -97,7 +97,7 @@ test("S1 F1 empty/selected/default sessions isolate native Skill rules with shar
     expect(await commands(defaults.id)).toEqual(["new", "old", "private"]);
     expect(await commands(empty.id)).toEqual(["private"]);
     expect(readdirSync(join(home, ".agents/skills")).sort()).toEqual(["new", "old", "private"]);
-    expect(readdirSync(join(codexHome, "skills")).sort()).toEqual(["new", "old"]);
+    expect(readdirSync(join(codexHome, "skills"))).toEqual([]);
     const events = readFileSync(transcript, "utf8")
       .trim()
       .split("\n")
@@ -106,21 +106,21 @@ test("S1 F1 empty/selected/default sessions isolate native Skill rules with shar
     const starts = events.filter((event) => event.message?.method === "thread/start");
     expect(spawns).toHaveLength(3);
     expect(starts).toHaveLength(3);
-    const paths = skills.map((skill) =>
-      join(root, `skills-materialized/${skill.name}-${skill.id}/SKILL.md`),
+    const disabledPaths = skills.map((skill) =>
+      join(home, ".agents", "skills", skill.name, "SKILL.md"),
     );
     expect(starts[0].message.params.config.skills.config).toEqual(
-      paths.map((path) => ({ path, enabled: false })),
+      disabledPaths.map((path) => ({ path, enabled: false })),
     );
     expect(starts[1].message.params.config.skills.config).toEqual([
-      { path: paths[1], enabled: false },
+      { path: disabledPaths[1], enabled: false },
     ]);
     expect(starts[2].message.params.config?.skills).toBeUndefined();
     expect(spawns[0].argv).toContain(
-      `skills.config=[${paths.map((path) => `{path=${JSON.stringify(path)},enabled=false}`).join(",")}]`,
+      `skills.config=[${disabledPaths.map((path) => `{path=${JSON.stringify(path)},enabled=false}`).join(",")}]`,
     );
     expect(spawns[1].argv).toContain(
-      `skills.config=[{path=${JSON.stringify(paths[1])},enabled=false}]`,
+      `skills.config=[{path=${JSON.stringify(disabledPaths[1])},enabled=false}]`,
     );
     expect(spawns[2].argv).not.toContain("-c");
     expect(events.some((event) => event.message?.method === "skills/config/write")).toBe(false);

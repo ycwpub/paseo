@@ -3255,6 +3255,8 @@ export class VoiceAssistantWebSocketServer {
         skills: true,
         // COMPAT(skillManagement): added in v0.4.0, remove gate after 2027-08-16.
         skillManagement: true,
+        // COMPAT(skillSyncToAgents): added on 2026-12-21, remove gate after 2027-12-21.
+        skillSyncToAgents: true,
         // COMPAT(plugins): added in v0.3.0, remove gate after 2027-08-07.
         plugins: true,
         // COMPAT(pluginManagement): added in v0.4.0, remove gate after 2027-08-14.

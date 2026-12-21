@@ -56,8 +56,12 @@ test.each([
     skillMaterializer: materializer,
   });
   createSession.mockImplementation(async (...args) => {
+    const launchContext = args[1] as { disabledSkillPaths?: string[] } | undefined;
     if (ids !== undefined) {
-      expect(existsSync(join(workdir, ".agents/skills/default"))).toBe(ids.length > 0);
+      expect(existsSync(join(workdir, "global-skills/default"))).toBe(true);
+      expect(launchContext?.disabledSkillPaths ?? []).toEqual(
+        ids.length === 0 ? [join(workdir, "global-skills/default/SKILL.md")] : [],
+      );
     }
     return originalCreate(...args);
   });
@@ -90,7 +94,7 @@ test.each([
       ids === undefined ? ["default"] : ids,
     );
     if (ids !== undefined) {
-      expect(existsSync(join(workdir, ".agents/skills/default"))).toBe(ids.length > 0);
+      expect(existsSync(join(workdir, "global-skills/default"))).toBe(true);
     }
   } finally {
     await removeRealAgentManagerWorkdir({ agentManager: manager, storage, workdir });

@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
@@ -126,6 +134,48 @@ describe("importProviderResourcesOnStartup", () => {
       expect(server.enabled).toBe(true);
       expect(JSON.parse(server.originalJson).__paseoImported).toBe(true);
     }
+  });
+
+  test("copies full skill directories, deduplicates provider copies, and skips Paseo root links", async () => {
+    tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-resource-importer-dedupe-"));
+    const homeDir = path.join(tempRoot, "home");
+    const codexHome = path.join(homeDir, ".codex");
+    const paseoHome = path.join(tempRoot, "paseo-home");
+    const logger = createTestLogger();
+
+    const agentsAlpha = path.join(homeDir, ".agents", "skills", "alpha");
+    writeSkill(agentsAlpha, "alpha", "Alpha skill");
+    mkdirSync(path.join(agentsAlpha, "references"), { recursive: true });
+    writeFileSync(path.join(agentsAlpha, "references", "guide.md"), "guide content", "utf8");
+    writeSkill(path.join(homeDir, ".claude", "skills", "alpha"), "alpha", "Alpha duplicate");
+
+    const paseoAlpha = path.join(paseoHome, "skills", "alpha");
+    writeSkill(paseoAlpha, "alpha", "Paseo copy");
+    mkdirSync(path.join(codexHome, "skills"), { recursive: true });
+    symlinkSync(paseoAlpha, path.join(codexHome, "skills", "alpha"), "dir");
+
+    const mcpStore = new McpStore({ paseoHome, logger });
+    const skillStore = new SkillStore({ paseoHome, logger });
+    const result = await importProviderResources({
+      paseoHome,
+      mcpStore,
+      skillStore,
+      logger,
+      homeDir,
+      codexHome,
+    });
+
+    expect(result.skillsImported).toBe(1);
+    const skills = await skillStore.list();
+    expect(skills).toHaveLength(1);
+    expect(skills[0]).toMatchObject({
+      name: "alpha",
+      path: path.join(paseoAlpha, "SKILL.md"),
+      tags: ["imported", "agents", "claude"],
+    });
+    expect(readFileSync(path.join(paseoAlpha, "references", "guide.md"), "utf8")).toBe(
+      "guide content",
+    );
   });
 
   test.each([

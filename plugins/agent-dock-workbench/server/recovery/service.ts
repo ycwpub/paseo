@@ -8,6 +8,7 @@ import type {
 } from "@getpaseo/plugin/server";
 import { DurableStore } from "../store.js";
 import {
+  DAEMON_SHUTDOWN_CANCEL_REASON,
   buildContinuationPrompt,
   recoveryConfigSchema,
   recoveryRecordSchema,
@@ -216,9 +217,17 @@ export class RecoveryEngine {
     if (!event.turnId) return;
     const key = `${event.agent.id}:${event.turnId}`;
     this.live.delete(key);
+    // A graceful daemon stop cancels running turns; keep them open so the next startup
+    // audit treats the restart like an interrupted turn instead of a user stop.
+    const shutdownCanceled =
+      event.outcome.kind === "canceled" && event.outcome.reason === DAEMON_SHUTDOWN_CANCEL_REASON;
     await this.store.update((state) => {
       const turn = state.turns.find((candidate) => candidate.key === key);
-      if (turn) turn.outcome = event.outcome.kind;
+      if (turn) {
+        if (shutdownCanceled) turn.lastActivityAt = Date.now();
+        else turn.outcome = event.outcome.kind;
+      }
+      if (shutdownCanceled) return;
       const record = state.records.find(
         (candidate) =>
           candidate.key === key && ["scheduled", "pending_confirm"].includes(candidate.status),

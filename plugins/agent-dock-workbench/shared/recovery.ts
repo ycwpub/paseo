@@ -10,6 +10,8 @@ export const recoveryConfigSchema = z.object({
   lark: nativeLarkConfigSchema.default(nativeLarkConfigSchema.parse({})),
 });
 export type RecoveryConfig = z.infer<typeof recoveryConfigSchema>;
+/** Matches AgentManager's turn_canceled reason during a graceful daemon stop. */
+export const DAEMON_SHUTDOWN_CANCEL_REASON = "daemon shutdown";
 export const recoveryTurnSchema = z.object({
   key: z.string(),
   agentId: z.string(),

@@ -5,6 +5,7 @@ import { expect, test, vi } from "vitest";
 import { createPaseoApi, DaemonClient } from "@getpaseo/client";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { contributeRecovery } from "./contribute.js";
+import { DAEMON_SHUTDOWN_CANCEL_REASON } from "../../shared/recovery.js";
 
 test("startup API audits persisted turns automatically without a hook or panel RPC", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-recovery-startup-"));
@@ -46,6 +47,45 @@ test("startup API audits persisted turns automatically without a hook or panel R
       expect(state.records).toHaveLength(1);
       expect(state.records[0].status).toBe("pending_confirm");
     });
+  } finally {
+    release();
+    paseo.dispose();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("daemon shutdown close does not mark the running turn unavailable", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "paseo-recovery-shutdown-close-"));
+  const hooks = new Map<string, (...args: unknown[]) => unknown>();
+  const server = {
+    dataDirectory: directory,
+    handle: vi.fn(),
+    addHook: (name: string, handler: (...args: unknown[]) => unknown) => {
+      hooks.set(name, handler);
+      return () => {};
+    },
+  } as unknown as PluginServerContext;
+  const daemon = new DaemonClient({ url: "ws://127.0.0.1:1", clientId: "shutdown-close-test" });
+  const paseo = createPaseoApi(daemon);
+  const release = contributeRecovery(server);
+  const agent = {
+    id: "a",
+    workspaceId: null,
+    parentAgentId: null,
+    provider: "codex",
+    cwd: "/tmp",
+    title: "测试",
+    background: false,
+    metadata: {},
+  };
+  try {
+    await hooks.get("agent.turn.before")!({ agent, turnId: "t" }, { paseo });
+    await hooks.get("agent.close.after")!(
+      { agent, reason: DAEMON_SHUTDOWN_CANCEL_REASON },
+      { paseo },
+    );
+    const state = JSON.parse(await readFile(path.join(directory, "recovery.json"), "utf8"));
+    expect(state.turns[0]).toMatchObject({ key: "a:t", outcome: "open" });
   } finally {
     release();
     paseo.dispose();

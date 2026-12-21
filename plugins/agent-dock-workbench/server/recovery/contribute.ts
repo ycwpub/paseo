@@ -2,6 +2,7 @@ import path from "node:path";
 import type { PaseoApi } from "@getpaseo/plugin/server";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
+  DAEMON_SHUTDOWN_CANCEL_REASON,
   recoveryAudit,
   recoveryChanged,
   recoveryDecide,
@@ -87,7 +88,8 @@ export function contributeRecovery(
     }),
     server.addHook("agent.close.after", async (event, { paseo }) => {
       await initialize(paseo);
-      if (!stopped) await engine.track(engine.unavailable(event.agent.id, "agent_closed"));
+      if (!stopped && event.reason !== DAEMON_SHUTDOWN_CANCEL_REASON)
+        await engine.track(engine.unavailable(event.agent.id, "agent_closed"));
     }),
   ];
   if (startupPaseo)

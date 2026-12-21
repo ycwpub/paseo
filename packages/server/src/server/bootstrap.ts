@@ -4707,6 +4707,9 @@ async function assemblePaseoDaemon({
       wsServer?.prepareForShutdown();
       agentManager.prepareForShutdown();
       await restartRecovery.captureRunningAgents();
+      await nativeWorkbenchRecovery
+        .capture(workbenchOwnsRestartRecovery())
+        .catch((error) => logger.warn({ err: error }, "Native workbench recovery capture failed"));
       await closeAllAgents(logger, agentManager);
       let shutdownFlushTimedOut = false;
       await withTimeout({

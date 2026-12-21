@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-21 schedules-all-filter
+
+定时任务列表状态筛选第二个选项由「已结束」改为「全部任务」，同时展示进行中、暂停、已完成、已过期和目标不存在的任务；默认筛选仍为「进行中」，全部任务无匹配时显示「暂无定时任务」。
+
+Owned：`packages/app/src/screens/schedules-screen.tsx`、`docs/extension-development-standard.md`。
+
+验证：app typecheck 仅剩既有 e2e 缺少 server dist 报错，改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-21 model-scenario-priority-ascending
 
 模型场景与任务级候选模型优先级改为数值越小越优先，与聚合代理模型列表及模型源优先级方向一致：`orderedModelCandidates` 按 `priority` 升序排列，同优先级保持数组顺序；主候选解析、跨 Provider 收敛、故障降级顺序、模型场景摘要，以及飞书、定时任务和普通会话路由统一使用该顺序。界面提示改为“数值越小越优先”，模型场景新增候选与任务模型新增条目默认取当前最大优先级之后的数值，保持追加即兜底；优先级范围仍为 0–1000000 整数，默认 100。

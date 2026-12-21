@@ -179,7 +179,11 @@ export interface PluginHookEvents {
   };
   "agent.archive.after": { agent: PluginHookAgent; archivedAt: string };
   "agent.create.after": { agent: PluginHookAgent };
-  "agent.close.after": { agent: PluginHookAgent };
+  "agent.close.after": {
+    agent: PluginHookAgent;
+    /** "daemon shutdown" when the close is part of a graceful daemon stop. */
+    reason?: string;
+  };
   "workspace.create.after": { workspace: PluginHookWorkspace };
   "workspace.archive.after": { workspace: PluginHookWorkspace };
 }

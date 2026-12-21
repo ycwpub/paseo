@@ -1573,6 +1573,58 @@ test("flush waits for rejected session cleanup that starts after shutdown", asyn
   expect(manager.listAgents()).toEqual([]);
 });
 
+test("graceful shutdown cancels running turns with the daemon shutdown reason", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-shutdown-cancel-reason-"));
+  const client = new (class extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig) {
+      return new (class extends TestAgentSession {
+        override async startTurn() {
+          const turnId = `turn-${++this.turnIdCounter}`;
+          setTimeout(() => {
+            this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+          }, 0);
+          return { turnId };
+        }
+      })(config);
+    }
+  })();
+  const emitted: Array<{ name: string; event: Record<string, unknown> }> = [];
+  const manager = new AgentManager({
+    clients: { codex: client },
+    logger,
+    pluginLifecycle: {
+      emit: (name: string, event: Record<string, unknown>) => {
+        emitted.push({ name, event });
+      },
+      before: async (_name: string, request: unknown) => request,
+      wait: async () => {},
+    } as unknown as import("../plugins/lifecycle/index.js").PluginLifecycle,
+  });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const events: AgentStreamEvent[] = [];
+    const run = manager.streamAgent(agent.id, "继续");
+    void (async () => {
+      for await (const event of run) events.push(event);
+    })();
+    await manager.waitForAgentRunStart(agent.id);
+    manager.prepareForShutdown();
+    await manager.closeAgent(agent.id);
+    await expect.poll(() => events.some((event) => event.type === "turn_canceled")).toBe(true);
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: "turn_canceled", reason: "daemon shutdown" }),
+    );
+    expect(emitted).toContainEqual({
+      name: "agent.close.after",
+      event: expect.objectContaining({ reason: "daemon shutdown" }),
+    });
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("does not persist an initializing session after shutdown closes it", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-shutdown-register-test-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);

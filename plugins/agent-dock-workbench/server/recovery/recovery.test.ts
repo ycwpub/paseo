@@ -13,6 +13,7 @@ import type {
   PluginNativeBridge,
 } from "@getpaseo/plugin/server";
 import { RecoveryEngine } from "./service.js";
+import { DAEMON_SHUTDOWN_CANCEL_REASON } from "../../shared/recovery.js";
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -236,6 +237,27 @@ test.each(["completed", "failed", "canceled"] as const)(
     expect((await cold.snapshot()).records).toHaveLength(0);
   },
 );
+test("daemon shutdown cancellation stays recoverable after restart", async () => {
+  const { service, file, paseo, send } = await fixture();
+  await service.configure({ mode: "confirm", windowMinutes: 1 });
+  await service.before({ agent, turnId: "t" }, paseo);
+  const state = JSON.parse(await readFile(file, "utf8"));
+  state.turns[0].startedAt = Date.now() - 120000;
+  await writeFile(file, JSON.stringify(state));
+  await service.after({
+    agent,
+    turnId: "t",
+    outcome: { kind: "canceled", reason: DAEMON_SHUTDOWN_CANCEL_REASON },
+  });
+  await service.close();
+  const cold = new RecoveryEngine(file);
+  cleanup.push(() => cold.close());
+  await cold.audit(paseo);
+  const record = (await cold.snapshot()).records[0]!;
+  expect(record).toMatchObject({ status: "pending_confirm", reason: null });
+  await cold.decide(record.id, "resume", paseo);
+  expect(send).toHaveBeenCalledTimes(1);
+});
 test("off, internal ownership, unknown turn and stale guard do not send", async () => {
   const { service, file, paseo, send } = await fixture();
   await service.configure({ mode: "off" });

@@ -1578,6 +1578,7 @@ export class AgentManager {
   private readonly originalRecoveryCandidates = new Map<string, AgentSession>();
   private readonly pendingRuntimeCloses = new WeakSet<AgentSession>();
   private readonly pluginLifecycle: PluginLifecycle | undefined;
+  private shutdownPrepared = false;
   private readonly retiredInternalAgents = new Map<
     string,
     RetiredInternalAgent & { expiresAt: number }
@@ -1808,6 +1809,7 @@ export class AgentManager {
   }
 
   prepareForShutdown(): void {
+    this.shutdownPrepared = true;
     this.acceptingAgentRegistrations = false;
     this.runLiveness.stop();
     this.clearAllArkOverloadAutoContinue();
@@ -4679,7 +4681,8 @@ export class AgentManager {
     await this.cancelRunningProviderSubagents(agentId);
     // close() drops the session's subscribers before the provider could report an empty list.
     this.clearProviderBackgroundWork(agentId);
-    const closedAgent = await this.prepareAgentForClosure(agent, "agent closed");
+    const cancelReason = this.shutdownPrepared ? "daemon shutdown" : "agent closed";
+    const closedAgent = await this.prepareAgentForClosure(agent, cancelReason);
 
     let persistError: unknown;
     try {
@@ -4691,6 +4694,7 @@ export class AgentManager {
     this.emitClosedAgent(closedAgent, {
       persist: false,
       emitState: persistError !== undefined ? true : options?.emitState,
+      closeReason: cancelReason,
     });
     this.logger.trace(
       {
@@ -9484,7 +9488,7 @@ export class AgentManager {
 
   private emitClosedAgent(
     agent: ManagedAgentClosed,
-    options?: { persist?: boolean; emitState?: boolean },
+    options?: { persist?: boolean; emitState?: boolean; closeReason?: string },
   ): void {
     if (options?.emitState !== false) {
       this.emitState(agent, options);
@@ -9492,6 +9496,7 @@ export class AgentManager {
     if (!agent.internal) {
       this.pluginLifecycle?.emit("agent.close.after", {
         agent: describeHookAgent({ ...agent, title: agent.config.title }),
+        ...(options?.closeReason ? { reason: options.closeReason } : {}),
       });
     }
   }

@@ -10,12 +10,17 @@ import {
 } from "@getpaseo/protocol/model-coordination";
 import { LocalModelCoordinator } from "./local-coordinator.js";
 import {
+  MODEL_LOCK_ATTEMPT_TIMEOUT_MS,
+  MODEL_LOCK_RENEW_INTERVAL_MS,
+  MODEL_LOCK_RETRY_INTERVAL_MS,
+  MODEL_LOCK_TTL_MS,
+} from "./lock-policy.js";
+import {
   getModelCoordinationService,
   type ModelCoordinationClientSettings,
   type ModelCoordinationService,
 } from "./service.js";
 
-const DEFAULT_LOCK_TTL_MS = 10 * 60 * 1000;
 const REMOTE_SLICE_MS = 60_000;
 const MAX_SLICE_MS = 300_000;
 const RENEW_REQUEST_TIMEOUT_MS = 5000;
@@ -73,6 +78,15 @@ export interface AcquireModelLockInput {
   ttlMs?: number;
   waitTimeoutMs?: number;
   signal?: AbortSignal;
+}
+
+export interface AcquireModelLockWithRetryInput extends AcquireModelLockInput {
+  /** 单次获取尝试的等待上限；默认 60 秒。 */
+  attemptTimeoutMs?: number;
+  /** 一轮模型均未获取到锁后的重试间隔；默认 60 秒。 */
+  retryIntervalMs?: number;
+  /** 单个模型允许等待的总上限；默认使用协调服务配置的 lockWaitMs，0 表示一直等待。 */
+  maxWaitMs?: number;
 }
 
 export interface ModelCoordinationClientOptions {
@@ -154,7 +168,7 @@ export class ModelCoordinationClient {
 
   async acquireLock(input: AcquireModelLockInput): Promise<ModelConcurrencyLease> {
     const settings = await this.settings();
-    const ttlMs = input.ttlMs ?? DEFAULT_LOCK_TTL_MS;
+    const ttlMs = input.ttlMs ?? MODEL_LOCK_TTL_MS;
     const configuredWaitMs = Math.max(0, Math.floor(settings.lockWaitMs));
     const requestedWaitMs =
       input.waitTimeoutMs === undefined ? undefined : Math.max(0, Math.floor(input.waitTimeoutMs));
@@ -183,6 +197,71 @@ export class ModelCoordinationClient {
       throw new ModelCoordinationUnavailableError("模型协调服务缺少共享密钥，且已禁用本地回退");
     }
     return this.acquireLocalLock(input, ttlMs, deadline);
+  }
+
+  /**
+   * 单模型任务的并发锁获取策略：每次最多等待 60 秒，失败后每隔 60 秒重新申请，
+   * 直到超过配置的最大等待时间；期间可由 signal 取消。
+   */
+  async acquireLockWithRetry(
+    input: AcquireModelLockWithRetryInput,
+  ): Promise<ModelConcurrencyLease> {
+    const settings = await this.settings();
+    const attemptTimeoutMs = Math.max(
+      1,
+      Math.floor(input.attemptTimeoutMs ?? MODEL_LOCK_ATTEMPT_TIMEOUT_MS),
+    );
+    const retryIntervalMs = Math.max(
+      0,
+      Math.floor(input.retryIntervalMs ?? MODEL_LOCK_RETRY_INTERVAL_MS),
+    );
+    const maxWaitMs = Math.max(0, Math.floor(input.maxWaitMs ?? settings.lockWaitMs));
+    const deadline = maxWaitMs > 0 ? this.now() + maxWaitMs : Infinity;
+    let attempt = 0;
+    for (;;) {
+      if (input.signal?.aborted) throw this.abortLock(input.key);
+      const remaining = deadline === Infinity ? Infinity : deadline - this.now();
+      if (remaining <= 0) throw new ModelCoordinationTimeoutError(input.key);
+      const waitTimeoutMs = Math.min(attemptTimeoutMs, remaining);
+      try {
+        return await this.acquireLock({
+          key: input.key,
+          limit: input.limit,
+          ...(input.ttlMs !== undefined ? { ttlMs: input.ttlMs } : {}),
+          waitTimeoutMs,
+          ...(input.signal ? { signal: input.signal } : {}),
+        });
+      } catch (error) {
+        if (!(error instanceof ModelCoordinationTimeoutError)) throw error;
+        attempt += 1;
+        const now = this.now();
+        if (deadline !== Infinity && now >= deadline) throw error;
+        const retryWaitMs =
+          deadline === Infinity ? retryIntervalMs : Math.min(retryIntervalMs, deadline - now);
+        this.logger?.debug(
+          { key: input.key, attempt, attemptTimeoutMs: waitTimeoutMs, retryWaitMs },
+          "Model concurrency lock busy; retrying",
+        );
+        if (retryWaitMs > 0) await this.waitForLockRetry(retryWaitMs, input.key, input.signal);
+      }
+    }
+  }
+
+  private waitForLockRetry(ms: number, key: string, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return Promise.reject(this.abortLock(key));
+    return new Promise((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const onAbort = () => {
+        if (timer) clearTimeout(timer);
+        reject(this.abortLock(key));
+      };
+      timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      }, ms);
+      (timer as unknown as { unref?: () => void }).unref?.();
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
   }
 
   private abortLock(key: string, cause?: unknown): ModelCoordinationAbortError {
@@ -442,29 +521,28 @@ export class ModelCoordinationClient {
   ): ModelConcurrencyLease {
     let released = false;
     let currentExpiresAt = expiresAt;
-    const timer = setInterval(
-      () => {
-        if (released) return;
-        void (async () => {
-          try {
-            const next = await backend.renew(ttlMs);
-            if (typeof next === "number") currentExpiresAt = next;
-            else if (next === null && !released) {
-              this.logger?.warn({ key }, "Remote model concurrency lock was lost");
-              clearInterval(timer);
-            }
-          } catch (error) {
-            this.logger?.warn({ err: error, key }, "Failed to renew model concurrency lock");
+    const timer = setInterval(() => {
+      if (released) return;
+      void (async () => {
+        try {
+          const next = await backend.renew(ttlMs);
+          if (typeof next === "number") currentExpiresAt = next;
+          else if (next === null && !released) {
+            this.logger?.warn({ key }, "Remote model concurrency lock was lost");
+            clearInterval(timer);
           }
-        })();
-      },
-      Math.max(50, Math.floor(ttlMs / 3)),
-    );
+        } catch (error) {
+          this.logger?.warn({ err: error, key }, "Failed to renew model concurrency lock");
+        }
+      })();
+    }, MODEL_LOCK_RENEW_INTERVAL_MS);
     (timer as unknown as { unref?: () => void }).unref?.();
     return {
       key,
       token,
-      expiresAt: currentExpiresAt,
+      get expiresAt() {
+        return currentExpiresAt;
+      },
       release: async () => {
         if (released) return;
         released = true;

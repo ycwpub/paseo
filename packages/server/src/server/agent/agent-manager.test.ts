@@ -10985,7 +10985,9 @@ test("passes the multi-model lock wait cap to the lease without forwarding it to
   try {
     const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {});
     await manager.runAgent(agent.id, "hello", { modelConcurrencyLockWaitMs: 1234 });
-    expect(acquire).toHaveBeenCalledWith(expect.objectContaining({ waitTimeoutMs: 1234 }));
+    expect(acquire).toHaveBeenCalledWith(
+      expect.objectContaining({ waitTimeoutMs: 1234, singleAttempt: true }),
+    );
     expect(startTurnOptions).toBeDefined();
     expect(startTurnOptions).not.toHaveProperty("modelConcurrencyLockWaitMs");
     expect(release).toHaveBeenCalledOnce();

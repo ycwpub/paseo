@@ -423,6 +423,7 @@ import { checkAndUpgradeModelAggregatorOnRestart } from "./startup/daemon-restar
 import { migrateModelGatewayHome } from "./model-gateway-home.js";
 import { buildAggregatorRuntimeExtras } from "./model-coordination/integration.js";
 import { ModelCoordinationClient } from "./model-coordination/client.js";
+import { MODEL_LOCK_ATTEMPT_TIMEOUT_MS } from "./model-coordination/lock-policy.js";
 import { resolveArkModelLimit } from "./model-coordination/ark-limits.js";
 import { WorkspaceAutoName } from "./workspace-auto-name.js";
 import { createGitMutationService } from "./session/git-mutation/git-mutation-service.js";
@@ -2026,6 +2027,8 @@ async function assemblePaseoDaemon({
     home: config.paseoHome,
     logger,
   });
+  const resolveModelLockMaxWaitMs = async () =>
+    (await modelCoordinationClient.settings()).lockWaitMs;
   await projectQuietCompletion.initialize();
   const agentManager: AgentManager = new AgentManager({
     runWorkspaceActivity,
@@ -2065,17 +2068,31 @@ async function assemblePaseoDaemon({
         daemonConfigStore.get().arkConnections?.[connectionId]?.overloadAutoContinueSeconds;
       return seconds === undefined ? undefined : seconds * 1000;
     },
-    acquireModelConcurrencyLease: async ({ provider, model, signal, waitTimeoutMs }) => {
+    acquireModelConcurrencyLease: async ({
+      provider,
+      model,
+      signal,
+      waitTimeoutMs,
+      singleAttempt,
+    }) => {
       const limit = resolveArkModelLimit(daemonConfigStore.get().arkConnections, {
         provider,
         model,
       });
       if (!limit?.maxConcurrency) return null;
-      return modelCoordinationClient.acquireLock({
+      if (singleAttempt) {
+        return modelCoordinationClient.acquireLock({
+          key: limit.key,
+          limit: limit.maxConcurrency,
+          signal,
+          ...(waitTimeoutMs !== undefined ? { waitTimeoutMs } : {}),
+        });
+      }
+      return modelCoordinationClient.acquireLockWithRetry({
         key: limit.key,
         limit: limit.maxConcurrency,
         signal,
-        ...(waitTimeoutMs !== undefined ? { waitTimeoutMs } : {}),
+        attemptTimeoutMs: waitTimeoutMs ?? MODEL_LOCK_ATTEMPT_TIMEOUT_MS,
       });
     },
     resolveWorkspaceProjectResourceApproval: async (workspaceId, cwd) => {
@@ -3321,6 +3338,7 @@ async function assemblePaseoDaemon({
   }
   larkChannelService = new LarkChannelService({
     getModelScenarios: () => daemonConfigStore.get().modelScenarios ?? [],
+    resolveModelLockMaxWaitMs,
     taskLockCoordinator,
     projectArchiveSettings,
     requestProjectArchiveSweep: () => projectAutoArchiveService?.requestSweep(),
@@ -3800,6 +3818,7 @@ async function assemblePaseoDaemon({
     modelRouting: new LarkModelRouting(
       agentManager,
       () => daemonConfigStore.get().modelScenarios ?? [],
+      { resolveModelLockMaxWaitMs },
     ),
     paseoHome: config.paseoHome,
     logger,
@@ -4371,6 +4390,7 @@ async function assemblePaseoDaemon({
               {
                 inferRoute: (agent) =>
                   inferModelScenarioRoute(agent, daemonConfigStore.get().modelScenarios ?? []),
+                resolveModelLockMaxWaitMs,
               },
             );
             wsServer = new VoiceAssistantWebSocketServer(

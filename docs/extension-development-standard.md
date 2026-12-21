@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-21 model-lock-token-policy
+
+模型任务并发锁令牌按固定策略执行：Paseo 调用模型前申请锁令牌，单次等待上限 60 秒；令牌 TTL 70 秒，持有期间每 20 秒续期，模型最终回答完成后立即释放。多模型场景单次 60 秒获取失败立即切换下一候选并重新获取该候选锁；所有候选都尝试过后每隔 60 秒重试一轮，单个候选超过配置的 `lockWaitMs` 最大等待时间后在下一轮跳过；所有候选都跳过则报错并停止重试。单模型通过 `ModelCoordinationClient.acquireLockWithRetry` 按 60 秒尝试、每 60 秒重试直到超过 `lockWaitMs`；锁超时不再写入健康不可用缓存，避免提前跳过或后台持续探测。
+
+Owned：`packages/server/src/server/model-coordination/{lock-policy.ts,client.ts,client.test.ts}`、`packages/server/src/server/model-scenarios/{failover.ts,lark-routing.ts,lark-routing.test.ts,lark-routing.integration.test.ts}`、`packages/server/src/server/agent/{agent-manager.ts,agent-manager.test.ts}`、`packages/server/src/server/bootstrap.ts`、`packages/server/src/server/channels/lark/lark-channel-service.ts`；文档 `docs/product-extensions/model-aggregator.md`。
+
+验证：模型场景/协调客户端/协调服务/定时任务模型场景定向测试 61 项、`agent-manager.test.ts` 并发锁相关测试 4 项通过；`npm run typecheck --workspace=@getpaseo/server`、改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-21 model-aggregator-upstream-idle-release
 
 聚合代理转发修复悬挂上游连接长期占用并发锁：客户端断开监听由失效的 `req.on("close")`（请求体读完后 `req` 已销毁，后续客户端断开不再触发）改为 `res.on("close")`，客户端提前断开时释放并发锁、额度预留与协议转换子进程并销毁上游请求；为上游响应增加空闲超时（`AGGREGATOR_UPSTREAM_IDLE_TIMEOUT_MS`，默认 120000ms，0 关闭），收到响应头或数据时重置计时，空闲超时销毁上游请求并释放并发锁与额度，避免租约按 TTL 三分之一自动续期导致锁被永久占用。

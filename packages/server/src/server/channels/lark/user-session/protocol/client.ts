@@ -16,6 +16,7 @@ import {
   decodeBatchCopyMessages,
   decodeChatOpenIdsResponse,
   decodeChatsResponse,
+  decodePutP2PChatsResponse,
   decodeChattersResponse,
   decodeUserProfileResponse,
   encodeUserProfileRequest,
@@ -45,6 +46,7 @@ import {
   encodePacket,
   encodePullChatOpenIdsRequest,
   encodePullChatsRequest,
+  encodePutP2PChatsRequest,
   encodePullChattersRequest,
   encodeContactSearchRequest,
   encodePullFeedCardsRequest,
@@ -193,6 +195,7 @@ export interface LarkProtocolClientLike {
   getUserProfile?(userId: string): Promise<LarkUserProfileInfo>;
   searchUsers?(query: string): Promise<LarkContactInfo[]>;
   searchGroups?(query: string): Promise<LarkUserChat[]>;
+  createP2PChat?(userId: string): Promise<LarkChatInfo>;
   messagesByIds?(messageIds: string[]): Promise<LarkIncomingMessage[]>;
   listChats?(
     range?: LarkChatRange,
@@ -274,6 +277,8 @@ const CMD_PULL_MESSAGES = 8;
 const CMD_PUT_READ_MESSAGES = 40;
 const CMD_PULL_MESSAGES_BY_POSITIONS = 43;
 const CMD_PULL_CHATS = 64;
+/** 飞书 Web 端 chats.PutP2PChatsRequest：按用户 ID 打开或创建私聊（含自己）。 */
+const CMD_PUT_P2P_CHATS = 50;
 const CMD_PULL_CHATTERS = 46;
 /** 飞书 Web 端 messages.PutTransmitMessageRequest 的真实 command（原样转发消息，含卡片）。 */
 const CMD_PUT_TRANSMIT_MESSAGE = 51;
@@ -704,6 +709,25 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
           memberCount: chat.memberCount || chat.userCount,
           nameResolved: Boolean(chat.name),
         }));
+    });
+  }
+
+  /** Open or create a P2P chat with a numeric user ID; also works for the current account. */
+  async createP2PChat(userId: string): Promise<LarkChatInfo> {
+    const id = userId.trim();
+    if (!/^\d+$/u.test(id)) throw new LarkProtocolError("LARK_P2P_CHAT", "请选择有效的飞书用户。");
+    return this.withDirectoryDeadline(async (signal) => {
+      const payload = await this.gatewayRequest(
+        CMD_PUT_P2P_CHATS,
+        encodePutP2PChatsRequest([id]),
+        undefined,
+        signal,
+      );
+      const chat = decodePutP2PChatsResponse(payload).find(
+        (item) => item.id && (item.type === 0 || item.type === 1),
+      );
+      if (!chat?.id) throw new LarkProtocolError("LARK_P2P_CHAT", "飞书未返回与该用户的私聊会话。");
+      return chat;
     });
   }
 

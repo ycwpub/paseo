@@ -96,6 +96,12 @@ message chats {
     bool chatter_pack_degraded = 13;
   }
   message PullChatsByIdsRequest { repeated string chatIds = 1; }
+  // Command 50, verified against Lark 147.0.7727.149; opens or creates a P2P chat by user ID.
+  message PutP2PChatsRequest { repeated string chatterIds = 1; }
+  message PutP2PChatsResponse {
+    map<string, entities.Chat> chats = 1;
+    map<string, entities.FeedCard> feedCards = 2;
+  }
   message PullChatOpenIDByIdsRequest { repeated int64 chatIdList = 1; }
   message PullChatOpenIDByIdsResponse {
     // Decode the int64-keyed map as entries to keep 19-digit IDs exact.

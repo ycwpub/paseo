@@ -733,6 +733,16 @@ daemon；合入时新增 `packages/protocol/src/schedule/rpc-schemas.ts` 一条�
 
 归属：`app/src/components/schedules/schedule-notification-fields.tsx`、`app/src/schedules/schedule-notification-model.ts`、`protocol/src/schedule/*`、`server/src/server/schedule/*`、`server/src/server/channels/lark/lark-*`、`packages/cli/src/commands/schedule/*`。使用说明：[定时任务结果通知](./product-extensions/schedule-result-notifications.md)。
 
+## 2026-12-21 schedule-recipient-search
+
+定时任务结果通知的飞书用户身份不再读取完整个人会话目录，改为按姓名、邮箱、群名称或群 ID 直接搜索：群聊走 `chats` 的 `query`，联系人走 `user_search`（数字 ID 走 `users`）。单项搜索失败时保留可用结果并提示，全部失败或超时才报错；飞书用户身份移除手填接收对象 ID。
+
+新增个人协议 `p2p_chat` action 与能力标记 `larkPersonalP2PChat`：通过飞书 Web 命令 50（`PutP2PChats`）按数字用户 ID 打开或创建私聊，支持当前账号「发给自己」，返回数字会话 ID 后沿用既有文本发送。搜索结果和已选接收对象展示用户名与邮箱（自己标记「自己」），群聊展示群名称与群 ID；飞书机器人和企业微信仍保留手动 ID。
+
+归属：`protocol/src/channel/lark/user-identity.ts`、`protocol/src/messages.ts`、`client/src/lark-user-identity-rpc-client.ts`、`server/src/server/channels/lark/user-session/protocol/{lark.proto,proto.ts,client.ts}`、`server/src/server/channels/lark/user-session/{runtime.ts,service.ts,errors.ts}`、`server/src/server/websocket-server.ts`、`app/src/components/schedules/schedule-notification-fields.tsx`、`app/src/schedules/schedule-notification-model.ts`。使用说明：[定时任务结果通知](./product-extensions/schedule-result-notifications.md)。
+
+验收：协议/客户端/服务端/浏览器与模型定向测试共 73 项通过，协议、客户端、服务端与 App 类型检查、改动文件 lint 与格式检查通过；真实账号只读探测 `p2p_chat` 305ms、`searchUsers` 567ms、`searchGroups` 615ms，未发送消息、未重启共享 daemon、未做真实投递验收。
+
 ## 2026-12-17 lark-personal-agent-tools
 
 普通 Agent 与外部 MCP/CLI 可通过既有飞书网页版个人身份发送文本、提及和话题回复。

@@ -101,7 +101,7 @@ it("bounds stalled directory reads to fifteen minutes", async () => {
     vi.useRealTimers();
   }
 });
-it("bounds direct group and contact searches to twenty seconds", async () => {
+it("bounds direct group, contact searches and P2P chat lookups to twenty seconds", async () => {
   vi.useFakeTimers();
   try {
     const client = new LarkUserIdentityRpcClient(delayedRequest(30_000));
@@ -111,8 +111,11 @@ it("bounds direct group and contact searches to twenty seconds", async () => {
     const contacts = expect(
       client.manage({ op: "user_search", accountId: "account", queries: ["梁蕊"] }),
     ).rejects.toThrow("Request timed out");
+    const p2p = expect(
+      client.manage({ op: "p2p_chat", accountId: "account", userId: "42" }),
+    ).rejects.toThrow("Request timed out");
     await vi.advanceTimersByTimeAsync(20_000);
-    await Promise.all([pending, contacts]);
+    await Promise.all([pending, contacts, p2p]);
   } finally {
     vi.clearAllTimers();
     vi.useRealTimers();

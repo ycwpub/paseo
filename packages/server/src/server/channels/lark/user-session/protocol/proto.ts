@@ -291,6 +291,19 @@ export const decodePullSidsResponse = (payload: Buffer): LarkPacket[] => {
 export const encodePullChatsRequest = (chatIds: string[]): Buffer =>
   encodeObject("chats.PullChatsByIdsRequest", { chatIds });
 
+export const encodePutP2PChatsRequest = (chatterIds: string[]): Buffer =>
+  encodeObject("chats.PutP2PChatsRequest", { chatterIds });
+
+export const decodePutP2PChatsResponse = (payload: Buffer): LarkChatInfo[] => {
+  const response = decodeObject<{ chats?: Record<string, Record<string, unknown>> }>(
+    "chats.PutP2PChatsResponse",
+    payload,
+  );
+  return Object.entries(response.chats ?? {}).map(([key, chat]) =>
+    chatInfo({ id: chat.id || key, ...chat }),
+  );
+};
+
 export const encodePullChatMembersRequest = (
   chatId: string,
   cursor: string,
@@ -338,7 +351,11 @@ export const decodeChatsResponse = (payload: Buffer): LarkChatInfo[] => {
     "chats.PullChatsByIdsResponse",
     payload,
   );
-  return Object.values(response.chats ?? {}).map((chat) => ({
+  return Object.values(response.chats ?? {}).map(chatInfo);
+};
+
+function chatInfo(chat: Record<string, unknown>): LarkChatInfo {
+  return {
     id: String(chat.id ?? ""),
     openChatId: chat.openChatId ? String(chat.openChatId) : undefined,
     lastMessageId: chat.lastMessageId ? String(chat.lastMessageId) : undefined,
@@ -351,8 +368,8 @@ export const decodeChatsResponse = (payload: Buffer): LarkChatInfo[] => {
     lastThreadPosition: Number(chat.lastThreadPosition ?? 0),
     threadStartPosition: Number(chat.threadStartPosition ?? 0),
     avatarUrl: imageUrl(chat.avatar) || imageUrl(chat.miniAvatar),
-  }));
-};
+  };
+}
 
 export const encodePullChattersRequest = (chatterIds: string[]): Buffer =>
   encodeObject("chatters.PullChattersByIdsRequest", { chatterIds, needBotInfo: true });

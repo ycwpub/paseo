@@ -7,7 +7,7 @@ import { LarkUserStore } from "./store.js";
 import { LarkUserRuntime, personalEvent } from "./runtime.js";
 import { decodeMessage } from "./protocol/proto.js";
 import type { LarkProtocolClientHandlers, LarkProtocolClientLike } from "./protocol/client.js";
-import type { LarkContactInfo, LarkIncomingMessage } from "./protocol/proto.js";
+import type { LarkChatInfo, LarkContactInfo, LarkIncomingMessage } from "./protocol/proto.js";
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -199,6 +199,42 @@ it("searches personal contacts without reading chats, shares concurrent queries 
   await s.runtime.searchUsers(s.account.id, ["张同学"]);
   expect(s.client.searchUsers).toHaveBeenCalledTimes(3);
   expect(s.sendText).not.toHaveBeenCalled();
+});
+it("opens a P2P chat through the selected connection and rejects stale results", async () => {
+  const s = await setup();
+  const chat = (id: string): LarkChatInfo => ({
+    id,
+    name: "",
+    type: 1,
+    chatMode: 1,
+    userCount: 2,
+    memberCount: 2,
+    lastMessagePosition: 0,
+    avatarUrl: "",
+  });
+  s.client.createP2PChat = vi.fn(async () => chat("100"));
+  expect(await s.runtime.p2pChat(s.account.id, "2")).toEqual({
+    id: "100",
+    name: "",
+    type: "private",
+    memberCount: 2,
+    nameResolved: false,
+    counterpartId: "2",
+  });
+  expect(s.client.createP2PChat).toHaveBeenCalledWith("2");
+  await expect(s.runtime.p2pChat("other-account", "2")).rejects.toThrow("请重新登录");
+  let finish!: (value: LarkChatInfo) => void;
+  s.client.createP2PChat = vi.fn(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const pending = s.runtime.p2pChat(s.account.id, "2");
+  await s.runtime.stop();
+  await s.runtime.start();
+  finish(chat("101"));
+  await expect(pending).rejects.toThrow("连接已变化");
 });
 it("rejects contacts from a replaced connection and never caches failures", async () => {
   const s = await setup();

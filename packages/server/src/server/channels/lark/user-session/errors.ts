@@ -18,6 +18,7 @@ const messages: Record<string, string> = {
   LARK_GROUP_PAGINATION: "群聊搜索分页失败，请重试；本次未返回完整结果。",
   LARK_GROUP_LIMIT: "匹配的群聊较多，请输入更完整的群名称缩小搜索范围。",
   LARK_GROUP_LOOKUP: "群聊 ID 查询未返回有效数据，请改用群名称查询或重试。",
+  LARK_P2P_CHAT: "无法打开与该用户的私聊，请重试；若登录已失效，请重新扫码。",
   LARK_DIRECTORY_TIMEOUT: "群聊或用户搜索超时，请重试；也可输入更完整的名称缩小搜索范围。",
   LARK_PROFILE_QUERY: "请输入有效的用户 ID。",
   LARK_HISTORY_INCOMPLETE: "部分历史消息未读取成功，请重试；本次未返回完整历史。",

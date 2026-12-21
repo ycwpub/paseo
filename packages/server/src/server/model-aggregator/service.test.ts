@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { classifyAggregatorRunnerHealth, ModelAggregatorService } from "./service.js";
+import { AggregatorAutostart } from "./autostart.js";
 import { AGGREGATOR_RUNNER_SOURCE } from "./runner-source.js";
 import { coordinationDirectory } from "../model-coordination/paths.js";
 import { saveCoordinationSecrets } from "../model-coordination/store.js";
@@ -69,6 +70,7 @@ describe("ModelAggregatorService (isolated home)", () => {
   afterEach(async () => {
     if (previousLegacyEnv === undefined) delete process.env.AGGREGATOR_LEGACY_DIR;
     else process.env.AGGREGATOR_LEGACY_DIR = previousLegacyEnv;
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
     await rm(root, { recursive: true, force: true });
   });
@@ -426,5 +428,63 @@ describe("ModelAggregatorService (isolated home)", () => {
       upgraded: false,
     });
     expect(heal).not.toHaveBeenCalled();
+  });
+
+  it("restarts an already running aggregator on install so listen host changes apply", async () => {
+    const order: string[] = [];
+    vi.spyOn(AggregatorAutostart.prototype, "writeUnit").mockResolvedValue();
+    vi.spyOn(AggregatorAutostart.prototype, "isRunning").mockResolvedValue(true);
+    vi.spyOn(AggregatorAutostart.prototype, "stop").mockImplementation(async () => {
+      order.push("stop");
+    });
+    vi.spyOn(AggregatorAutostart.prototype, "start").mockImplementation(async () => {
+      order.push("start");
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ ok: true, service: "paseo-model-aggregator" })),
+    );
+
+    const status = await service.manage({
+      type: "install",
+      config: makeConfig({ host: "10.37.55.187" }),
+      secrets: { "t1-key": SECRET },
+      nodePath: process.execPath,
+    });
+
+    expect(order).toEqual(["stop", "start"]);
+    expect(status.health).toBe(true);
+    expect(status.config?.host).toBe("10.37.55.187");
+  });
+
+  it("restarts a running aggregator when save changes listen host or port, but not for other edits", async () => {
+    await service.manage({ type: "save", config: makeConfig(), secrets: { "t1-key": SECRET } });
+    const order: string[] = [];
+    vi.spyOn(AggregatorAutostart.prototype, "isRunning").mockResolvedValue(true);
+    vi.spyOn(AggregatorAutostart.prototype, "stop").mockImplementation(async () => {
+      order.push("stop");
+    });
+    vi.spyOn(AggregatorAutostart.prototype, "start").mockImplementation(async () => {
+      order.push("start");
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ ok: true, service: "paseo-model-aggregator" })),
+    );
+
+    await service.manage({
+      type: "save",
+      config: makeConfig({ host: "10.37.55.187" }),
+      secrets: { "t1-key": SECRET },
+    });
+    expect(order).toEqual(["stop", "start"]);
+
+    order.length = 0;
+    await service.manage({
+      type: "save",
+      config: makeConfig({ host: "10.37.55.187", name: "renamed" }),
+      secrets: { "t1-key": SECRET },
+    });
+    expect(order).toEqual([]);
   });
 });

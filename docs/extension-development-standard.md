@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-21 model-aggregator-listen-host-restart
+
+聚合代理修改监听地址/端口后确保运行器重新绑定：配置页「保存并安装/重启」改为发送 `install` 动作而非 `save`；安装流程在服务已运行时先停止再启动（避免 Linux `systemctl --user start` 对 active 单元空操作）；保存配置检测到本机模式监听地址/端口变化且服务正在运行时同样重启并等待健康检查，其余配置修改不触发重启。修复手动把监听地址改为内网 IP 后运行器仍监听 `127.0.0.1`，导致健康检查失败与统一模型协调服务显示「聚合代理未运行」的问题。
+
+Owned：`packages/server/src/server/model-aggregator/{service.ts,service.test.ts}`、`packages/app/src/provider-settings/internal/model-aggregator-{panel.tsx,panel.browser.test.tsx}`；文档 `docs/product-extensions/model-aggregator.md`。
+
+验证：聚合服务定向测试 2 项新增用例、聚合面板 Chromium 浏览器测试新增 1 项用例通过；typecheck、oxlint 与 oxfmt 通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-21 model-lock-token-policy
 
 模型任务并发锁令牌按固定策略执行：Paseo 调用模型前申请锁令牌，单次等待上限 60 秒；令牌 TTL 70 秒，持有期间每 20 秒续期，模型最终回答完成后立即释放。多模型场景单次 60 秒获取失败立即切换下一候选并重新获取该候选锁；所有候选都尝试过后每隔 60 秒重试一轮，单个候选超过配置的 `lockWaitMs` 最大等待时间后在下一轮跳过；所有候选都跳过则报错并停止重试。单模型通过 `ModelCoordinationClient.acquireLockWithRetry` 按 60 秒尝试、每 60 秒重试直到超过 `lockWaitMs`；锁超时不再写入健康不可用缓存，避免提前跳过或后台持续探测。

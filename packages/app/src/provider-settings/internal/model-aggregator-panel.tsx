@@ -341,7 +341,7 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
       }
       const { config, secrets } = buildSavePayload(form);
       const response = await host.act(
-        { type: "save", config, secrets },
+        installAfterSave ? { type: "install", config, secrets } : { type: "save", config, secrets },
         installAfterSave ? "install" : "save",
       );
       if (response.ok) {
@@ -553,6 +553,7 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
                 variant="default"
                 loading={host.busyKey === "install"}
                 onPress={() => void handleSave(true)}
+                testID="aggregator-install"
               >
                 保存并安装/重启
               </Button>

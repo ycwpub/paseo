@@ -617,6 +617,11 @@ export class ModelAggregatorService {
     incomingSecrets?: SecretMap,
   ): Promise<ModelAggregatorStatus> {
     const config = normalizeAggregatorConfig(validateAggregatorConfig(rawConfig));
+    const previousConfig = await loadAggregatorConfig(this.directory).catch(() => undefined);
+    const listenChanged =
+      previousConfig !== undefined &&
+      aggregatorMode(previousConfig) !== "remote" &&
+      (previousConfig.host !== config.host || previousConfig.port !== config.port);
     await this.ensureAccessKey();
     const existing = await loadSecrets(this.directory);
     const secrets = mergeSecrets(existing, incomingSecrets);
@@ -627,10 +632,24 @@ export class ModelAggregatorService {
     saveAggregatorConfig(this.directory, config);
     if (aggregatorMode(config) !== "remote") {
       await this.writeRuntime(config, secrets);
+      if (listenChanged) await this.restartRunningRunner(config.port, config.host);
       await this.healStaleRunner(config).catch(() => undefined);
     }
     this.refreshDerivedAfterConfigChange();
     return this.status();
+  }
+
+  /**
+   * Host/port are read once at runner startup, so an already-running service must
+   * be stopped before starting again (`systemctl start` on an active unit is a no-op).
+   */
+  private async restartRunningRunner(port: number, host?: string): Promise<boolean> {
+    if (!(await this.autostart.isRunning().catch(() => false))) return false;
+    await this.autostart.stop();
+    await sleep(300);
+    await this.autostart.start();
+    await this.waitForHealth(port, host);
+    return true;
   }
 
   private async install(
@@ -678,8 +697,10 @@ export class ModelAggregatorService {
       environment,
     });
     if (config.autostart) await this.autostart.register();
-    await this.autostart.start();
-    await this.waitForHealth(config.port, config.host);
+    if (!(await this.restartRunningRunner(config.port, config.host))) {
+      await this.autostart.start();
+      await this.waitForHealth(config.port, config.host);
+    }
     this.refreshDerivedAfterConfigChange();
     return this.status();
   }

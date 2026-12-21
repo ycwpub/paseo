@@ -322,6 +322,20 @@ it("loads targets, tests a route and saves target match conditions without stand
   });
 });
 
+it("sends install when saving and restarting the aggregator service", async () => {
+  mountPanel();
+  await waitFor(() =>
+    expect((screen.getByTestId("aggregator-port") as HTMLInputElement).value).toBe("8791"),
+  );
+  await page.getByTestId("aggregator-install").click();
+  await waitFor(() =>
+    expect(fixture.request.mock.calls.some((call) => call[0]?.type === "install")).toBe(true),
+  );
+  const installCall = fixture.request.mock.calls.find((call) => call[0]?.type === "install");
+  expect(installCall?.[0].config.port).toBe(8791);
+  expect(fixture.request.mock.calls.some((call) => call[0]?.type === "save")).toBe(false);
+});
+
 it("toggles a target source from the list and saves it as disabled", async () => {
   mountPanel();
   await waitFor(() =>

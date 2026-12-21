@@ -19,6 +19,7 @@ interface UpdateTargetOptions {
   mode?: string;
   assistant?: string | false;
   archiveOnFinish?: boolean;
+  background?: boolean;
   cwd?: string;
   shell?: string;
   timeout?: string;
@@ -56,7 +57,7 @@ export function validateCreateScheduleTargetOptions(input: {
     throw {
       code: "INVALID_SCHEDULE_TYPE",
       message:
-        "--provider/--mode/--thinking/--assistant/--archive-on-finish cannot be used with --type bash",
+        "--provider/--mode/--thinking/--assistant/--archive-on-finish/--background cannot be used with --type bash",
     } satisfies CommandError;
   }
   if (
@@ -84,12 +85,13 @@ export function validateTypeSpecificUpdateOptions(
     options.model !== undefined ||
     options.mode !== undefined ||
     options.assistant !== undefined ||
-    options.archiveOnFinish !== undefined;
+    options.archiveOnFinish !== undefined ||
+    options.background !== undefined;
   if (scheduleType === "bash" && hasNewAgentOption) {
     throw {
       code: "INVALID_SCHEDULE_TYPE",
       message:
-        "--provider/--model/--mode/--assistant/--archive-on-finish cannot be used with --type bash",
+        "--provider/--model/--mode/--assistant/--archive-on-finish/--background cannot be used with --type bash",
     } satisfies CommandError;
   }
   if (scheduleType === "new-agent" && hasBashOption) {

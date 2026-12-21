@@ -262,6 +262,9 @@ export function applyNewAgentConfig(
   if (patch.archiveOnFinish !== undefined) {
     config.archiveOnFinish = patch.archiveOnFinish;
   }
+  if (patch.background !== undefined) {
+    config.background = patch.background;
+  }
   if (patch.isolation !== undefined) {
     config.isolation = patch.isolation;
   }
@@ -389,17 +392,33 @@ function mergeScheduleCadenceTimezone(
 
 function mergeArchiveOnFinish(current: ScheduleTarget, next: ScheduleTarget): ScheduleTarget {
   if (
-    current.type === "new-agent" &&
-    next.type === "new-agent" &&
-    next.config.archiveOnFinish === undefined &&
-    current.config.archiveOnFinish !== undefined
+    current.type !== "new-agent" ||
+    next.type !== "new-agent" ||
+    next.config.archiveOnFinish !== undefined ||
+    current.config.archiveOnFinish === undefined
   ) {
-    return {
-      ...next,
-      config: { ...next.config, archiveOnFinish: current.config.archiveOnFinish },
-    };
+    return next;
   }
-  return next;
+  return {
+    ...next,
+    config: { ...next.config, archiveOnFinish: current.config.archiveOnFinish },
+  };
+}
+
+function mergeRunVisibility(current: ScheduleTarget, next: ScheduleTarget): ScheduleTarget {
+  const merged = mergeArchiveOnFinish(current, next);
+  if (
+    current.type !== "new-agent" ||
+    merged.type !== "new-agent" ||
+    merged.config.background !== undefined ||
+    current.config.background === undefined
+  ) {
+    return merged;
+  }
+  return {
+    ...merged,
+    config: { ...merged.config, background: current.config.background },
+  };
 }
 
 function buildRunOutput(params: {
@@ -672,7 +691,7 @@ export class ScheduleService {
         const cadence = mergeScheduleCadenceTimezone(current.cadence, input.cadence);
         const runOnCreate = input.runOnCreate ?? cadence.type === "every";
         const nextRunAt = runOnCreate ? now : computeNextRunAt(cadence, now);
-        const mergedTarget = mergeArchiveOnFinish(current.target, inputTarget);
+        const mergedTarget = mergeRunVisibility(current.target, inputTarget);
         assertScheduleTargetSingleProvider(mergedTarget, current.target);
         return {
           ...current,
@@ -1422,7 +1441,7 @@ export class ScheduleService {
         features: config.featureValues,
         unattended: true,
         promptFailure: "return-error",
-        background: true,
+        background: config.background === true,
         notifyOnFinish: false,
       });
       const agent = created.snapshot;

@@ -1234,4 +1234,25 @@ export class LarkWorkbenchStore {
       return { result: undefined, changed: true };
     });
   }
+  unbindMatterSummary(accountId: string) {
+    return this.apply((state) => {
+      const bindings = { ...state.bindings };
+      let changed = false;
+      for (const key of Object.keys(bindings)) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(key);
+        } catch {
+          continue;
+        }
+        if (Array.isArray(parsed) && parsed[0] === "matter-summary" && parsed[1] === accountId) {
+          delete bindings[key];
+          changed = true;
+        }
+      }
+      if (!changed) return { result: undefined, changed: false };
+      state.bindings = bindings;
+      return { result: undefined, changed: true };
+    });
+  }
 }

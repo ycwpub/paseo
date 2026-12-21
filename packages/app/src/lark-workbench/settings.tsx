@@ -185,6 +185,19 @@ export function ConfigEditor({
           }))
         }
       />
+      <Field
+        label="事项整理作为后台任务"
+        hint="开启后在后台运行，不在默认任务列表中展示；关闭后作为前台任务运行。修改后后续事项总结会使用新的运行方式。"
+      >
+        <Switch
+          value={draft.matterSummaryBackground !== false}
+          onValueChange={(matterSummaryBackground) =>
+            setDraft((current) => ({ ...current, matterSummaryBackground }))
+          }
+          accessibilityLabel="事项整理作为后台任务"
+          testID="lark-workbench-matter-summary-background-switch"
+        />
+      </Field>
       <Text style={styles.title}>其他 AI 任务（AI 对话 / 指派 AI 处理）</Text>
       <RoutingFields
         serverId={serverId}

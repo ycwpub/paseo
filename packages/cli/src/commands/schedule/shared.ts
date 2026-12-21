@@ -168,6 +168,7 @@ export function parseScheduleCreateInput(options: {
   planMode?: boolean;
   assistant?: string;
   archiveOnFinish?: boolean;
+  background?: boolean;
   cwd?: string;
   shell?: string;
   timeout?: string;
@@ -224,7 +225,8 @@ export function parseScheduleCreateInput(options: {
     options.mode !== undefined ||
     options.thinking !== undefined ||
     options.assistant !== undefined ||
-    options.archiveOnFinish !== undefined;
+    options.archiveOnFinish !== undefined ||
+    options.background !== undefined;
   const scheduleType = parseScheduleType(options.type);
   validateCreateScheduleTargetOptions({
     options,
@@ -259,6 +261,7 @@ export function parseScheduleCreateInput(options: {
         ...(options.archiveOnFinish !== undefined
           ? { archiveOnFinish: options.archiveOnFinish }
           : {}),
+        ...(options.background !== undefined ? { background: options.background } : {}),
       },
     };
   };
@@ -317,6 +320,7 @@ export interface ScheduleUpdateOptionsInput {
   mode?: string;
   assistant?: string | false;
   archiveOnFinish?: boolean;
+  background?: boolean;
   cwd?: string;
   shell?: string;
   timeout?: string;
@@ -543,6 +547,9 @@ function buildNewAgentConfigPatch(
   }
   if (options.archiveOnFinish !== undefined) {
     patch.archiveOnFinish = options.archiveOnFinish;
+  }
+  if (options.background !== undefined) {
+    patch.background = options.background;
   }
   return Object.keys(patch).length > 0 ? patch : undefined;
 }

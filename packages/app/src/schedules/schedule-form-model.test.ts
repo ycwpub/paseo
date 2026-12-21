@@ -103,6 +103,7 @@ function scheduleOnHost(input: {
   models?: ModelCandidate[];
   speed?: string | null;
   planMode?: boolean | null;
+  background?: boolean;
   cadence?: ScheduleSummary["cadence"];
 }): TestSchedule {
   return {
@@ -126,6 +127,7 @@ function scheduleOnHost(input: {
         ...(input.speed !== undefined ? { speed: input.speed } : {}),
         ...(input.planMode !== undefined ? { planMode: input.planMode } : {}),
         archiveOnFinish: false,
+        ...(input.background === undefined ? {} : { background: input.background }),
         isolation: "worktree",
       },
     },
@@ -450,6 +452,7 @@ describe("schedule form model", () => {
         serverName: "Host B",
         cwd: "/repo/b",
         model: "model-b",
+        background: true,
       }),
       defaults: { serverId: null, projectTargets: PROJECT_TARGETS, preferences: {} },
     });
@@ -465,6 +468,7 @@ describe("schedule form model", () => {
       projectDisplay: { label: "Project B", description: "/repo/b" },
       selectedProjectOptionId: buildProjectOptionId("host-b", "project-b"),
       archiveOnFinish: false,
+      background: true,
       isolation: "worktree",
       effectiveIsolation: "worktree",
       providerResolutionByServerId: { "host-b": "pending" },
@@ -580,10 +584,27 @@ describe("schedule form model", () => {
       selectedModelDisplay: null,
       selectedThinkingDisplay: null,
       archiveOnFinish: true,
+      background: false,
       isolation: "local",
       effectiveIsolation: "local",
       providerResolutionByServerId: {},
     });
+  });
+
+  it("submits the configured background visibility for new-agent schedules", () => {
+    const form = open({
+      mode: "create",
+      defaults: { serverId: "host-a", projectTargets: PROJECT_TARGETS, preferences: {} },
+    });
+    form.setProject(buildProjectOptionId("host-a", "project-a"), { label: "Project A" });
+    expect(form.getState()).toMatchObject({
+      background: false,
+      submitBackground: false,
+      disclosure: { showBackgroundField: true },
+    });
+
+    form.setBackground(true);
+    expect(form.getState()).toMatchObject({ background: true, submitBackground: true });
   });
 
   it("derives the host to project to model disclosure chain from model state", () => {
@@ -599,6 +620,7 @@ describe("schedule form model", () => {
       showModeField: false,
       showIsolationField: false,
       showArchiveOnFinishField: false,
+      showBackgroundField: false,
     });
 
     form.setProject(buildProjectOptionId("host-a", "project-a"), { label: "Project A" });
@@ -610,6 +632,7 @@ describe("schedule form model", () => {
       showModeField: false,
       showIsolationField: true,
       showArchiveOnFinishField: true,
+      showBackgroundField: true,
     });
 
     form.applyProviderSnapshot("host-a", providerSnapshot(HOST_B_MODELS));
@@ -622,6 +645,7 @@ describe("schedule form model", () => {
       showModeField: true,
       showIsolationField: true,
       showArchiveOnFinishField: true,
+      showBackgroundField: true,
     });
   });
 

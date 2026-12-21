@@ -62,6 +62,7 @@ const AUTOMATION_FIELDS = [
   "cwd",
   "isolation",
   "archiveOnFinish",
+  "background",
   "maxRuns",
   "expiresIn",
   "clearExpires",

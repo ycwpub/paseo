@@ -40,6 +40,7 @@ export const ScheduleNewAgentTargetConfigSchema = z.object({
   model: z.string().trim().min(1).optional(),
   thinkingOptionId: z.string().trim().min(1).optional(),
   archiveOnFinish: z.boolean().optional(),
+  background: z.boolean().optional(),
   isolation: z.enum(["local", "worktree"]).optional(),
   assistantId: z.string().trim().min(1).optional(),
   title: z.string().trim().min(1).nullable().optional(),
@@ -150,6 +151,7 @@ export interface UpdateScheduleNewAgentConfig {
   modeId?: string | null;
   thinkingOptionId?: string | null;
   archiveOnFinish?: boolean;
+  background?: boolean;
   isolation?: "local" | "worktree";
   assistantId?: string | null;
   cwd?: string;

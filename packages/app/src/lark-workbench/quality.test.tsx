@@ -74,7 +74,25 @@ vi.mock("@/components/ui/select-field", () => ({
     </select>
   ),
 }));
-vi.mock("@/components/ui/switch", () => ({ Switch: () => null }));
+vi.mock("@/components/ui/switch", () => ({
+  Switch: ({
+    value,
+    onValueChange,
+    testID,
+  }: {
+    value: boolean;
+    onValueChange?: (value: boolean) => void;
+    testID?: string;
+  }) => (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={value}
+      data-testid={testID}
+      onClick={() => onValueChange?.(!value)}
+    />
+  ),
+}));
 vi.mock("@/components/ui/button", () => ({
   Button: ({ children, onPress }: PropsWithChildren<{ onPress: () => void }>) => (
     <button type="button" onClick={onPress}>
@@ -191,6 +209,24 @@ it("设置页分别保存事项总结和其他 AI 任务的默认 Project", asyn
     summaryProjectId: "summary-project",
     defaultProjectId: "ai-project",
   });
+});
+
+it("设置页默认把事项整理作为后台任务，并可切换为前台", async () => {
+  const request = vi.fn().mockResolvedValue({ requestId: "test", error: null });
+  const view = render(
+    <ConfigEditor
+      serverId="host"
+      config={{ accountId: "account", enabled: true }}
+      request={request}
+    />,
+  );
+  const toggle = view.getByTestId("lark-workbench-matter-summary-background-switch");
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(view.getByText("保存工作台设置"));
+  await waitFor(() => expect(request).toHaveBeenCalled());
+  expect(request.mock.calls[0][0].config).toMatchObject({ matterSummaryBackground: false });
 });
 
 it("会话设置分别保存事项总结和其他 AI 任务覆盖", async () => {

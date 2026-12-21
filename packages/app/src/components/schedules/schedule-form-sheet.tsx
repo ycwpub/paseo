@@ -195,6 +195,7 @@ function buildUpdateNewAgentConfig(input: {
     ...(state.submitArchiveOnFinish !== undefined
       ? { archiveOnFinish: state.submitArchiveOnFinish }
       : {}),
+    ...(state.submitBackground !== undefined ? { background: state.submitBackground } : {}),
     ...(state.submitIsolation !== undefined ? { isolation: state.submitIsolation } : {}),
   };
 }
@@ -219,6 +220,7 @@ function buildCreateNewAgentConfig(input: {
     ...(state.submitArchiveOnFinish !== undefined
       ? { archiveOnFinish: state.submitArchiveOnFinish }
       : {}),
+    ...(state.submitBackground !== undefined ? { background: state.submitBackground } : {}),
     ...(state.submitIsolation !== undefined ? { isolation: state.submitIsolation } : {}),
     title: state.name.trim() || undefined,
   };
@@ -954,6 +956,20 @@ function ScheduleTargetFields({
             onValueChange={model.setArchiveOnFinish}
             accessibilityLabel="完成后归档"
             testID="schedule-archive-on-finish-switch"
+          />
+        </Field>
+      ) : null}
+
+      {state.disclosure.showBackgroundField ? (
+        <Field
+          label="后台任务"
+          hint="开启后作为后台任务运行，不在默认任务列表中展示；关闭时作为前台任务运行。"
+        >
+          <Switch
+            value={state.background}
+            onValueChange={model.setBackground}
+            accessibilityLabel="后台任务"
+            testID="schedule-background-switch"
           />
         </Field>
       ) : null}

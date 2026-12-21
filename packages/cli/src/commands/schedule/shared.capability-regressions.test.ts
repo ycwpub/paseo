@@ -66,6 +66,16 @@ describe("parseScheduleUpdateInput", () => {
       expect.objectContaining({ code: "INVALID_SCHEDULE_TYPE" }),
     );
   });
+  test.each([false, true])("bash create rejects background=%s", (background) => {
+    expect(() =>
+      parseScheduleCreateInput({ prompt: "pwd", every: "5m", type: "bash", background }),
+    ).toThrow(expect.objectContaining({ code: "INVALID_SCHEDULE_TYPE" }));
+  });
+  test.each([false, true])("bash update rejects background=%s", (background) => {
+    expect(() => parseScheduleUpdateInput({ id: "abc", type: "bash", background })).toThrow(
+      expect.objectContaining({ code: "INVALID_SCHEDULE_TYPE" }),
+    );
+  });
   test("model-only updates do not change the provider", () => {
     expect(parseScheduleUpdateInput({ id: "abc", model: "gpt-5" })).toEqual({
       id: "abc",

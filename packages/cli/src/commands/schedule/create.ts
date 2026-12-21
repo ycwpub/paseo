@@ -27,6 +27,7 @@ export interface ScheduleCreateOptions extends ScheduleCommandOptions {
   planMode?: boolean;
   assistant?: string;
   archiveOnFinish?: boolean;
+  background?: boolean;
   cwd?: string;
   shell?: string;
   timeout?: string;
@@ -44,6 +45,8 @@ export async function runCreateCommand(
   const runNow = runNowSource === "cli" ? Boolean(options.runNow) : undefined;
   const archiveOnFinish =
     command.getOptionValueSource("archiveOnFinish") === "cli" ? options.archiveOnFinish : undefined;
+  const background =
+    command.getOptionValueSource("background") === "cli" ? options.background : undefined;
   const input = parseScheduleCreateInput({
     prompt,
     type: options.type,
@@ -60,6 +63,7 @@ export async function runCreateCommand(
     planMode: command.getOptionValueSource("planMode") === "cli" ? options.planMode : undefined,
     assistant: options.assistant,
     archiveOnFinish,
+    background,
     cwd: options.cwd,
     shell: options.shell,
     timeout: options.timeout,

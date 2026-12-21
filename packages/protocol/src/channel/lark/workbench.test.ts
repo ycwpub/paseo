@@ -144,6 +144,7 @@ describe("Lark workbench wire contract", () => {
         summaryProvider: "claude",
         summaryModel: "summary-model",
         summaryModelScenarioId: "summary-scenario",
+        matterSummaryBackground: false,
       },
     };
     expect(

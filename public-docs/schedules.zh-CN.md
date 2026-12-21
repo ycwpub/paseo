@@ -41,3 +41,9 @@ cron 是标准的节奏表示。CLI 接受 `5m` 或 `1h` 这样的简单预设�
 要保留运行结果，请关闭 **Archive on finish**：在应用的定时任务视图中打开该定时任务，关闭该开关并保存；在 CLI 中传入 `--no-archive-on-finish`；通过 MCP 传入 `archiveOnFinish: false`。Paseo 会让每次运行的工作区和 Agent 保持活跃，直到你手动归档；在创建 Agent 之前就失败的运行仍会被清理。该选项同样适用于 **Project directory** 隔离；归档该工作区不会删除项目目录。
 
 存储的选项是 `target.config.archiveOnFinish`，一个布尔值，省略时默认为 `true`。heartbeat 使用已有的 Agent，没有这个选项。
+
+## 前台与后台 {#foreground-and-background}
+
+新建 Agent 的定时任务默认作为**前台任务**运行：每次运行创建的 Agent 会出现在默认任务列表、标签页与完成提醒中。可在定时任务表单关闭「后台任务」开关以保持前台，或开启后作为后台任务运行；后台任务不在默认任务列表中展示，也不触发完成提醒。
+
+在 CLI 中使用 `--no-background` / `--background`，通过 MCP 传入 `background: false` / `true`。存储的选项是 `target.config.background`，一个布尔值，省略时默认为 `false`（前台）。

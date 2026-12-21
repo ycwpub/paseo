@@ -1292,6 +1292,7 @@ export interface CreateScheduleOptions {
           model?: string;
           thinkingOptionId?: string;
           archiveOnFinish?: boolean;
+          background?: boolean;
           isolation?: "local" | "worktree";
           assistantId?: string;
           title?: string | null;
@@ -1326,6 +1327,7 @@ export interface UpdateScheduleNewAgentConfig {
   modeId?: string | null;
   thinkingOptionId?: string | null;
   archiveOnFinish?: boolean;
+  background?: boolean;
   isolation?: "local" | "worktree";
   assistantId?: string | null;
   cwd?: string;

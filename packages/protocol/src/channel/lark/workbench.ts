@@ -41,6 +41,7 @@ const configFields = {
   summaryProvider: optionalId,
   summaryModel: optionalId,
   summaryModelScenarioId: optionalId,
+  matterSummaryBackground: z.boolean().optional(),
   watchedChatIds: z.array(id).max(1000).optional(),
   contactChatIds: z.array(id).max(1000).optional(),
   contactUserIds: z.array(id).max(1000).optional(),

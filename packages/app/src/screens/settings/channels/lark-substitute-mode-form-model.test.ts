@@ -695,34 +695,18 @@ describe("createSubstituteModeFormState", () => {
     expect(input.target.cwd).toBe("");
   });
 
-  test("roundtrips task lock settings and clears them when disabled", () => {
-    const taskLock = {
-      enabled: true,
-      server: "127.0.0.1:6767",
-      key: "model",
-      ttlSeconds: "120",
-    };
-    const saved = saveForm({ ...validForm(), taskLock });
-    expect(saved.taskLock).toEqual({
-      enabled: true,
-      server: "127.0.0.1:6767",
-      key: "model",
-      ttlSeconds: 120,
-    });
+  test("omits task lock settings from saved modes", () => {
+    const saved = saveForm(validForm());
+    expect(saved).not.toHaveProperty("taskLock");
 
-    const reopened = createSubstituteModeFormState({ ...storedMode(), ...saved }, [testBot]);
-    expect(reopened.taskLock).toEqual(taskLock);
-    expect(
-      saveForm({
-        ...validForm(),
-        taskLock: { enabled: false, server: "local", key: "", ttlSeconds: "600" },
-      }).taskLock,
-    ).toBeNull();
-    expect(() =>
-      saveForm({
-        ...validForm(),
-        taskLock: { enabled: true, server: "local", key: " ", ttlSeconds: "600" },
-      }),
-    ).toThrow("限流 Key");
+    const reopened = createSubstituteModeFormState(
+      {
+        ...storedMode(),
+        ...saved,
+        taskLock: { enabled: true, server: "local", key: "model", ttlSeconds: 600 },
+      },
+      [testBot],
+    );
+    expect(reopened).not.toHaveProperty("taskLock");
   });
 });

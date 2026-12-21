@@ -15,8 +15,6 @@ import { HostTextAssistScope } from "@/plugins/text-assist";
 import { SelectField, type SelectFieldOption } from "@/components/ui/select-field";
 import { Switch } from "@/components/ui/switch";
 import { LarkTaskResponseFields } from "./lark-task-response-fields";
-import { TaskLockFields } from "@/components/task-lock-fields";
-import type { TaskLockFormValue } from "@/task-lock/task-lock-form";
 import { LarkTaskAnswerCardActionsField } from "./lark-task-answer-card-actions-field";
 import { taskAnswerCardBot } from "./lark-task-answer-card-actions-model";
 import { useAssistants } from "@/hooks/use-assistants";
@@ -423,9 +421,6 @@ export function LarkGroupMessageProcessorEditor({
   const updateTaskListScope = useCallback((taskListScope: ProcessorForm["taskListScope"]) => {
     setForm((current) => ({ ...current, taskListScope }));
   }, []);
-  const updateTaskLock = useCallback((taskLock: TaskLockFormValue) => {
-    setForm((current) => ({ ...current, taskLock }));
-  }, []);
   const toggleReplyMentionSender = useCallback(() => {
     setForm((current) => ({ ...current, replyMentionSender: !current.replyMentionSender }));
   }, []);
@@ -660,11 +655,6 @@ export function LarkGroupMessageProcessorEditor({
             personal={identities.reply.type === "user"}
             bash={form.processingType === "bash"}
             evaluationEnabled={form.answerEvaluationEnabled}
-          />
-          <TaskLockFields
-            value={form.taskLock}
-            onChange={updateTaskLock}
-            disabled={isSaving || processors.isMutating}
           />
           <ModelConfigBox
             serverId={serverId}

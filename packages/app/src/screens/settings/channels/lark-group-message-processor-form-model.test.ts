@@ -817,36 +817,18 @@ describe("group message processor form", () => {
     expect(() => validateProcessorForm(form, "existing")).toThrow("排除最近时间必须小于扫描范围");
   });
 
-  test("roundtrips task lock settings and rejects invalid enabled settings", () => {
-    const taskLock = {
-      enabled: true,
-      server: "https://locks.internal",
-      key: "model",
-      ttlSeconds: "90",
-    };
-    const saved = saveForm({ ...validForm(), taskLock });
-    expect(saved.taskLock).toEqual({
-      enabled: true,
-      server: "https://locks.internal",
-      key: "model",
-      ttlSeconds: 90,
-    });
+  test("omits task lock settings from saved processors", () => {
+    const saved = saveForm(validForm());
+    expect(saved).not.toHaveProperty("taskLock");
 
-    expect(formFromProcessor({ ...storedProcessor(), ...saved }, []).taskLock).toEqual(taskLock);
-    expect(
-      saveForm({
-        ...validForm(),
-        taskLock: { enabled: false, server: "local", key: "", ttlSeconds: "600" },
-      }).taskLock,
-    ).toBeNull();
-    expect(() =>
-      validateProcessorForm(
-        {
-          ...validForm(),
-          taskLock: { enabled: true, server: "local", key: "model", ttlSeconds: "0" },
-        },
-        "existing",
-      ),
-    ).toThrow("过期时间");
+    const reopened = formFromProcessor(
+      {
+        ...storedProcessor(),
+        ...saved,
+        taskLock: { enabled: true, server: "local", key: "model", ttlSeconds: 600 },
+      },
+      [],
+    );
+    expect(reopened).not.toHaveProperty("taskLock");
   });
 });

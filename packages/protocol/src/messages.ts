@@ -5011,6 +5011,8 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(modelScenarios): older hosts omit reusable task model settings.
         modelScenarios: z.boolean().optional(),
         systemProcesses: z.boolean().optional(),
+        // COMPAT(systemResources): added in v0.19.2, old hosts omit host CPU and disk inspection.
+        systemResources: z.boolean().optional(),
         cliToolCatalog: z.boolean().optional(),
         // COMPAT(cliLoginBytedcli): added in v0.19.2, remove gate after 2027-06-16.
         cliLoginBytedcli: z.boolean().optional(),

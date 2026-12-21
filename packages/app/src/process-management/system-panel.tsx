@@ -4,6 +4,7 @@ import type { SystemInspection, SystemProcess } from "@getpaseo/protocol/system-
 import type { ProcessManagementAction } from "@getpaseo/protocol/process-management";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { settingsStyles } from "@/styles/settings";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { formatSystemDateTime } from "@/utils/system-clock";
@@ -11,6 +12,17 @@ import { processStyles as styles } from "./styles";
 
 type Action = (action: ProcessManagementAction) => Promise<unknown>;
 export type SystemProcessView = "processes" | "ports";
+type ProcessClassFilter = "all" | "system" | "user";
+const classFilterOptions = [
+  { value: "all", label: "全部", testID: "system-class-all" },
+  { value: "system", label: "系统自带", testID: "system-class-system" },
+  { value: "user", label: "非系统自带", testID: "system-class-user" },
+] satisfies { value: ProcessClassFilter; label: string; testID: string }[];
+function classFilterSuffix(filter: ProcessClassFilter): string {
+  if (filter === "system") return "（系统自带）";
+  if (filter === "user") return "（非系统自带）";
+  return "";
+}
 function SystemRow({
   item,
   label,
@@ -34,7 +46,8 @@ function SystemRow({
         </Text>
         {label && <Text style={styles.text}>{label}</Text>}
         <Text style={styles.muted}>
-          用户 {item.user} · 父进程 {item.parentPid} · 状态 {item.state}
+          {item.system === true ? "系统自带" : "非系统自带"} · 用户 {item.user} · 父进程{" "}
+          {item.parentPid} · 状态 {item.state}
         </Text>
         <Text style={styles.text}>
           CPU {item.cpuPercent.toFixed(1)}% · 内存 {(item.memoryBytes / 1048576).toFixed(1)} MiB
@@ -83,11 +96,12 @@ export function SystemProcessPanel({
   const [localView, setView] = useState<SystemProcessView>("processes");
   const view = controlledView ?? localView;
   const [search, setSearch] = useState("");
+  const [classFilter, setClassFilter] = useState<ProcessClassFilter>("all");
   const [pagination, setPagination] = useState({ view, page: 0 });
   const page = pagination.view === view ? pagination.page : 0;
   const [confirming, setConfirming] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
-  const items = useMemo(() => {
+  const matched = useMemo(() => {
     const needle = search.trim().toLowerCase();
     const processByPid = new Map(data.processes.map((item) => [item.pid, item]));
     const portsByPid = new Map<number, number[]>();
@@ -103,13 +117,18 @@ export function SystemProcessPanel({
             item,
             application: item.application,
             label: undefined as string | undefined,
+            system: item.system === true,
           }))
-        : data.ports.map((port) => ({
-            pid: port.pid,
-            item: processByPid.get(port.pid),
-            application: port.application,
-            label: `${port.protocol} · ${port.address}:${port.port}`,
-          }));
+        : data.ports.map((port) => {
+            const item = processByPid.get(port.pid);
+            return {
+              pid: port.pid,
+              item,
+              application: port.application,
+              label: `${port.protocol} · ${port.address}:${port.port}`,
+              system: item ? item.system === true : port.system === true,
+            };
+          });
     return candidates.filter(({ pid, item, label, application }) =>
       [pid, application, item?.user, item?.command, label, ...(portsByPid.get(pid) ?? [])]
         .join(" ")
@@ -117,10 +136,26 @@ export function SystemProcessPanel({
         .includes(needle),
     );
   }, [data, search, view]);
+  const systemCount = matched.filter((entry) => entry.system).length;
+  const userCount = matched.length - systemCount;
+  const items = useMemo(
+    () =>
+      matched.filter(
+        (entry) => classFilter === "all" || (classFilter === "system") === entry.system,
+      ),
+    [matched, classFilter],
+  );
   const currentPage = Math.min(page, Math.max(0, Math.ceil(items.length / 50) - 1));
   const changeSearch = useCallback(
     (value: string) => {
       setSearch(value);
+      setPagination({ view, page: 0 });
+    },
+    [view],
+  );
+  const changeClassFilter = useCallback(
+    (value: ProcessClassFilter) => {
+      setClassFilter(value);
       setPagination({ view, page: 0 });
     },
     [view],
@@ -212,6 +247,12 @@ export function SystemProcessPanel({
           </Button>
         </View>
       )}
+      <SegmentedControl
+        options={classFilterOptions}
+        value={classFilter}
+        onValueChange={changeClassFilter}
+        size="sm"
+      />
       <FormTextInput
         testID="system-search"
         accessibilityLabel="搜索进程和端口"
@@ -222,8 +263,8 @@ export function SystemProcessPanel({
         autoCorrect={false}
       />
       <Text style={styles.muted}>
-        检查时间 {formatSystemDateTime(data.checkedAt)} · 匹配 {items.length} 项 · 第{" "}
-        {currentPage + 1} 页
+        检查时间 {formatSystemDateTime(data.checkedAt)} · 匹配 {items.length} 项（系统自带{" "}
+        {systemCount} · 非系统自带 {userCount}） · 第 {currentPage + 1} 页
       </Text>
       {(error || localError) && (
         <Text accessibilityRole="alert" style={styles.error}>
@@ -246,11 +287,14 @@ export function SystemProcessPanel({
         </Text>
       )}
       {items.length === 0 && !data.processError && (
-        <Text style={styles.muted}>没有匹配的{view === "ports" ? "端口" : "进程"}。</Text>
+        <Text style={styles.muted}>
+          没有匹配的{view === "ports" ? "端口" : "进程"}
+          {classFilterSuffix(classFilter)}。
+        </Text>
       )}
       {items
         .slice(currentPage * 50, (currentPage + 1) * 50)
-        .map(({ pid, item, label, application }, index) =>
+        .map(({ pid, item, label, application, system }, index) =>
           item ? (
             <SystemRow
               key={`${pid}-${label ?? "process"}`}
@@ -267,7 +311,9 @@ export function SystemProcessPanel({
                   {application} · PID {pid}
                 </Text>
                 <Text style={styles.text}>{label}</Text>
-                <Text style={styles.muted}>进程详情不可用，请刷新。</Text>
+                <Text style={styles.muted}>
+                  {system ? "系统自带" : "非系统自带"} · 进程详情不可用，请刷新。
+                </Text>
               </View>
             </View>
           ),

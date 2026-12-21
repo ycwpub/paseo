@@ -1,5 +1,21 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-21 system-process-classification
+
+进程与端口增加「系统自带 / 非系统自带」分类与筛选。协议 `SystemProcessSchema`、`SystemPortSchema` 新增可选 `system` 字段（旧 daemon 省略时按非系统自带处理）；服务端 `isSystemProcess` 按 PID 1、root 用户、内核线程及系统可执行路径前缀判定，`parseProcesses` 写入进程分类，`list()` 将进程分类继承到端口（进程详情不可用时回退端口字段）。App `SystemProcessPanel` 新增 `全部 / 系统自带 / 非系统自带` 分段筛选（默认全部，切换筛选重置分页），列表行展示分类，摘要展示两类匹配数量，搜索与分类筛选叠加，运行进程与监听端口切换时保留分类筛选。
+
+Owned：`packages/protocol/src/system-processes.ts`、`packages/protocol/src/process-management.test.ts`、`packages/server/src/server/process-management/{system-processes.ts,system-processes.test.ts}`、`packages/app/src/process-management/{system-panel.tsx,system-panel.browser.test.tsx}`；文档 `docs/product-extensions/process-management.md`。
+
+验证：protocol `process-management.test.ts` 5 项、server `system-processes.test.ts` 33 项、app `system-panel.browser.test.tsx` 11 项（含 390px 窄屏布局）与 `system-screen.browser.test.tsx` 9 项通过；protocol 与 server typecheck 通过，app typecheck 仅剩既有 e2e 缺少 server dist 报错；改动文件 oxlint 与 oxfmt 通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
+## 2026-12-21 host-resource-tabs
+
+进程与端口页面新增 CPU 与磁盘两个 Tab，用于查看 daemon 所在主机的资源状态。协议 `SystemInspectionSchema` 新增可选的 `host`、`cpu`、`disk`、`diskError`，新增 `system-disk-scan` 动作与 `diskScan` 结果，新增主机能力位 `server_info.features.systemResources`；旧 daemon 未声明能力位时 CPU 与磁盘 Tab 显示升级提示。服务端 `SystemProcesses` 使用 `os.cpus()` 双采样计算总量与每核心使用率、补充内存/负载/运行时长，使用 `df -Pk` 解析本地磁盘卷并过滤伪文件系统及 macOS 系统卷；磁盘清理建议按 $PASEO_HOME 历史日志/缓存/恢复/部署/备份与常见包管理器及系统、开发缓存生成，目录大小用 `du -sk` 限时并发统计，结果缓存 5 分钟，`refresh: true` 强制重算；建议只读展示，按 safe/caution 风险分级。App 新增 `SystemCpuPanel`、`SystemDiskPanel` 与 `useDiskCleanupScan`，Tab 区支持 390px 窄屏布局。
+
+Owned：`packages/protocol/src/{system-processes.ts,process-management.ts,process-management.test.ts,messages.ts}`、`packages/server/src/server/{websocket-server.ts,process-management/system-processes.ts,process-management/system-processes.test.ts,process-management/service.ts}`、`packages/app/src/process-management/{system-screen.tsx,system-resource-panels.tsx,use-disk-cleanup-scan.ts,styles.ts,system-screen.browser.test.tsx}`；文档 `docs/product-extensions/process-management.md`。
+
+验证：protocol `process-management.test.ts` 5 项、server `system-processes.test.ts` 32 项、app `system-screen.browser.test.tsx` 9 项与 `system-panel.browser.test.tsx` 10 项通过；protocol 与 server typecheck 通过，app typecheck 仅剩既有 e2e 缺少 server dist 报错；改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过；真实主机只读冒烟（未重启 daemon）`list()` 302ms 返回 18 核 CPU 与 2 个磁盘卷，`scanDiskCleanup()` 15.4s 返回 11 条建议且缓存未触发重扫。后续补齐系统自带分类后测试数更新见上方 system-process-classification 条目。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-21 lark-matter-summary-background-migration
 
 飞书工作台事项总结 Agent 在复用持久化绑定时校验 `background` 是否与账号 `matterSummaryBackground` 设置一致；旧版本创建的前台绑定在升级后首次总结时自动改为新建后台 Agent 并更新绑定，避免默认后台设置对已有事项不生效。

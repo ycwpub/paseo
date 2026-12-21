@@ -2984,6 +2984,7 @@ export class VoiceAssistantWebSocketServer {
         cliToolCatalog: true,
         processManagement: true,
         systemProcesses: process.platform === "darwin" || process.platform === "linux",
+        systemResources: process.platform === "darwin" || process.platform === "linux",
         customScriptTools: true,
         usageAnalytics: getUsageLedger(this) !== undefined,
         usageScopes: getUsageLedger(this) !== undefined,

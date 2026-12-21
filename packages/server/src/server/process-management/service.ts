@@ -76,12 +76,13 @@ function restoreProjectedConfig(
 }
 
 export class ProcessManagementService {
-  private readonly systemProcesses = new SystemProcesses();
+  private readonly systemProcesses: SystemProcesses;
   readonly store: ServiceStore;
   constructor(
     readonly home: string,
     readonly userHome: string = home,
   ) {
+    this.systemProcesses = new SystemProcesses({ home, userHome: this.userHome });
     this.store = new ServiceStore(home);
   }
   async snapshot(id: string): Promise<ProcessSnapshot> {
@@ -158,6 +159,17 @@ export class ProcessManagementService {
         },
       };
     }
+    if (action.type === "system-disk-scan") {
+      return {
+        processes: [],
+        diskScan: await this.systemProcesses.scanDiskCleanup(action.refresh === true),
+        capabilities: {
+          autoStart: process.platform === "darwin",
+          platform: process.platform,
+          systemProcesses: true,
+        },
+      };
+    }
     if (action.type !== "list" && action.type !== "logs") {
       const id = action.type === "save" ? (action.config.id ?? randomUUID()) : action.id;
       const release = await acquireLock(join(this.store.root, ".locks", id), 360000);
@@ -213,7 +225,7 @@ export class ProcessManagementService {
   private async mutate(
     action: Exclude<
       ProcessManagementAction,
-      { type: "list" | "logs" | "system-list" | "system-kill" }
+      { type: "list" | "logs" | "system-list" | "system-kill" | "system-disk-scan" }
     >,
   ): Promise<void> {
     if (action.type === "save") {

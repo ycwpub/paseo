@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { SystemInspectionSchema, SystemProcessActions } from "./system-processes.js";
+import {
+  DiskCleanupScanSchema,
+  SystemInspectionSchema,
+  SystemProcessActions,
+} from "./system-processes.js";
 
 export const ProcessIdSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
 export const ProcessConfigSchema = z.object({
@@ -73,6 +77,7 @@ export const ProcessManagementActionSchema = z.discriminatedUnion("type", [
 ]);
 export const ProcessManagementResultSchema = z.object({
   system: SystemInspectionSchema.optional(),
+  diskScan: DiskCleanupScanSchema.optional(),
   processes: z.array(ProcessSnapshotSchema),
   logs: z.string().optional(),
   events: z.array(ProcessEventSchema).optional(),

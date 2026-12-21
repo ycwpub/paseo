@@ -46,6 +46,28 @@ const portWithoutProcess = {
   processes: [],
   ports: [{ ...data.ports[0]!, application: "外部应用" }],
 };
+const classifiedData: SystemInspection = {
+  ...data,
+  processes: [
+    { ...data.processes[0]!, system: false },
+    {
+      ...data.processes[0]!,
+      pid: 1,
+      parentPid: 0,
+      uid: 0,
+      user: "root",
+      application: "launchd",
+      command: "/sbin/launchd",
+      system: true,
+      canKill: false,
+      protectedReason: "受保护的系统或 Paseo 进程",
+    },
+  ],
+  ports: [
+    { ...data.ports[0]!, system: false },
+    { pid: 1, application: "launchd", protocol: "TCP", address: "0.0.0.0", port: 22, system: true },
+  ],
+};
 const failedRefreshData: SystemInspection = {
   ...data,
   processes: [],
@@ -135,6 +157,29 @@ it("refreshes the system list and surfaces failed termination without claiming s
   await waitFor(() => expect(screen.getByText("进程身份已变化")).toBeTruthy());
 });
 
+it("filters processes and ports by built-in vs non-built-in classification", async () => {
+  render(<SystemProcessPanel data={classifiedData} busy={false} error={null} onAction={vi.fn()} />);
+  expect(screen.getByTestId("system-row-12345")).toBeTruthy();
+  expect(screen.getByTestId("system-row-1")).toBeTruthy();
+  expect(screen.getByText(/系统自带 · 用户 root/)).toBeTruthy();
+  await click("system-class-system");
+  expect(screen.getByTestId("system-row-1")).toBeTruthy();
+  expect(screen.queryByTestId("system-row-12345")).toBeNull();
+  await click("system-view-ports");
+  expect(screen.getByText("TCP · 0.0.0.0:22")).toBeTruthy();
+  expect(screen.queryByText("TCP · 127.0.0.1:18793")).toBeNull();
+  await click("system-class-user");
+  expect(screen.queryByText("TCP · 0.0.0.0:22")).toBeNull();
+  expect(screen.getByText("TCP · 127.0.0.1:18793")).toBeTruthy();
+  await click("system-class-all");
+  expect(screen.getByText("TCP · 0.0.0.0:22")).toBeTruthy();
+  expect(screen.getByText("TCP · 127.0.0.1:18793")).toBeTruthy();
+  await act(async () => {
+    await page.getByTestId("system-search").fill("missing");
+  });
+  expect(screen.getByText("没有匹配的端口。")).toBeTruthy();
+});
+
 it("shows only 50 processes at a time and disables actions while a request is active", async () => {
   render(<SystemProcessPanel data={many} busy={true} error={null} onAction={vi.fn()} />);
   expect(screen.getAllByTestId(/^system-row-/)).toHaveLength(50);
@@ -151,7 +196,14 @@ it.each([390, 1100])(
   async (width) => {
     await page.viewport(width, 1100);
     render(<SystemProcessPanel data={data} busy={false} error={null} onAction={vi.fn()} />);
-    for (const id of ["system-search", "system-refresh", "system-kill-12345-0"]) {
+    for (const id of [
+      "system-search",
+      "system-refresh",
+      "system-kill-12345-0",
+      "system-class-all",
+      "system-class-system",
+      "system-class-user",
+    ]) {
       const rect = screen.getByTestId(id).getBoundingClientRect();
       expect(rect.width).toBeGreaterThan(0);
       expect(rect.right).toBeLessThanOrEqual(width);

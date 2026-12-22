@@ -10,7 +10,6 @@ import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { copyToClipboard } from "@/utils/copy-to-clipboard";
 import {
   MODEL_AGGREGATOR_DEFAULT_PORT,
-  MODEL_AGGREGATOR_MAX_DYNAMIC_CONCURRENCY_TIERS,
   type AggregatorMode,
   type AggregatorModelEntry,
   type AggregatorSourceType,
@@ -152,133 +151,6 @@ function checkGlyph(status: string): string {
   if (status === "pass") return "✓";
   if (status === "warn") return "!";
   return "✗";
-}
-
-function DynamicConcurrencyFields({
-  form,
-  styles,
-  patch,
-  updateDynamicTier,
-  addDynamicTier,
-  removeDynamicTier,
-}: {
-  form: AggregatorFormState;
-  styles: ReturnType<typeof useAggregatorStyles>;
-  patch: (value: Partial<AggregatorFormState>) => void;
-  updateDynamicTier: (
-    index: number,
-    field: "usageRatePercent" | "concurrency",
-    value: string,
-  ) => void;
-  addDynamicTier: () => void;
-  removeDynamicTier: (index: number) => void;
-}) {
-  return (
-    <>
-      <View style={styles.spacer} />
-      <View style={styles.row}>
-        <Text style={styles.label}>启用动态并发度</Text>
-        <Switch
-          value={form.quotaDynamicConcurrencyEnabled}
-          onValueChange={(value) => patch({ quotaDynamicConcurrencyEnabled: value })}
-          testID="aggregator-dynamic-toggle"
-        />
-      </View>
-      <Text style={styles.hint}>
-        根据模型 token
-        使用率分档设置并发令牌：按统计窗口内的使用率分位周期更新档位；一小时内使用率突增到更高档位时立即降档，只降不升。静态任务并发度作为动态并发度上限。
-      </Text>
-      {form.quotaDynamicConcurrencyEnabled ? (
-        <>
-          <View style={styles.row}>
-            <View style={styles.flex1}>
-              <TextField
-                label="更新间隔（分钟）"
-                value={form.quotaDynamicUpdateIntervalMinutes}
-                onChangeText={(value) =>
-                  patch({
-                    quotaDynamicUpdateIntervalMinutes: value.replace(/[^0-9]/g, ""),
-                  })
-                }
-                keyboardType="numeric"
-                testID="aggregator-dynamic-interval"
-              />
-            </View>
-            <View style={styles.flex1}>
-              <TextField
-                label="统计窗口（分钟）"
-                value={form.quotaDynamicWindowMinutes}
-                onChangeText={(value) =>
-                  patch({ quotaDynamicWindowMinutes: value.replace(/[^0-9]/g, "") })
-                }
-                keyboardType="numeric"
-                testID="aggregator-dynamic-window"
-              />
-            </View>
-            <View style={styles.flex1}>
-              <TextField
-                label="使用率分位（如 90 表示 P90）"
-                value={form.quotaDynamicPercentile}
-                onChangeText={(value) =>
-                  patch({ quotaDynamicPercentile: value.replace(/[^0-9.]/g, "") })
-                }
-                keyboardType="numeric"
-                testID="aggregator-dynamic-percentile"
-              />
-            </View>
-          </View>
-          <Text style={styles.label}>并发档位（使用率上限% → 并发令牌）</Text>
-          {form.quotaDynamicTiers.map((tier, index) => (
-            // oxlint-disable-next-line react/no-array-index-key -- 档位草稿在编辑期间可能同时为空值。
-            <View key={`dynamic-tier-${index}`} style={styles.row}>
-              <View style={styles.flex1}>
-                <TextField
-                  label="使用率上限（%）"
-                  value={tier.usageRatePercent}
-                  onChangeText={(value) =>
-                    updateDynamicTier(index, "usageRatePercent", value.replace(/[^0-9.]/g, ""))
-                  }
-                  keyboardType="numeric"
-                  testID={`aggregator-dynamic-tier-rate-${index}`}
-                />
-              </View>
-              <View style={styles.flex1}>
-                <TextField
-                  label="并发令牌"
-                  value={tier.concurrency}
-                  onChangeText={(value) =>
-                    updateDynamicTier(index, "concurrency", value.replace(/[^0-9]/g, ""))
-                  }
-                  keyboardType="numeric"
-                  testID={`aggregator-dynamic-tier-concurrency-${index}`}
-                />
-              </View>
-              <Button
-                size="sm"
-                variant="ghost"
-                onPress={() => removeDynamicTier(index)}
-                testID={`aggregator-dynamic-remove-tier-${index}`}
-              >
-                删除
-              </Button>
-            </View>
-          ))}
-          {form.quotaDynamicTiers.length < MODEL_AGGREGATOR_MAX_DYNAMIC_CONCURRENCY_TIERS ? (
-            <View style={styles.row}>
-              <Button
-                size="sm"
-                variant="outline"
-                onPress={addDynamicTier}
-                testID="aggregator-dynamic-add-tier"
-              >
-                新增档位
-              </Button>
-            </View>
-          ) : null}
-        </>
-      ) : null}
-    </>
-  );
 }
 
 interface PanelProps {
@@ -425,49 +297,6 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
 
   const patch = useCallback((patchValue: Partial<AggregatorFormState>) => {
     setForm((current) => (current ? { ...current, ...patchValue } : current));
-  }, []);
-
-  const updateDynamicTier = useCallback(
-    (index: number, field: "usageRatePercent" | "concurrency", value: string) => {
-      setForm((current) =>
-        current
-          ? {
-              ...current,
-              quotaDynamicTiers: current.quotaDynamicTiers.map((tier, tierIndex) =>
-                tierIndex === index ? { ...tier, [field]: value } : tier,
-              ),
-            }
-          : current,
-      );
-    },
-    [],
-  );
-
-  const addDynamicTier = useCallback(() => {
-    setForm((current) =>
-      current && current.quotaDynamicTiers.length < MODEL_AGGREGATOR_MAX_DYNAMIC_CONCURRENCY_TIERS
-        ? {
-            ...current,
-            quotaDynamicTiers: [
-              ...current.quotaDynamicTiers,
-              { usageRatePercent: "", concurrency: "" },
-            ],
-          }
-        : current,
-    );
-  }, []);
-
-  const removeDynamicTier = useCallback((index: number) => {
-    setForm((current) =>
-      current
-        ? {
-            ...current,
-            quotaDynamicTiers: current.quotaDynamicTiers.filter(
-              (_tier, tierIndex) => tierIndex !== index,
-            ),
-          }
-        : current,
-    );
   }, []);
 
   const setTargetEnabled = useCallback((id: string, active: boolean) => {
@@ -951,16 +780,8 @@ export function ModelAggregatorConfigPanel({ serverId }: PanelProps) {
               </View>
               <Text style={styles.hint}>
                 每个模型可在目标三级页面中单独设置每分钟 token
-                数、任务并发度和推理级别；这里配置全局额度策略与兜底。共享协调服务在下方「统一模型协调服务」中配置。
+                数、任务并发度、动态并发度和推理级别；这里配置全局额度策略与兜底。共享协调服务在下方「统一模型协调服务」中配置。
               </Text>
-              <DynamicConcurrencyFields
-                form={form}
-                styles={styles}
-                patch={patch}
-                updateDynamicTier={updateDynamicTier}
-                addDynamicTier={addDynamicTier}
-                removeDynamicTier={removeDynamicTier}
-              />
             </SettingsCard>
 
             <ModelCoordinationPanel serverId={serverId} />

@@ -98,6 +98,7 @@ interface Route extends ModelScenarioExecutionParameters {
 interface RouteInferenceAgent {
   provider: string;
   cwd: string;
+  labels?: Record<string, string> | null;
   config?: {
     model?: string | null;
     thinkingOptionId?: string | null;
@@ -107,16 +108,29 @@ interface RouteInferenceAgent {
   effectiveOptions?: Record<string, unknown> | null;
 }
 
+function hasFixedTaskRoutingLabel(labels: Record<string, string> | null | undefined): boolean {
+  if (!labels) return false;
+  return Object.keys(labels).some(
+    (key) => key.startsWith("forkSource") || key.startsWith("paseo.schedule-"),
+  );
+}
+
 /**
  * Ordinary app sessions persist a snapshot of the chosen scenario's primary model rather than
  * its candidate list. When that snapshot still matches a configured scenario's primary candidate
  * (same provider/model and compatible parameters), recover the full candidate route so rate-limit
  * failover works the same as for Lark tasks.
+ *
+ * Scheduled runs and forked task agents must carry an explicit `lark.modelRouting` label. If it is
+ * missing, do not guess a scenario from the primary model: a different multi-model scenario can
+ * share the same primary model and add a fallback candidate that bypasses the task's concurrency
+ * limit after a lock timeout.
  */
 export function inferModelScenarioRoute(
   agent: RouteInferenceAgent,
   scenarios: readonly ModelScenario[],
 ): Route | null {
+  if (hasFixedTaskRoutingLabel(agent.labels)) return null;
   const model = agent.config?.model ?? null;
   if (!model) return null;
   const configuredThinking = agent.config?.thinkingOptionId ?? null;

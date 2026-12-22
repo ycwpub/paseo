@@ -1118,8 +1118,7 @@ const DEFAULT_DYNAMIC_CONCURRENCY_TIERS = [
   { usageRatePercent: 100, concurrency: 1 },
 ];
 
-function dynamicConcurrencyConfig(snapshot) {
-  const raw = snapshot?.quota?.dynamicConcurrency;
+function dynamicConcurrencyConfig(raw) {
   if (!raw || raw.enabled !== true) return null;
   const clampInt = (value, fallback, min, max) => {
     const numeric = Number(value);
@@ -1159,6 +1158,22 @@ function dynamicConcurrencyConfig(snapshot) {
         concurrency: tier.concurrency,
       }));
   return { updateIntervalMs, windowMs, percentile, tiers: resolvedTiers };
+}
+
+function targetModelDynamicConcurrencyConfig(target, model) {
+  const map = target?.modelDynamicConcurrency;
+  if (!map || typeof map !== "object" || !model) return null;
+  return dynamicConcurrencyConfig(map[model]);
+}
+
+function snapshotModelDynamicConcurrencyConfig(snapshot, model) {
+  const targets = Array.isArray(snapshot?.targets) ? snapshot.targets : [];
+  for (const target of targets) {
+    if (!target || !isTargetEnabled(target)) continue;
+    const config = targetModelDynamicConcurrencyConfig(target, model);
+    if (config) return config;
+  }
+  return null;
 }
 
 function tierIndexForRatePercent(tiers, ratePercent) {
@@ -1366,14 +1381,14 @@ function staticTargetConcurrencyLimit(target, model, routes) {
 function collectConcurrencyGrantCandidates(snapshot) {
   const targets = Array.isArray(snapshot?.targets) ? snapshot.targets : [];
   const routes = effectiveRoutes(snapshot);
-  const config = dynamicConcurrencyConfig(snapshot);
   const candidates = new Map();
-  const add = (key, models, staticLimit, bucket) => {
+  const add = (key, models, staticLimit, bucket, config) => {
     let entry = candidates.get(key);
     if (!entry) {
-      entry = { key, models: new Set(), staticLimit: undefined, buckets: [] };
+      entry = { key, models: new Set(), staticLimit: undefined, buckets: [], config: null };
       candidates.set(key, entry);
     }
+    if (config && !entry.config) entry.config = config;
     for (const model of models) entry.models.add(model);
     if (Number.isFinite(staticLimit) && staticLimit > 0) {
       const value = Math.max(1, Math.floor(staticLimit));
@@ -1396,32 +1411,39 @@ function collectConcurrencyGrantCandidates(snapshot) {
       const rawLimit = Number(limits[model]);
       const staticLimit =
         Number.isFinite(rawLimit) && rawLimit > 0 ? Math.max(1, Math.floor(rawLimit)) : undefined;
+      const config = targetModelDynamicConcurrencyConfig(target, model);
       const aliases = modelAliasesForTarget(target, model, routes);
       const binding = config
         ? resolveConcurrencyBinding(snapshot, target, model, aliases, routes)
         : undefined;
       if (!config && staticLimit === undefined) continue;
       if (config && staticLimit === undefined && !binding) continue;
-      add(`turn:model:${model}`, aliases, staticLimit, binding);
+      add(`turn:model:${model}`, aliases, staticLimit, binding, config);
     }
   }
-  if (config) {
-    const settings = quotaSettings(snapshot, "model");
-    for (const limit of Array.isArray(snapshot?.modelLimits) ? snapshot.modelLimits : []) {
-      if (!limit || typeof limit !== "object") continue;
-      const models = Array.isArray(limit.models)
-        ? limit.models.filter((model) => typeof model === "string" && model)
-        : [];
-      const tpm = Number(limit.tokensPerMinute);
-      if (!models.length || !Number.isFinite(tpm) || tpm <= 0) continue;
-      const key = `turn:model:${models[0]}`;
-      add(key, models, undefined, {
+  const settings = quotaSettings(snapshot, "model");
+  for (const limit of Array.isArray(snapshot?.modelLimits) ? snapshot.modelLimits : []) {
+    if (!limit || typeof limit !== "object") continue;
+    const models = Array.isArray(limit.models)
+      ? limit.models.filter((model) => typeof model === "string" && model)
+      : [];
+    const tpm = Number(limit.tokensPerMinute);
+    if (!models.length || !Number.isFinite(tpm) || tpm <= 0) continue;
+    const config = snapshotModelDynamicConcurrencyConfig(snapshot, models[0]);
+    if (!config) continue;
+    const key = `turn:model:${models[0]}`;
+    add(
+      key,
+      models,
+      undefined,
+      {
         bucketId: String(limit.key || key),
         limitTokens: Math.max(1, Math.floor(tpm * settings.safetyRatio)),
-      });
-    }
+      },
+      config,
+    );
   }
-  return { config, candidates };
+  return { candidates };
 }
 
 /**
@@ -1431,16 +1453,16 @@ function collectConcurrencyGrantCandidates(snapshot) {
  */
 function resolveModelConcurrencyGrants(snapshot) {
   if (snapshot?.quota?.concurrencyEnabled !== true) return [];
-  const { config, candidates } = collectConcurrencyGrantCandidates(snapshot);
+  const { candidates } = collectConcurrencyGrantCandidates(snapshot);
   const grants = [];
   for (const entry of candidates.values()) {
     let limit = entry.staticLimit;
-    if (config && entry.buckets.length) {
+    if (entry.config && entry.buckets.length) {
       limit = dynamicConcurrencyPolicy.evaluate({
         key: entry.key,
         buckets: entry.buckets,
         staticLimit: entry.staticLimit,
-        config,
+        config: entry.config,
       });
     }
     if (!Number.isFinite(limit) || limit <= 0) continue;
@@ -1460,12 +1482,12 @@ function syncDynamicConcurrencyLimits(snapshot) {
   for (const grant of grants) lockManager.setLimit(grant.key, grant.limit);
   if (snapshot.quota?.concurrencyOwner === "client") return;
   const routes = effectiveRoutes(snapshot);
-  const config = dynamicConcurrencyConfig(snapshot);
   for (const target of Array.isArray(snapshot?.targets) ? snapshot.targets : []) {
     if (!target || !isTargetEnabled(target)) continue;
     for (const model of targetConcurrencyModels(target)) {
       const key = concurrencyLockId(target, model);
       const staticLimit = staticTargetConcurrencyLimit(target, model, routes);
+      const config = targetModelDynamicConcurrencyConfig(target, model);
       if (!config && staticLimit === undefined) continue;
       const aliases = modelAliasesForTarget(target, model, routes);
       const binding = config
@@ -1511,7 +1533,7 @@ function resolveModelConcurrency(snapshot, resolved, incomingModel) {
     Number.isFinite(staticLimit) && staticLimit > 0
       ? Math.max(1, Math.floor(staticLimit))
       : undefined;
-  const config = dynamicConcurrencyConfig(snapshot);
+  const config = targetModelDynamicConcurrencyConfig(target, upstreamModel);
   const key = concurrencyLockId(target, upstreamModel);
   let limit = normalizedStatic;
   if (config) {

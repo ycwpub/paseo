@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-22 lark-substitute-workspace-title
+
+替身任务创建的 workspace 展示会话名称：身份替身任务创建 Agent 时补充 `workspaceTitle`，与其它飞书替身路径一致，使新建 workspace 标题取消息生成的会话标题而非默认项目名；服务启动时执行一次幂等回填，对尚未命名（无 `title` 且 `displayName` 等于 `projectId`）的替身任务 Agent workspace 写入该 Agent 的会话标题，已命名或非默认命名的 workspace 保持不变；host 新增 `setCommandWorkspaceTitle` 回调，由 bootstrap 调用 workspace registry 更新并广播。
+
+Owned：`packages/server/src/server/channels/lark/{lark-channel-service.ts,lark-channel-service.test.ts,lark-task-identity-native.e2e.test.ts}`、`packages/server/src/server/bootstrap.ts`、`docs/extension-development-standard.md`。
+
+验证：新增回填单测 1 项通过；`lark-task-identity-native.e2e.test.ts` 1 项通过（含新建 workspace 标题断言）；`@getpaseo/server` typecheck 通过；改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。改动位于独立 worktree 分支 `fix/lark-substitute-workspace-title-20261222`，未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-22 lark-delayed-identity-read
 
 飞书机器人监听器不再为「读取身份为个人用户」的替身模式创建延迟回复任务：新增 `isBotListenerSubstituteMode` 校验，仅当替身模式不使用任务身份，或读取身份为当前监听机器人时才允许匹配与延迟调度；机器人监听时个人读取替身模式直接不匹配，避免机器人账号触发个人身份延迟读取回复。

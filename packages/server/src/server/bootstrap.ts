@@ -3523,6 +3523,13 @@ async function assemblePaseoDaemon({
         }
       },
       getCommandWorkspace: (workspaceId) => workspaceRegistry.get(workspaceId),
+      setCommandWorkspaceTitle: async (workspaceId, title) => {
+        await workspaceRegistry.update(workspaceId, (current) => ({
+          ...current,
+          title,
+          updatedAt: new Date().toISOString(),
+        }));
+      },
       validateCommandAgent: (input) => providerSnapshotManager.validateAgentConfiguration(input),
       getCommandProvider: (input) => providerSnapshotManager.getProvider(input),
       emitCommandConfigsChanged: (configs) => {

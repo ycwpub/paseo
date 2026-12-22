@@ -483,6 +483,7 @@ export interface LarkChannelServiceHost {
     displayName?: string;
   }) => Promise<PersistedProjectRecord | null>;
   getCommandWorkspace?: import("../../workspace-registry.js").WorkspaceRegistry["get"];
+  setCommandWorkspaceTitle?: (workspaceId: string, title: string) => Promise<void>;
   validateCommandAgent?: ProviderSnapshotManager["validateAgentConfiguration"];
   getCommandProvider?: ProviderSnapshotManager["getProvider"];
   emitCommandConfigsChanged?: (configs: LarkCommandConfig[]) => void;
@@ -3529,6 +3530,7 @@ export class LarkChannelService {
     this.voiceStopped = false;
     this.groupProcessorBashExecutions.start();
     await this.initialize();
+    await this.backfillSubstituteTaskWorkspaceTitles();
     this.reminderService?.setUserRuntime(this.userIdentity.runtime);
     await this.userIdentity.start();
     this.workbench.start();
@@ -4929,6 +4931,7 @@ export class LarkChannelService {
       kind: "mcp",
       provider: target.provider,
       title,
+      workspaceTitle: title,
       config: this.nativeTaskAgentConfig(title, target),
       cwd: target.cwd,
       workspaceId: target.workspaceId ?? undefined,
@@ -6712,6 +6715,32 @@ export class LarkChannelService {
         null,
         task,
       );
+    }
+  }
+
+  private async backfillSubstituteTaskWorkspaceTitles(): Promise<void> {
+    const setTitle = this.host.setCommandWorkspaceTitle;
+    const getWorkspace = this.host.getCommandWorkspace;
+    if (!setTitle || !getWorkspace) return;
+    const seenAgents = new Set<string>();
+    for (const task of this.substituteTaskStore.list()) {
+      if (!task.agentId || seenAgents.has(task.agentId)) continue;
+      seenAgents.add(task.agentId);
+      try {
+        const agent = await this.agentStorage.get(task.agentId);
+        const title = agent?.title?.trim();
+        const workspaceId = agent?.workspaceId;
+        if (!title || !workspaceId) continue;
+        const workspace = await getWorkspace(workspaceId);
+        if (!workspace || workspace.title?.trim() || workspace.displayName !== workspace.projectId)
+          continue;
+        await setTitle(workspaceId, title);
+      } catch (error) {
+        this.logger.warn(
+          { err: error, agentId: task.agentId },
+          "Failed to backfill substitute task workspace title",
+        );
+      }
     }
   }
 

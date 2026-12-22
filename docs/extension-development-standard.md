@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-22 lark-command-review-default-policy
+
+飞书指令任务审核策略优化：`-review` / `--review` 不带值等价模式 0（同模型异会话），`-review 1` 为同会话异模型、`-review 2` 为异模型异会话；模式 1/2 与 `on` 必须已配置审核模型（模型场景或提供方和模型），缺失时报错，不再回退模式 0。请求正文中的后续文本不再被误当作审核参数；`-review 3` 等无效数字参数仍报配置错误。任务配置解析（`lark-command-native-runner`）把模型场景解析出的审核策略写入有效目标，`lark-channel-service` 解析目标时透传 `review`，使入口校验、执行快照与路由标签都使用任务实际生效的审核策略，避免场景级审核被 `-review` 覆盖后丢失审核模型；指令会话键忽略 `target.review`，同一话题切换审核参数或模型场景审核配置时不新开会话。另修复群消息处理器 relay 在权限/问答回调触发的中间 idle 提前结束并重复发送回答的问题：等待用户时重置 `hasSeenRunning`，idle 完成前要求本轮已进入 running。
+
+Owned：`packages/server/src/server/channels/lark/{lark-command-review-option.ts,lark-command-native-runner.ts,lark-command-runtime.ts,lark-channel-service.ts,lark-command-router.test.ts,lark-command-identities-ingress.test.ts,lark-command-runtime.test.ts,lark-command-native-runner.test.ts}`、`docs/extension-development-standard.md`。
+
+验证：定向测试 4 文件 123 项通过（router 15、identities-ingress 12、runtime 25、native-runner 71）；`lark-channel-service.test.ts` 全文件 276 项通过（含原基线失败的 processor relay 两个用例）；`@getpaseo/server` typecheck 通过；改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。改动位于独立 worktree 分支 `feat/lark-command-review-default-policy-20261222`，未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-22 recovery-skip-lark-command
 
 工作台重启恢复审计与手动恢复决策跳过由飞书指令任务管理的 Agent：带 `lark.commandExecutionId` 标签的 Agent 由 `lark-channel-service` 自行续跑，插件不再重复发送续跑指令。审计阶段先把 open 且无记录、非 live 的 turn 对应 Agent 批量刷新快照，命中标签标记 `skipped` 原因 `lark_command_managed`；已进入 `pending_confirm` 的记录在 `decide("resume")` 时由 agent guard 再次校验标签并跳过。快照读取失败按普通会话处理，避免阻断其它任务恢复。

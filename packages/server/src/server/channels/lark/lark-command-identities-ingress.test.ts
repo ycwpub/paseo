@@ -138,6 +138,24 @@ test("parses -review mode, strips the flag and forwards the review option", asyn
   expect(reply).not.toHaveBeenCalled();
 });
 
+test("bare -review uses mode 0 without consuming the request", async () => {
+  const execute = vi.fn(async () => {});
+  const reply = vi.fn(async () => {});
+  await handleLarkUserCommandIncoming({
+    accountId: "account",
+    userId: "self",
+    message: message("/c1 -review check logs"),
+    configs: [config],
+    execute,
+    reply,
+  });
+  expect(execute).toHaveBeenCalledWith(config, expect.objectContaining({ text: "check logs" }), {
+    kind: "mode",
+    mode: 0,
+  });
+  expect(reply).not.toHaveBeenCalled();
+});
+
 test("-review 1/2 requires a configured reviewer model while -review off always works", async () => {
   const execute = vi.fn(async () => {});
   const reply = vi.fn(async () => {});

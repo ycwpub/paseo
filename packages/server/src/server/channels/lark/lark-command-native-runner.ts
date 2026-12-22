@@ -11,6 +11,7 @@ import type { ProviderSnapshotManager } from "../../agent/provider-snapshot-mana
 import type { AgentModelDefinition } from "../../agent/agent-sdk-types.js";
 import type { ProjectRegistry, WorkspaceRegistry } from "../../workspace-registry.js";
 import type { LarkCommandConfigCreateInput } from "@getpaseo/protocol/channel/lark/command-types";
+import type { ModelReviewConfig } from "@getpaseo/protocol/model-review";
 import type { LarkCommandRunInput } from "./lark-command-runtime.js";
 import type { PreparedLarkSourceAttachments } from "./lark-source-attachments.js";
 import { withLarkImagePrompt } from "./lark-source-attachments.js";
@@ -37,6 +38,7 @@ export interface LarkCommandNativeTarget extends ModelScenarioExecutionParameter
   projectId: string | null;
   initialPrompt: string;
   labels: Record<string, string>;
+  review?: ModelReviewConfig | null;
 }
 export interface LarkCommandNativeHost {
   paseoHome: string;
@@ -249,6 +251,7 @@ export function larkCommandNativeRunner(host: LarkCommandNativeHost) {
       await validateTarget(config, resolved);
       const target = await effectiveTarget(resolved!);
       await validateTarget(config, target);
+      const review = target.review ?? config.target.review;
       return structuredClone({
         ...config,
         target: {
@@ -266,6 +269,7 @@ export function larkCommandNativeRunner(host: LarkCommandNativeHost) {
           cwd: target.cwd,
           projectId: target.projectId,
           workspaceId: target.workspaceId,
+          ...(review !== undefined ? { review } : {}),
         },
       });
     },

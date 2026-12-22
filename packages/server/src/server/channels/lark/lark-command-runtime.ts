@@ -82,6 +82,9 @@ function sessionKey(
   chatType: NormalizedLarkMessageEvent["chatType"],
 ): string {
   const config = execution.configurationSnapshot;
+  // Review policy is a per-turn override; it must not fork the topic session.
+  const target = { ...config.target };
+  delete target.review;
   return JSON.stringify([
     commandIdentityKey(config),
     config.id,
@@ -92,7 +95,7 @@ function sessionKey(
     // The identity hash covers reply defaults too; only a persisted edit changes this revision.
     config.updatedAt,
     execution.identity?.readAccountVersion ?? execution.identity?.readBotCredentialFingerprint,
-    config.target,
+    target,
     config.prompt,
   ]);
 }

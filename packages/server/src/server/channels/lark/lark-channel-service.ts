@@ -79,6 +79,7 @@ import { ensureUnarchivedAgentLoaded } from "../../agent/agent-loading.js";
 import type { PersistedProjectRecord, ProjectRegistry } from "../../workspace-registry.js";
 import type { ProviderSnapshotManager } from "../../agent/provider-snapshot-manager.js";
 import type { LarkCommandConfig } from "@getpaseo/protocol/channel/lark/command-types";
+import type { ModelReviewConfig } from "@getpaseo/protocol/model-review";
 import { getLarkAudienceRuleTree } from "@getpaseo/protocol/channel/lark/rule-tree";
 import { getLarkRuleTreeChatIds } from "@getpaseo/protocol/channel/lark/trigger-rules";
 import type { LarkReplyMode } from "@getpaseo/protocol/channel/lark/reply-mode";
@@ -596,6 +597,7 @@ interface ResolvedLarkTarget extends ModelScenarioExecutionParameters {
   initialPrompt: string;
   assistantId: string | null;
   labels: Record<string, string>;
+  review?: ModelReviewConfig | null;
 }
 
 interface LarkReplyMentionOptions {
@@ -10861,6 +10863,7 @@ export class LarkChannelService {
       initialPrompt: prompt,
       assistantId: null,
       labels,
+      review: target.review,
     };
   }
 
@@ -10898,6 +10901,7 @@ export class LarkChannelService {
       initialPrompt: context.prompt,
       assistantId: context.assistantId ?? null,
       labels: context.labels,
+      review: target.review,
     };
   }
 
@@ -10932,6 +10936,7 @@ export class LarkChannelService {
         assistantId: assistant.id,
         assistantName: assistant.name,
       },
+      review: target.review,
     };
   }
 
@@ -12175,14 +12180,19 @@ export class LarkChannelService {
     }
     const terminal = agent.lifecycle === "idle" || agent.lifecycle === "closed";
     if (!terminal || this.agentManager.hasInFlightRun(agent.id)) return;
-    if (
-      agent.lifecycle === "idle" &&
-      (this.agentManager.getPendingPermissions(agent.id).length ||
+    if (agent.lifecycle === "idle") {
+      if (
+        this.agentManager.getPendingPermissions(agent.id).length ||
         agent.waitState?.reason === "question" ||
         agent.waitState?.reason === "permission" ||
-        agent.waitState?.reason === "provider")
-    )
-      return;
+        agent.waitState?.reason === "provider"
+      ) {
+        relay.hasSeenRunning = false;
+        return;
+      }
+      // 回调引发的中间 idle（如权限响应触发的续跑）不能提前结束本轮投递。
+      if (!relay.hasSeenRunning) return;
+    }
     this.pendingGroupMessageProcessorRelays.delete(agent.id);
     await this.completeGroupMessageProcessorRelay(agent, relay);
   }

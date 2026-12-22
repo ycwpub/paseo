@@ -35,6 +35,7 @@ import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
 import type { readPersonalTaskHistory } from "./lark-task-identity-adapter.js";
 import {
   DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS,
+  LarkSubstituteModeCreateInputSchema,
   type LarkGroupMessageProcessorCreateInput,
   type LarkSubstituteMode,
   type LarkUserOAuthStatus,
@@ -2660,6 +2661,58 @@ describe("LarkChannelService", () => {
     await h.service.handleIncomingEvent(h.botId, userMentionEvent("om_new_question"));
     await advanceSubstituteDelay(h.service);
     await vi.waitFor(() => expect(h.createAgent).toHaveBeenCalledTimes(1));
+  });
+
+  test("does not let the bot listener schedule delayed personal-read substitute replies", async () => {
+    vi.useFakeTimers();
+    const h = await createHarness();
+    const account = await h.service.userIdentity.store.connect({
+      account: { userId: "1", name: "Owner" },
+      credentials: {
+        userId: "1",
+        region: "feishu",
+        cookies: { session: "isolated" },
+        savedAt: 1,
+        deviceId: "d",
+        appKey: "key",
+        csrfToken: "csrf",
+        webAppId: "1",
+      },
+    });
+    vi.spyOn(h.service.userIdentity.runtime, "requireConnection").mockReturnValue({
+      account: { version: 1, userId: "1", region: "feishu" },
+    } as never);
+    const mode = await h.service.createSubstituteMode(
+      LarkSubstituteModeCreateInputSchema.parse({
+        name: "个人读取机器人回答",
+        botId: h.botId,
+        readIdentity: { type: "user", accountId: account.id },
+        replyIdentity: { type: "bot", botId: h.botId },
+        enabled: true,
+        sendMode: "auto",
+        delaySeconds: 600,
+        disclosure: { enabled: false, prompt: "" },
+        target: { kind: "workspace", provider: "claude", cwd: "/repo", workspaceId: null },
+        allowlist: [{ id: "all", type: "all" }],
+        listenChats: ["10"],
+        messageContext: {
+          privatePreviousMessageCount: 0,
+          groupPreviousMessageCount: 0,
+          groupFollowingMessageCount: 0,
+        },
+      }),
+    );
+    await h.service.handleIncomingEvent(h.botId, {
+      ...userMentionEvent("om_personal_read"),
+      chatId: "10",
+    });
+    expect(h.service.listSubstituteTasks(mode.id)).toEqual([]);
+    await vi.advanceTimersByTimeAsync(600_000);
+    await asInternals<{ substituteDebouncer: LarkSubstituteDebouncer }>(
+      h.service,
+    ).substituteDebouncer.settled();
+    expect(h.service.listSubstituteTasks(mode.id)).toEqual([]);
+    expect(h.createAgent).not.toHaveBeenCalled();
   });
 
   test.each(["other-chat", "other-sender", "older", "app"] as const)(

@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-22 lark-delayed-identity-read
+
+飞书机器人监听器不再为「读取身份为个人用户」的替身模式创建延迟回复任务：新增 `isBotListenerSubstituteMode` 校验，仅当替身模式不使用任务身份，或读取身份为当前监听机器人时才允许匹配与延迟调度；机器人监听时个人读取替身模式直接不匹配，避免机器人账号触发个人身份延迟读取回复。
+
+Owned：`packages/server/src/server/channels/lark/{lark-channel-service.ts,lark-channel-service.test.ts}`、`docs/extension-development-standard.md`。
+
+验证：新增定向测试 1 项通过；`@getpaseo/server` typecheck 通过；改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-22 model-coordination-home
 
 修复 daemon 模型并发协调客户端误用 `config.paseoHome` 作为 home 的问题：此前会读取 `~/.paseo/Library/Application Support/ModelGateways/aggregator` 下的旧配置，`/model/control/concurrency` 返回 404 被当作无并发令牌，导致客户端模型并发锁与等锁状态/日志不生效；改为与 `getModelAggregatorService(userHome)` 一致使用 `userHome`（`config.userHome ?? config.paseoHome`），读取实际 ModelGateways 配置并向远端协调器申请并发令牌与并发锁。

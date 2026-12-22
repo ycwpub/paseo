@@ -123,7 +123,11 @@ import {
   SidebarWorkspaceTrailingActionOverlay,
   SidebarWorkspaceTrailingActionSlot,
 } from "@/components/sidebar/sidebar-workspace-row-content";
-import { useSidebarWorkspaceBulkSelection } from "@/components/sidebar/sidebar-workspace-bulk-archive";
+import {
+  SidebarBulkSelectionIndicator,
+  useSidebarWorkspaceBulkProjectSelection,
+  useSidebarWorkspaceBulkSelection,
+} from "@/components/sidebar/sidebar-workspace-bulk-archive";
 import { useOpenKebabMenuVisibility } from "@/components/sidebar/use-open-kebab-menu-visibility";
 import {
   SidebarFilterEmptyState,
@@ -281,6 +285,10 @@ interface ProjectHeaderRowProps {
   onArchiveProject?: () => void;
   removeProjectStatus?: "idle" | "pending";
   dragHandleProps?: DraggableListDragHandleProps;
+  bulkSelectionActive?: boolean;
+  bulkSelected?: boolean;
+  bulkIndeterminate?: boolean;
+  onToggleBulkSelection?: () => void;
 }
 
 interface WorkspaceRowInnerProps {
@@ -945,7 +953,93 @@ function NewWorkspaceGhostRow({
   );
 }
 
-function ProjectHeaderRow({
+function ProjectWorkspaceBulkSelectionRow({
+  projectViewKey,
+  displayName,
+  selected,
+  indeterminate,
+  onToggleSelection,
+  dragHandleProps,
+}: {
+  projectViewKey: string;
+  displayName: string;
+  selected: boolean;
+  indeterminate: boolean;
+  onToggleSelection?: () => void;
+  dragHandleProps?: DraggableListDragHandleProps;
+}) {
+  const [isHovered, setIsHovered] = useState(false);
+  const handlePointerEnter = useCallback(() => setIsHovered(true), []);
+  const handlePointerLeave = useCallback(() => setIsHovered(false), []);
+  const handleHighlightChange = useCallback(() => {}, []);
+  const rowStyle = useMemo(
+    () => [
+      styles.projectRow,
+      (selected || indeterminate) && styles.sidebarRowSelected,
+      isHovered && styles.projectRowHovered,
+    ],
+    [indeterminate, isHovered, selected],
+  );
+  let indicatorTestID = "sidebar-project-bulk-unselected";
+  if (selected) {
+    indicatorTestID = "sidebar-project-bulk-selected";
+  } else if (indeterminate) {
+    indicatorTestID = "sidebar-project-bulk-indeterminate";
+  }
+  const accessibilityState = useMemo(
+    () => ({ checked: indeterminate ? ("mixed" as const) : selected }),
+    [indeterminate, selected],
+  );
+
+  return (
+    <View
+      ref={dragHandleProps?.setActivatorNodeRef as unknown as Ref<View>}
+      onPointerEnter={handlePointerEnter}
+      onPointerLeave={handlePointerLeave}
+    >
+      <PressHighlight
+        accessibilityRole="checkbox"
+        accessibilityState={accessibilityState}
+        style={rowStyle}
+        highlightStyle={styles.projectRowPressed}
+        onHighlightChange={handleHighlightChange}
+        onPress={onToggleSelection}
+        testID={`sidebar-project-row-${projectViewKey}`}
+      >
+        <View style={styles.projectRowLeft}>
+          <SidebarBulkSelectionIndicator
+            selected={selected}
+            indeterminate={indeterminate}
+            testID={indicatorTestID}
+          />
+          <View style={styles.projectTitleGroup}>
+            <Text style={styles.projectTitle} numberOfLines={1}>
+              {displayName}
+            </Text>
+          </View>
+        </View>
+      </PressHighlight>
+    </View>
+  );
+}
+
+function ProjectHeaderRow(props: ProjectHeaderRowProps) {
+  if (props.bulkSelectionActive) {
+    return (
+      <ProjectWorkspaceBulkSelectionRow
+        projectViewKey={props.project.viewKey}
+        displayName={props.displayName}
+        selected={props.bulkSelected ?? false}
+        indeterminate={props.bulkIndeterminate ?? false}
+        onToggleSelection={props.onToggleBulkSelection}
+        dragHandleProps={props.dragHandleProps}
+      />
+    );
+  }
+  return <ProjectHeaderRowInner {...props} />;
+}
+
+function ProjectHeaderRowInner({
   project,
   displayName,
   iconDataUri,
@@ -1764,6 +1858,21 @@ function ProjectBlock({
     workspaces: project.workspaces,
     enabled: collapsed,
   });
+  const projectWorkspaceKeys = useMemo(
+    () => project.workspaces.map((workspace) => workspace.workspaceKey),
+    [project.workspaces],
+  );
+  const projectBulkSelection = useSidebarWorkspaceBulkProjectSelection(
+    projectWorkspaceKeys,
+    workspaceEntriesByKey,
+  );
+  const handleToggleProjectBulkSelection = useCallback(() => {
+    const selectingAll = !projectBulkSelection.allSelected;
+    projectBulkSelection.toggle();
+    if (selectingAll && collapsed) {
+      onToggleCollapsed(project.viewKey);
+    }
+  }, [collapsed, onToggleCollapsed, project.viewKey, projectBulkSelection]);
 
   const active = isProjectSelectedByRoute({
     selection: activeWorkspaceSelection,
@@ -1956,6 +2065,10 @@ function ProjectBlock({
         onArchiveProject={handleArchiveProject}
         removeProjectStatus={isRemovingProject ? "pending" : "idle"}
         dragHandleProps={dragHandleProps}
+        bulkSelectionActive={projectBulkSelection.active}
+        bulkSelected={projectBulkSelection.allSelected}
+        bulkIndeterminate={projectBulkSelection.indeterminate}
+        onToggleBulkSelection={handleToggleProjectBulkSelection}
       />
 
       {projectChildren}

@@ -21,7 +21,6 @@ const bulkActions = vi.hoisted(() => ({
   busy: false,
   removeUnsupportedCount: 0,
   start: vi.fn(),
-  startWithAll: vi.fn(),
   cancel: vi.fn(),
   archiveSelected: vi.fn(),
   removeSelected: vi.fn(),
@@ -138,7 +137,6 @@ describe("Workspaces section header", () => {
     bulkActions.busy = false;
     bulkActions.removeUnsupportedCount = 0;
     bulkActions.start.mockReset();
-    bulkActions.startWithAll.mockReset();
     bulkActions.cancel.mockReset();
     bulkActions.archiveSelected.mockReset();
     bulkActions.removeSelected.mockReset();
@@ -203,30 +201,28 @@ describe("Workspaces section header", () => {
     expect(bulkActions.removeSelected).not.toHaveBeenCalled();
   });
 
-  it("selects every workspace from the project grouping entry button", () => {
+  it("enters workspace selection from the project grouping entry without preselecting workspaces", () => {
     sidebarModel.projects = [{ viewKey: "p1" }];
     render(<WorkspacesSectionHeader />);
-    fireEvent.click(screen.getByTestId("sidebar-select-all-workspaces"));
-    expect(bulkActions.startWithAll).toHaveBeenCalledTimes(1);
-    expect(bulkActions.start).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("sidebar-select-project-workspaces"));
+    expect(bulkActions.start).toHaveBeenCalledTimes(1);
   });
 
-  it("hides the select-all entry outside project grouping or without projects", () => {
+  it("hides the project grouping entry outside project grouping or without projects", () => {
     sidebarModel.projects = [{ viewKey: "p1" }];
     sidebarModel.groupMode = "status";
     const { rerender } = render(<WorkspacesSectionHeader />);
-    expect(screen.queryByTestId("sidebar-select-all-workspaces")).toBeNull();
+    expect(screen.queryByTestId("sidebar-select-project-workspaces")).toBeNull();
     sidebarModel.groupMode = "project";
     sidebarModel.projects = [];
     rerender(<WorkspacesSectionHeader />);
-    expect(screen.queryByTestId("sidebar-select-all-workspaces")).toBeNull();
+    expect(screen.queryByTestId("sidebar-select-project-workspaces")).toBeNull();
   });
 
-  it("keeps the empty workspace selection entry separate from select-all", () => {
+  it("enters workspace selection from the generic entry", () => {
     sidebarModel.projects = [{ viewKey: "p1" }];
     render(<WorkspacesSectionHeader />);
     fireEvent.click(screen.getByTestId("sidebar-select-workspaces"));
     expect(bulkActions.start).toHaveBeenCalledTimes(1);
-    expect(bulkActions.startWithAll).not.toHaveBeenCalled();
   });
 });

@@ -1,7 +1,7 @@
 import { useCallback, useMemo } from "react";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Check } from "lucide-react-native";
+import { Check, Minus } from "lucide-react-native";
 import { create } from "zustand";
 import { useTranslation } from "react-i18next";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
@@ -26,9 +26,10 @@ interface SidebarWorkspaceBulkArchiveState {
   archiving: boolean;
   removing: boolean;
   selectedKeys: ReadonlySet<string>;
-  start: (initialKeys?: readonly string[]) => void;
+  start: () => void;
   cancel: () => void;
   toggle: (workspaceKey: string) => void;
+  toggleKeys: (workspaceKeys: readonly string[], selected: boolean) => void;
   setArchiving: (archiving: boolean) => void;
   setRemoving: (removing: boolean) => void;
   keepSelected: (workspaceKeys: string[]) => void;
@@ -40,7 +41,7 @@ export const useSidebarWorkspaceBulkArchiveStore = create<SidebarWorkspaceBulkAr
     archiving: false,
     removing: false,
     selectedKeys: new Set<string>(),
-    start: (initialKeys) => set({ active: true, selectedKeys: new Set<string>(initialKeys ?? []) }),
+    start: () => set({ active: true, selectedKeys: new Set<string>() }),
     cancel: () =>
       set({
         active: false,
@@ -58,6 +59,21 @@ export const useSidebarWorkspaceBulkArchiveStore = create<SidebarWorkspaceBulkAr
           selectedKeys.delete(workspaceKey);
         } else {
           selectedKeys.add(workspaceKey);
+        }
+        return { selectedKeys };
+      }),
+    toggleKeys: (workspaceKeys, selected) =>
+      set((state) => {
+        if (!state.active || state.archiving || state.removing) {
+          return state;
+        }
+        const selectedKeys = new Set(state.selectedKeys);
+        for (const workspaceKey of workspaceKeys) {
+          if (selected) {
+            selectedKeys.add(workspaceKey);
+          } else {
+            selectedKeys.delete(workspaceKey);
+          }
         }
         return { selectedKeys };
       }),
@@ -82,6 +98,34 @@ export function useSidebarWorkspaceBulkSelection(workspaceKey: string) {
   const toggle = useCallback(() => toggleSelection(workspaceKey), [toggleSelection, workspaceKey]);
 
   return { active, busy: archiving || removing, selected, toggle };
+}
+
+export function useSidebarWorkspaceBulkProjectSelection(
+  workspaceKeys: readonly string[],
+  workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>,
+) {
+  const active = useSidebarWorkspaceBulkArchiveStore((state) => state.active);
+  const busy = useSidebarWorkspaceBulkArchiveStore((state) => state.archiving || state.removing);
+  const selectedKeys = useSidebarWorkspaceBulkArchiveStore((state) => state.selectedKeys);
+  const toggleKeys = useSidebarWorkspaceBulkArchiveStore((state) => state.toggleKeys);
+  const eligibleKeys = useMemo(
+    () => workspaceKeys.filter((key) => workspaceEntriesByKey.get(key)?.archivingAt === null),
+    [workspaceKeys, workspaceEntriesByKey],
+  );
+  const selectedCount = useMemo(
+    () => eligibleKeys.filter((key) => selectedKeys.has(key)).length,
+    [eligibleKeys, selectedKeys],
+  );
+  const allSelected = eligibleKeys.length > 0 && selectedCount === eligibleKeys.length;
+  const indeterminate = selectedCount > 0 && selectedCount < eligibleKeys.length;
+  const toggle = useCallback(() => {
+    if (!active || busy || eligibleKeys.length === 0) {
+      return;
+    }
+    toggleKeys(eligibleKeys, !allSelected);
+  }, [active, allSelected, busy, eligibleKeys, toggleKeys]);
+
+  return { active, busy, allSelected, indeterminate, selectedCount, toggle };
 }
 
 export function useSidebarWorkspaceBulkArchive(
@@ -117,13 +161,6 @@ export function useSidebarWorkspaceBulkArchive(
     (workspace) => removeSupportedByServerId.get(workspace.serverId) !== true,
   ).length;
   const busy = archiving || removing;
-  const startWithAll = useCallback(() => {
-    start(
-      Array.from(workspaceEntriesByKey.values())
-        .filter((workspace) => workspace.archivingAt === null)
-        .map((workspace) => workspace.workspaceKey),
-    );
-  }, [start, workspaceEntriesByKey]);
 
   const archiveSelected = useCallback(async () => {
     if (busy || selectedWorkspaces.length === 0) {
@@ -294,7 +331,6 @@ export function useSidebarWorkspaceBulkArchive(
     selectedCount: selectedWorkspaces.length,
     removeUnsupportedCount,
     start,
-    startWithAll,
     cancel,
     archiveSelected,
     removeSelected,
@@ -305,20 +341,37 @@ const checkColorMapping = (theme: Theme) => ({
   color: theme.colors.primaryForeground,
 });
 const ThemedCheck = withUnistyles(Check);
+const ThemedMinus = withUnistyles(Minus);
 
 export function SidebarBulkSelectionIndicator({
   selected,
+  indeterminate = false,
   testID,
 }: {
   selected: boolean;
+  indeterminate?: boolean;
   testID?: string;
 }) {
+  const marked = selected || indeterminate;
+  let resolvedTestID = testID;
+  if (!resolvedTestID) {
+    if (selected) {
+      resolvedTestID = "sidebar-workspace-selected";
+    } else if (indeterminate) {
+      resolvedTestID = "sidebar-workspace-indeterminate";
+    } else {
+      resolvedTestID = "sidebar-workspace-unselected";
+    }
+  }
+  let indicator = null;
+  if (selected) {
+    indicator = <ThemedCheck size={12} uniProps={checkColorMapping} />;
+  } else if (indeterminate) {
+    indicator = <ThemedMinus size={12} uniProps={checkColorMapping} />;
+  }
   return (
-    <View
-      style={[styles.checkbox, selected && styles.checkboxSelected]}
-      testID={testID ?? (selected ? "sidebar-workspace-selected" : "sidebar-workspace-unselected")}
-    >
-      {selected ? <ThemedCheck size={12} uniProps={checkColorMapping} /> : null}
+    <View style={[styles.checkbox, marked && styles.checkboxSelected]} testID={resolvedTestID}>
+      {indicator}
     </View>
   );
 }

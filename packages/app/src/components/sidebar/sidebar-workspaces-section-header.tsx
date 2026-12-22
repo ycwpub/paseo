@@ -158,9 +158,6 @@ export function WorkspacesSectionHeader() {
   const handleSelectWorkspacesPress = useCallback(() => {
     bulkArchive.start();
   }, [bulkArchive]);
-  const handleSelectAllWorkspacesPress = useCallback(() => {
-    bulkArchive.startWithAll();
-  }, [bulkArchive]);
   const toggleAllIcon = allWorkspaceGroupsCollapsed ? "chevrons-down" : "chevrons-up";
   const toggleAllLabel = allWorkspaceGroupsCollapsed
     ? t("sidebar.actions.expandAllWorkspaces")
@@ -213,10 +210,10 @@ export function WorkspacesSectionHeader() {
           <>
             {groupMode === "project" && projects.length > 0 ? (
               <HeaderIconButton
-                label={t("sidebar.workspace.bulkArchive.selectAll")}
-                testID="sidebar-select-all-workspaces"
+                label={t("sidebar.workspace.bulkArchive.selectProject")}
+                testID="sidebar-select-project-workspaces"
                 icon="folder-check"
-                onPress={handleSelectAllWorkspacesPress}
+                onPress={handleSelectWorkspacesPress}
               />
             ) : null}
             <HeaderIconButton

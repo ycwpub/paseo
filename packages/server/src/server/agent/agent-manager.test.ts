@@ -11077,6 +11077,52 @@ test("waits for the model concurrency lease before starting the provider turn", 
   }
 });
 
+test("reports the model lock wait and pending prompt before the provider turn starts", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-model-lock-state-"));
+  const client = new TestAgentClient();
+  const gate = deferred<{ release: () => Promise<void> }>();
+  const release = vi.fn(async () => {});
+  let waitingStarted = false;
+  const acquire = vi.fn(
+    (input: {
+      onWaitStart?: (info: { key: string; limit: number }) => void;
+      onWaitEnd?: () => void;
+    }) => {
+      input.onWaitStart?.({ key: "ledger-model", limit: 1 });
+      waitingStarted = true;
+      return gate.promise.then((lease) => {
+        input.onWaitEnd?.();
+        return lease;
+      });
+    },
+  );
+  const manager = new AgentManager({
+    clients: { codex: client },
+    logger,
+    acquireModelConcurrencyLease: acquire,
+  });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {});
+    const run = manager.runAgent(agent.id, "原始用户输入");
+    await vi.waitFor(() => expect(waitingStarted).toBe(true));
+    const waiting = manager.getAgent(agent.id);
+    expect(waiting?.pendingPrompt).toMatchObject({ text: "原始用户输入" });
+    expect(waiting?.waitState).toMatchObject({
+      reason: "provider",
+      lockWait: { key: "ledger-model", limit: 1 },
+    });
+    gate.resolve({ release });
+    await run;
+    const started = manager.getAgent(agent.id);
+    expect(started?.pendingPrompt).toBeUndefined();
+    expect(started?.waitState?.lockWait).toBeUndefined();
+    expect(release).toHaveBeenCalledOnce();
+  } finally {
+    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("cancels a queued model concurrency wait without starting the provider turn", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-model-lock-cancel-"));
   let session: TestAgentSession | undefined;

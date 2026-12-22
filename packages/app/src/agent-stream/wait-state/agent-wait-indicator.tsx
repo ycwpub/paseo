@@ -41,7 +41,9 @@ export function AgentWaitIndicator({ serverId, agentId }: { serverId: string; ag
     return () => clearInterval(timer);
   }, [active, wait]);
   if (!wait) return null;
-  const elapsed = Math.max(0, Math.floor((Date.now() - Date.parse(wait.since)) / 1000));
+  const lockWait = wait.lockWait;
+  const since = lockWait ? lockWait.since : wait.since;
+  const elapsed = Math.max(0, Math.floor((Date.now() - Date.parse(since)) / 1000));
   if (!Number.isFinite(elapsed)) return null;
   const duration = elapsed < 60 ? `${elapsed}s` : `${Math.floor(elapsed / 60)}m ${elapsed % 60}s`;
   const reason = t(`conversation.wait.${wait.reason}`);
@@ -61,7 +63,7 @@ export function AgentWaitIndicator({ serverId, agentId }: { serverId: string; ag
   const stalled = liveness?.stalled && wait.reason !== "permission" && wait.reason !== "question";
   return (
     <Text style={styles.reason} testID="agent-wait-reason" accessibilityLiveRegion="polite">
-      {subtype ?? reason}
+      {lockWait ? t("conversation.wait.modelLock") : (subtype ?? reason)}
       {wait.detail ? `: ${wait.detail}` : ""} · {duration}
       {stalled ? ` · ${t("conversation.wait.stalled", { defaultValue: "No new progress" })}` : ""}
     </Text>

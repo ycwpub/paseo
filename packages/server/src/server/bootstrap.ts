@@ -424,7 +424,10 @@ import { checkAndUpgradeModelAggregatorOnRestart } from "./startup/daemon-restar
 import { migrateModelGatewayHome } from "./model-gateway-home.js";
 import { buildAggregatorRuntimeExtras } from "./model-coordination/integration.js";
 import { ModelCoordinationClient } from "./model-coordination/client.js";
-import { MODEL_LOCK_ATTEMPT_TIMEOUT_MS } from "./model-coordination/lock-policy.js";
+import {
+  MODEL_LOCK_ATTEMPT_TIMEOUT_MS,
+  MODEL_LOCK_WAIT_NOTICE_MS,
+} from "./model-coordination/lock-policy.js";
 import { resolveArkModelLimit } from "./model-coordination/ark-limits.js";
 import { WorkspaceAutoName } from "./workspace-auto-name.js";
 import { createGitMutationService } from "./session/git-mutation/git-mutation-service.js";
@@ -2070,12 +2073,15 @@ async function assemblePaseoDaemon({
       return seconds === undefined ? undefined : seconds * 1000;
     },
     acquireModelConcurrencyLease: async ({
+      agentId,
       provider,
       model,
       signal,
       waitTimeoutMs,
       singleAttempt,
       priority,
+      onWaitStart,
+      onWaitEnd,
     }) => {
       let concurrency: { key: string; limit: number } | null = null;
       const arkLimit = resolveArkModelLimit(daemonConfigStore.get().arkConnections, {
@@ -2091,22 +2097,72 @@ async function assemblePaseoDaemon({
         if (grant) concurrency = { key: grant.key, limit: grant.limit };
       }
       if (!concurrency) return null;
-      if (singleAttempt) {
-        return modelCoordinationClient.acquireLock({
-          key: concurrency.key,
-          limit: concurrency.limit,
-          signal,
-          ...(waitTimeoutMs !== undefined ? { waitTimeoutMs } : {}),
-          ...(priority !== undefined ? { priority } : {}),
-        });
+      const { key, limit } = concurrency;
+      const startedAt = Date.now();
+      let waiting = false;
+      const reportWait = () => {
+        if (waiting) return;
+        waiting = true;
+        logger.info(
+          {
+            agentId,
+            provider,
+            model,
+            key,
+            limit,
+            priority: priority ?? 0,
+            ...(waitTimeoutMs !== undefined ? { waitTimeoutMs } : {}),
+            ...(singleAttempt ? { singleAttempt: true } : {}),
+          },
+          "Waiting for model concurrency lock",
+        );
+        onWaitStart?.({ key, limit });
+      };
+      const waitTimer = setTimeout(reportWait, MODEL_LOCK_WAIT_NOTICE_MS);
+      waitTimer.unref?.();
+      try {
+        const lease = singleAttempt
+          ? await modelCoordinationClient.acquireLock({
+              key,
+              limit,
+              signal,
+              ...(waitTimeoutMs !== undefined ? { waitTimeoutMs } : {}),
+              ...(priority !== undefined ? { priority } : {}),
+            })
+          : await modelCoordinationClient.acquireLockWithRetry({
+              key,
+              limit,
+              signal,
+              attemptTimeoutMs: waitTimeoutMs ?? MODEL_LOCK_ATTEMPT_TIMEOUT_MS,
+              ...(priority !== undefined ? { priority } : {}),
+            });
+        if (waiting) {
+          logger.info(
+            { agentId, provider, model, key, limit, waitedMs: Date.now() - startedAt },
+            "Acquired model concurrency lock after waiting",
+          );
+        }
+        return lease;
+      } catch (error) {
+        if (waiting) {
+          logger.warn(
+            {
+              err: error,
+              agentId,
+              provider,
+              model,
+              key,
+              limit,
+              waitedMs: Date.now() - startedAt,
+            },
+            "Model concurrency lock wait failed",
+          );
+        }
+        throw error;
+      } finally {
+        clearTimeout(waitTimer);
+        if (waiting) onWaitEnd?.();
       }
-      return modelCoordinationClient.acquireLockWithRetry({
-        key: concurrency.key,
-        limit: concurrency.limit,
-        signal,
-        attemptTimeoutMs: waitTimeoutMs ?? MODEL_LOCK_ATTEMPT_TIMEOUT_MS,
-        ...(priority !== undefined ? { priority } : {}),
-      });
     },
     resolveWorkspaceProjectResourceApproval: async (workspaceId, cwd) => {
       const workspace = await workspaceRegistry.get(workspaceId);

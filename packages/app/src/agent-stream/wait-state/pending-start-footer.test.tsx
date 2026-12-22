@@ -13,7 +13,14 @@ const state = vi.hoisted(() => ({
   sessions: {
     host: {
       serverInfo: { features: { agentWaitState: true } },
-      agents: new Map<string, { status: string; waitState?: AgentWaitState }>(),
+      agents: new Map<
+        string,
+        {
+          status: string;
+          waitState?: AgentWaitState;
+          pendingPrompt?: { text: string; since: string; clientMessageId?: string } | null;
+        }
+      >(),
     },
   },
 }));
@@ -28,6 +35,9 @@ vi.mock("@/components/message", () => ({
   AssistantTurnFooter: () => null,
   LiveElapsed: () => null,
   STREAM_METADATA_FONT_SIZE: 12,
+  UserMessage: ({ message }: { message: string }) => (
+    <div data-testid="pending-user-message">{message}</div>
+  ),
 }));
 vi.mock("@/components/assistant-fork-menu", () => ({ AssistantForkMenu: () => null }));
 vi.mock("@/components/synced-loader", () => ({ SyncedLoader: () => null }));
@@ -67,4 +77,28 @@ describe("first pending start footer", () => {
       expect(view.queryByTestId("turn-working-indicator")).toBeNull();
     },
   );
+
+  it("renders the pending original prompt above the wait indicator until the turn starts", () => {
+    const agent = {
+      status: "idle",
+      waitState: { reason: "provider", since: "2026-12-01T00:09:55Z" } as AgentWaitState,
+    };
+    state.sessions.host.agents.set("a", agent);
+    const props = {
+      isRunning: false,
+      inFlightTurnStartedAt: null,
+      host: null,
+      items: [],
+      strategy: {} as StreamStrategy,
+      supportsTimelineCursor: false,
+      pendingPrompt: {
+        text: "飞书里的原始问题",
+        since: "2026-12-01T00:09:54Z",
+      },
+    };
+    const view = render(<TurnFooter {...props} waitSource={initialSource} />);
+    expect(view.getByTestId("pending-user-prompt").textContent).toContain("飞书里的原始问题");
+    view.rerender(<TurnFooter {...props} pendingPrompt={null} waitSource={initialSource} />);
+    expect(view.queryByTestId("pending-user-prompt")).toBeNull();
+  });
 });

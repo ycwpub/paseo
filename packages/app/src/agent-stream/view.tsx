@@ -120,6 +120,7 @@ import {
   type ProcessExpansionState,
 } from "./process-expansion-state";
 import { prepareStreamViewportChange } from "./viewport-handle-extensions";
+import { visiblePendingPrompt } from "./wait-state/visible-pending-prompt";
 
 function resolveChatOutlineModel(context: AgentScreenAgent): string | null {
   return context.runtimeInfo?.model ?? context.model ?? context.provider ?? null;
@@ -1193,10 +1194,22 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       () => ({ serverId: resolvedServerId, agentId }),
       [resolvedServerId, agentId],
     );
+    const agentPendingPrompt = useSessionStore(
+      (state) => state.sessions[resolvedServerId]?.agents.get(agentId)?.pendingPrompt ?? null,
+    );
+    const pendingPrompt = useMemo(
+      () =>
+        visiblePendingPrompt(agentPendingPrompt, [
+          ...effectiveStreamItems,
+          ...(effectiveStreamHead ?? []),
+        ]),
+      [agentPendingPrompt, effectiveStreamItems, effectiveStreamHead],
+    );
     const turnFooterNode = useMemo(
       () => (
         <TurnFooter
           waitSource={waitSource}
+          pendingPrompt={pendingPrompt}
           isRunning={isTurnActive}
           inFlightTurnStartedAt={baseRenderModel.turnTiming.runningStartedAt}
           host={bottomTurnFooterHost}
@@ -1214,6 +1227,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       ),
       [
         waitSource,
+        pendingPrompt,
         handleForkAssistantTurn,
         handleForkInFlightTurn,
         readOnly,

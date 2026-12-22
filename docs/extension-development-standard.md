@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-22 model-lock-deadline-only
+
+模型并发锁重试取消固定 5 轮上限，改为只按 `lockWaitMs` 最大等待时间判断：多模型路由（`run` 与 `stream`）持续按候选逐个尝试并在每轮全部失败后等待 60 秒进入下一轮，每个候选首次尝试时记录独立 deadline，超过配置的最大等待时间后在下一轮跳过，所有候选都被跳过或不可用时返回错误；单模型 `acquireLockWithRetry` 同样持续按 60 秒尝试、60 秒间隔重试直到超过 `maxWaitMs`（0 表示一直等待）或被取消。移除 `MODEL_LOCK_MAX_RETRY_ROUNDS` 常量、`modelConcurrencyLockMaxRounds` 选项与 `AcquireModelLockWithRetryInput.maxRounds` 输入。
+
+Owned：`packages/server/src/server/model-coordination/{lock-policy.ts,client.ts,client.test.ts}`、`packages/server/src/server/model-scenarios/{lark-routing.ts,lark-routing.test.ts}`；文档 `docs/product-extensions/model-aggregator.md`、`docs/extension-development-standard.md`。
+
+验证：server 定向测试 4 文件 61 项通过（`client.test.ts` 13 项、`lark-routing.test.ts` 33 项、`lark-routing.integration.test.ts` 6 项、`failover.test.ts` 9 项）；`@getpaseo/server` typecheck 通过；改动文件 oxlint（0 warning / 0 error）与 oxfmt 检查通过。改动位于独立 worktree 分支 `fix/model-lock-deadline-only-20261222`，未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-22 model-lock-wait-observability
 
 模型并发锁等待可观测性：获取锁超过 1 秒时记录 info `Waiting for model concurrency lock`（含 `agentId`/`provider`/`model`/`key`/`limit`/`priority`/`waitTimeoutMs`/`singleAttempt`），等待后获取成功记录 info `Acquired model concurrency lock after waiting`（含 `waitedMs`），等待中失败或取消记录 warn `Model concurrency lock wait failed`（含 `err`/`waitedMs`）；未超过 1 秒不记录。`AgentWaitState` 新增可选 `lockWait { key?, limit?, since }`，`AgentSnapshotPayload` 新增可选 `pendingPrompt { text, since, clientMessageId? }`（旧客户端忽略未知字段）；等锁期间 `reason` 仍为 `provider`，前端等待指示器显示「正在等待模型并发锁」并按 `lockWait.since` 计算已等待时间；回合真正启动前的等待期间，会话前端先展示用户原始输入气泡（仅前端展示，不写日志），与已有乐观或服务端 `user_message` 按 `clientMessageId` 或文本去重，回合启动后清除。

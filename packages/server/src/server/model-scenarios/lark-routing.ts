@@ -28,7 +28,6 @@ import type {
 import { ForegroundPromptStart, type PendingForegroundRun } from "../agent/agent-run-state.js";
 import {
   MODEL_LOCK_ATTEMPT_TIMEOUT_MS,
-  MODEL_LOCK_MAX_RETRY_ROUNDS,
   MODEL_LOCK_RETRY_INTERVAL_MS,
 } from "../model-coordination/lock-policy.js";
 import { ModelFailover, isModelConcurrencyLockTimeout } from "./failover.js";
@@ -223,7 +222,6 @@ export class LarkModelRouting {
       probeTimeoutMs?: number;
       modelConcurrencyLockWaitMs?: number;
       modelConcurrencyLockRetryIntervalMs?: number;
-      modelConcurrencyLockMaxRounds?: number;
       resolveModelLockMaxWaitMs?: () => Promise<number | undefined> | number | undefined;
       logger?: ModelReviewLogger;
     } = {},
@@ -241,10 +239,6 @@ export class LarkModelRouting {
       options.modelConcurrencyLockWaitMs ?? MODEL_LOCK_ATTEMPT_TIMEOUT_MS;
     this.modelConcurrencyLockRetryIntervalMs =
       options.modelConcurrencyLockRetryIntervalMs ?? MODEL_LOCK_RETRY_INTERVAL_MS;
-    this.modelConcurrencyLockMaxRounds = Math.max(
-      1,
-      Math.floor(options.modelConcurrencyLockMaxRounds ?? MODEL_LOCK_MAX_RETRY_ROUNDS),
-    );
     this.resolveModelLockMaxWaitMs = options.resolveModelLockMaxWaitMs;
     this.health = new ModelFailover(
       options.probe ?? ((candidate, cwd, signal) => this.probe(candidate, cwd, signal)),
@@ -294,7 +288,6 @@ export class LarkModelRouting {
   private readonly inferRoute?: (agent: ManagedAgent) => Route | null | undefined;
   private readonly modelConcurrencyLockWaitMs: number;
   private readonly modelConcurrencyLockRetryIntervalMs: number;
-  private readonly modelConcurrencyLockMaxRounds: number;
   private readonly resolveModelLockMaxWaitMs?: () =>
     | Promise<number | undefined>
     | number
@@ -601,9 +594,7 @@ export class LarkModelRouting {
   }): Promise<AgentRunResult> {
     const { id, run, route, ordered, prompt, options } = params;
     const state = await this.createLockRetryState(ordered);
-    let round = 0;
     for (;;) {
-      round += 1;
       options?.startupSignal?.throwIfAborted();
       const candidates = this.pendingLockCandidates(state, route.cwd);
       if (!candidates.length) {
@@ -631,9 +622,6 @@ export class LarkModelRouting {
       }
       this.expireLockDeadlines(state);
       if (!this.pendingLockCandidates(state, route.cwd).length) {
-        throw this.candidateFailureError(ordered, route.cwd, state.lockErrors);
-      }
-      if (round >= this.modelConcurrencyLockMaxRounds) {
         throw this.candidateFailureError(ordered, route.cwd, state.lockErrors);
       }
       await waitForRetry(this.modelConcurrencyLockRetryIntervalMs, options?.startupSignal);
@@ -729,9 +717,7 @@ export class LarkModelRouting {
     setLastStart: (start: RoutingPromptStart | undefined) => void,
   ): AsyncGenerator<AgentStreamEvent> {
     const state = await this.createLockRetryState(ordered);
-    let round = 0;
     for (;;) {
-      round += 1;
       options?.startupSignal?.throwIfAborted();
       const candidates = this.pendingLockCandidates(state, route.cwd);
       if (!candidates.length) {
@@ -770,9 +756,6 @@ export class LarkModelRouting {
       }
       this.expireLockDeadlines(state);
       if (!this.pendingLockCandidates(state, route.cwd).length) {
-        throw this.candidateFailureError(ordered, route.cwd, state.lockErrors);
-      }
-      if (round >= this.modelConcurrencyLockMaxRounds) {
         throw this.candidateFailureError(ordered, route.cwd, state.lockErrors);
       }
       await waitForRetry(this.modelConcurrencyLockRetryIntervalMs, options?.startupSignal);

@@ -37,7 +37,7 @@ describe("Bamboo task Agent context", () => {
         target,
         autoArchiveAgents: true,
         troubleshootingSopDoc: "https://example.com/wiki/sop",
-        attributionRecordRoot: "https://example.com/wiki/records",
+        attributionRecordRoot: "https://example.feishu.cn/wiki/wiki_records",
         schedule: { enabled: false },
       });
       let current: PluginAppState = {

@@ -1145,8 +1145,6 @@ export class ProjectAlertTroubleshooterManager {
     if (this.options.definition.resumeExistingTasks && item.agentId)
       createdAgentIds.add(item.agentId);
     try {
-      config = await this.configForOriginalTask(state.projectId, config, activeItem);
-      const originalContext = this.originalTaskExecutionContext(activeItem);
       const localStage = alertTroubleshooterLocalStage(activeItem);
       if (localStage) {
         const recoveredItem = await this.processLocalStageQueueItem(
@@ -1158,6 +1156,8 @@ export class ProjectAlertTroubleshooterManager {
         if (!recoveredItem) return;
         activeItem = recoveredItem;
       }
+      config = await this.configForOriginalTask(state.projectId, config, activeItem);
+      const originalContext = this.originalTaskExecutionContext(activeItem);
       if (!state.defaultAgent) throw new Error("自动排查项目未配置 Provider 和模型");
       const project = await this.options.projectRegistry.get(state.projectId);
       await this.assertQueueItemRunning(state.projectId, activeItem);
@@ -1410,6 +1410,7 @@ export class ProjectAlertTroubleshooterManager {
         "[authorization] 原任务接入当前不可用",
         "task_current_identity_unavailable",
       );
+    if (alertTroubleshooterLocalStage(item)) return config;
     await this.assertTaskAuthBinding(config, item);
     return this.configWithOriginalResource(config, item);
   }

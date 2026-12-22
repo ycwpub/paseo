@@ -5,6 +5,7 @@ import {
   BAMBOO_TROUBLESHOOTER_RUNTIME_DATA_KEY,
   BambooTroubleshooterConfigSchema,
   type AlertTroubleshooterConfig,
+  type PluginAppState,
 } from "@getpaseo/protocol/messages";
 import type { NormalizedLarkMessageEvent } from "../channels/lark/lark-message-format.js";
 import {
@@ -38,6 +39,7 @@ import type { ProjectNetworkEnforcer } from "../project-call-permissions/project
 import { classifyBambooExecutionFailure } from "./bamboo-execution-failure-policy.js";
 import { BambooDedicatedBotListener } from "./bamboo-dedicated-bot-listener.js";
 import type { BambooBotCredentialResolver } from "./bamboo-bot-credential-resolver.js";
+import { isPluginUnavailableError, type PluginService } from "./plugin-service.js";
 import type { LarkChannelClientAdapter } from "../channels/lark/lark-client-adapter.js";
 import {
   buildBambooGroupScanAudit,
@@ -53,6 +55,20 @@ export const buildScheduledBambooScanWindow = buildScheduledAlertScanWindow;
 export const buildRealtimeBambooScanWindow = buildRealtimeAlertScanWindow;
 
 type ManagerOptions = ConstructorParameters<typeof ProjectAlertTroubleshooterManager>[0];
+
+export async function listConfiguredBambooProjects(
+  pluginService: Pick<PluginService, "listAppProjects">,
+): Promise<PluginAppState[]> {
+  try {
+    return await pluginService.listAppProjects(
+      BAMBOO_TROUBLESHOOTER_PLUGIN_ID,
+      BAMBOO_TROUBLESHOOTER_APP_ID,
+    );
+  } catch (error) {
+    if (isPluginUnavailableError(error)) return [];
+    throw error;
+  }
+}
 
 export class BambooTroubleshooterManager {
   private readonly manager: ProjectAlertTroubleshooterManager;
@@ -178,11 +194,7 @@ export class BambooTroubleshooterManager {
     this.dedicatedBotListener =
       options.credentialResolver && options.startBotEvents
         ? new BambooDedicatedBotListener({
-            listProjects: async () =>
-              await options.pluginService.listAppProjects(
-                BAMBOO_TROUBLESHOOTER_PLUGIN_ID,
-                BAMBOO_TROUBLESHOOTER_APP_ID,
-              ),
+            listProjects: async () => await listConfiguredBambooProjects(options.pluginService),
             credentialResolver: options.credentialResolver,
             startEvents: options.startBotEvents,
             onMessage: async (botAppId, event) =>

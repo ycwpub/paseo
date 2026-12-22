@@ -1,5 +1,21 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-22 alert-manager-local-stage-and-test-fixtures
+
+修复 `bamboo-troubleshooter-manager.test.ts`、`alert-troubleshooter-manager.test.ts`、`argos-troubleshooter-manager.test.ts` 与 `bamboo-task-agent-context.test.ts` 的既有失败：测试夹具的 `attributionRecordRoot` 使用 `https://example.com/...`，无法通过 `originalTaskResources` 的飞书 Wiki 根校验，导致任务进入 `pending`（“原任务资源未知，不能借用当前 Project 目录”）并让恢复重试测试超时，现将夹具改为合法飞书 Wiki 根 URL（含 Argos prompt 断言同步）；恢复重试用例按生产路径为持久化任务补充 `originalResources`。同时调整队列执行顺序：本地阶段任务（`table_poll` / `scan` / `message_ingest`）先执行本地阶段处理，且 `latestTaskConfig` 对本地阶段只校验当前配置可用、不要求原任务资源与身份，从而让旧版无 `originalResources` 的持久化本地阶段任务可以自动重试；`message_ingest` 恢复后进入 Agent 执行前仍会走 `configForOriginalTask` 校验原任务资源与身份。
+
+Owned：`packages/server/src/server/plugin/{alert-troubleshooter-manager.ts,alert-troubleshooter-manager.test.ts,argos-troubleshooter-manager.test.ts,bamboo-task-agent-context.test.ts,bamboo-troubleshooter-manager.test.ts}`、`docs/extension-development-standard.md`。
+
+验证：`alert-troubleshooter-manager.test.ts` 45 项、`bamboo-troubleshooter-manager.test.ts` 12 项、`argos-troubleshooter-manager.test.ts` 3 项、`bamboo-task-agent-context.test.ts` 3 项、`bamboo-dedicated-bot-listener.test.ts` 2 项、`plugin-service.test.ts` 7 项、`alert-task-argos-resume.test.ts` 与 `alert-task-manager-binding.test.ts` 全部通过；`@getpaseo/server` typecheck 通过；改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。改动位于独立 worktree 分支 `fix/bamboo-listener-missing-plugin-20261222`，未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
+## 2026-12-22 bamboo-listener-missing-plugin
+
+Bamboo 专用机器人监听器不再把未安装或已停用的 `bamboo-reconciliation-troubleshooter` 插件当作异常：`PluginService.resolveAppContext` 对“未安装/已停用”抛出类型化错误（`PluginNotInstalledError` / `PluginDisabledError`），Bamboo 监听器通过 `listConfiguredBambooProjects` 将这两类预期状态视为没有已配置的排查 Project 并返回空列表，不再每 30 秒打印 `Failed to reconcile Bamboo custom bot listeners` 告警堆栈；其他项目查询异常仍向上抛出并保留原有告警。插件安装或重新启用后无需重启 daemon，下一次轮询即可恢复发现自定义机器人。
+
+Owned：`packages/server/src/server/plugin/{plugin-service.ts,bamboo-troubleshooter-manager.ts,bamboo-troubleshooter-manager.test.ts}`、`docs/extension-development-standard.md`。
+
+验证：Bamboo 管理器新增 3 项测试通过（未安装/停用返回空、意外异常继续抛出、缺失插件时监听器不打印告警）；`bamboo-dedicated-bot-listener.test.ts` 2 项、`plugin-service.test.ts` 7 项通过；`bamboo-troubleshooter-manager.test.ts` 其余 1 项既有失败与主仓基线一致；`@getpaseo/server` typecheck 通过；改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。改动位于独立 worktree 分支 `fix/bamboo-listener-missing-plugin-20261222`，未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-22 plugin-sdk-boundary-fixes
 
 修复 `packages/plugin/src/boundaries.test.ts` 两项既有失败：把 `nativeLarkConfigSchema` 从 `server/native.ts` 移到共享模块 `packages/plugin/src/lark-config.ts`，根入口 `@getpaseo/plugin` 不再从 `server/` 引入共享导出（`server/native.ts` 改为转出保持原 API）；在共享边界依赖白名单中加入纯 zod 的 `@getpaseo/protocol/channel/lark/agent-dock-types`，供 `LarkAgentDockSettingsSchema` 共享导出使用；同步更新服务端运行时导出清单断言，纳入 AgentDock 迁移后公开的原生桥接与 Agent 标签能力（并保持不暴露 Windows 内部实现），恢复策略公共导出仅走 `@getpaseo/plugin` 根入口。

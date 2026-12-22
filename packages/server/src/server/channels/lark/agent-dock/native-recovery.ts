@@ -1,5 +1,11 @@
 import { z } from "zod";
 import {
+  classifyRecoveryOwner,
+  latestRecoveryActivity,
+  recoveryCandidateOutcome,
+  recoveryOutcomeGuardReason,
+} from "@getpaseo/plugin";
+import {
   nativeRecoveryCandidateSchema,
   type NativeRecoveryCandidate,
 } from "@getpaseo/plugin/server";
@@ -10,26 +16,6 @@ import { readOptionalFile, StoreOperations } from "../../async-storage.js";
 import { writePrivateFileAtomic } from "../../../private-files.js";
 
 const State = z.object({ candidates: z.array(nativeRecoveryCandidateSchema) });
-function recoveryOwner(
-  record: StoredAgentRecord,
-  providerPromptText: string,
-): "normal" | "internal" {
-  const messages = parseAgentMessages(providerPromptText) ?? [{ source: null }];
-  const origin = record.metadata["agent-dock-workbench.origin"] ?? record.metadata.origin;
-  const owner = record.metadata["agent-dock-workbench.recoveryOwner"] ?? record.metadata.managedBy;
-  const internal =
-    record.internal ||
-    record.owner ||
-    record.background ||
-    record.labels.parentAgentId ||
-    messages.some((message) => message.source !== null) ||
-    ["injected", "maintenance", "handoff", "internal", "scheduled", "schedule"].includes(
-      String(origin),
-    ) ||
-    (owner && owner !== "agent-dock-workbench") ||
-    typeof record.metadata.scheduleId === "string";
-  return internal ? "internal" : "normal";
-}
 export class NativeWorkbenchRecovery {
   private readonly operations = new StoreOperations();
   private readonly unstampedAtStartup = new Set<string>();
@@ -52,14 +38,18 @@ export class NativeWorkbenchRecovery {
           entry.providerPromptText !== undefined,
       );
     if (!row?.turnId || row.item.type !== "user_message") return null;
-    const owner = recoveryOwner(record, row.providerPromptText!);
+    const messages = parseAgentMessages(row.providerPromptText!) ?? [{ source: null }];
+    const owner = classifyRecoveryOwner({
+      background: record.background,
+      internal: record.internal,
+      owner: record.owner,
+      parentAgentId: record.labels.parentAgentId,
+      metadata: record.metadata,
+      injectedMessage: messages.some((message) => message.source !== null),
+    });
     const startedAt = Date.parse(row.timestamp);
     if (!Number.isFinite(startedAt)) return null;
-    const lastActivityAt = rows.reduce((latest, entry) => {
-      if (entry.turnId !== row.turnId) return latest;
-      const timestamp = Date.parse(entry.timestamp);
-      return Number.isFinite(timestamp) && timestamp > latest ? timestamp : latest;
-    }, startedAt);
+    const lastActivityAt = latestRecoveryActivity(rows, row.turnId) ?? startedAt;
     return {
       agentId: record.id,
       workspaceId: record.workspaceId ?? null,
@@ -69,10 +59,7 @@ export class NativeWorkbenchRecovery {
       lastActivityAt,
       owner,
       origin: owner,
-      outcome:
-        record.lastTurnOutcome && record.lastTurnOutcome !== "running"
-          ? record.lastTurnOutcome
-          : "open",
+      outcome: recoveryCandidateOutcome(record.lastTurnOutcome),
     };
   }
   async candidates(): Promise<NativeRecoveryCandidate[]> {
@@ -130,9 +117,8 @@ export class NativeWorkbenchRecovery {
   async guard(candidate: NativeRecoveryCandidate): Promise<string | null> {
     const record = await this.storage.get(candidate.agentId);
     if (!record || record.archivedAt || !(await this.eligible(record))) return "agent_unavailable";
-    if (record.lastTurnOutcome === "canceled") return "user_stopped";
-    if (record.lastTurnOutcome === "completed" || record.lastTurnOutcome === "failed")
-      return "outcome_received";
+    const outcomeReason = recoveryOutcomeGuardReason(record.lastTurnOutcome);
+    if (outcomeReason) return outcomeReason;
     if ((record.workspaceId ?? null) !== candidate.workspaceId) return "ownership_changed";
     const current = await this.history(record);
     if (!current || current.turnId !== candidate.turnId || current.prompt !== candidate.prompt)

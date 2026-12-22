@@ -51,6 +51,7 @@ import type {
   SessionOpenAgentFacts,
 } from "../plugins/agent-tools.js";
 import { LaunchWrapUnsupportedError, ProviderOptionsValidationError } from "./provider-options.js";
+import { DAEMON_SHUTDOWN_CANCEL_REASON } from "@getpaseo/plugin";
 import type { AgentToolResult } from "@getpaseo/plugin/server";
 import type { RuntimeCleanupCandidate } from "./idle-runtime-cleanup/index.js";
 import { AgentNotFoundError, ensureAgentLoaded } from "./agent-loading.js";
@@ -4871,7 +4872,7 @@ export class AgentManager {
     await this.cancelRunningProviderSubagents(agentId);
     // close() drops the session's subscribers before the provider could report an empty list.
     this.clearProviderBackgroundWork(agentId);
-    const cancelReason = this.shutdownPrepared ? "daemon shutdown" : "agent closed";
+    const cancelReason = this.shutdownPrepared ? DAEMON_SHUTDOWN_CANCEL_REASON : "agent closed";
     const closedAgent = await this.prepareAgentForClosure(agent, cancelReason);
 
     let persistError: unknown;

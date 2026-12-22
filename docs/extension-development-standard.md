@@ -1,5 +1,21 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-22 plugin-sdk-boundary-fixes
+
+修复 `packages/plugin/src/boundaries.test.ts` 两项既有失败：把 `nativeLarkConfigSchema` 从 `server/native.ts` 移到共享模块 `packages/plugin/src/lark-config.ts`，根入口 `@getpaseo/plugin` 不再从 `server/` 引入共享导出（`server/native.ts` 改为转出保持原 API）；在共享边界依赖白名单中加入纯 zod 的 `@getpaseo/protocol/channel/lark/agent-dock-types`，供 `LarkAgentDockSettingsSchema` 共享导出使用；同步更新服务端运行时导出清单断言，纳入 AgentDock 迁移后公开的原生桥接与 Agent 标签能力（并保持不暴露 Windows 内部实现），恢复策略公共导出仅走 `@getpaseo/plugin` 根入口。
+
+Owned：`packages/plugin/src/{lark-config.ts,lark-agent-dock.ts,boundaries.test.ts,index.ts,server/index.ts,server/native.ts}`、`packages/server/src/server/channels/lark/agent-dock/native-recovery.ts`、`packages/server/src/server/agent/agent-manager.ts`、`docs/extension-development-standard.md`。
+
+验证：`packages/plugin/src/boundaries.test.ts` 132 项全部通过；共享策略 14 项、原生恢复 9 项、插件恢复 23 项、启动恢复 3 项，共 181 项定向测试通过；`@getpaseo/plugin` 构建通过；`@getpaseo/server`、`@getpaseo/builtin-plugins` typecheck 通过；改动文件 oxlint 与 oxfmt 通过。
+
+## 2026-12-22 recovery-shared-policy
+
+重启恢复的公共策略抽到 `@getpaseo/plugin` 的 `packages/plugin/src/recovery.ts`，宿主侧原生恢复与 `agent-dock-workbench` 插件恢复共用同一套判定：恢复归属分类 `classifyRecoveryOwner`（含 `origin: "schedule"`、注入消息、metadata 归属标记等）、按轮次取时间线最后活动时间 `latestRecoveryActivity`、`lastTurnOutcome` 到候选 outcome 的映射与完成/停止守卫，以及 daemon 优雅停止取消原因常量 `DAEMON_SHUTDOWN_CANCEL_REASON`（`AgentManager` 与插件关闭钩子共用，替换两处独立字面量与重复列表）。同时修正插件侧此前遗漏 `origin: "schedule"`、会被误判为普通归属的差异。
+
+Owned：`packages/plugin/src/{recovery.ts,recovery.test.ts,index.ts,server/index.ts}`、`packages/server/src/server/channels/lark/agent-dock/{native-recovery.ts,native-recovery.test.ts}`、`packages/server/src/server/agent/agent-manager.ts`、`plugins/agent-dock-workbench/{shared/recovery.ts,server/recovery/service.ts,server/recovery/recovery.test.ts}`、`docs/extension-development-standard.md`、`docs/agent-lifecycle.md`。
+
+验证：恢复公共策略 14 项、原生恢复 9 项、插件恢复 23 项、插件启动恢复 3 项，共 49 项定向测试通过；`@getpaseo/plugin` 构建通过；`@getpaseo/builtin-plugins`、`@getpaseo/server` typecheck 通过；改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。改动位于独立 worktree 分支 `refactor/recovery-shared-policy-20261222`，未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-22 recovery-timeline-last-activity
 
 工作台重启恢复审计在 turn 缺少 `lastActivityAt` 时（例如 daemon 正常关闭超时后被 SIGKILL，关闭取消钩子与原生恢复快照都未落盘），从该 turn 的时间线读取最后一条记录的时间补齐 `lastActivityAt`，避免把刚中断的长任务按开始时间误判为 `stale` 而跳过自动恢复；时间线不可用、存在 gap 或游标过期时仍保留原来的 `startedAt` 回退；原生恢复候选来源的 turn 保持既有行为。

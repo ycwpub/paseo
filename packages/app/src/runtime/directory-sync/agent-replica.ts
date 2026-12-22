@@ -28,6 +28,7 @@ function projectAgentDirectoryEntry(agent: Agent): FetchAgentsEntry {
       ...projectAgentSnapshot(agent),
       waitState: agent.waitState,
       runLiveness: agent.runLiveness,
+      ...(agent.pendingPrompt ? { pendingPrompt: agent.pendingPrompt } : {}),
     },
     project: resolveProjectPlacement({ projectPlacement: agent.projectPlacement, cwd: agent.cwd }),
   };

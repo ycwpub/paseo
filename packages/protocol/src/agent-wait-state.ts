@@ -9,11 +9,19 @@ export const ProviderWaitSubtypeSchema = z.enum([
 ]);
 export type ProviderWaitSubtype = z.infer<typeof ProviderWaitSubtypeSchema>;
 
+export const AgentModelLockWaitSchema = z.object({
+  key: z.string().min(1).max(200).optional(),
+  limit: z.number().int().positive().optional(),
+  since: z.string().datetime(),
+});
+export type AgentModelLockWait = z.infer<typeof AgentModelLockWaitSchema>;
+
 export const AgentWaitStateSchema = z.object({
   reason: z.enum(["permission", "question", "queue", "provider", "tool"]),
   subtype: ProviderWaitSubtypeSchema.optional(),
   detail: z.string().optional(),
   since: z.string().datetime(),
+  lockWait: AgentModelLockWaitSchema.optional(),
 });
 
 export type AgentWaitState = z.infer<typeof AgentWaitStateSchema>;

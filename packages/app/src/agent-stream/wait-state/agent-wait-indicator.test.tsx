@@ -109,6 +109,37 @@ describe("visible current wait", () => {
     const view = render(<AgentWaitIndicator serverId="host" agentId="a" />);
     expect(view.queryByTestId("agent-wait-reason")).toBeNull();
   });
+  it("shows the model concurrency lock wait with elapsed time from the lock wait start", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-01T00:10:00Z"));
+    const agent: { status: string; waitState?: AgentWaitState } = {
+      status: "idle",
+      waitState: {
+        reason: "provider",
+        subtype: "capacity",
+        since: "2026-12-01T00:09:00Z",
+        lockWait: {
+          key: "ledger-model",
+          limit: 1,
+          since: "2026-12-01T00:09:55Z",
+        },
+      },
+    };
+    state.sessions = {
+      host: {
+        connectionStatus: "connected",
+        serverInfo: { features: { agentWaitState: true, runLiveness: true } },
+        agents: new Map([["a", agent]]),
+      },
+    };
+    const view = render(<AgentWaitIndicator serverId="host" agentId="a" />);
+    const label = view.getByTestId("agent-wait-reason").textContent ?? "";
+    expect(label).toContain("正在等待模型并发锁");
+    expect(label).toContain("5s");
+    expect(label).not.toContain("Provider capacity");
+    act(() => vi.advanceTimersByTime(2000));
+    expect(view.getByTestId("agent-wait-reason").textContent).toContain("7s");
+  });
   it("ticks an explicitly reported pending Provider start even while public status is idle", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-01T00:10:00Z"));

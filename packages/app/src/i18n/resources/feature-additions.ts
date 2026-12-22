@@ -24,6 +24,7 @@ export const featureTranslationAdditions = {
         queue: "Waiting for turn admission",
         provider: "Waiting for provider response",
         tool: "Waiting for tool completion",
+        modelLock: "Waiting for model concurrency lock",
       },
     },
     profileDefault: {
@@ -3731,6 +3732,7 @@ export const featureTranslationAdditions = {
         queue: "等待回合排队",
         provider: "等待 Provider 响应",
         tool: "等待工具完成",
+        modelLock: "正在等待模型并发锁",
       },
     },
     profileDefault: {

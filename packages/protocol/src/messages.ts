@@ -1333,6 +1333,12 @@ export const AgentBackgroundWorkSummarySchema = z.object({
 });
 
 export type AgentBackgroundWorkSummary = z.infer<typeof AgentBackgroundWorkSummarySchema>;
+export const AgentPendingPromptSchema = z.object({
+  text: z.string(),
+  since: z.string().datetime(),
+  clientMessageId: z.string().optional(),
+});
+export type AgentPendingPrompt = z.infer<typeof AgentPendingPromptSchema>;
 export const AgentSnapshotPayloadSchema = z.object({
   id: z.string(),
   provider: AgentProviderSchema,
@@ -1354,6 +1360,7 @@ export const AgentSnapshotPayloadSchema = z.object({
   activeTurn: AgentActiveTurnPayloadSchema.nullable().optional(),
   waitState: AgentWaitStateSchema.nullable().optional(),
   runLiveness: AgentRunLivenessSchema.nullable().optional(),
+  pendingPrompt: AgentPendingPromptSchema.optional(),
   capabilities: AgentCapabilityFlagsSchema,
   currentModeId: z.string().nullable(),
   availableModes: z.array(AgentModeSchema),

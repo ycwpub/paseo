@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-22 model-lock-wait-observability
+
+模型并发锁等待可观测性：获取锁超过 1 秒时记录 info `Waiting for model concurrency lock`（含 `agentId`/`provider`/`model`/`key`/`limit`/`priority`/`waitTimeoutMs`/`singleAttempt`），等待后获取成功记录 info `Acquired model concurrency lock after waiting`（含 `waitedMs`），等待中失败或取消记录 warn `Model concurrency lock wait failed`（含 `err`/`waitedMs`）；未超过 1 秒不记录。`AgentWaitState` 新增可选 `lockWait { key?, limit?, since }`，`AgentSnapshotPayload` 新增可选 `pendingPrompt { text, since, clientMessageId? }`（旧客户端忽略未知字段）；等锁期间 `reason` 仍为 `provider`，前端等待指示器显示「正在等待模型并发锁」并按 `lockWait.since` 计算已等待时间；回合真正启动前的等待期间，会话前端先展示用户原始输入气泡（仅前端展示，不写日志），与已有乐观或服务端 `user_message` 按 `clientMessageId` 或文本去重，回合启动后清除。
+
+Owned：`packages/protocol/src/{agent-wait-state.ts,messages.ts}`、`packages/server/src/server/{bootstrap.ts,model-coordination/lock-policy.ts}`、`packages/server/src/server/agent/{agent-manager.ts,agent-manager.test.ts,wait-state.ts,wait-state.model-lock.test.ts}`、`packages/app/src/{stores/session-store.ts,agent-stream/view.tsx,agent-stream/turn-footer.tsx,agent-stream/wait-state/agent-wait-indicator.tsx,agent-stream/wait-state/agent-wait-indicator.test.tsx,agent-stream/wait-state/pending-start-footer.test.tsx,agent-stream/wait-state/replica-wait-state.ts,agent-stream/wait-state/visible-pending-prompt.ts,agent-stream/wait-state/visible-pending-prompt.test.ts,runtime/directory-sync/agent-replica.ts,i18n/resources/feature-additions.ts}`、`docs/extension-development-standard.md`。
+
+验证：protocol 校验器重新生成并通过构建；server wait-state 模型锁/能力回归/外部工具 3 文件 13 项、agent-manager 模型并发与等锁 7 项通过；app 等待指示器/首个等待 footer/待展示原始输入 3 文件 10 项与 replica-wait-state 1 项通过；`@getpaseo/protocol`、`@getpaseo/server`、`@getpaseo/app` typecheck 通过；改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-22 model-review-modes
 
 审核模型增加三种模式：`0` 异会话同模型（独立内部审核 Agent 复用主模型与参数，无需配置审核模型）、`1` 同会话异模型（在主 Agent 会话内临时切换审核模型与参数，审核期间抑制该 Agent 的原始流事件，结束后仅恢复发生变化的模型/思考/参数；要求与主模型同一提供方，跨提供方失败时 fail-open 保留原结果）、`2` 异会话异模型（原有行为，需配置审核模型）；旧配置缺省 `mode` 仍按 `2` 兼容。飞书机器人配置页、指令任务、替身模式、群消息处理器和用户身份模式均可配置审核开关与模式；模型场景编辑器的审核配置区新增模式选择，`0` 隐藏审核模型字段。飞书指令支持 `-review 0|1|2|on|off`（及 `--review=` 形式）临时覆盖本次任务的审核开关与模式并写入执行快照；`1/2` 未配置审核模型时直接回复配置错误且不执行任务，`off` 保留既有审核模型配置并关闭审核。

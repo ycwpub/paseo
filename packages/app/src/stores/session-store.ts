@@ -82,6 +82,7 @@ export interface AgentRuntimeInfo {
 export interface Agent {
   waitState?: import("@getpaseo/protocol/messages").AgentWaitState | null;
   runLiveness?: import("@getpaseo/protocol/agent-wait-state").AgentRunLiveness | null;
+  pendingPrompt?: import("@getpaseo/protocol/messages").AgentPendingPrompt | null;
   serverId: string;
   id: string;
   provider: AgentProvider;

@@ -346,6 +346,19 @@ function submittedPromptText(prompt: AgentPromptInput): string {
     .trim();
 }
 
+function pendingPromptFor(
+  prompt: AgentPromptInput,
+  options: AgentRunOptions | undefined,
+): ManagedAgent["pendingPrompt"] {
+  const text = submittedPromptText(prompt);
+  if (!text.trim()) return undefined;
+  return {
+    text,
+    since: new Date().toISOString(),
+    ...(options?.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
+  };
+}
+
 function toSerializableAgentConfig(config: AgentSessionConfig): SerializableAgentConfig {
   return {
     ...(config.modeId ? { modeId: config.modeId } : {}),
@@ -820,6 +833,10 @@ export interface AgentManagerOptions {
     singleAttempt?: boolean;
     /** 恢复型重新申请使用更高优先级，以尽快接回被暂停的 turn。 */
     priority?: number;
+    /** 确认并发锁需要排队后回调，用于日志与前端等待状态。 */
+    onWaitStart?: (info: { key: string; limit: number }) => void;
+    /** 排队结束后回调（已获取、失败或取消）。 */
+    onWaitEnd?: () => void;
   }) => Promise<{ release: () => Promise<void> } | null>;
   /** 工具持续执行多久后提前释放模型并发锁（默认 30 秒）。 */
   modelConcurrencyToolReleaseAfterMs?: number;
@@ -1005,6 +1022,8 @@ interface ManagedAgentBase {
     code?: string;
   };
   runLiveness?: import("@getpaseo/protocol/agent-wait-state").AgentRunLiveness | null;
+  modelLockWait?: { key: string; limit: number; since: number } | null;
+  pendingPrompt?: { text: string; since: string; clientMessageId?: string } | null;
   lastUsage?: AgentUsage;
   /** Provider-owned session metrics, replaced whole on every provider update. */
   sessionMetrics?: AgentMetric[];
@@ -6824,6 +6843,7 @@ export class AgentManager {
       }
       return { turnId: result.turnId, effectivePrompt, turnGitBaseline, modelConcurrencyLease };
     } catch (error) {
+      agent.pendingPrompt = undefined;
       if (modelConcurrencyLease) {
         await modelConcurrencyLease.release();
         modelConcurrencyLease = null;
@@ -6970,6 +6990,7 @@ export class AgentManager {
         );
       return { turnId: result.turnId, modelConcurrencyLease };
     } catch (error) {
+      agent.pendingPrompt = undefined;
       if (modelConcurrencyLease) {
         await modelConcurrencyLease.release();
         modelConcurrencyLease = null;
@@ -7395,6 +7416,25 @@ export class AgentManager {
     this.emitState(agent, { persist: !options?.originalSession });
   }
 
+  private modelLockWaitHandlers(agent: ActiveManagedAgent): {
+    onWaitStart: (info: { key: string; limit: number }) => void;
+    onWaitEnd: () => void;
+  } {
+    return {
+      onWaitStart: (info) => {
+        agent.modelLockWait = { key: info.key, limit: info.limit, since: Date.now() };
+        this.emitState(agent);
+      },
+      onWaitEnd: () => this.clearModelLockWait(agent),
+    };
+  }
+
+  private clearModelLockWait(agent: ActiveManagedAgent): void {
+    if (!agent.modelLockWait) return;
+    agent.modelLockWait = undefined;
+    this.emitState(agent);
+  }
+
   private async acquireRunModelConcurrencyLease(
     agent: ActiveManagedAgent,
     options: AgentPromptSubmissionOptions | undefined,
@@ -7426,9 +7466,11 @@ export class AgentManager {
         ...(options?.modelConcurrencyLockWaitMs !== undefined
           ? { waitTimeoutMs: options.modelConcurrencyLockWaitMs, singleAttempt: true }
           : {}),
+        ...this.modelLockWaitHandlers(agent),
       });
     } finally {
       startupSignal?.removeEventListener("abort", onStartupAbort);
+      this.clearModelLockWait(agent);
     }
     if (!lease) return null;
     if (pendingRun.settled || startupSignal?.aborted) {
@@ -7504,10 +7546,14 @@ export class AgentManager {
     agent.lastTurnOutcome = "running";
     const composer = this.getActivePromptContextComposer();
     agent.pendingForegroundTurn = pendingRun;
+    agent.pendingPrompt = pendingPromptFor(prompt, options);
     this.emitPendingRunState(agent, options);
     void pendingRun.settledPromise
       .then(() => {
-        if (agent.pendingForegroundTurn === pendingRun) agent.pendingForegroundTurn = undefined;
+        if (agent.pendingForegroundTurn === pendingRun) {
+          agent.pendingForegroundTurn = undefined;
+          agent.pendingPrompt = undefined;
+        }
         composer?.discardTurn?.(agentId, pendingRun.token, "canceled");
         return undefined;
       })
@@ -7552,6 +7598,7 @@ export class AgentManager {
         }
         const turnStartedAt = new Date();
         this.runs.settleForegroundStart(pendingRun, { status: "started", turnId });
+        agent.pendingPrompt = undefined;
         agent.activeForegroundTurnId = turnId;
         this.openActiveTurn(agent, turnId, turnStartedAt);
         agent.attention = { requiresAttention: false };
@@ -7679,6 +7726,7 @@ export class AgentManager {
       return undefined;
     });
     agent.pendingForegroundTurn = pendingRun;
+    agent.pendingPrompt = pendingPromptFor(prompt, options);
     if (nativeInput) this.confirmedRecovery.bindPending(agent, pendingRun.token);
     this.runLiveness.begin(agent, pendingRun);
     this.touchUpdatedAt(agent);
@@ -7724,6 +7772,7 @@ export class AgentManager {
         }
         const turnStartedAt = new Date();
         this.runs.settleForegroundStart(pendingRun, { status: "started", turnId });
+        agent.pendingPrompt = undefined;
         composer?.bindTurn?.(agentId, pendingRun.token, turnId);
         agent.activeForegroundTurnId = turnId;
         this.openActiveTurn(agent, turnId, turnStartedAt, recoveryCheck);
@@ -7833,13 +7882,18 @@ export class AgentManager {
   ): Promise<TurnModelConcurrencyLease | null> {
     const acquire = this.acquireModelConcurrencyLease;
     if (!acquire) return null;
-    return acquire({
-      agentId: agent.id,
-      provider: agent.provider,
-      model: agent.runtimeInfo?.model ?? agent.config.model ?? null,
-      signal,
-      priority: MODEL_COORDINATION_LOCK_PRIORITY_RESUME,
-    });
+    try {
+      return await acquire({
+        agentId: agent.id,
+        provider: agent.provider,
+        model: agent.runtimeInfo?.model ?? agent.config.model ?? null,
+        signal,
+        priority: MODEL_COORDINATION_LOCK_PRIORITY_RESUME,
+        ...this.modelLockWaitHandlers(agent),
+      });
+    } finally {
+      this.clearModelLockWait(agent);
+    }
   }
 
   private async disposeTurnModelConcurrencyGuard(

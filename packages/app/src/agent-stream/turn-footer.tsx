@@ -1,4 +1,5 @@
 import type { AgentMetric } from "@getpaseo/protocol/agent-types";
+import type { AgentPendingPrompt } from "@getpaseo/protocol/messages";
 import React, { memo, useCallback, useMemo, type ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -14,6 +15,7 @@ import {
   AssistantTurnFooter,
   LiveElapsed,
   STREAM_METADATA_FONT_SIZE,
+  UserMessage,
   type AssistantForkTarget,
 } from "@/components/message";
 import type { TurnFooterHost } from "./layout";
@@ -72,6 +74,7 @@ export const TurnFooter = memo(function TurnFooter({
   changes,
   changeItems,
   waitSource,
+  pendingPrompt,
 }: {
   isRunning: boolean;
   inFlightTurnStartedAt: Date | null;
@@ -83,6 +86,7 @@ export const TurnFooter = memo(function TurnFooter({
   changes?: TurnChangesContext;
   changeItems?: StreamItem[];
   waitSource?: { serverId: string; agentId: string };
+  pendingPrompt?: AgentPendingPrompt | null;
 }) {
   const pendingStartWait = usePendingAgentStartWait(waitSource);
   const working = isRunning || pendingStartWait;
@@ -119,6 +123,9 @@ export const TurnFooter = memo(function TurnFooter({
   }
   return (
     <>
+      {pendingPrompt ? (
+        <PendingPromptRow pendingPrompt={pendingPrompt} waitSource={waitSource} />
+      ) : null}
       {footer}
       {/* Re-read settled offers without retaining the running wait choice. */}
       <RecoveryEntry
@@ -129,6 +136,29 @@ export const TurnFooter = memo(function TurnFooter({
     </>
   );
 });
+
+function PendingPromptRow({
+  pendingPrompt,
+  waitSource,
+}: {
+  pendingPrompt: AgentPendingPrompt;
+  waitSource?: { serverId: string; agentId: string };
+}) {
+  const parsedTimestamp = Date.parse(pendingPrompt.since);
+  const rowStyle = useMemo(() => [stylesheet.streamItemWrapper, stylesheet.pendingPromptRow], []);
+  return (
+    <View style={rowStyle} testID="pending-user-prompt">
+      <UserMessage
+        itemId={`pending-prompt:${pendingPrompt.clientMessageId ?? pendingPrompt.since}`}
+        serverId={waitSource?.serverId}
+        agentId={waitSource?.agentId}
+        message={pendingPrompt.text}
+        timestamp={Number.isFinite(parsedTimestamp) ? parsedTimestamp : Date.now()}
+        isPending
+      />
+    </View>
+  );
+}
 
 export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
   strategy,
@@ -312,6 +342,9 @@ const stylesheet = StyleSheet.create((theme) => ({
   // 1px taller row.
   turnFooterRow: {
     marginTop: theme.spacing[4] + theme.spacing[1],
+  },
+  pendingPromptRow: {
+    marginTop: theme.spacing[4],
   },
   turnFooterSlot: {
     flexDirection: "row",

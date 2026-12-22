@@ -5,11 +5,12 @@ import { visibleAgentWaitState, visibleAgentRunLiveness } from "./visible-wait-s
 export function withReplicaWaitState<T extends Pick<Agent, "status">>(
   agent: T,
   snapshot: AgentSnapshotPayload,
-): T & Pick<Agent, "waitState" | "runLiveness"> {
+): T & Pick<Agent, "waitState" | "runLiveness" | "pendingPrompt"> {
   return {
     ...agent,
     waitState: visibleAgentWaitState(snapshot.status, snapshot.waitState),
     runLiveness: visibleAgentRunLiveness(snapshot.status, snapshot.runLiveness),
+    pendingPrompt: snapshot.pendingPrompt ?? null,
   };
 }
 

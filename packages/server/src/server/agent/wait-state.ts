@@ -10,6 +10,8 @@ interface WaitAgent {
   waitState?: AgentWaitState | null;
   providerWait?: { subtype: NonNullable<AgentWaitState["subtype"]>; code?: string };
   runLiveness?: import("@getpaseo/protocol/agent-wait-state").AgentRunLiveness | null;
+  modelLockWait?: { key: string; limit: number; since: number } | null;
+  pendingPrompt?: { text: string; since: string; clientMessageId?: string } | null;
 }
 export interface ManagedWaitOverride {
   detail?: string;
@@ -51,13 +53,15 @@ function waitEvidence(
   tool: [string, string] | undefined,
   detail: string | undefined,
   managedWait: ManagedWaitOverride | undefined,
+  lockWait: WaitAgent["modelLockWait"],
 ): { key: string; subtype: AgentWaitState["subtype"] } {
   const subtype =
     reason === "provider"
       ? (agent.providerWait?.subtype ?? (managedWait ? "capacity" : undefined))
       : undefined;
   const code = subtype ? (agent.providerWait?.code ?? (managedWait ? "ark-3004" : "")) : "";
-  const key = `${reason}:${request?.id ?? tool?.[0] ?? ""}:${detail ?? ""}:${subtype ?? ""}:${code}`;
+  const lockKey = lockWait ? `:lock:${lockWait.key}:${lockWait.limit}:${lockWait.since}` : "";
+  const key = `${reason}:${request?.id ?? tool?.[0] ?? ""}:${detail ?? ""}:${subtype ?? ""}:${code}${lockKey}`;
   return { key, subtype };
 }
 export class AgentWaitTracker {
@@ -101,7 +105,16 @@ export class AgentWaitTracker {
     if (request) detail = request.title || request.name;
     else if (tool) detail = tool[1];
     else if (reason === "provider") detail = managedWait?.detail;
-    const { key, subtype } = waitEvidence(agent, reason, request, tool, detail, managedWait);
+    const lockWait = reason === "provider" ? (agent.modelLockWait ?? undefined) : undefined;
+    const { key, subtype } = waitEvidence(
+      agent,
+      reason,
+      request,
+      tool,
+      detail,
+      managedWait,
+      lockWait,
+    );
     if (state.key !== key) {
       state.key = key;
       state.value = {
@@ -109,6 +122,15 @@ export class AgentWaitTracker {
         ...(subtype ? { subtype } : {}),
         ...(detail ? { detail: detail.slice(0, 160) } : {}),
         since: new Date(now).toISOString(),
+        ...(lockWait
+          ? {
+              lockWait: {
+                key: lockWait.key,
+                limit: lockWait.limit,
+                since: new Date(lockWait.since).toISOString(),
+              },
+            }
+          : {}),
       };
     }
     return state.value;
@@ -170,11 +192,16 @@ export function clearCanceledAgentWait(agent: WaitAgent): void {
 }
 export function enrichAgentWaitPayload<T extends { id: string }>(
   payload: T,
-  agent: Pick<WaitAgent, "waitState" | "runLiveness"> | null,
-): T & { waitState: AgentWaitState | null; runLiveness?: WaitAgent["runLiveness"] } {
+  agent: Pick<WaitAgent, "waitState" | "runLiveness" | "pendingPrompt"> | null,
+): T & {
+  waitState: AgentWaitState | null;
+  runLiveness?: WaitAgent["runLiveness"];
+  pendingPrompt?: WaitAgent["pendingPrompt"];
+} {
   return {
     ...payload,
     waitState: agent?.waitState ?? null,
     ...(agent?.runLiveness !== undefined ? { runLiveness: agent.runLiveness } : {}),
+    ...(agent?.pendingPrompt ? { pendingPrompt: agent.pendingPrompt } : {}),
   };
 }

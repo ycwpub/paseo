@@ -9212,6 +9212,12 @@ export class LarkChannelService {
     return this.ensureBotIdentity(botId, config);
   }
 
+  private isBotListenerSubstituteMode(mode: LarkSubstituteMode, botId: string): boolean {
+    if (!this.usesTaskIdentity(mode)) return true;
+    const { read } = resolveLarkTaskIdentities(mode);
+    return read.type === "bot" && read.botId === botId;
+  }
+
   private async resolveMatchedSubstituteMode(input: {
     modeId?: string;
     matchedMode?: MatchedLarkSubstituteMode;
@@ -9247,9 +9253,11 @@ export class LarkChannelService {
         onRejected: (matched, reason) => this.recordRejectedSubstituteTask(input, matched, reason),
         onUnmatched: input.onUnmatched,
       });
+    const allowed = (mode: LarkSubstituteMode) =>
+      this.isBotListenerSubstituteMode(mode, input.botId);
     const matched = input.modeId
-      ? await match([this.requireSubstituteMode(input.modeId)])
-      : await match(await this.listSubstituteModes());
+      ? await match([this.requireSubstituteMode(input.modeId)].filter(allowed))
+      : await match((await this.listSubstituteModes()).filter(allowed));
     if (!matched) return null;
     if (matched.groupAllowRules.length > 0 || matched.groupDenyRules.length > 0) {
       const admitted = await this.runGroupCategoryAdmission(
@@ -9532,6 +9540,7 @@ export class LarkChannelService {
   ): boolean {
     if (
       !matchedMode ||
+      !this.isBotListenerSubstituteMode(matchedMode.mode, botId) ||
       internal.bypassSubstituteDelay ||
       matchedMode.mode.delaySeconds <= 0 ||
       !substituteTaskId

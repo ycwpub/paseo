@@ -24,6 +24,12 @@ Only agents recorded as running qualify. Idle and initializing agents stay inact
 agents or workspaces, private helpers and Hub-owned executions retain their own lifecycle.
 Explicit creation environment overrides are saved with the agent and reapplied when reopening.
 
+When the built-in `agent-dock-workbench` plugin is enabled it owns restart recovery, with its own
+ledger, retry window and confirmation flow; the host-side restart recovery stays disabled so a turn
+is never resumed twice. Both sides share the recovery policy in `packages/plugin/src/recovery.ts`
+(ownership classification, last-activity extraction, outcome guards and the graceful-shutdown
+cancel reason).
+
 Startup chooses candidates before anything else reads or repairs persisted running state, then
 opens connections and resumes every candidate in the background. A provider that is slow to reopen
 holds back only its own agent; a failed reopen is logged. Graceful shutdown records intent before

@@ -26,6 +26,11 @@ const compatibilityEntries = Object.keys(manifest.exports).filter((entry) => {
   return readFileSync(file, "utf8").startsWith("// COMPAT(");
 });
 const uiDependency = /^(react(?:-dom|-native)?|use-sync-external-store)(\/|$)/;
+const sharedDependencies = new Set([
+  "zod",
+  "@getpaseo/protocol/agent-types",
+  "@getpaseo/protocol/channel/lark/agent-dock-types",
+]);
 const serverModule = /^server\//;
 const clientModule = /^client\//;
 
@@ -59,8 +64,7 @@ function boundaryViolations(entry: string, runtime: "shared" | "server" | "clien
         if (runtime !== "server" && serverModule.test(module)) violations.push(label);
         pending.push(local);
       } else if (runtime === "shared") {
-        if (specifier !== "zod" && specifier !== "@getpaseo/protocol/agent-types")
-          violations.push(label);
+        if (!sharedDependencies.has(specifier)) violations.push(label);
       } else if (runtime === "server") {
         if (uiDependency.test(specifier) || /^@getpaseo\/plugin\/client(\/|$)/.test(specifier))
           violations.push(label);
@@ -106,8 +110,19 @@ function typeErrors(code: string): string[] {
 describe("plugin SDK import boundaries", () => {
   it("publishes process capabilities without their Windows implementation helpers", () => {
     expect(Object.keys(server).sort()).toEqual([
+      "PARENT_SERVER_ID_LABEL",
+      "createPluginNativeBridge",
       "defineAgentTool",
       "execCommand",
+      "getParentAgentIdFromLabels",
+      "nativeDeliverySchema",
+      "nativeLarkConfigSchema",
+      "nativeLarkDraftReceiptSchema",
+      "nativeLarkDraftSchema",
+      "nativeLarkEventSchema",
+      "nativeRecoveryCandidateSchema",
+      "nativeRecoveryCardSchema",
+      "nativeRequestSchema",
       "spawnProcess",
       "terminateProcess",
     ]);

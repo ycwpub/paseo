@@ -1,6 +1,20 @@
 // Shared SDK entry. Keep runtime-specific imports and re-exports on /client or /server.
-export { nativeLarkConfigSchema } from "./server/native.js";
+export { nativeLarkConfigSchema } from "./lark-config.js";
 export { LarkAgentDockSettingsSchema } from "./lark-agent-dock.js";
+export {
+  DAEMON_SHUTDOWN_CANCEL_REASON,
+  classifyRecoveryOwner,
+  latestRecoveryActivity,
+  recoveryCandidateOutcome,
+  recoveryOutcomeGuardReason,
+} from "./recovery.js";
+export type {
+  RecoveryCandidateOutcome,
+  RecoveryOutcomeGuardReason,
+  RecoveryOwner,
+  RecoveryOwnerInput,
+  RecoveryTimelineEntry,
+} from "./recovery.js";
 export type {
   PluginTheme,
   PluginWorkspaceSnapshot,

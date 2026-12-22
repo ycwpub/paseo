@@ -1,15 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { PaseoApi, PaseoAgent } from "@getpaseo/plugin/server";
-import type {
-  PluginHookAgent,
-  PluginHookEvents,
-  PluginNativeBridge,
-} from "@getpaseo/plugin/server";
+import type { PluginHookEvents, PluginNativeBridge } from "@getpaseo/plugin/server";
 import { DurableStore } from "../store.js";
 import {
   DAEMON_SHUTDOWN_CANCEL_REASON,
   buildContinuationPrompt,
+  classifyRecoveryOwner,
+  latestRecoveryActivity,
   recoveryConfigSchema,
   recoveryRecordSchema,
   recoveryTurnSchema,
@@ -25,19 +23,6 @@ const stateSchema = z.object({
   auditError: z.string().nullable(),
   defaultsRevision: z.number().int().nonnegative().default(0),
 });
-export function recoveryOwner(
-  agent: Pick<PluginHookAgent, "background" | "parentAgentId" | "metadata">,
-): "normal" | "internal" {
-  const origin = agent.metadata["agent-dock-workbench.origin"] ?? agent.metadata.origin;
-  const owner = agent.metadata["agent-dock-workbench.recoveryOwner"] ?? agent.metadata.managedBy;
-  return agent.background ||
-    agent.parentAgentId ||
-    (owner && owner !== "agent-dock-workbench") ||
-    ["injected", "maintenance", "handoff", "internal", "scheduled"].includes(String(origin)) ||
-    typeof agent.metadata.scheduleId === "string"
-    ? "internal"
-    : "normal";
-}
 
 function recoveryConfigGuard(record: RecoveryRecord, config: RecoveryConfig): string | null {
   if (config.mode === "off") return "mode_off";
@@ -60,7 +45,7 @@ function recoveryAgentGuard(
     return "agent_unavailable";
   if ((agent.workspaceId ?? null) !== record.workspaceId) return "ownership_changed";
   if (
-    recoveryOwner({
+    classifyRecoveryOwner({
       background: Boolean(agent.background),
       parentAgentId: agent.labels["parentAgentId"] ?? null,
       metadata: agent.metadata ?? {},
@@ -175,7 +160,11 @@ export class RecoveryEngine {
         attempt: 0,
         startedAt: Date.now(),
         prompt: "",
-        owner: recoveryOwner(event.agent),
+        owner: classifyRecoveryOwner({
+          background: event.agent.background,
+          parentAgentId: event.agent.parentAgentId,
+          metadata: event.agent.metadata,
+        }),
         origin: String(event.agent.metadata.origin ?? "normal"),
         outcome: "open",
         source: "plugin",
@@ -362,15 +351,15 @@ export class RecoveryEngine {
         !state.records.some((record) => record.key === turn.key),
     );
     if (!missing.length) return;
-    const keysByAgent = new Map<string, Set<string>>();
+    const keysByAgent = new Map<string, Map<string, string>>();
     for (const turn of missing) {
-      const keys = keysByAgent.get(turn.agentId) ?? new Set<string>();
-      keys.add(turn.key);
-      keysByAgent.set(turn.agentId, keys);
+      const turns = keysByAgent.get(turn.agentId) ?? new Map<string, string>();
+      turns.set(turn.turnId, turn.key);
+      keysByAgent.set(turn.agentId, turns);
     }
     const latest = new Map<string, number>();
     await Promise.all(
-      [...keysByAgent].map(async ([agentId, keys]) => {
+      [...keysByAgent].map(async ([agentId, turns]) => {
         try {
           const page = await paseo.agents.ref(agentId).timeline.refetch({
             direction: "tail",
@@ -378,13 +367,9 @@ export class RecoveryEngine {
             wholeTurns: true,
           });
           if (page.error || page.gap || page.staleCursor) return;
-          for (const entry of page.entries) {
-            if (!entry.turnId) continue;
-            const key = `${agentId}:${entry.turnId}`;
-            if (!keys.has(key)) continue;
-            const timestamp = Date.parse(entry.timestamp);
-            if (Number.isFinite(timestamp))
-              latest.set(key, Math.max(latest.get(key) ?? 0, timestamp));
+          for (const [turnId, key] of turns) {
+            const timestamp = latestRecoveryActivity(page.entries, turnId);
+            if (timestamp !== undefined) latest.set(key, timestamp);
           }
         } catch {
           // Keep the conservative startedAt fallback when history is unavailable.

@@ -266,13 +266,22 @@ test("off, internal ownership, unknown turn and stale guard do not send", async 
     { agent: { ...agent, id: "internal", background: true }, turnId: "i" },
     paseo,
   );
+  await service.before(
+    {
+      agent: { ...agent, id: "scheduled", metadata: { origin: "schedule" } },
+      turnId: "s",
+    },
+    paseo,
+  );
   await service.before({ agent, turnId: null }, paseo);
   const cold = new RecoveryEngine(file);
   cleanup.push(() => cold.close());
   await cold.audit(paseo);
-  expect((await cold.snapshot()).records.map((r) => r.reason)).toEqual(
+  const records = (await cold.snapshot()).records;
+  expect(records.map((r) => r.reason)).toEqual(
     expect.arrayContaining(["mode_off", "internal_owner"]),
   );
+  expect(records.find((r) => r.agentId === "scheduled")?.reason).toBe("internal_owner");
   expect(send).not.toHaveBeenCalled();
 });
 

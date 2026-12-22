@@ -8107,6 +8107,58 @@ describe("LarkChannelService", () => {
     );
   });
 
+  test("backfills unnamed substitute task workspaces with the session title", async () => {
+    const setCommandWorkspaceTitle = vi.fn(async () => undefined);
+    const getCommandWorkspace = vi.fn(async (workspaceId: string) =>
+      workspaceId === "wks_substitute"
+        ? {
+            workspaceId,
+            projectId: "prj_substitute",
+            displayName: "prj_substitute",
+            title: null,
+          }
+        : null,
+    );
+    const h = await createHarness({
+      commandHost: { getCommandWorkspace, setCommandWorkspaceTitle },
+    });
+    const store = asInternals<{
+      substituteTaskStore: {
+        enqueue: (input: Record<string, unknown>, now: string) => Promise<{ id: string }>;
+        attachAgent: (taskId: string, agentId: string, now: string) => Promise<unknown>;
+      };
+    }>(h.service).substituteTaskStore;
+    const task = await store.enqueue(
+      {
+        modeId: "mode-1",
+        modeName: "个人替身",
+        botId: h.botId,
+        source: "private_scan",
+        chatId: "10",
+        chatName: null,
+        messageId: "om_workspace_title",
+        senderOpenId: "ou_1",
+        senderName: null,
+        content: "帮我查一下账单",
+        scheduledAt: null,
+      },
+      "2026-12-22T00:00:00.000Z",
+    );
+    await store.attachAgent(task.id, "agent-workspace-title", "2026-12-22T00:00:01.000Z");
+    vi.mocked(h.agentStorage.get).mockImplementation(
+      async () =>
+        ({
+          id: "agent-workspace-title",
+          title: "帮我查一下账单",
+          workspaceId: "wks_substitute",
+        }) as never,
+    );
+    await asInternals<{ backfillSubstituteTaskWorkspaceTitles(): Promise<void> }>(
+      h.service,
+    ).backfillSubstituteTaskWorkspaceTitles();
+    expect(setCommandWorkspaceTitle).toHaveBeenCalledWith("wks_substitute", "帮我查一下账单");
+  });
+
   test("creates the topic with the final substitute answer instead of a processing ACK", async () => {
     vi.useFakeTimers();
     const harness = await createHarness();

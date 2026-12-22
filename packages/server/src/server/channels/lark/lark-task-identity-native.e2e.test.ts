@@ -390,6 +390,12 @@ it(
       const agent = await host.daemon.agentStorage.get(task.agentId!);
       expect(agent?.labels["lark.substituteTaskId"]).toBe(task.id);
       expect(agent?.title).toBe("请代答 question from whitelist");
+      const workspaces = JSON.parse(
+        await readFile(path.join(root, ".paseo", "projects", "workspaces.json"), "utf8"),
+      ) as Array<{ workspaceId: string; title: string | null }>;
+      expect(workspaces.find((entry) => entry.workspaceId === agent?.workspaceId)?.title).toBe(
+        "请代答 question from whitelist",
+      );
       for (const [filename, messageId] of [
         ["lark-substitute-tasks.json", "12"],
         ["lark-group-processor-tasks.json", "32"],

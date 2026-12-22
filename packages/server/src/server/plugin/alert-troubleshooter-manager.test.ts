@@ -17,6 +17,7 @@ import type {
   AlertTroubleshooterRecordStore,
 } from "./alert-troubleshooter-record-store.js";
 import { AlertTroubleshooterQueueStore } from "./alert-troubleshooter-queue-store.js";
+import { originalTaskResources } from "./alert-task-auth-diagnostics.js";
 import * as projectConfigStorage from "../project/project-config-storage.js";
 
 const temporaryHomes: string[] = [];
@@ -62,7 +63,7 @@ function config(patch: Partial<AlertTroubleshooterConfig> = {}): AlertTroublesho
     chats: [{ chatId: "oc_alerts", name: "报警群" }],
     target: { kind: "default" },
     troubleshootingSopDoc: "https://example.com/wiki/sop",
-    attributionRecordRoot: "https://example.com/wiki/records",
+    attributionRecordRoot: "https://example.feishu.cn/wiki/wiki_records",
     recordTableUrl: "https://example.com/base/alerts?table=tbl_alerts",
     schedule: {
       enabled: false,
@@ -1785,7 +1786,14 @@ describe("ProjectAlertTroubleshooterManager", () => {
       "test-alert-plugin",
       () => new Date("2026-09-06T08:00:00.000Z"),
     );
-    const task = await store.enqueue("prj_1", { ...record, trigger: "manual" });
+    const originalResources = originalTaskResources(
+      config({ autoArchiveAgents: true }).attributionRecordRoot,
+    );
+    const task = await store.enqueue("prj_1", {
+      ...record,
+      trigger: "manual",
+      originalResources,
+    });
     const retry = { intervalMinutes: 30, maxAutomaticRetries: 3 };
     for (let attempts = 1; attempts <= 3; attempts += 1) {
       expect((await store.claimNext("prj_1", retry))?.attempts).toBe(attempts);
@@ -1796,6 +1804,7 @@ describe("ProjectAlertTroubleshooterManager", () => {
         trigger: "manual",
         force: true,
         resumeExisting: true,
+        originalResources,
       });
     }
 

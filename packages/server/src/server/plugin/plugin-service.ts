@@ -411,6 +411,26 @@ function fallbackInstalledSummary(
   };
 }
 
+export class PluginNotInstalledError extends Error {
+  constructor(readonly pluginId: string) {
+    super(`Plugin is not installed: ${pluginId}`);
+    this.name = "PluginNotInstalledError";
+  }
+}
+
+export class PluginDisabledError extends Error {
+  constructor(readonly pluginId: string) {
+    super(`Plugin is disabled: ${pluginId}`);
+    this.name = "PluginDisabledError";
+  }
+}
+
+export function isPluginUnavailableError(
+  error: unknown,
+): error is PluginNotInstalledError | PluginDisabledError {
+  return error instanceof PluginNotInstalledError || error instanceof PluginDisabledError;
+}
+
 export class PluginService {
   private readonly cacheOperations = new AsyncQueue();
   private readonly operations = new AsyncQueue();
@@ -1008,8 +1028,8 @@ export class PluginService {
     pluginRoot: string;
   }> {
     const record = await this.store.getInstalled(pluginId);
-    if (!record) throw new Error(`Plugin is not installed: ${pluginId}`);
-    if (!record.enabled) throw new Error(`Plugin is disabled: ${pluginId}`);
+    if (!record) throw new PluginNotInstalledError(pluginId);
+    if (!record.enabled) throw new PluginDisabledError(pluginId);
     const pluginPackage = await this.loadCachedPackage(record.cachePath);
     const definition = pluginPackage.apps.find((entry) => entry.id === appId);
     if (!definition) throw new Error(`Plugin app is not declared: ${pluginId}/${appId}`);

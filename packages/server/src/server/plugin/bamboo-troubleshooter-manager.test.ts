@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type pino from "pino";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BambooTroubleshooterConfigSchema, type PluginAppState } from "@getpaseo/protocol/messages";
 import { createTestLogger } from "../../test-utils/test-logger.js";
@@ -9,7 +10,9 @@ import {
   buildRealtimeBambooScanWindow,
   buildScheduledBambooScanWindow,
   isBambooAlertMessage,
+  listConfiguredBambooProjects,
 } from "./bamboo-troubleshooter-manager.js";
+import { PluginDisabledError, PluginNotInstalledError } from "./plugin-service.js";
 import type {
   AlertTroubleshooterRecord,
   AlertTroubleshooterRecordStore,
@@ -34,7 +37,7 @@ const CONFIG = {
   chats: [{ chatId: "oc_alerts", name: "结算报警群" }],
   target: { kind: "default" as const },
   troubleshootingSopDoc: "https://example.com/wiki/sop",
-  attributionRecordRoot: "https://example.com/wiki/records",
+  attributionRecordRoot: "https://example.feishu.cn/wiki/wiki_records",
   promptTemplate: "",
   queuePollIntervalMinutes: 5,
   schedule: { enabled: true, intervalMinutes: 30, lookbackMinutes: 120, excludeRecentMinutes: 30 },
@@ -69,7 +72,10 @@ function baseRecord(message = event()): AlertTroubleshooterRecord {
     trigger: "message",
   };
 }
-function harness(troubleshootingEnabled = true) {
+function harness(
+  troubleshootingEnabled = true,
+  overrides: Partial<ConstructorParameters<typeof BambooTroubleshooterManager>[0]> = {},
+) {
   const home = mkdtempSync(path.join(tmpdir(), "paseo-bamboo-native-"));
   directories.push(home);
   let current: PluginAppState = {
@@ -165,6 +171,7 @@ function harness(troubleshootingEnabled = true) {
     now: () => new Date("2026-09-04T08:00:00Z"),
     agentOrchestrator,
     listChatMessages,
+    ...overrides,
   });
   managers.push(manager);
   return {
@@ -314,6 +321,49 @@ describe("BambooTroubleshooterManager", () => {
     });
     expect(h.listChatMessages).not.toHaveBeenCalled();
     expect(h.publicCommand).not.toHaveBeenCalled();
+  });
+  it("treats an uninstalled or disabled plugin as no configured projects", async () => {
+    const listAppProjects = vi
+      .fn()
+      .mockRejectedValueOnce(new PluginNotInstalledError("bamboo-reconciliation-troubleshooter"))
+      .mockRejectedValueOnce(new PluginDisabledError("bamboo-reconciliation-troubleshooter"))
+      .mockResolvedValueOnce([]);
+    await expect(listConfiguredBambooProjects({ listAppProjects })).resolves.toEqual([]);
+    await expect(listConfiguredBambooProjects({ listAppProjects })).resolves.toEqual([]);
+    await expect(listConfiguredBambooProjects({ listAppProjects })).resolves.toEqual([]);
+    expect(listAppProjects).toHaveBeenCalledWith(
+      "bamboo-reconciliation-troubleshooter",
+      "bamboo-troubleshooter-console",
+    );
+  });
+  it("keeps unexpected project lookup failures visible", async () => {
+    const listAppProjects = vi.fn().mockRejectedValue(new Error("store corrupt"));
+    await expect(listConfiguredBambooProjects({ listAppProjects })).rejects.toThrow(
+      "store corrupt",
+    );
+  });
+  it("does not warn while reconciling a missing Bamboo plugin", async () => {
+    const warn = vi.fn();
+    const startEvents = vi.fn();
+    const h = harness(true, {
+      pluginService: {
+        listAppProjects: async () => {
+          throw new PluginNotInstalledError("bamboo-reconciliation-troubleshooter");
+        },
+        configureApp: async () => {
+          throw new Error("configureApp should not be called");
+        },
+      },
+      credentialResolver: { resolve: vi.fn() },
+      startEvents,
+      logger: {
+        child: () => ({ warn, info: vi.fn(), debug: vi.fn(), error: vi.fn() }),
+      } as unknown as pino.Logger,
+    });
+    await h.manager.start();
+    await h.manager.stop();
+    expect(startEvents).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
   });
   it("builds scheduled and realtime windows and recognizes Bamboo cards", () => {
     const now = new Date("2026-09-04T08:00:00Z");

@@ -16,7 +16,7 @@ const CONFIG = {
   chats: [{ chatId: "oc_alerts", name: "Argos 告警群", groupId: "123" }],
   target: { kind: "default" as const },
   troubleshootingSopDoc: "https://example.com/wiki/sop",
-  attributionRecordRoot: "https://example.com/wiki/records",
+  attributionRecordRoot: "https://example.feishu.cn/wiki/wiki_records",
   recordTableUrl: "https://example.com/base/alerts?table=tbl_alerts",
   promptTemplate: "",
   queuePollIntervalMinutes: 5,
@@ -210,7 +210,7 @@ describe("ArgosTroubleshooterManager", () => {
       expect(prompt).toContain("event-123");
       expect(prompt).not.toContain("Bamboo 对账报警");
       expect(prompt).toContain("https://example.com/wiki/sop");
-      expect(prompt).toContain("https://example.com/wiki/records");
+      expect(prompt).toContain("https://example.feishu.cn/wiki/wiki_records");
     } finally {
       await manager.stop();
       rmSync(paseoHome, { recursive: true, force: true });

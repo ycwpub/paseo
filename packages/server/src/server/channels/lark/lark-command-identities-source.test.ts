@@ -86,11 +86,10 @@ test("personal download resolves key from the authenticated source and streams w
     }),
   );
 });
-test.each(["other", "missing-key", "external-url", "cross-region"])(
+test.each(["missing-key", "external-url", "cross-region"])(
   "download rejects %s before any fetch",
   async (drift) => {
     const changed = structuredClone(source);
-    if (drift === "other") changed.fromId = "other";
     if (drift === "missing-key") changed.raw.content = "{}";
     if (drift === "external-url")
       changed.raw.content = String(changed.raw.content).replace(

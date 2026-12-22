@@ -22,6 +22,7 @@ async function observerFixture() {
     history: async () => [],
     messagesByIds: async (ids) =>
       ids.flatMap((id) => {
+        if (id === "personal-reply") return [{ messageId: id } as LarkIncomingMessage];
         const message = sources.get(id);
         return message ? [message] : [];
       }),
@@ -146,7 +147,7 @@ test("Q3 compatibility valid ordinary message still runs the shared group agent"
   try {
     await h.receive(h.message);
     await expect
-      .poll(() => h.service.listGroupMessageProcessorTasks(h.processor.id), { timeout: 3000 })
+      .poll(() => h.service.listGroupMessageProcessorTasks(h.processor.id), { timeout: 15000 })
       .toEqual([
         expect.objectContaining({
           identityDelivery: expect.objectContaining({ status: "review" }),

@@ -114,7 +114,7 @@ it("does not dispatch after disabling while a search is in flight", async () => 
       }),
   );
   poller.sync([mode]);
-  await vi.advanceTimersByTimeAsync(0);
+  await vi.waitFor(() => expect(h.search).toHaveBeenCalled());
   poller.sync([]);
   release([source()]);
   await vi.advanceTimersByTimeAsync(0);

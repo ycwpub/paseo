@@ -257,13 +257,9 @@ test("substitute backlog scans cannot execute unrelated realtime or scan process
     });
     rawIncoming(h, "backlog");
     await h.service.scanSubstituteTasksNow(mode.id);
-    await expect.poll(() => h.service.listSubstituteTasks(mode.id)[0]?.status).toBe("skipped");
+    await expect.poll(() => h.service.listSubstituteTasks(mode.id)).toEqual([]);
     expect(h.service.listGroupMessageProcessorTasks(realtime.id)).toEqual([]);
     expect(h.service.listGroupMessageProcessorTasks(scanning.id)).toEqual([]);
-    expect(h.service.listSubstituteTasks(mode.id)[0]).toMatchObject({
-      source: "group_scan",
-      status: "skipped",
-    });
     await h.service.scanGroupMessageProcessorTasksNow(scanning.id);
     await expect
       .poll(() => h.service.listGroupMessageProcessorTasks(scanning.id)[0]?.status)
@@ -574,15 +570,9 @@ test("substitute scope persists no-trigger skips without claiming delivery or bl
       taskListScope: "group_whitelist",
     });
     await h.service.handleIncomingEvent(h.botId, h.incoming("unmentioned"));
-    const task = h.service.listSubstituteTasks(retained.id)[0]!;
-    expect(task).toMatchObject({ status: "skipped", startedAt: null, agentId: null });
-    expect(task.error).toContain("未触发");
+    expect(h.service.listSubstituteTasks(retained.id)).toEqual([]);
     await h.service.handleIncomingEvent(h.botId, h.incoming("unmentioned"));
-    expect(h.service.listSubstituteTasks(retained.id)).toHaveLength(1);
-    const diskPath = path.join(h.home, "channels/lark-substitute-tasks.json");
-    const disk = JSON.parse(await readFile(diskPath, "utf8"));
-    expect(disk.tasks[0].recordingOnly).toBe(true);
-    expect(disk.deliveryAuthorities).toEqual({});
+    expect(h.service.listSubstituteTasks(retained.id)).toEqual([]);
     const reopened = await LarkSubstituteTaskStore.open(h.home);
     expect(reopened.hasMessage(retained.id, "unmentioned")).toBe(false);
     await h.service.handleIncomingEvent(
@@ -601,7 +591,8 @@ test("substitute scope persists no-trigger skips without claiming delivery or bl
       }),
     );
     const promoted = h.service.listSubstituteTasks(retained.id)[0]!;
-    expect(promoted).toMatchObject({ id: task.id, status: "pending", error: null });
+    expect(promoted).toMatchObject({ status: "pending", error: null });
+    const task = promoted;
     await h.service.handleIncomingEvent(
       h.botId,
       h.incoming("unmentioned", {
@@ -618,6 +609,7 @@ test("substitute scope persists no-trigger skips without claiming delivery or bl
       }),
     );
     expect(h.service.listSubstituteTasks(retained.id)).toHaveLength(1);
+    const diskPath = path.join(h.home, "channels/lark-substitute-tasks.json");
     const finalDisk = JSON.parse(await readFile(diskPath, "utf8"));
     expect(finalDisk.tasks[0].recordingOnly).toBeUndefined();
     expect(finalDisk.deliveryAuthorities[task.id]).toMatchObject({

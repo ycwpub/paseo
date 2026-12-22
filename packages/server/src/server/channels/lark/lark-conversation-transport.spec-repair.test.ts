@@ -16,6 +16,8 @@ const target = {
   sourceMessageId: "source",
 };
 const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
+const realSetTimeout = setTimeout;
+const settle = () => new Promise<void>((resolve) => realSetTimeout(resolve, 10));
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => {
@@ -23,7 +25,7 @@ function deferred<T>() {
   });
   return { promise, resolve };
 }
-function harness(overrides: LarkTransportClientFeatures) {
+async function harness(overrides: LarkTransportClientFeatures) {
   const dir = mkdtempSync(path.join(tmpdir(), "b14-stream-"));
   const sent: LarkSendMessageInput[] = [];
   const adapter = {
@@ -38,7 +40,7 @@ function harness(overrides: LarkTransportClientFeatures) {
     patchCard: vi.fn(async () => {}),
     ...overrides,
   };
-  const transport = new LarkConversationTransport({
+  const transport = await LarkConversationTransport.open({
     adapter,
     logger: pino({ level: "silent" }),
     receiptsPath: path.join(dir, "receipts.json"),
@@ -57,9 +59,14 @@ describe("Formal stream shutdown boundaries", () => {
     vi.useFakeTimers();
     const create = deferred<string>();
     let signal: AbortSignal | undefined;
-    const h = harness({
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const h = await harness({
       createCard: async (_c, _card, s) => {
         signal = s;
+        markStarted();
         return create.promise;
       },
     });
@@ -74,6 +81,7 @@ describe("Formal stream shutdown boundaries", () => {
       },
     );
     try {
+      await started;
       await vi.advanceTimersByTimeAsync(0);
       await vi.advanceTimersByTimeAsync(60_000);
       expect(outcome).toBe("closed");
@@ -82,8 +90,9 @@ describe("Formal stream shutdown boundaries", () => {
       expect(vi.getTimerCount()).toBe(0);
       expect(h.sent).toHaveLength(0);
       create.resolve("late-deadline-card");
+      await settle();
       await vi.advanceTimersByTimeAsync(0);
-      expect(h.transport.getReceipt(target)).toMatchObject({
+      expect(await h.transport.getReceipt(target)).toMatchObject({
         status: "pending",
         cardId: "late-deadline-card",
       });
@@ -104,7 +113,7 @@ describe("Formal stream shutdown boundaries", () => {
       let started = false;
       let signal: AbortSignal | undefined;
       let uuid: string | undefined;
-      const h = harness(
+      const h = await harness(
         phase === "create"
           ? {
               createCard: async (_config, _card, s) => {
@@ -140,7 +149,7 @@ describe("Formal stream shutdown boundaries", () => {
         create.resolve("late-card");
         send.resolve({ messageId: "late-message", threadId: null });
         await tick();
-        const receipt = h.transport.getReceipt(target)!;
+        const receipt = (await h.transport.getReceipt(target))!;
         expect(receipt.deliveryId).toBe("stream");
         if (phase === "send")
           expect(receipt).toMatchObject({ uuid, messageId: "late-message", status: "sent" });
@@ -174,7 +183,7 @@ describe("Formal stream shutdown boundaries", () => {
         signal = s;
         return held.promise;
       };
-      const h = harness({
+      const h = await harness({
         ...(phase === "patch"
           ? {
               createCard: async () => {
@@ -204,7 +213,7 @@ describe("Formal stream shutdown boundaries", () => {
         await tick();
         expect(closed).toBe(true);
         expect(signal?.aborted).toBe(true);
-        expect(() => stream.setText("late")).toThrow("closed");
+        await expect(stream.setText("late")).rejects.toThrow("closed");
         held.resolve();
         await tick();
         expect(h.sent).toHaveLength(1);

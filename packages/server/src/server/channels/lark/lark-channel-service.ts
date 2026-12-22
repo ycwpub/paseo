@@ -246,6 +246,7 @@ import {
   type LarkSubstituteTrigger,
   type NormalizedLarkMessageEvent,
 } from "./lark-message-format.js";
+import { larkSubstituteSessionTitle } from "./lark-substitute-session-title.js";
 import {
   prepareLarkSourceAttachments,
   withLarkImagePrompt,
@@ -4917,11 +4918,18 @@ export class LarkChannelService {
       await this.releaseTaskLock(task.id);
       return;
     }
+    const title = larkSubstituteSessionTitle({
+      messageText: event.text,
+      topicName: event.topicName,
+      chatName: task.chatName,
+      senderName: event.displayName,
+      modeName: mode.name,
+    });
     const { snapshot } = await this.createAgent({
       kind: "mcp",
       provider: target.provider,
-      title: event.topicName || mode.name,
-      config: this.nativeTaskAgentConfig(event.topicName || mode.name, target),
+      title,
+      config: this.nativeTaskAgentConfig(title, target),
       cwd: target.cwd,
       workspaceId: target.workspaceId ?? undefined,
       projectId: target.projectId ?? undefined,
@@ -7555,7 +7563,12 @@ export class LarkChannelService {
       });
       if (!target) throw new Error("替身模式未配置可用的 Agent 目标");
 
-      const title = input.event.topicName;
+      const title = larkSubstituteSessionTitle({
+        messageText: input.event.text,
+        topicName: input.event.topicName,
+        senderName: input.event.displayName,
+        modeName: input.matchedMode.mode.name,
+      });
       let agentId = await this.findReusableSubstituteAgentId(
         input.matchedMode.mode,
         input.event.chatId,
@@ -10500,6 +10513,26 @@ export class LarkChannelService {
     } else this.pendingRelays.delete(agentId);
   }
 
+  private topicAgentTitle(input: {
+    event: NormalizedLarkMessageEvent;
+    substituteTaskId: string | null;
+    substituteTrigger: LarkSubstituteTrigger | null;
+  }): string {
+    if (!input.substituteTaskId && !input.substituteTrigger) return input.event.topicName;
+    let modeName: string | null = null;
+    if (input.substituteTaskId) {
+      modeName = this.substituteTaskStore.get(input.substituteTaskId)?.modeName ?? null;
+    } else if (input.substituteTrigger?.modeId) {
+      modeName = this.substituteModeStore.get(input.substituteTrigger.modeId)?.name ?? null;
+    }
+    return larkSubstituteSessionTitle({
+      messageText: input.event.text,
+      topicName: input.event.topicName,
+      senderName: input.event.displayName,
+      modeName,
+    });
+  }
+
   private async createTopicAgent(input: {
     botId: string;
     config: StoredLarkChannelConfig;
@@ -10566,7 +10599,11 @@ export class LarkChannelService {
       );
       return;
     }
-    const title = input.event.topicName;
+    const title = this.topicAgentTitle({
+      event: input.event,
+      substituteTaskId: input.substituteTaskId,
+      substituteTrigger: input.participants.substituteTrigger,
+    });
     const { snapshot } = await input.admission.wait(
       this.createAgent({
         kind: "mcp",

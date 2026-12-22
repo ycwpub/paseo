@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 
 const DEFAULT_PYTHON_PATH = process.platform === "win32" ? "python" : "python3";
-const DEFAULT_TIMEOUT_MS = 2_000;
+const DEFAULT_TIMEOUT_MS = 5_000;
 
 export interface LarkPythonPredicateOptions {
   pythonPath?: string;

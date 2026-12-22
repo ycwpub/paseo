@@ -529,7 +529,7 @@ function findFirstSentenceEnd(text: string): number {
   return -1;
 }
 
-function deriveTopicNameFromText(text: string): string {
+export function deriveLarkTopicNameFromText(text: string): string {
   const singleLine = text.replace(/\s+/g, " ").trim();
   const sentenceEnd = findFirstSentenceEnd(singleLine);
   const firstSentence = sentenceEnd >= 0 ? singleLine.slice(0, sentenceEnd).trim() : singleLine;
@@ -539,7 +539,7 @@ function deriveTopicNameFromText(text: string): string {
 function getTopicName(message: Record<string, unknown>, text: string): string {
   return (
     getStringByKeys(message, ["topic_name", "topicName", "thread_name", "threadName"]) ??
-    deriveTopicNameFromText(text)
+    deriveLarkTopicNameFromText(text)
   );
 }
 

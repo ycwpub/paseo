@@ -32,6 +32,14 @@ Owned：`packages/protocol/src/{schedule/result-notifications.ts,schedule/result
 
 验证：protocol 通知与身份 schema 16 项、client 通知 RPC 4 项、server 通知投递/发送 16 项、个人用户运行时 43 项、飞书渠道定时通知定向 3 项、app 通知模型 11 项与 Chromium 浏览器测试 12 项通过；`@getpaseo/protocol`、`@getpaseo/client`、`@getpaseo/server`、`@getpaseo/app` typecheck 通过；改动文件 oxlint（0 warning / 0 error）与 oxfmt 检查通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
 
+## 2026-12-22 lark-substitute-session-title
+
+替身会话标题优先使用飞书原始消息内容：新增 `larkSubstituteSessionTitle` 从消息正文提取首句（压缩空白、最多 60 字符，个人替身去掉配置的触发前缀），正文为空时依次回退话题/群名、发送者、模式名与「飞书替身」。身份替身任务（含恢复与重试）、旧版机器人替身私聊/话题会话以及个人账号替身 runner 创建 Agent 时统一使用该标题；普通机器人会话保持原话题名逻辑。
+
+Owned：`packages/server/src/server/channels/lark/{lark-substitute-session-title.ts,lark-substitute-session-title.test.ts,lark-message-format.ts,lark-channel-service.ts,lark-channel-service.test.ts,lark-task-identity-native.e2e.test.ts,user-session/agent-runner.ts,user-session/agent-runner.test.ts}`；文档 `docs/extension-development-standard.md`。
+
+验证：`lark-substitute-session-title.test.ts` 4 项与 `user-session/agent-runner.test.ts` 1 项通过；`lark-channel-service.test.ts` 272 项通过；既有飞书失败用例已按当前基线契约修复并复跑通过：`lark-relay-queue-actions-service.test.ts` 33 项、`lark-channel-service.bash.test.ts` 与 `lark-group-processor-bash-task.test.ts` 38 项通过/1 项跳过、`lark-command-spec-history-restart.test.ts` 3 项；其余改动飞书测试批量 508 项通过、1 项跳过，`lark-task-identity-native.e2e.test.ts` 1 项通过；相关 routing/predicate/message-format 测试通过；`npm run typecheck --workspace=@getpaseo/server` 通过；改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-21 model-dynamic-concurrency
 
 模型聚合代理并发令牌与 token 令牌桶结合：新增 `quota.dynamicConcurrency`（启用开关、默认 1 小时的更新间隔与统计窗口、可调 P90 分位、可增删档位；默认档位 10% 以内 5 个并发令牌、20% 以内 3 个、30% 以内 2 个、其余 1 个），档位要求使用率上限严格递增且并发令牌随使用率升高不增，启用动态并发度前需先启用任务并发度。运行器按分钟桶记录已结算 token 用量，周期更新使用统计窗口内非空分钟样本的分位值计算档位；周期内当前使用率突增到更高档位时立即降档且只降不升，静态任务并发度作为动态上限，TPM 单独配置也可生成客户端并发授权。`LockManager` 按最新动态上限钳制客户端陈旧 `limit` 并重新评估排队等待者，在额度申请/结算、并发锁申请与读取并发授权时同步刷新。单模型 `acquireLockWithRetry` 与多模型 `LarkModelRouting` 最多重试 5 轮（仍受 `lockWaitMs` 约束），命中限流后重新申请并发令牌会等待调小后的新并发度。App「额度与并发」卡片新增动态并发度开关、更新间隔、统计窗口、分位与档位编辑及中文校验；文档补充动态并发度与 5 轮重试说明。

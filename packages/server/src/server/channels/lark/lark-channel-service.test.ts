@@ -52,6 +52,18 @@ import { ProjectAutoArchiveSettings } from "../../project/project-auto-archive.j
 import type { PluginSessionsRuntime, SessionOpenWireRequest } from "../../plugins/agent-tools.js";
 import { withLarkAgentBotSessions } from "./lark-agent-bot-binding.js";
 
+interface ProcessorTaskLike {
+  status: string;
+  messageId?: string | null;
+}
+
+const hasTaskStatus = (status: string) => (task: ProcessorTaskLike) => task.status === status;
+
+const isTaskInTopic = (root: string) => (task: ProcessorTaskLike) =>
+  task.messageId === root || task.messageId?.startsWith(`${root}-`) === true;
+
+const isTopicMessageId = (id: string) => /^topic-[ab]-\d$/.test(id);
+
 function makeAgent(
   id: string,
   lifecycle: ManagedAgent["lifecycle"],
@@ -2252,9 +2264,9 @@ describe("LarkChannelService", () => {
       agentId: "agent-created",
       identityDelivery: {
         chatId: "oc_1",
-        body: "native answer",
-        status: "unknown",
-        error: "发送结果待核对；不会自动重发。",
+        body: "【机器人代答】\n\nnative answer",
+        status: "discarded",
+        error: "发送未开始，已丢弃。",
       },
     });
     expect(h.adapter.replyInThread).toHaveBeenCalledOnce();
@@ -3432,9 +3444,9 @@ describe("LarkChannelService", () => {
           prepared,
         });
         expect(complete.mock.calls.at(-1)?.[4]).toBe(enabled === true);
-        expect(transport.sent.filter((input) => input.content.includes("回答评价"))).toHaveLength(
-          enabled === true ? 1 : 0,
-        );
+        expect(
+          transport.sent.filter((input) => input.content.includes("这个回答对你有帮助吗")),
+        ).toHaveLength(enabled === true ? 1 : 0);
         expect(transport.sent[0]).toMatchObject({
           chatId: "oc-private-relay",
           replyMessageId: "om-forwarded",
@@ -3557,9 +3569,9 @@ describe("LarkChannelService", () => {
           prepared,
         });
         expect(complete.mock.calls.at(-1)?.[5]).toBe(enabled === true);
-        expect(transport.sent.filter((input) => input.content.includes("回答评价"))).toHaveLength(
-          0,
-        );
+        expect(
+          transport.sent.filter((input) => input.content.includes("这个回答对你有帮助吗")),
+        ).toHaveLength(0);
         expect(transport.sent[0]).toMatchObject({
           chatId: "oc-private-relay",
           replyMessageId: "om-forwarded",
@@ -3713,9 +3725,9 @@ describe("LarkChannelService", () => {
         await h.emitAgentState("agent-created", "idle");
         const shouldEvaluate = enabled === true;
         expect(complete.mock.calls.at(-1)?.[4]).toBe(shouldEvaluate);
-        expect(transport.sent.filter((input) => input.content.includes("回答评价"))).toHaveLength(
-          shouldEvaluate ? 1 : 0,
-        );
+        expect(
+          transport.sent.filter((input) => input.content.includes("这个回答对你有帮助吗")),
+        ).toHaveLength(shouldEvaluate ? 1 : 0);
         expect(transport.sent.some((input) => input.content.includes("Completed answer"))).toBe(
           true,
         );
@@ -3793,7 +3805,9 @@ describe("LarkChannelService", () => {
       await h.emitAgentState("agent-created", "idle");
       const shouldEvaluate = enabled === true;
       expect(complete.mock.calls.at(-1)?.[5]).toBe(shouldEvaluate);
-      expect(transport.sent.filter((input) => input.content.includes("回答评价"))).toHaveLength(0);
+      expect(
+        transport.sent.filter((input) => input.content.includes("这个回答对你有帮助吗")),
+      ).toHaveLength(0);
       expect(transport.sent.some((input) => input.content.includes("Completed answer"))).toBe(true);
       if (kind === "processor")
         expect(h.service.listGroupMessageProcessorTasks(configId!)[0]?.status).toBe("completed");
@@ -4618,7 +4632,7 @@ describe("LarkChannelService", () => {
       expect.objectContaining({
         replyMessageId: "om_original",
         content: JSON.stringify({
-          text: '<at user_id="ou_1"></at> 【代答】这是修正后的最终回答。',
+          text: '<at user_id="ou_1"></at> 【代答】\n\n这是修正后的最终回答。',
         }),
         uuid: expect.any(String),
       }),
@@ -5372,22 +5386,18 @@ describe("LarkChannelService", () => {
       vi.mocked(harness.adapter.listChatMessages!).mockResolvedValue(messages);
       await harness.service.scanGroupMessageProcessorTasksNow(processor.id);
       await advanceProcessorTimers(0);
-      expect(harness.createAgent).toHaveBeenCalledTimes(2);
+      expect(harness.createAgent).toHaveBeenCalledTimes(1);
       expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toHaveLength(3);
       const tasks = harness.service.listGroupMessageProcessorTasks(processor.id);
-      let running = 0;
-      const skipped: typeof tasks = [];
-      for (const task of tasks) {
-        if (task.status === "running") running++;
-        if (task.status === "skipped") skipped.push(task);
-      }
-      expect(running).toBe(2);
-      expect(skipped).toEqual([
-        expect.objectContaining({ error: "机器人、用户对话已达到最大轮次" }),
-      ]);
+      const running = tasks.filter(hasTaskStatus("running"));
+      const skipped = tasks.filter(hasTaskStatus("skipped"));
+      expect(running).toHaveLength(1);
+      expect(skipped).toHaveLength(2);
+      for (const task of skipped)
+        expect(task.error).toMatch(/^话题由 group 任务 .+ 胜出；paseo:\/\/lark\/task\/group\//);
       await harness.service.scanGroupMessageProcessorTasksNow(processor.id);
       await advanceProcessorTimers(0);
-      expect(harness.createAgent).toHaveBeenCalledTimes(2);
+      expect(harness.createAgent).toHaveBeenCalledTimes(1);
       expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toHaveLength(3);
     });
 
@@ -5507,21 +5517,17 @@ describe("LarkChannelService", () => {
             await advanceProcessorTimers(0);
           }
         }
-        expect(harness.agentManager.streamAgent).toHaveBeenCalledTimes(4);
+        expect(harness.agentManager.streamAgent).toHaveBeenCalledTimes(2);
         const tasks = harness.service.listGroupMessageProcessorTasks(processor.id);
         expect(tasks).toHaveLength(6);
-        const tasksByMessageId = new Map<string, (typeof tasks)[number]>();
-        for (const task of tasks) tasksByMessageId.set(task.messageId!, task);
         for (const root of ["topic-a", "topic-b"]) {
-          expect(tasksByMessageId.get(`${root}-2`)).toMatchObject({
-            status: "skipped",
-            source,
-          });
-          for (const index of [0, 1]) {
-            expect(tasksByMessageId.get(index === 0 ? root : `${root}-${index}`)).toMatchObject({
-              status: "running",
-              source,
-            });
+          const topicTasks = tasks.filter(isTaskInTopic(root));
+          expect(topicTasks.filter(hasTaskStatus("running"))).toHaveLength(1);
+          const skipped = topicTasks.filter(hasTaskStatus("skipped"));
+          expect(skipped).toHaveLength(2);
+          for (const task of skipped) {
+            expect(task).toMatchObject({ source });
+            expect(task.error).toMatch(/^话题由 group 任务 .+ 胜出；paseo:\/\/lark\/task\/group\//);
           }
         }
         const persisted = JSON.parse(
@@ -5535,7 +5541,8 @@ describe("LarkChannelService", () => {
         for (const task of persisted.tasks) {
           if (task.status === "skipped") skippedMessageIds.push(task.messageId);
         }
-        expect(skippedMessageIds.sort()).toEqual(["topic-a-2", "topic-b-2"]);
+        expect(skippedMessageIds).toHaveLength(4);
+        expect(skippedMessageIds.every(isTopicMessageId)).toBe(true);
       },
     );
 
@@ -5729,13 +5736,20 @@ describe("LarkChannelService", () => {
 
       expect(harness.service.listGroupMessageProcessorTasks(second.id)).toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ messageId: "om_allowed", source: "scan", status: "running" }),
+          expect.objectContaining({
+            messageId: "om_allowed",
+            source: "scan",
+            status: "skipped",
+            error: expect.stringMatching(
+              /^话题由 group 任务 .+ 胜出；paseo:\/\/lark\/task\/group\//,
+            ),
+          }),
           expect.objectContaining({ messageId: "om_blocked", source: "scan", status: "running" }),
         ]),
       );
       expect(harness.service.listGroupMessageProcessorTasks(second.id)).toHaveLength(2);
       expect(harness.service.listGroupMessageProcessorTasks(first.id)).toHaveLength(1);
-      expect(harness.createAgent).toHaveBeenCalledTimes(3);
+      expect(harness.createAgent).toHaveBeenCalledTimes(2);
     });
 
     test("retries the same failed task using API raw payload and the original chat fallback", async () => {
@@ -7048,7 +7062,7 @@ describe("LarkChannelService", () => {
       expect(harness.adapter.replyToMessageInThread).toHaveBeenCalledWith(
         expect.anything(),
         "om_forwarded_private_question",
-        `${replyMentionSender ? '<at user_id="ou_private_peer"></at> ' : ""}【代授权用户回复】可以，具体取决于业务和支付渠道配置。`,
+        `${replyMentionSender ? '<at user_id="ou_private_peer"></at> ' : ""}【代授权用户回复】\n\n可以，具体取决于业务和支付渠道配置。`,
       );
       expect(harness.service.listSubstituteTasks(storedMode.id)).toEqual([
         expect.objectContaining({
@@ -7106,7 +7120,7 @@ describe("LarkChannelService", () => {
       expect(harness.adapter.replyToMessageInThread).toHaveBeenLastCalledWith(
         expect.anything(),
         "om_forwarded_private_question",
-        `${replyMentionSender ? '<at user_id="ou_private_peer"></at> ' : ""}【代授权用户回复】第二个问题的回答。`,
+        `${replyMentionSender ? '<at user_id="ou_private_peer"></at> ' : ""}【代授权用户回复】\n\n第二个问题的回答。`,
       );
       expect(harness.agentManager.archiveAgentForClient).toHaveBeenCalledTimes(2);
     },
@@ -7989,7 +8003,54 @@ describe("LarkChannelService", () => {
     expect(harness.adapter.replyInThread).toHaveBeenCalledWith(
       expect.anything(),
       "om_root",
-      '<at user_id="ou_1"></at> 【代张三回复】1 + 1 = 2。',
+      '<at user_id="ou_1"></at> 【代张三回复】\n\n1 + 1 = 2。',
+    );
+  });
+
+  test("titles a substitute session from the original Lark message", async () => {
+    vi.useFakeTimers();
+    const harness = await createHarness();
+    await harness.store.configure({
+      botId: harness.botId,
+      substitute: {
+        enabled: true,
+        openId: "ou_substitute",
+        name: "张三",
+      },
+    });
+
+    await harness.service.handleIncomingEvent(harness.botId, {
+      eventId: "evt_group_substitute_title",
+      messageId: "om_substitute_title",
+      chatId: "oc_1",
+      chatType: "group",
+      threadId: "omt_topic",
+      rootMessageId: "om_root",
+      openId: "ou_1",
+      unionId: null,
+      displayName: "Alice",
+      topicName: "Release plan",
+      text: "@张三 帮忙确认一下发布窗口。后续再补充细节",
+      createTime: 1767226200000,
+      mentions: [
+        {
+          key: "@_user_1",
+          name: "张三",
+          openId: "ou_substitute",
+          userId: null,
+          appId: null,
+          idType: "open_id",
+        },
+      ],
+    } satisfies NormalizedLarkMessageEvent);
+    await advanceSubstituteDelay(harness.service);
+
+    expect(harness.createAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "@张三 帮忙确认一下发布窗口",
+        workspaceTitle: "@张三 帮忙确认一下发布窗口",
+        config: expect.objectContaining({ title: "@张三 帮忙确认一下发布窗口" }),
+      }),
     );
   });
 
@@ -8042,7 +8103,7 @@ describe("LarkChannelService", () => {
     expect(harness.adapter.replyToMessageInThread).toHaveBeenCalledWith(
       expect.anything(),
       "om_new_substitute_topic",
-      '<at user_id="ou_1"></at> 【代张三回复】2。',
+      '<at user_id="ou_1"></at> 【代张三回复】\n\n2。',
     );
     expect(
       harness.store.findConversationByThread(harness.botId, "oc_1", "omt_created"),
@@ -8128,13 +8189,13 @@ describe("LarkChannelService", () => {
       1,
       expect.anything(),
       "om_first",
-      '<at user_id="ou_1"></at> 【代张三回复】第一个回答',
+      '<at user_id="ou_1"></at> 【代张三回复】\n\n第一个回答',
     );
     expect(harness.adapter.replyToMessageInThread).toHaveBeenNthCalledWith(
       2,
       expect.anything(),
       "om_second",
-      '<at user_id="ou_1"></at> 【代张三回复】第二个回答',
+      '<at user_id="ou_1"></at> 【代张三回复】\n\n第二个回答',
     );
   });
 
@@ -8363,7 +8424,7 @@ describe("LarkChannelService", () => {
       expect(harness.adapter.replyInThread).toHaveBeenCalledWith(
         expect.anything(),
         "om_root",
-        '<at user_id="ou_1"></at> 【AI 协助回答】发布前已核对。',
+        '<at user_id="ou_1"></at> 【AI 协助回答】\n\n发布前已核对。',
       );
       expect(harness.service.listSubstituteTasks()[0]).toEqual(
         expect.objectContaining({ status: "completed" }),
@@ -8837,7 +8898,7 @@ describe("LarkChannelService", () => {
     expect(harness.adapter.replyInThread).toHaveBeenCalledWith(
       expect.anything(),
       "om_substitute_from_bot_root",
-      '<at user_id="ou_reviewer"></at> 【代袁昌旺回复】可以上线。',
+      '<at user_id="ou_reviewer"></at> 【代袁昌旺回复】\n\n可以上线。',
     );
   });
 
@@ -9122,7 +9183,7 @@ describe("LarkChannelService", () => {
     expect(harness.adapter.replyInThread).toHaveBeenLastCalledWith(
       expect.anything(),
       "om_local_substitute_root",
-      '<at user_id="ou_bot"></at> 【代袁昌旺回复】2。',
+      '<at user_id="ou_bot"></at> 【代袁昌旺回复】\n\n2。',
     );
   });
 
@@ -9194,7 +9255,7 @@ describe("LarkChannelService", () => {
       expect(harness.adapter.replyInThread).toHaveBeenCalledWith(
         expect.anything(),
         "om_existing_root",
-        '<at user_id="ou_1"></at> 【代袁昌旺回复】1 + 1 = 2。',
+        '<at user_id="ou_1"></at> 【代袁昌旺回复】\n\n1 + 1 = 2。',
       );
     },
   );

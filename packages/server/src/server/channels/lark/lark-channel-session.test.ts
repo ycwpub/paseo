@@ -12,11 +12,12 @@ describe("LarkChannelSession voice summary RPC", () => {
   it("does not expose phantom jobs through the actual owner RPC after canonical write failure", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "b14-canonical-rpc-"));
     const logger = pino({ level: "silent" });
-    const store = new LarkChannelStore({ paseoHome: dir, logger });
-    const bot = store.configure({
+    const store = await LarkChannelStore.open({ paseoHome: dir, logger });
+    const bot = await store.configure({
       name: "Local RPC fixture",
       appId: "app",
       appSecret: "local-only",
+      answerCardActions: [],
       target: {
         kind: "workspace",
         provider: "claude",
@@ -27,8 +28,8 @@ describe("LarkChannelSession voice summary RPC", () => {
         workspaceId: null,
       },
     });
-    store.setEnabled(bot.id, true);
-    const paired = store.upsertPendingPairing(bot.id, {
+    await store.setEnabled(bot.id, true);
+    const paired = await store.upsertPendingPairing(bot.id, {
       openId: "user",
       unionId: null,
       chatId: "chat",
@@ -36,13 +37,13 @@ describe("LarkChannelSession voice summary RPC", () => {
       createdAt: new Date().toISOString(),
       expiresAt: new Date(Date.now() + 600_000).toISOString(),
     });
-    store.approvePairing(bot.id, paired.code, new Date().toISOString());
+    await store.approvePairing(bot.id, paired.code, new Date().toISOString());
     const resolveTts = vi.fn(() => null);
     const upload = vi.fn(async () => "unused");
     const sent: LarkSendMessageInput[] = [];
     const unsubscribe = vi.fn();
     // Controlled adapter and host ports; the owner, transport and RPC session are real.
-    const service = new LarkChannelService({
+    const service = await LarkChannelService.open({
       paseoHome: dir,
       store,
       logger,
@@ -60,8 +61,8 @@ describe("LarkChannelSession voice summary RPC", () => {
       } as never,
       agentStorage: {} as never,
       createAgent: vi.fn() as never,
-      assistantStore: {} as never,
-      teamStore: {} as never,
+      assistantStore: { initialize: async () => {} } as never,
+      teamStore: { initialize: async () => {} } as never,
       host: { emitStatusChanged() {} },
       answersPath: path.join(dir, "answers.json"),
       voiceSummariesPath: path.join(dir, "voice.json"),
@@ -72,8 +73,8 @@ describe("LarkChannelSession voice summary RPC", () => {
     try {
       const transport = service["transport"];
       const invocationStore = service["invocationContexts"];
-      const context = invocationStore.bind(
-        invocationStore.create({
+      const context = await invocationStore.bind(
+        await invocationStore.create({
           receivingBotId: bot.id,
           receivingAppId: "app",
           historyBotId: bot.id,
@@ -92,7 +93,9 @@ describe("LarkChannelSession voice summary RPC", () => {
       );
       const actionId = `voice:agent:${context.invocationId}:turn`;
       expect(service.getCurrentLarkInvocationContext("agent")).toEqual(context);
-      expect(transport.register(context, "root", "sender")).toBe(true);
+      const registration = transport.stage(context, "root", "sender");
+      expect(registration).not.toBeNull();
+      await registration!.commit({ acceptSameTurn: false });
       const publish = vi.spyOn(transport.conversation, "publishAnswerEvaluation");
       await transport.handleAgentEvent({
         type: "agent_stream",

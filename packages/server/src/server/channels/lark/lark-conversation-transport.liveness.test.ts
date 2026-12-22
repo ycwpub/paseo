@@ -35,7 +35,7 @@ it("R1 Lark sends one current-run reminder via sendText, rejects foreign or clos
     sourceMessageId: "root",
     config,
   };
-  const transport = new LarkConversationTransport({
+  const transport = await LarkConversationTransport.open({
     agentManager: asAgentManager({
       subscribe: () => () => {},
       getRunLivenessConfig: () => ({ enabled, inactivityMs: 1000, checkIntervalMs: 100 }),

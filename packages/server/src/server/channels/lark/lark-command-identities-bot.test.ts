@@ -86,7 +86,7 @@ test.each([false, true])(
       expect(store.listExecutions()[0]).toMatchObject({
         agentId: "command-only",
         status: timeout ? "failed" : "completed",
-        identityDelivery: { status: timeout ? "unknown" : "sent" },
+        identityDelivery: { status: timeout ? "discarded" : "sent" },
       });
       await runtime.stop();
     } finally {

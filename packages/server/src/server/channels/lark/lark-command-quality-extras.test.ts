@@ -186,8 +186,8 @@ for (const stage of ["TTS", "upload"] as const) {
           h.incoming("source", "respond with exactly: hello"),
         );
         await reached.promise;
-        expect(h.sends).toHaveLength(2);
-        expect(h.sends[1]!.msgType).toBe("interactive");
+        expect(h.sends).toHaveLength(1);
+        expect(h.sends[0]!.msgType).toBe("interactive");
         const execution = h.service.commandTasks.store.listExecutions()[0]!;
         const signal = asInternals<{
           invocations: Map<string, { deliveryGuard?: { signal?: AbortSignal } }>;
@@ -199,7 +199,7 @@ for (const stage of ["TTS", "upload"] as const) {
         await running;
         await assertClean(h);
         await expect.poll(() => getEventListeners(signal!, "abort").length).toBe(0);
-        expect(h.sends).toHaveLength(2);
+        expect(h.sends).toHaveLength(1);
         expect(uploads).toHaveLength(stage === "TTS" ? 0 : 1);
         expect(synthesisSignals).toHaveLength(1);
         expect(synthesisSignals[0]!.aborted).toBe(true);
@@ -235,14 +235,14 @@ test("Q2-R1 normal completion preserves automatic voice and snapshot evaluation 
       h.botId,
       h.incoming("source", "respond with exactly: hello"),
     );
-    await expect.poll(() => h.sends.length).toBe(3);
+    await expect.poll(() => h.sends.length).toBe(2);
     await assertClean(h);
-    expect(h.sends.map((send) => send.msgType)).toEqual(["text", "interactive", "audio"]);
+    expect(h.sends.map((send) => send.msgType)).toEqual(["interactive", "audio"]);
     expect(transportOf(h).conversation.listVoiceSummaries()[0]).toMatchObject({
       status: "delivered",
-      replyTarget: "sent-3",
+      replyTarget: "sent-2",
     });
-    const card: unknown = JSON.parse(h.sends[1]!.content);
+    const card: unknown = JSON.parse(h.sends[0]!.content);
     function positiveValue(value: unknown): Record<string, unknown> | undefined {
       if (!value || typeof value !== "object") return undefined;
       if (
@@ -264,13 +264,13 @@ test("Q2-R1 normal completion preserves automatic voice and snapshot evaluation 
       appId: "cli_quality",
       chatId: "oc_1",
       userOpenId: "ou_1",
-      messageId: "sent-2",
+      messageId: "sent-1",
       value: value!,
       formValue: {},
     });
     expect(result.toast.type).toBe("success");
     expect(transportOf(h).listAnswerEvaluations()[0]?.rating).toBe("positive");
-    expect(h.sends).toHaveLength(3);
+    expect(h.sends).toHaveLength(2);
   } finally {
     await h.close();
   }

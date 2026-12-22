@@ -69,6 +69,7 @@ export const Home = StubIcon;
 export const Image = StubIcon;
 export const ImagePlus = StubIcon;
 export const LayoutGrid = StubIcon;
+export const LocateFixed = StubIcon;
 export const Import = StubIcon;
 export const Inbox = StubIcon;
 export const Info = StubIcon;

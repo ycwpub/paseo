@@ -67,6 +67,7 @@ import {
   type SidebarWorkspaceTrailing,
 } from "@/components/sidebar/workspace-trailing";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
+import { useSidebarLocateStore } from "@/stores/sidebar-locate-store";
 import {
   SidebarWorkspaceContextMenu,
   SidebarWorkspaceMenu,
@@ -926,6 +927,9 @@ function StatusWorkspaceRowInnerContent({
   const isCompact = useIsCompactFormFactor();
   const isTouchPlatform = platformIsNative || isCompact;
   const [isHighlighted, setIsHighlighted] = useState(false);
+  const isLocated = useSidebarLocateStore(
+    (state) => state.highlightedWorkspaceKey === workspace.workspaceKey,
+  );
   const isSelectionMode = useIsSidebarSelectionMode();
   const isBulkSelected = useIsWorkspaceBulkSelected(workspace.workspaceKey);
   const trailing = useSidebarWorkspaceTrailing();
@@ -995,6 +999,7 @@ function StatusWorkspaceRowInnerContent({
           isHovered,
           inStatusGroup,
           isDragging,
+          isLocated,
         });
         const backdrop = getSidebarRowBackdrop({
           isDragging,
@@ -1196,17 +1201,20 @@ function getStatusWorkspaceRowStyle({
   isHovered,
   inStatusGroup,
   isDragging,
+  isLocated,
 }: {
   selected: boolean;
   isHovered: boolean;
   inStatusGroup: boolean;
   isDragging: boolean;
+  isLocated: boolean;
 }) {
   return [
     styles.workspaceRow,
     inStatusGroup && sidebarWorkspaceRowStyles.rowIndented,
     isHovered && styles.workspaceRowHovered,
     selected && styles.sidebarRowSelected,
+    isLocated && sidebarWorkspaceRowStyles.locatedRow,
     isDragging && styles.workspaceRowDragging,
   ];
 }

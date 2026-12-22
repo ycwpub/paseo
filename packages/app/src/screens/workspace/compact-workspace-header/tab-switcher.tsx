@@ -244,6 +244,7 @@ function MobileWorkspaceTabOption({
     () => ({
       copyResumeCommand: t("workspace.tabs.menu.copyResumeCommand"),
       copyAgentId: t("workspace.tabs.menu.copyAgentId"),
+      locateWorkspace: t("workspace.tabs.menu.locateWorkspace"),
       copyTerminalId: t("workspace.tabs.menu.copyTerminalId"),
       rename: t("workspace.tabs.menu.rename"),
       closeAbove: t("workspace.tabs.menu.closeAbove"),
@@ -261,6 +262,8 @@ function MobileWorkspaceTabOption({
   const menuEntries = buildWorkspaceTabMenuEntries({
     surface: "mobile",
     tab,
+    serverId: normalizedServerId,
+    workspaceId: normalizedWorkspaceId,
     index: tabIndex,
     tabCount,
     menuTestIDBase,

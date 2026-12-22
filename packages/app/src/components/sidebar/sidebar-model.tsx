@@ -26,8 +26,10 @@ import {
 import { useSidebarSortStore } from "@/stores/sidebar-sort-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarHiddenProjectsStore } from "@/stores/sidebar-hidden-projects-store";
+import { useSidebarLocateStore } from "@/stores/sidebar-locate-store";
 import type { SidebarShortcutModel } from "@/utils/sidebar-shortcuts";
 import { buildFeatureSidebarProjection } from "./feature-sidebar-projection";
+import { planSidebarLocateReveal } from "./sidebar-locate-plan";
 import type { SidebarProjectIconTarget } from "@/utils/sidebar-project-row-model";
 import { filterWorkspacesByLabels, type SidebarWorkspaceGroup } from "./sidebar-labels";
 import { filterWorkspacesByProjects, resolveActiveProjectFilters } from "./sidebar-project-filter";
@@ -81,9 +83,15 @@ export function SidebarModelProvider({
   const showBackground = useSidebarViewStore((state) => state.showBackground);
   const groupMode = useSidebarViewStore((state) => state.groupMode);
   const sortMode = useSidebarSortStore((state) => state.sortMode);
+  const hostFilters = useSidebarViewStore((state) => state.hostFilters);
   const labelFilter = useSidebarViewStore((state) => state.labelFilter);
   const projectFilters = useSidebarViewStore((state) => state.projectFilters);
+  const clearHostFilters = useSidebarViewStore((state) => state.clearHostFilters);
+  const clearProjectFilters = useSidebarViewStore((state) => state.clearProjectFilters);
+  const clearLabelFilter = useSidebarViewStore((state) => state.clearLabelFilter);
+  const toggleBackground = useSidebarViewStore((state) => state.toggleBackground);
   const reconcileLabelFilter = useSidebarViewStore((state) => state.reconcileLabelFilter);
+  const locateRequest = useSidebarLocateStore((state) => state.request);
   const { hosts: labelHosts } = useWorkspaceLabelProjection();
   const collapsedProjectKeys = useSidebarCollapsedSectionsStore(
     (state) => state.collapsedProjectKeys,
@@ -98,6 +106,12 @@ export function SidebarModelProvider({
   );
   const setProjectCollapsed = useSidebarCollapsedSectionsStore(
     (state) => state.setProjectCollapsed,
+  );
+  const togglePinnedCollapsed = useSidebarCollapsedSectionsStore(
+    (state) => state.togglePinnedCollapsed,
+  );
+  const toggleWorkspaceGroupCollapsed = useSidebarCollapsedSectionsStore(
+    (state) => state.toggleWorkspaceGroupCollapsed,
   );
   const hiddenProjectKeys = useSidebarHiddenProjectsStore((state) => state.hiddenProjectKeys);
   const hiddenProjectsCollapsed = useSidebarHiddenProjectsStore(
@@ -263,6 +277,60 @@ export function SidebarModelProvider({
     },
     [groupMode, projectGroupKeys, statusGroupKeys],
   );
+  useEffect(() => {
+    if (!locateRequest) return;
+    const plan = planSidebarLocateReveal({
+      serverId: locateRequest.serverId,
+      workspaceId: locateRequest.workspaceId,
+      projects: orderedProjects,
+      workspaceEntriesByKey,
+      filteredWorkspaceEntriesByKey,
+      hostFilters,
+      resolvedProjectFilters,
+      labelFilter,
+      showBackground,
+      hiddenProjectKeys,
+      collapsedProjectKeys,
+      collapsedWorkspaceGroupKeys,
+      pinnedWorkspaceKeys: pinnedKeys.pinnedWorkspaceKeys,
+      pinnedCollapsed,
+      groupMode,
+      statusGroups: projection.statusGroups,
+    });
+    if (plan.clearHostFilters) clearHostFilters();
+    if (plan.clearProjectFilters) clearProjectFilters();
+    if (plan.clearLabelFilter) clearLabelFilter();
+    if (plan.enableBackground) toggleBackground();
+    if (plan.unhideProject && plan.projectViewKey) setProjectHidden(plan.projectViewKey, false);
+    if (plan.expandProject && plan.projectViewKey) setProjectCollapsed(plan.projectViewKey, false);
+    if (plan.expandPinnedSection) togglePinnedCollapsed();
+    if (plan.expandStatusGroupKey) toggleWorkspaceGroupCollapsed(plan.expandStatusGroupKey);
+  }, [
+    clearHostFilters,
+    clearLabelFilter,
+    clearProjectFilters,
+    collapsedProjectKeys,
+    collapsedWorkspaceGroupKeys,
+    filteredWorkspaceEntriesByKey,
+    groupMode,
+    hiddenProjectKeys,
+    hostFilters,
+    labelFilter,
+    locateRequest,
+    orderedProjects,
+    pinnedCollapsed,
+    pinnedKeys.pinnedWorkspaceKeys,
+    projection.statusGroups,
+    resolvedProjectFilters,
+    setProjectCollapsed,
+    setProjectHidden,
+    showBackground,
+    toggleBackground,
+    togglePinnedCollapsed,
+    toggleWorkspaceGroupCollapsed,
+    workspaceEntriesByKey,
+  ]);
+
   const value = useMemo(
     () => ({
       ...list,

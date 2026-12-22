@@ -122,7 +122,10 @@ import {
   SidebarWorkspaceTrailingActionBase,
   SidebarWorkspaceTrailingActionOverlay,
   SidebarWorkspaceTrailingActionSlot,
+  sidebarWorkspaceRowStyles,
 } from "@/components/sidebar/sidebar-workspace-row-content";
+import { useSidebarLocateScroll } from "@/components/sidebar/use-sidebar-locate-scroll";
+import { useSidebarLocateStore } from "@/stores/sidebar-locate-store";
 import {
   SidebarBulkSelectionIndicator,
   useSidebarWorkspaceBulkProjectSelection,
@@ -397,15 +400,18 @@ function getProjectWorkspaceRowStyle({
   isDragging,
   selected,
   isHovered,
+  isLocated,
 }: {
   isDragging: boolean;
   selected: boolean;
   isHovered: boolean;
+  isLocated: boolean;
 }) {
   return [
     styles.workspaceRow,
     isHovered && styles.workspaceRowHovered,
     selected && styles.sidebarRowSelected,
+    isLocated && sidebarWorkspaceRowStyles.locatedRow,
     isDragging && styles.workspaceRowDragging,
   ];
 }
@@ -1278,6 +1284,9 @@ function WorkspaceRowInner({
 }: WorkspaceRowInnerProps) {
   const isCompact = useIsCompactFormFactor();
   const [isHighlighted, setIsHighlighted] = useState(false);
+  const isLocated = useSidebarLocateStore(
+    (state) => state.highlightedWorkspaceKey === workspace.workspaceKey,
+  );
   const isSelectionMode = useIsSidebarSelectionMode();
   const isBulkSelected = useIsWorkspaceBulkSelected(workspace.workspaceKey);
   const isTouchPlatform = platformIsNative || isCompact;
@@ -1327,6 +1336,7 @@ function WorkspaceRowInner({
           isDragging,
           selected: rowSelected,
           isHovered,
+          isLocated,
         });
         const backdrop = getSidebarRowBackdrop({
           isDragging,
@@ -2196,6 +2206,7 @@ export function SidebarWorkspaceList({
   const pathname = usePathname();
   const hosts = useHosts();
   const rowItems = useSidebarRowItems();
+  useSidebarLocateScroll();
   // Host badge visibility is a lattice, not three competing switches: this gate is the global
   // "off", `shouldShowSidebarHostLabels` is the automatic "there is only one host so it says
   // nothing", and each host's own `badgeDisplay` decides name vs icon vs hidden. Turning the

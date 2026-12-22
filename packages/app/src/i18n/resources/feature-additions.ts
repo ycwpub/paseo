@@ -159,6 +159,11 @@ export const featureTranslationAdditions = {
       },
     },
     workspace: {
+      tabs: {
+        menu: {
+          locateWorkspace: "Locate project and workspace",
+        },
+      },
       fileExplorer: {
         resources: {
           title: "Project directories",
@@ -632,6 +637,11 @@ export const featureTranslationAdditions = {
       },
     },
     workspace: {
+      tabs: {
+        menu: {
+          locateWorkspace: "تحديد موقع المشروع ومساحة العمل",
+        },
+      },
       fileExplorer: {
         resources: {
           title: "Project directories",
@@ -1084,6 +1094,11 @@ export const featureTranslationAdditions = {
       },
     },
     workspace: {
+      tabs: {
+        menu: {
+          locateWorkspace: "Localizar proyecto y espacio de trabajo",
+        },
+      },
       fileExplorer: {
         resources: {
           title: "Project directories",
@@ -1538,6 +1553,11 @@ export const featureTranslationAdditions = {
       },
     },
     workspace: {
+      tabs: {
+        menu: {
+          locateWorkspace: "Localiser le projet et l’espace de travail",
+        },
+      },
       fileExplorer: {
         resources: {
           title: "Project directories",
@@ -1992,6 +2012,11 @@ export const featureTranslationAdditions = {
       },
     },
     workspace: {
+      tabs: {
+        menu: {
+          locateWorkspace: "プロジェクトとワークスペースを表示",
+        },
+      },
       fileExplorer: {
         resources: {
           title: "Project directories",
@@ -2443,6 +2468,11 @@ export const featureTranslationAdditions = {
       },
     },
     workspace: {
+      tabs: {
+        menu: {
+          locateWorkspace: "프로젝트 및 워크스페이스 찾기",
+        },
+      },
       fileExplorer: {
         resources: {
           title: "Project directories",
@@ -2896,6 +2926,11 @@ export const featureTranslationAdditions = {
       },
     },
     workspace: {
+      tabs: {
+        menu: {
+          locateWorkspace: "Localizar projeto e espaço de trabalho",
+        },
+      },
       fileExplorer: {
         resources: {
           title: "Project directories",
@@ -3350,6 +3385,11 @@ export const featureTranslationAdditions = {
       },
     },
     workspace: {
+      tabs: {
+        menu: {
+          locateWorkspace: "Показать проект и рабочую область",
+        },
+      },
       fileExplorer: {
         resources: {
           title: "Project directories",
@@ -3862,6 +3902,11 @@ export const featureTranslationAdditions = {
       },
     },
     workspace: {
+      tabs: {
+        menu: {
+          locateWorkspace: "定位到项目与工作区",
+        },
+      },
       fileExplorer: {
         resources: {
           title: "项目 目录",

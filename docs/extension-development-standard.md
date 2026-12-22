@@ -1,6 +1,12 @@
 # `feature_paseo` Development Standard
 
-<<<<<<< HEAD
+## 2026-12-22 session-locate-workspace
+
+智能体会话标签页（桌面端标签栏右键菜单与紧凑布局标签下拉菜单）新增「定位到项目与工作区」操作：点击后打开对应侧边栏（桌面端退出专注模式并展开侧边栏，紧凑布局切到会话列表），逐层清除会隐藏目标工作区的侧边栏状态（主机筛选、项目筛选、标签筛选、背景工作区开关、隐藏项目、折叠项目/状态分组、折叠置顶区），滚动到该工作区行并短暂高亮。目标行定位逻辑独立为 `planSidebarLocateReveal` 纯函数，新增 `useSidebarLocateStore` 传递定位请求与高亮状态，`SidebarModelProvider` 负责按计划解除隐藏状态，`useSidebarLocateScroll` 负责等待行渲染后滚动与高亮；文案覆盖 9 个 locale。
+
+Owned：`packages/app/src/screens/workspace/{workspace-tab-menu.ts,workspace-tab-menu.test.ts,workspace-desktop-tabs-row.tsx,workspace-tab-trailing-accessory.tsx,workspace-tab-trailing-accessory.test.tsx,compact-workspace-header/tab-switcher.tsx}`、`packages/app/src/components/{sidebar-workspace-list.tsx,sidebar/sidebar-model.tsx,sidebar/sidebar-status-list.tsx,sidebar/sidebar-workspace-row-content.tsx,sidebar/sidebar-locate-plan.ts,sidebar/sidebar-locate-plan.test.ts,sidebar/use-sidebar-locate-scroll.ts}`、`packages/app/src/stores/sidebar-locate-store.ts`、`packages/app/src/utils/{locate-workspace-in-sidebar.ts,locate-workspace-in-sidebar.test.ts}`、`packages/app/src/i18n/resources/feature-additions.ts`、`packages/app/test-stubs/lucide-react-native.ts`、`docs/extension-development-standard.md`。
+
+验证：定向测试 20 项通过（`workspace-tab-menu.test.ts` 10 项、`workspace-tab-trailing-accessory.test.tsx` 3 项、`sidebar-locate-plan.test.ts` 5 项、`locate-workspace-in-sidebar.test.ts` 2 项）；在 worktree 内为 `plugin-examples/markdown-panel/node_modules` 建立软链后，全仓 `npm run typecheck` 通过（含 `@getpaseo/plugin` 示例）；改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。改动位于独立 worktree 分支 `feat/session-locate-workspace-20261222`，未提交、未合并，未构建安装，未重启共享 6767 daemon。
 
 ## 2026-12-22 lark-command-review-default-policy
 
@@ -2031,6 +2037,15 @@ The checker uses 507 as the temporary hard non-growth ceiling while continuing t
 be offset by extraction or restoration. Reduce the ceiling toward 384, 381, 360, 358, 273, then 100,
 as that debt is repaid. Remove the temporary ceiling once the branch reaches the 100-file target.
 All pre-commit checks remain enabled.
+
+On 2026-12-22, the owner explicitly approved raising the frozen ceiling from 522 to 525 for
+`session-locate-workspace` sidebar/workspace tab wiring. The three additional upstream-owned
+paths are `packages/app/src/screens/workspace/workspace-tab-menu.test.ts`,
+`packages/app/src/screens/workspace/workspace-tab-trailing-accessory.test.tsx`, and
+`packages/app/src/screens/workspace/workspace-tab-trailing-accessory.tsx`. The implementation and
+new tests live in feature-owned `sidebar-locate-*`, `use-sidebar-locate-scroll`,
+`sidebar-locate-store`, and `locate-workspace-in-sidebar` modules; repay these three shared-file
+edits through future extraction or restoration.
 
 The channel transport and miniapp contact integration repays two existing test paths by moving
 the branch-only scope restrictions and injected MCP capability cases into

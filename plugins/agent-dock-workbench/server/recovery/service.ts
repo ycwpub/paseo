@@ -24,6 +24,13 @@ const stateSchema = z.object({
   defaultsRevision: z.number().int().nonnegative().default(0),
 });
 
+const LARK_COMMAND_EXECUTION_LABEL = "lark.commandExecutionId";
+const LARK_COMMAND_MANAGED_REASON = "lark_command_managed";
+
+function isLarkCommandAgent(agent: PaseoAgent | undefined): boolean {
+  return Boolean(agent?.labels[LARK_COMMAND_EXECUTION_LABEL]);
+}
+
 function recoveryConfigGuard(record: RecoveryRecord, config: RecoveryConfig): string | null {
   if (config.mode === "off") return "mode_off";
   if (record.attempt >= config.maxAttempts) return "max_attempts";
@@ -43,6 +50,7 @@ function recoveryAgentGuard(
     (!native && agent.status === "closed")
   )
     return "agent_unavailable";
+  if (isLarkCommandAgent(agent)) return LARK_COMMAND_MANAGED_REASON;
   if ((agent.workspaceId ?? null) !== record.workspaceId) return "ownership_changed";
   if (
     classifyRecoveryOwner({
@@ -286,6 +294,7 @@ export class RecoveryEngine {
       });
     }
     await this.refreshLastActivity(paseo);
+    const larkCommandAgents = await this.larkCommandManagedAgents(paseo);
     await this.store.update((state) => {
       const now = Date.now();
       for (const turn of state.turns) {
@@ -297,7 +306,8 @@ export class RecoveryEngine {
           continue;
         const lastActivityAt = turn.lastActivityAt ?? turn.startedAt;
         let reason: string | null = null;
-        if (turn.owner !== "normal") reason = "internal_owner";
+        if (larkCommandAgents.has(turn.agentId)) reason = LARK_COMMAND_MANAGED_REASON;
+        else if (turn.owner !== "normal") reason = "internal_owner";
         else if (
           now - lastActivityAt > state.config.windowMinutes * 60000 ||
           turn.startedAt > now + 60000
@@ -338,6 +348,30 @@ export class RecoveryEngine {
     });
     await this.rehydrate(paseo);
     await this.changed();
+  }
+  /** lark-channel-service 自行续跑带 lark.commandExecutionId 的会话，插件不再重复发送续跑指令。 */
+  private async larkCommandManagedAgents(paseo: PaseoApi): Promise<Set<string>> {
+    const state = await this.store.read();
+    const agentIds = new Set<string>();
+    for (const turn of state.turns)
+      if (
+        turn.outcome === "open" &&
+        !this.live.has(turn.key) &&
+        !state.records.some((record) => record.key === turn.key)
+      )
+        agentIds.add(turn.agentId);
+    const managed = new Set<string>();
+    await Promise.all(
+      [...agentIds].map(async (agentId) => {
+        try {
+          const snapshot = await paseo.agents.ref(agentId).refresh();
+          if (isLarkCommandAgent(snapshot?.agent)) managed.add(agentId);
+        } catch {
+          // 读取失败时按普通会话处理，避免阻断其它任务的恢复。
+        }
+      }),
+    );
+    return managed;
   }
   /** Cold-start audits have no live hook activity; recover missing activity time from the turn timeline. */
   private async refreshLastActivity(paseo: PaseoApi): Promise<void> {

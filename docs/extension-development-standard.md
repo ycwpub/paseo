@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-22 recovery-skip-lark-command
+
+工作台重启恢复审计与手动恢复决策跳过由飞书指令任务管理的 Agent：带 `lark.commandExecutionId` 标签的 Agent 由 `lark-channel-service` 自行续跑，插件不再重复发送续跑指令。审计阶段先把 open 且无记录、非 live 的 turn 对应 Agent 批量刷新快照，命中标签标记 `skipped` 原因 `lark_command_managed`；已进入 `pending_confirm` 的记录在 `decide("resume")` 时由 agent guard 再次校验标签并跳过。快照读取失败按普通会话处理，避免阻断其它任务恢复。
+
+Owned：`plugins/agent-dock-workbench/server/recovery/{service.ts,recovery.test.ts}`、`docs/extension-development-standard.md`。
+
+验证：`plugins/agent-dock-workbench/server/recovery/recovery.test.ts` 25 项通过（含新增两项 lark 指令管理跳过用例）；改动文件 oxlint 0 warning / 0 error、oxfmt 通过。改动位于独立 worktree 分支 `fix/recovery-skip-lark-command-20261222`，未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-22 plugin-sdk-boundary-fixes
 
 修复 `packages/plugin/src/boundaries.test.ts` 两项既有失败：把 `nativeLarkConfigSchema` 从 `server/native.ts` 移到共享模块 `packages/plugin/src/lark-config.ts`，根入口 `@getpaseo/plugin` 不再从 `server/` 引入共享导出（`server/native.ts` 改为转出保持原 API）；在共享边界依赖白名单中加入纯 zod 的 `@getpaseo/protocol/channel/lark/agent-dock-types`，供 `LarkAgentDockSettingsSchema` 共享导出使用；同步更新服务端运行时导出清单断言，纳入 AgentDock 迁移后公开的原生桥接与 Agent 标签能力（并保持不暴露 Windows 内部实现），恢复策略公共导出仅走 `@getpaseo/plugin` 根入口。

@@ -11,7 +11,45 @@ afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
+function decodeOffer(url: string): { minimumSecurityMode?: string } {
+  const encoded = url.slice(url.indexOf("#offer=") + "#offer=".length);
+  return JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as {
+    minimumSecurityMode?: string;
+  };
+}
+
 describe("generateLocalPairingOffer compatibility", () => {
+  test("defaults all relay offers to protected minimum security", async () => {
+    const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-pairing-offer-"));
+    tempDirs.push(paseoHome);
+
+    const pairing = await generateLocalPairingOffer({
+      paseoHome,
+      relayEnabled: true,
+      relayEndpoints: [{ endpoint: "relay.example.test:443", useTls: true }],
+      includeQr: false,
+    });
+
+    expect(decodeOffer(pairing.url!).minimumSecurityMode).toBe("protected");
+    expect(decodeOffer(pairing.offers[0]!.url).minimumSecurityMode).toBe("protected");
+  });
+
+  test("omits minimum security when protected security is explicitly disabled", async () => {
+    const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-pairing-offer-"));
+    tempDirs.push(paseoHome);
+
+    const pairing = await generateLocalPairingOffer({
+      paseoHome,
+      relayEnabled: true,
+      relayEndpoints: [{ endpoint: "relay.example.test:443", useTls: true }],
+      relayRequireProtectedSecurity: false,
+      includeQr: false,
+    });
+
+    expect(decodeOffer(pairing.url!).minimumSecurityMode).toBeUndefined();
+    expect(decodeOffer(pairing.offers[0]!.url).minimumSecurityMode).toBeUndefined();
+  });
+
   test("uses a legacy custom appBaseUrl when no pairing frontend is configured", async () => {
     const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-pairing-offer-"));
     tempDirs.push(paseoHome);

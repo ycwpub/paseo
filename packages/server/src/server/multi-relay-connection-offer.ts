@@ -4,6 +4,7 @@ export async function createMultiRelayConnectionOfferV2(args: {
   serverId: string;
   daemonPublicKeyB64: string;
   relays: Array<{ endpoint: string; useTls?: boolean }>;
+  minimumSecurityMode?: "protected";
 }): Promise<ConnectionOffer> {
   if (args.relays.length === 0) {
     throw new Error("At least one relay endpoint is required");
@@ -14,5 +15,6 @@ export async function createMultiRelayConnectionOfferV2(args: {
     daemonPublicKeyB64: args.daemonPublicKeyB64,
     relay: args.relays[0],
     relays: args.relays,
+    ...(args.minimumSecurityMode ? { minimumSecurityMode: args.minimumSecurityMode } : {}),
   });
 }

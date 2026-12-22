@@ -336,7 +336,7 @@ export class ModelAggregatorService {
   ): Promise<{ restarted: boolean; state?: AggregatorRunnerHealthState }> {
     const config =
       configOverride ?? (await loadAggregatorConfig(this.directory).catch(() => undefined));
-    if (!config || aggregatorMode(config) === "remote") return { restarted: false };
+    if (!config) return { restarted: false };
     const probe = await probeHealthInfo(config.host, config.port);
     const state = classifyAggregatorRunnerHealth(
       { runnerHash: CURRENT_RUNNER_HASH, runtimePath: this.paths().runtime },
@@ -365,7 +365,7 @@ export class ModelAggregatorService {
     state?: AggregatorRunnerHealthState;
   }> {
     const config = await loadAggregatorConfig(this.directory).catch(() => undefined);
-    if (!config || aggregatorMode(config) === "remote") return { checked: false, upgraded: false };
+    if (!config) return { checked: false, upgraded: false };
     const result = await this.healStaleRunner(config);
     return {
       checked: true,

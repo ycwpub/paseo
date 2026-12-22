@@ -939,6 +939,44 @@ describe("aggregator runner protocol conversion and embedded coordination", () =
     expect(json.error.message).toContain("Python");
   });
 
+  it("surfaces conversion runtime stderr when the child exits before becoming healthy", async () => {
+    const failingInterpreter = path.join(dir, "fake-litellm-fail.mjs");
+    await writeFile(
+      failingInterpreter,
+      '#!/usr/bin/env node\nprocess.stderr.write("FAKE_LITELLM_BOOT_FAILURE_MARKER\\n");\nprocess.exit(1);\n',
+      { mode: 0o755 },
+    );
+    await chmod(failingInterpreter, 0o755);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const failingConfig = {
+      ...runtimeConfig,
+      conversionRuntime: {
+        interpreter: failingInterpreter,
+        litellm: path.join(dir, "litellm-site"),
+        python: process.execPath,
+        venv: path.join(dir, "venv"),
+      },
+    };
+    await writeFile(path.join(dir, "runtime.json"), JSON.stringify(failingConfig), { mode: 0o600 });
+    try {
+      const res = await fetch(`${baseUrl}/v1/responses`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: "chat-model", input: "hello" }),
+      });
+      expect(res.status).toBe(503);
+      const json = (await res.json()) as { error: { type: string; message: string } };
+      expect(json.error.type).toBe("aggregator_conversion_unavailable");
+      expect(json.error.message).toContain("FAKE_LITELLM_BOOT_FAILURE_MARKER");
+      expect(json.error.message).not.toContain("stderrTail is not a function");
+    } finally {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await writeFile(path.join(dir, "runtime.json"), JSON.stringify(runtimeConfig), {
+        mode: 0o600,
+      });
+    }
+  });
+
   it("serves authenticated quota and lock coordination endpoints on the aggregator /model/control path", async () => {
     const health = await fetch(`${baseUrl}/model/control/health`);
     expect(health.status).toBe(200);

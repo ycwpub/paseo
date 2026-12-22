@@ -417,17 +417,18 @@ describe("ModelAggregatorService (isolated home)", () => {
     });
     expect(heal).toHaveBeenCalledOnce();
 
-    heal.mockClear();
     await service.manage({
       type: "save",
       config: makeConfig({ mode: "remote", remote: { url: "http://127.0.0.1:1" } }),
       secrets: { [MODEL_AGGREGATOR_REMOTE_SECRET_KEY]: SECRET },
     });
+    heal.mockClear();
     expect(await service.checkVersionAndUpgradeOnRestart()).toEqual({
-      checked: false,
-      upgraded: false,
+      checked: true,
+      upgraded: true,
+      state: "stale-runner",
     });
-    expect(heal).not.toHaveBeenCalled();
+    expect(heal).toHaveBeenCalledOnce();
   });
 
   it("restarts an already running aggregator on install so listen host changes apply", async () => {

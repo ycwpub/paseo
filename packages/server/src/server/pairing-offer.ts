@@ -37,6 +37,8 @@ export async function generateLocalPairingOffer(args: {
   relayPublicEndpoint?: string;
   relayUseTls?: boolean;
   relayPublicUseTls?: boolean;
+  /** Stamp the offer so new clients require protected endpoint security from their first handshake. Defaults to true. */
+  relayRequireProtectedSecurity?: boolean;
   appBaseUrl?: string;
   includeQr?: boolean;
   logger?: Logger;
@@ -79,6 +81,8 @@ export async function generateLocalPairingOffer(args: {
   }
   const primaryPairingBaseUrl =
     sharedPairingBaseUrls[0] ?? resolveFallbackPairingBaseUrl(relayEndpoints[0]!);
+  const minimumSecurityMode =
+    args.relayRequireProtectedSecurity === false ? undefined : ("protected" as const);
   const offer = await createMultiRelayConnectionOfferV2({
     serverId,
     daemonPublicKeyB64: daemonKeyPair.publicKeyB64,
@@ -86,6 +90,7 @@ export async function generateLocalPairingOffer(args: {
       endpoint: relay.publicEndpoint ?? relay.endpoint,
       useTls: relay.publicUseTls ?? relay.useTls,
     })),
+    ...(minimumSecurityMode ? { minimumSecurityMode } : {}),
   });
   const url = encodeOfferToFragmentUrl({
     offer,
@@ -104,6 +109,7 @@ export async function generateLocalPairingOffer(args: {
           serverId,
           daemonPublicKeyB64: daemonKeyPair.publicKeyB64,
           relays: [{ endpoint, useTls }],
+          ...(minimumSecurityMode ? { minimumSecurityMode } : {}),
         });
         const relayUrl = encodeOfferToFragmentUrl({
           offer: relayOffer,

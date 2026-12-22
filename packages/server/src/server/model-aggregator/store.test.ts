@@ -173,9 +173,29 @@ describe("secrets", () => {
     expect(JSON.stringify(config)).not.toContain("shared-secret");
   });
 
-  it("forwards dynamic concurrency policy into the runtime quota snapshot", () => {
+  it("forwards per-model dynamic concurrency policy into the runtime target snapshot", () => {
+    const base = defaultAggregatorConfig();
+    const dynamicConcurrency = {
+      enabled: true,
+      updateIntervalMs: 1_800_000,
+      windowMs: 3_600_000,
+      percentile: 95,
+      tiers: [
+        { usageRatePercent: 10, concurrency: 5 },
+        { usageRatePercent: 30, concurrency: 2 },
+        { usageRatePercent: 100, concurrency: 1 },
+      ],
+    };
+    const targets = base.targets.map((target) =>
+      target.id === "ark"
+        ? Object.assign({}, target, {
+            models: [{ endpoint: "ep-dyn", maxConcurrency: 3, dynamicConcurrency }],
+          })
+        : target,
+    );
     const config = {
-      ...defaultAggregatorConfig(),
+      ...base,
+      targets,
       quota: {
         enabled: true,
         concurrencyEnabled: true,
@@ -183,21 +203,14 @@ describe("secrets", () => {
         safetyRatio: 0.85,
         outputReserveTokens: 4096,
         groups: [],
-        dynamicConcurrency: {
-          enabled: true,
-          updateIntervalMs: 1_800_000,
-          windowMs: 3_600_000,
-          percentile: 95,
-          tiers: [
-            { usageRatePercent: 10, concurrency: 5 },
-            { usageRatePercent: 30, concurrency: 2 },
-            { usageRatePercent: 100, concurrency: 1 },
-          ],
-        },
       },
     };
     const runtime = buildRuntimeSnapshot(config, {});
-    expect(runtime.quota?.dynamicConcurrency).toEqual(config.quota.dynamicConcurrency);
+    const ark = runtime.targets.find((target) => target.id === "ark") as {
+      modelDynamicConcurrency?: Record<string, unknown>;
+    };
+    expect(ark?.modelDynamicConcurrency).toEqual({ "ep-dyn": dynamicConcurrency });
+    expect(runtime.quota).not.toHaveProperty("dynamicConcurrency");
   });
 });
 

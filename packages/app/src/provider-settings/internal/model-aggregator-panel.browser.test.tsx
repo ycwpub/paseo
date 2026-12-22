@@ -1253,39 +1253,66 @@ it("paginates target model config rows ten per page and searches by model fields
   });
 });
 
-it("edits and saves dynamic concurrency tiers from the quota card", async () => {
-  mountPanel();
+it("edits and saves per-model dynamic concurrency tiers from the target page", async () => {
+  const ferryWithModel = {
+    ...ferryTarget,
+    models: [{ endpoint: "ferry-dyn", maxConcurrency: 3 }],
+  };
+  const dynamicStatus: ModelAggregatorStatus = {
+    ...statusFixture,
+    config: {
+      ...statusFixture.config!,
+      targets: [arkTarget, ferryWithModel],
+      quota: {
+        enabled: true,
+        concurrencyEnabled: true,
+        maxWaitMs: 60_000,
+        safetyRatio: 0.85,
+        outputReserveTokens: 4096,
+        groups: [],
+      },
+    },
+    targets: [
+      { ...arkTarget, secretConfigured: true },
+      { ...ferryWithModel, secretConfigured: false },
+    ],
+  };
+  fixture.request.mockImplementation(async () => ({ result: dynamicStatus, error: null }));
+  mount(<ModelAggregatorTargetPage serverId="test" targetId="ferry" />);
   await waitFor(() =>
-    expect((screen.getByTestId("aggregator-port") as HTMLInputElement).value).toBe("8791"),
+    expect((screen.getByTestId("agg-target-name") as HTMLInputElement).value).toBe("Ferry"),
   );
-  expect(screen.queryByTestId("aggregator-dynamic-interval")).toBeNull();
-  await page.getByTestId("aggregator-concurrency-enabled").click();
-  await page.getByTestId("aggregator-dynamic-toggle").click();
+  expect(screen.queryByTestId("agg-model-0-dynamic-interval")).toBeNull();
+  await page.getByTestId("agg-model-0-dynamic-toggle").click();
   await waitFor(() =>
-    expect((screen.getByTestId("aggregator-dynamic-interval") as HTMLInputElement).value).toBe(
+    expect((screen.getByTestId("agg-model-0-dynamic-interval") as HTMLInputElement).value).toBe(
       "60",
     ),
   );
-  expect((screen.getByTestId("aggregator-dynamic-window") as HTMLInputElement).value).toBe("60");
-  expect((screen.getByTestId("aggregator-dynamic-percentile") as HTMLInputElement).value).toBe(
+  expect((screen.getByTestId("agg-model-0-dynamic-window") as HTMLInputElement).value).toBe("60");
+  expect((screen.getByTestId("agg-model-0-dynamic-percentile") as HTMLInputElement).value).toBe(
     "90",
   );
-  expect((screen.getByTestId("aggregator-dynamic-tier-rate-0") as HTMLInputElement).value).toBe(
+  expect((screen.getByTestId("agg-model-0-dynamic-tier-rate-0") as HTMLInputElement).value).toBe(
     "10",
   );
-  await page.getByTestId("aggregator-dynamic-tier-concurrency-0").fill("4");
-  await page.getByTestId("aggregator-dynamic-add-tier").click();
-  await waitFor(() => expect(screen.getByTestId("aggregator-dynamic-tier-rate-4")).toBeTruthy());
-  await page.getByTestId("aggregator-dynamic-tier-rate-4").fill("100");
-  await page.getByTestId("aggregator-dynamic-tier-concurrency-4").fill("1");
-  await page.getByTestId("aggregator-dynamic-remove-tier-3").click();
-  await page.getByTestId("aggregator-save").click();
+  await page.getByTestId("agg-model-0-dynamic-tier-concurrency-0").fill("4");
+  await page.getByTestId("agg-model-0-dynamic-add-tier").click();
+  await waitFor(() => expect(screen.getByTestId("agg-model-0-dynamic-tier-rate-4")).toBeTruthy());
+  await page.getByTestId("agg-model-0-dynamic-tier-rate-4").fill("100");
+  await page.getByTestId("agg-model-0-dynamic-tier-concurrency-4").fill("1");
+  await page.getByTestId("agg-model-0-dynamic-remove-tier-3").click();
+  await page.getByTestId("agg-target-save").click();
   await waitFor(() =>
     expect(fixture.request.mock.calls.some((call) => call[0]?.type === "save")).toBe(true),
   );
   const saveCall = fixture.request.mock.calls.find((call) => call[0]?.type === "save");
-  expect(saveCall?.[0].config.quota).toMatchObject({
-    concurrencyEnabled: true,
+  const savedFerry = saveCall?.[0].config.targets.find(
+    (target: { id: string }) => target.id === "ferry",
+  );
+  expect(savedFerry.models[0]).toMatchObject({
+    endpoint: "ferry-dyn",
+    maxConcurrency: 3,
     dynamicConcurrency: {
       enabled: true,
       updateIntervalMs: 3_600_000,
@@ -1299,6 +1326,17 @@ it("edits and saves dynamic concurrency tiers from the quota card", async () => 
       ],
     },
   });
+  expect(saveCall?.[0].config.quota).not.toHaveProperty("dynamicConcurrency");
+});
+
+it("does not render global dynamic concurrency tiers in the quota card", async () => {
+  mountPanel();
+  await waitFor(() =>
+    expect((screen.getByTestId("aggregator-port") as HTMLInputElement).value).toBe("8791"),
+  );
+  expect(screen.getByTestId("aggregator-concurrency-enabled")).toBeTruthy();
+  expect(screen.queryByTestId("aggregator-dynamic-toggle")).toBeNull();
+  expect(screen.queryByTestId("aggregator-dynamic-interval")).toBeNull();
 });
 
 it("shows port validation and stays usable at a narrow viewport", async () => {

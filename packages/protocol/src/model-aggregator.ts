@@ -82,6 +82,31 @@ export const AggregatorModelMappingSchema = z.object({
 });
 export type AggregatorModelMapping = z.infer<typeof AggregatorModelMappingSchema>;
 
+export const AggregatorConcurrencyTierSchema = z.object({
+  /** Inclusive upper bound of per-minute token usage rate, in percent. */
+  usageRatePercent: z.number().min(0).max(100),
+  /** Model task concurrency granted while usage rate stays within this tier. */
+  concurrency: z.number().int().min(1).max(MODEL_AGGREGATOR_MAX_MODEL_CONCURRENCY),
+});
+export type AggregatorConcurrencyTier = z.infer<typeof AggregatorConcurrencyTierSchema>;
+
+export const AggregatorDynamicConcurrencySchema = z.object({
+  enabled: z.boolean().optional(),
+  /** How often the tier is recalculated from the previous window's p90 usage rate. */
+  updateIntervalMs: z.number().int().min(1000).max(MODEL_AGGREGATOR_MAX_QUOTA_WAIT_MS).optional(),
+  /** Historical window used for the scheduled p90 calculation. */
+  windowMs: z.number().int().min(1000).max(MODEL_AGGREGATOR_MAX_QUOTA_WAIT_MS).optional(),
+  /** Percentile of per-minute usage rate samples used by the scheduled update. */
+  percentile: z.number().min(1).max(100).optional(),
+  /** Ascending usage-rate thresholds; higher tiers must not grant more concurrency. */
+  tiers: z
+    .array(AggregatorConcurrencyTierSchema)
+    .min(1)
+    .max(MODEL_AGGREGATOR_MAX_DYNAMIC_CONCURRENCY_TIERS)
+    .optional(),
+});
+export type AggregatorDynamicConcurrency = z.infer<typeof AggregatorDynamicConcurrencySchema>;
+
 export const AggregatorTargetModelSchema = z.object({
   // Upstream model id (Ark endpoint, Ferry model id, ...).
   endpoint: z.string().min(1).max(512),
@@ -93,6 +118,8 @@ export const AggregatorTargetModelSchema = z.object({
   // Optional per-model limits; blank/absent means unlimited.
   tokensPerMinute: z.number().int().min(1).max(100_000_000).optional(),
   maxConcurrency: z.number().int().min(1).max(MODEL_AGGREGATOR_MAX_MODEL_CONCURRENCY).optional(),
+  // Per-model dynamic concurrency tiers derived from this model's TPM usage rate.
+  dynamicConcurrency: AggregatorDynamicConcurrencySchema.optional(),
   // Optional supported reasoning levels for this model.
   reasoningEfforts: z.array(z.string().min(1).max(64)).max(20).optional(),
   // Ordering in the aggregated /v1/models list; lower comes first, ties keep original order.
@@ -220,45 +247,6 @@ export const AggregatorQuotaGroupSchema = z.object({
 });
 export type AggregatorQuotaGroup = z.infer<typeof AggregatorQuotaGroupSchema>;
 
-export const AggregatorConcurrencyTierSchema = z.object({
-  /** Inclusive upper bound of per-minute token usage rate, in percent. */
-  usageRatePercent: z.number().min(0).max(100),
-  /** Model task concurrency granted while usage rate stays within this tier. */
-  concurrency: z.number().int().min(1).max(MODEL_AGGREGATOR_MAX_MODEL_CONCURRENCY),
-});
-export type AggregatorConcurrencyTier = z.infer<typeof AggregatorConcurrencyTierSchema>;
-
-export const AggregatorDynamicConcurrencySchema = z.object({
-  enabled: z.boolean().default(false),
-  /** How often the tier is recalculated from the previous window's p90 usage rate. */
-  updateIntervalMs: z
-    .number()
-    .int()
-    .min(1000)
-    .max(MODEL_AGGREGATOR_MAX_QUOTA_WAIT_MS)
-    .default(MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_UPDATE_INTERVAL_MS),
-  /** Historical window used for the scheduled p90 calculation. */
-  windowMs: z
-    .number()
-    .int()
-    .min(1000)
-    .max(MODEL_AGGREGATOR_MAX_QUOTA_WAIT_MS)
-    .default(MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_WINDOW_MS),
-  /** Percentile of per-minute usage rate samples used by the scheduled update. */
-  percentile: z
-    .number()
-    .min(1)
-    .max(100)
-    .default(MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_PERCENTILE),
-  /** Ascending usage-rate thresholds; higher tiers must not grant more concurrency. */
-  tiers: z
-    .array(AggregatorConcurrencyTierSchema)
-    .min(1)
-    .max(MODEL_AGGREGATOR_MAX_DYNAMIC_CONCURRENCY_TIERS)
-    .default([...MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_TIERS]),
-});
-export type AggregatorDynamicConcurrency = z.infer<typeof AggregatorDynamicConcurrencySchema>;
-
 export const AggregatorQuotaSchema = z.object({
   enabled: z.boolean(),
   // Global switch for model task concurrency; has no effect unless a model
@@ -267,7 +255,8 @@ export const AggregatorQuotaSchema = z.object({
   // Who owns the model concurrency token: aggregator enforces a request-level
   // lock; client (Paseo) acquires it per agent turn through the coordinator.
   concurrencyOwner: z.enum(["aggregator", "client"]).optional(),
-  // Derive model task concurrency from per-minute token usage rate tiers.
+  // Legacy global dynamic concurrency; kept for parsing old configs and ignored.
+  // Dynamic concurrency is configured per model on target.models[].dynamicConcurrency.
   dynamicConcurrency: AggregatorDynamicConcurrencySchema.optional(),
   maxWaitMs: z
     .number()

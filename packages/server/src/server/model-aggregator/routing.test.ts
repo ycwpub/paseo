@@ -348,9 +348,30 @@ describe("validateAggregatorConfig quota", () => {
     expect(() => validateAggregatorConfig(badUrl)).toThrow(/http\/https/);
   });
 
-  it("accepts dynamic concurrency tiers and fills their defaults", () => {
-    const config = {
-      ...withQuota(),
+  it("accepts per-model dynamic concurrency tiers and fills their defaults", () => {
+    const baseConfig = withQuota();
+    const targets = baseConfig.targets.map((target) =>
+      target.id === "ferry"
+        ? Object.assign({}, target, {
+            models: [
+              {
+                endpoint: "ferry-dyn",
+                dynamicConcurrency: {
+                  enabled: true,
+                  tiers: [
+                    { usageRatePercent: 10, concurrency: 5 },
+                    { usageRatePercent: 30, concurrency: 2 },
+                    { usageRatePercent: 100, concurrency: 1 },
+                  ],
+                },
+              },
+            ],
+          })
+        : target,
+    );
+    const configWithQuota = {
+      ...baseConfig,
+      targets,
       quota: {
         enabled: true,
         maxWaitMs: 60_000,
@@ -358,18 +379,12 @@ describe("validateAggregatorConfig quota", () => {
         outputReserveTokens: 4096,
         groups: [{ id: "g1", name: "Ark 额度", tpm: 100_000 }],
         concurrencyEnabled: true,
-        dynamicConcurrency: {
-          enabled: true,
-          tiers: [
-            { usageRatePercent: 10, concurrency: 5 },
-            { usageRatePercent: 30, concurrency: 2 },
-            { usageRatePercent: 100, concurrency: 1 },
-          ],
-        },
       },
     };
-    const validated = validateAggregatorConfig(config);
-    expect(validated.quota?.dynamicConcurrency).toMatchObject({
+    const validated = validateAggregatorConfig(configWithQuota);
+    const ferry = validated.targets.find((target) => target.id === "ferry")!;
+    const model = ferry.models?.[0];
+    expect(typeof model === "object" ? model.dynamicConcurrency : undefined).toMatchObject({
       enabled: true,
       updateIntervalMs: 3_600_000,
       windowMs: 3_600_000,
@@ -382,7 +397,7 @@ describe("validateAggregatorConfig quota", () => {
     });
   });
 
-  it("rejects invalid dynamic concurrency settings", () => {
+  it("rejects invalid per-model dynamic concurrency settings", () => {
     const cleanQuota = () => ({
       enabled: true,
       maxWaitMs: 60_000,
@@ -390,24 +405,39 @@ describe("validateAggregatorConfig quota", () => {
       outputReserveTokens: 4096,
       groups: [{ id: "g1", name: "Ark 额度", tpm: 100_000 }],
     });
-    const dynamic = (overrides: Record<string, unknown> = {}) => ({
-      ...withQuota(),
-      quota: {
-        ...cleanQuota(),
-        concurrencyEnabled: true,
-        dynamicConcurrency: {
-          enabled: true,
-          tiers: [{ usageRatePercent: 10, concurrency: 5 }],
-          ...overrides,
+    const dynamic = (
+      overrides: Record<string, unknown> = {},
+      { concurrencyEnabled = true }: { concurrencyEnabled?: boolean } = {},
+    ) => {
+      const baseConfig = withQuota();
+      const targets = baseConfig.targets.map((target) =>
+        target.id === "ferry"
+          ? Object.assign({}, target, {
+              models: [
+                {
+                  endpoint: "ferry-dyn",
+                  dynamicConcurrency: {
+                    enabled: true,
+                    tiers: [{ usageRatePercent: 10, concurrency: 5 }],
+                    ...overrides,
+                  },
+                },
+              ],
+            })
+          : target,
+      );
+      return {
+        ...baseConfig,
+        targets,
+        quota: {
+          ...cleanQuota(),
+          ...(concurrencyEnabled ? { concurrencyEnabled: true } : {}),
         },
-      },
-    });
-    expect(() =>
-      validateAggregatorConfig({
-        ...withQuota(),
-        quota: { ...cleanQuota(), dynamicConcurrency: { enabled: true } },
-      }),
-    ).toThrow(/需先启用任务并发度/);
+      };
+    };
+    expect(() => validateAggregatorConfig(dynamic({}, { concurrencyEnabled: false }))).toThrow(
+      /需先启用任务并发度/,
+    );
     expect(() =>
       validateAggregatorConfig(
         dynamic({
@@ -428,6 +458,22 @@ describe("validateAggregatorConfig quota", () => {
         }),
       ),
     ).toThrow(/并发令牌不增/);
+  });
+
+  it("ignores legacy global dynamic concurrency in favor of per-model config", () => {
+    const config = validateAggregatorConfig({
+      ...withQuota(),
+      quota: {
+        enabled: true,
+        maxWaitMs: 60_000,
+        safetyRatio: 0.85,
+        outputReserveTokens: 4096,
+        groups: [{ id: "g1", name: "Ark 额度", tpm: 100_000 }],
+        concurrencyEnabled: true,
+        dynamicConcurrency: { enabled: true, tiers: [{ usageRatePercent: 10, concurrency: 5 }] },
+      },
+    });
+    expect(config.quota?.concurrencyEnabled).toBe(true);
   });
 });
 

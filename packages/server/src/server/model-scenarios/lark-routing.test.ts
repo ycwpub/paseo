@@ -803,9 +803,85 @@ describe("Lark model routing adapter", () => {
         scenarios,
       ),
     ).toBeNull();
+    expect(
+      inferModelScenarioRoute(
+        {
+          provider: "a",
+          cwd: "/p",
+          labels: { forkSourceScheduleId: "sched-1", forkSourceTaskType: "schedule" },
+          config: { model: "high", providerOptions: {} },
+        },
+        scenarios,
+      ),
+    ).toBeNull();
+    expect(
+      inferModelScenarioRoute(
+        {
+          provider: "a",
+          cwd: "/p",
+          labels: { "paseo.schedule-id": "sched-1" },
+          config: { model: "high", providerOptions: {} },
+        },
+        scenarios,
+      ),
+    ).toBeNull();
     inferred.stop();
     routing.stop();
   });
+
+  it.each(["run", "stream"] as const)(
+    "%s keeps a forked schedule agent without routing label on its configured model when its lock times out",
+    async (kind) => {
+      const scenarios = [
+        {
+          id: "default",
+          name: "默认",
+          provider: "a",
+          model: "high",
+          thinkingOptionId: null,
+          models,
+        },
+      ];
+      const { agent, manager } = fixture();
+      delete agent.labels[MODEL_ROUTING_LABEL];
+      agent.labels.forkSourceScheduleId = "sched-1";
+      const lockTimeout = new Error(
+        'Timed out waiting for model concurrency lock "turn:model:high"',
+      );
+      manager.runAgent.mockRejectedValue(lockTimeout);
+      Object.assign(manager, {
+        streamAgent: vi.fn(() => ({
+          [Symbol.asyncIterator]: () => ({
+            next: () => Promise.reject(lockTimeout),
+          }),
+        })),
+      });
+      const inferred = new LarkModelRouting(manager as unknown as AgentManager, () => scenarios, {
+        inferRoute: (candidate) => inferModelScenarioRoute(candidate, scenarios),
+        probe: async () => {},
+      });
+      try {
+        if (kind === "run") {
+          await expect(inferred.manager.runAgent(agent.id, "request")).rejects.toThrow(
+            /Timed out waiting for model concurrency lock/,
+          );
+          expect(manager.runAgent).toHaveBeenCalledTimes(1);
+        } else {
+          const consume = async () => {
+            for await (const _event of inferred.manager.streamAgent(agent.id, "request")) {
+              /* consume */
+            }
+          };
+          await expect(consume()).rejects.toThrow(/Timed out waiting for model concurrency lock/);
+          expect(manager.streamAgent).toHaveBeenCalledTimes(1);
+        }
+        expect(manager.setAgentModel).not.toHaveBeenCalled();
+        expect(manager.switchAgentProvider).not.toHaveBeenCalled();
+      } finally {
+        inferred.stop();
+      }
+    },
+  );
 
   function deferredChain() {
     let resolve!: (outcome: ArkOverloadRetryOutcome) => void;

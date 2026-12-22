@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildSavePayload,
   createDefaultFormState,
+  createEmptyModel,
   createEmptyRoute,
   createEmptyTarget,
   formFromStatus,
@@ -19,14 +20,8 @@ function modelDraft(
   patch: Partial<AggregatorTargetModelDraft> = {},
 ): AggregatorTargetModelDraft {
   return {
+    ...createEmptyModel(),
     endpoint,
-    modelName: "",
-    displayName: "",
-    contextWindow: "",
-    tokensPerMinute: "",
-    maxConcurrency: "",
-    reasoningEfforts: "",
-    priority: "",
     ...patch,
   };
 }
@@ -549,72 +544,110 @@ describe("aggregator form model", () => {
     expect(roundTripped.quotaCoordinatorSecretInput).toBe("");
   });
 
-  it("builds, validates and round-trips dynamic concurrency tiers", () => {
+  it("builds, validates and round-trips per-model dynamic concurrency tiers", () => {
     const form = validForm();
     form.quotaEnabled = true;
     form.quotaConcurrencyEnabled = true;
-    form.quotaDynamicConcurrencyEnabled = true;
-    form.quotaDynamicUpdateIntervalMinutes = "30";
-    form.quotaDynamicWindowMinutes = "120";
-    form.quotaDynamicPercentile = "95";
-    form.quotaDynamicTiers = [
+    const target = form.targets[0]!;
+    const dynamicTiers = [
       { usageRatePercent: "10", concurrency: "5" },
       { usageRatePercent: "25", concurrency: "2" },
       { usageRatePercent: "100", concurrency: "1" },
     ];
+    target.models = [
+      modelDraft("ep-dyn", {
+        tokensPerMinute: "1000",
+        maxConcurrency: "3",
+        dynamicConcurrencyEnabled: true,
+        dynamicUpdateIntervalMinutes: "30",
+        dynamicWindowMinutes: "120",
+        dynamicPercentile: "95",
+        dynamicTiers,
+      }),
+      modelDraft("ep-static", { maxConcurrency: "2" }),
+    ];
     expect(validateForm(form)).toEqual([]);
     const { config } = buildSavePayload(form);
-    expect(config.quota?.dynamicConcurrency).toEqual({
-      enabled: true,
-      updateIntervalMs: 1_800_000,
-      windowMs: 7_200_000,
-      percentile: 95,
-      tiers: [
-        { usageRatePercent: 10, concurrency: 5 },
-        { usageRatePercent: 25, concurrency: 2 },
-        { usageRatePercent: 100, concurrency: 1 },
-      ],
-    });
+    expect(config.quota).not.toHaveProperty("dynamicConcurrency");
+    expect(config.targets[0]!.models).toEqual([
+      {
+        endpoint: "ep-dyn",
+        tokensPerMinute: 1000,
+        maxConcurrency: 3,
+        dynamicConcurrency: {
+          enabled: true,
+          updateIntervalMs: 1_800_000,
+          windowMs: 7_200_000,
+          percentile: 95,
+          tiers: [
+            { usageRatePercent: 10, concurrency: 5 },
+            { usageRatePercent: 25, concurrency: 2 },
+            { usageRatePercent: 100, concurrency: 1 },
+          ],
+        },
+      },
+      { endpoint: "ep-static", maxConcurrency: 2 },
+    ]);
     const roundTripped = formFromStatus({
       config,
       targets: [],
       quotaSecretConfigured: false,
     } as unknown as ModelAggregatorStatus);
-    expect(roundTripped.quotaDynamicConcurrencyEnabled).toBe(true);
-    expect(roundTripped.quotaDynamicUpdateIntervalMinutes).toBe("30");
-    expect(roundTripped.quotaDynamicWindowMinutes).toBe("120");
-    expect(roundTripped.quotaDynamicPercentile).toBe("95");
-    expect(roundTripped.quotaDynamicTiers).toEqual(form.quotaDynamicTiers);
+    const models = roundTripped.targets[0]!.models;
+    expect(models[0]).toMatchObject({
+      dynamicConcurrencyEnabled: true,
+      dynamicUpdateIntervalMinutes: "30",
+      dynamicWindowMinutes: "120",
+      dynamicPercentile: "95",
+      dynamicTiers,
+    });
+    expect(models[1]!.dynamicConcurrencyEnabled).toBe(false);
 
     const withoutConcurrency = validForm();
-    withoutConcurrency.quotaDynamicConcurrencyEnabled = true;
-    expect(validateForm(withoutConcurrency).map((issue) => issue.field)).toContain(
-      "quotaDynamicConcurrency",
-    );
+    withoutConcurrency.targets[0]!.models = [
+      modelDraft("ep-dyn", { dynamicConcurrencyEnabled: true }),
+    ];
+    expect(
+      validateForm(withoutConcurrency).some((issue) =>
+        issue.message.includes("需先启用任务并发度"),
+      ),
+    ).toBe(true);
 
     const badTiers = validForm();
     badTiers.quotaConcurrencyEnabled = true;
-    badTiers.quotaDynamicConcurrencyEnabled = true;
-    badTiers.quotaDynamicTiers = [
-      { usageRatePercent: "20", concurrency: "2" },
-      { usageRatePercent: "10", concurrency: "3" },
+    badTiers.targets[0]!.models = [
+      modelDraft("ep-dyn", {
+        dynamicConcurrencyEnabled: true,
+        dynamicTiers: [
+          { usageRatePercent: "20", concurrency: "2" },
+          { usageRatePercent: "10", concurrency: "3" },
+        ],
+      }),
     ];
-    const tierFields = validateForm(badTiers)
-      .filter((issue) => issue.field === "quotaDynamicTiers")
-      .map((issue) => issue.message);
-    expect(tierFields.join(";")).toMatch(/严格递增/);
-    expect(tierFields.join(";")).toMatch(/并发令牌不增/);
+    const tierMessages = validateForm(badTiers)
+      .filter((issue) => issue.field.endsWith(":dynamicConcurrency"))
+      .map((issue) => issue.message)
+      .join(";");
+    expect(tierMessages).toMatch(/严格递增/);
+    expect(tierMessages).toMatch(/并发令牌不增/);
 
     const badScalars = validForm();
     badScalars.quotaConcurrencyEnabled = true;
-    badScalars.quotaDynamicConcurrencyEnabled = true;
-    badScalars.quotaDynamicUpdateIntervalMinutes = "0";
-    badScalars.quotaDynamicWindowMinutes = "99999";
-    badScalars.quotaDynamicPercentile = "101";
-    const scalarFields = validateForm(badScalars).map((issue) => issue.field);
-    expect(scalarFields).toContain("quotaDynamicUpdateIntervalMinutes");
-    expect(scalarFields).toContain("quotaDynamicWindowMinutes");
-    expect(scalarFields).toContain("quotaDynamicPercentile");
+    badScalars.targets[0]!.models = [
+      modelDraft("ep-dyn", {
+        dynamicConcurrencyEnabled: true,
+        dynamicUpdateIntervalMinutes: "0",
+        dynamicWindowMinutes: "99999",
+        dynamicPercentile: "101",
+      }),
+    ];
+    const scalarMessages = validateForm(badScalars)
+      .filter((issue) => issue.field.endsWith(":dynamicConcurrency"))
+      .map((issue) => issue.message)
+      .join(";");
+    expect(scalarMessages).toMatch(/更新间隔/);
+    expect(scalarMessages).toMatch(/统计窗口/);
+    expect(scalarMessages).toMatch(/分位/);
   });
 
   it("parses legacy multiline helpers", () => {

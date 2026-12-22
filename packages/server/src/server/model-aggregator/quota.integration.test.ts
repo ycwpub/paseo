@@ -1390,6 +1390,19 @@ describe("aggregator model task concurrency", () => {
           auth: { type: "bearer", secret: "upstream-key" },
           modelQuotas: { "ep-dyn": 100 },
           modelConcurrency: { "ep-dyn": 3 },
+          modelDynamicConcurrency: {
+            "ep-dyn": {
+              enabled: true,
+              updateIntervalMs: 600_000,
+              windowMs: 600_000,
+              percentile: 90,
+              tiers: [
+                { usageRatePercent: 10, concurrency: 5 },
+                { usageRatePercent: 30, concurrency: 2 },
+                { usageRatePercent: 100, concurrency: 1 },
+              ],
+            },
+          },
         },
       ],
       routes: [
@@ -1412,17 +1425,6 @@ describe("aggregator model task concurrency", () => {
         safetyRatio: 1,
         outputReserveTokens: 10,
         groups: [],
-        dynamicConcurrency: {
-          enabled: true,
-          updateIntervalMs: 600_000,
-          windowMs: 600_000,
-          percentile: 90,
-          tiers: [
-            { usageRatePercent: 10, concurrency: 5 },
-            { usageRatePercent: 30, concurrency: 2 },
-            { usageRatePercent: 100, concurrency: 1 },
-          ],
-        },
       },
       coordination: {
         enabled: true,
@@ -1517,6 +1519,20 @@ describe("aggregator model task concurrency", () => {
           wireApis: ["responses"],
           auth: { type: "bearer", secret: "upstream-key" },
           modelQuotas: { "ep-p90": 1000 },
+          modelDynamicConcurrency: {
+            "ep-p90": {
+              enabled: true,
+              updateIntervalMs: 1000,
+              windowMs: 60_000,
+              percentile: 90,
+              tiers: [
+                { usageRatePercent: 10, concurrency: 5 },
+                { usageRatePercent: 20, concurrency: 3 },
+                { usageRatePercent: 30, concurrency: 2 },
+                { usageRatePercent: 100, concurrency: 1 },
+              ],
+            },
+          },
         },
       ],
       routes: [
@@ -1539,18 +1555,6 @@ describe("aggregator model task concurrency", () => {
         safetyRatio: 1,
         outputReserveTokens: 10,
         groups: [],
-        dynamicConcurrency: {
-          enabled: true,
-          updateIntervalMs: 1000,
-          windowMs: 60_000,
-          percentile: 90,
-          tiers: [
-            { usageRatePercent: 10, concurrency: 5 },
-            { usageRatePercent: 20, concurrency: 3 },
-            { usageRatePercent: 30, concurrency: 2 },
-            { usageRatePercent: 100, concurrency: 1 },
-          ],
-        },
       },
       coordination: {
         enabled: true,
@@ -1614,6 +1618,107 @@ describe("aggregator model task concurrency", () => {
         "scheduled p90 update",
       );
       expect(Number(scheduleUpdate.usageRatePercent)).toBeLessThanOrEqual(10);
+    } finally {
+      await runner.close();
+      await mock.close();
+    }
+  }, 20000);
+
+  it("applies dynamic concurrency only to the model that enables it", async () => {
+    const mock = await startMockUpstream(async (_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(responsesSse(120));
+    });
+    const port = await freePort();
+    const secret = "coordination-secret";
+    const runtime = {
+      host: "127.0.0.1",
+      port,
+      maxBodyBytes: 1024 * 1024,
+      targets: [
+        {
+          id: "mock",
+          name: "Mock Ark",
+          baseUrl: `http://127.0.0.1:${mock.port}/v1`,
+          wireApis: ["responses"],
+          auth: { type: "bearer", secret: "upstream-key" },
+          modelQuotas: { "ep-a": 100, "ep-b": 100 },
+          modelConcurrency: { "ep-a": 3, "ep-b": 2 },
+          modelDynamicConcurrency: {
+            "ep-a": {
+              enabled: true,
+              updateIntervalMs: 600_000,
+              windowMs: 600_000,
+              percentile: 90,
+              tiers: [
+                { usageRatePercent: 10, concurrency: 5 },
+                { usageRatePercent: 100, concurrency: 1 },
+              ],
+            },
+          },
+        },
+      ],
+      routes: [
+        {
+          id: "r1",
+          name: "all",
+          enabled: true,
+          match: "wildcard",
+          pattern: "*",
+          priority: 100,
+          targetId: "mock",
+        },
+      ],
+      defaultTargetId: "mock",
+      quota: {
+        enabled: true,
+        concurrencyEnabled: true,
+        concurrencyOwner: "client",
+        maxWaitMs: 2000,
+        safetyRatio: 1,
+        outputReserveTokens: 10,
+        groups: [],
+      },
+      coordination: {
+        enabled: true,
+        secret,
+        fallbackLocal: true,
+        lockWaitMs: 1000,
+        tpmWaitMs: 1000,
+      },
+    };
+    const runner = await startRunner({ runtime, env: { AGGREGATOR_USAGE_BUCKET_MS: "50" } });
+    try {
+      const readGrants = async () => {
+        const response = await fetch(`${runner.baseUrl}/model/control/concurrency`, {
+          headers: { authorization: `Bearer ${secret}` },
+        });
+        expect(response.status).toBe(200);
+        return (await response.json()) as {
+          models: Array<{ key: string; limit: number; models: string[] }>;
+        };
+      };
+      expect((await readGrants()).models).toEqual([
+        { key: "turn:model:ep-a", limit: 3, models: ["ep-a"] },
+        { key: "turn:model:ep-b", limit: 2, models: ["ep-b"] },
+      ]);
+      const response = await fetch(
+        `${runner.baseUrl}/v1/responses`,
+        POST_JSON({ model: "ep-a", input: "hi" }),
+      );
+      expect(response.status).toBe(200);
+      await response.text();
+      await runner.waitForLog(
+        (entry) =>
+          entry.msg === "dynamic concurrency downgrade" &&
+          entry.key === "turn:model:ep-a" &&
+          entry.limit === 1,
+        "dynamic concurrency downgrade for ep-a",
+      );
+      expect((await readGrants()).models).toEqual([
+        { key: "turn:model:ep-a", limit: 1, models: ["ep-a"] },
+        { key: "turn:model:ep-b", limit: 2, models: ["ep-b"] },
+      ]);
     } finally {
       await runner.close();
       await mock.close();

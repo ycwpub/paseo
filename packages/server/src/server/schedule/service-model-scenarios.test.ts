@@ -114,6 +114,9 @@ describe("ScheduleService model scenarios", () => {
         model: "haiku",
         thinkingOptionId: "high",
       });
+      expect(manager.getAgent(first.agentId!)?.labels?.["lark.modelRouting"]).toContain(
+        '"modelScenarioId":"daily"',
+      );
 
       scenarios[0] = { ...scenarios[0]!, model: "sonnet", thinkingOptionId: "low" };
       await service.runOnce(created.id);

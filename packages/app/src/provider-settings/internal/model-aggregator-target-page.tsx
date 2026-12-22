@@ -31,6 +31,7 @@ import {
   type ActionFeedback,
 } from "./model-aggregator-host";
 import { ChoiceButton, SourceTypeBadge, TextField } from "./model-aggregator-controls";
+import { ModelDynamicConcurrencyFields } from "./model-aggregator-model-dynamic-concurrency";
 import { MODEL_LIST_PAGE_SIZE, ModelListPager, paginateModelList } from "./model-list-pagination";
 import {
   buildModelAggregatorSettingsRoute,
@@ -442,7 +443,9 @@ export function ModelAggregatorTargetPage({
 
   const handleTest = useCallback(async () => {
     if (!target) return;
-    const issues = validateTargetExtras(target);
+    const issues = validateTargetExtras(target, {
+      quotaConcurrencyEnabled: form?.quotaConcurrencyEnabled ?? true,
+    });
     if (issues.length > 0) {
       setFeedback({ tone: "error", text: issues[0]?.message ?? "目标配置校验未通过。" });
       return;
@@ -459,7 +462,7 @@ export function ModelAggregatorTargetPage({
     } else {
       setFeedback({ tone: "error", text: response.error ?? "目标测试失败。" });
     }
-  }, [host, target]);
+  }, [form, host, target]);
 
   const handlePullFerryModels = useCallback(async () => {
     if (!target || target.sourceType === "ark") return;
@@ -1010,6 +1013,12 @@ export function ModelAggregatorTargetPage({
               onChangeText={(value) => patchModel(index, { priority: value })}
               placeholder={target.matchPriority.trim() || "跟随来源优先级"}
               testID={`agg-model-priority-${index}`}
+            />
+            <ModelDynamicConcurrencyFields
+              model={model}
+              modelIndex={index}
+              styles={styles}
+              patch={(value) => patchModel(index, value)}
             />
           </View>
         ))}

@@ -1,5 +1,9 @@
 import {
   AggregatorConfigSchema,
+  MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_PERCENTILE,
+  MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_TIERS,
+  MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_UPDATE_INTERVAL_MS,
+  MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_WINDOW_MS,
   type AggregatorConfig,
   type AggregatorQuotaGroup,
   type AggregatorRoute,
@@ -31,6 +35,38 @@ export class AggregatorConfigError extends Error {
 }
 
 /** Parse + semantic validation. Returns a normalized config or throws with a Chinese, actionable message. */
+function normalizeModelDynamicConcurrency(
+  dynamic: AggregatorTargetModel["dynamicConcurrency"],
+): AggregatorTargetModel["dynamicConcurrency"] {
+  if (!dynamic) return undefined;
+  return {
+    enabled: dynamic.enabled ?? false,
+    updateIntervalMs:
+      dynamic.updateIntervalMs ?? MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_UPDATE_INTERVAL_MS,
+    windowMs: dynamic.windowMs ?? MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_WINDOW_MS,
+    percentile: dynamic.percentile ?? MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_PERCENTILE,
+    tiers: dynamic.tiers?.length
+      ? dynamic.tiers
+      : MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_TIERS.map((tier) => ({
+          usageRatePercent: tier.usageRatePercent,
+          concurrency: tier.concurrency,
+        })),
+  };
+}
+
+function normalizeTargetDynamicConcurrency(target: AggregatorTarget): AggregatorTarget {
+  if (!target.models?.length) return target;
+  return {
+    ...target,
+    models: target.models.map((entry) => {
+      if (typeof entry === "string" || !entry.dynamicConcurrency) return entry;
+      return Object.assign({}, entry, {
+        dynamicConcurrency: normalizeModelDynamicConcurrency(entry.dynamicConcurrency),
+      });
+    }),
+  };
+}
+
 export function validateAggregatorConfig(input: unknown): AggregatorConfig {
   const parsed = AggregatorConfigSchema.safeParse(input);
   if (!parsed.success) {
@@ -41,7 +77,10 @@ export function validateAggregatorConfig(input: unknown): AggregatorConfig {
       path,
     );
   }
-  const config = parsed.data;
+  const config: AggregatorConfig = {
+    ...parsed.data,
+    targets: parsed.data.targets.map(normalizeTargetDynamicConcurrency),
+  };
 
   if (!/^[A-Za-z0-9.\-:[\]]+$/u.test(config.host)) {
     throw new AggregatorConfigError("聚合代理监听地址格式无效。", "host");
@@ -151,26 +190,37 @@ function validateRouteQuotaGroups(config: AggregatorConfig, groupIds: Set<string
   }
 }
 
-function validateDynamicConcurrency(quota: NonNullable<AggregatorConfig["quota"]>): void {
-  const dynamic = quota.dynamicConcurrency;
-  if (!dynamic) return;
-  if (dynamic.enabled && !quota.concurrencyEnabled) {
-    throw new AggregatorConfigError("启用动态并发度前需先启用任务并发度。", "quota");
-  }
-  let previousPercent = -Infinity;
-  let previousConcurrency = Infinity;
-  for (const tier of dynamic.tiers) {
-    if (tier.usageRatePercent <= previousPercent) {
-      throw new AggregatorConfigError("动态并发度档位的 token 使用率上限必须严格递增。", "quota");
-    }
-    if (tier.concurrency > previousConcurrency) {
+function validateModelDynamicConcurrency(
+  target: AggregatorTarget,
+  concurrencyEnabled: boolean,
+): void {
+  for (const entry of targetModelEntries(target)) {
+    const dynamic = entry.dynamicConcurrency;
+    if (!dynamic) continue;
+    if (dynamic.enabled && !concurrencyEnabled) {
       throw new AggregatorConfigError(
-        "动态并发度档位必须随 token 使用率升高保持并发令牌不增。",
-        "quota",
+        `模型 ${entry.endpoint} 启用动态并发度前需先启用任务并发度。`,
+        "models",
       );
     }
-    previousPercent = tier.usageRatePercent;
-    previousConcurrency = tier.concurrency;
+    let previousPercent = -Infinity;
+    let previousConcurrency = Infinity;
+    for (const tier of dynamic.tiers ?? []) {
+      if (tier.usageRatePercent <= previousPercent) {
+        throw new AggregatorConfigError(
+          `模型 ${entry.endpoint} 的动态并发度档位 token 使用率上限必须严格递增。`,
+          "models",
+        );
+      }
+      if (tier.concurrency > previousConcurrency) {
+        throw new AggregatorConfigError(
+          `模型 ${entry.endpoint} 的动态并发度档位必须随 token 使用率升高保持并发令牌不增。`,
+          "models",
+        );
+      }
+      previousPercent = tier.usageRatePercent;
+      previousConcurrency = tier.concurrency;
+    }
   }
 }
 
@@ -179,7 +229,9 @@ function validateQuota(config: AggregatorConfig): void {
   const groupIds = quota ? assertUniqueQuotaGroups(quota.groups) : new Set<string>();
   if (quota) {
     validateCoordinatorSettings(quota, config.port);
-    validateDynamicConcurrency(quota);
+  }
+  for (const target of config.targets) {
+    validateModelDynamicConcurrency(target, quota?.concurrencyEnabled === true);
   }
   validateRouteQuotaGroups(config, groupIds);
 }

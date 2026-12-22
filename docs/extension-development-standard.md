@@ -1,5 +1,14 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-22 per-model-dynamic-concurrency-and-fork-routing
+
+1. 修复定时任务/分叉 Agent 缺少路由标签导致误匹配「默认」多模型场景的问题：`inferModelScenarioRoute` 对带 `forkSource*` 或 `paseo.schedule-*` 固定任务标签且缺少显式 `lark.modelRouting` 的 Agent 跳过场景推断，保持单模型并发锁等待，不再在锁超时后切到无并发限制的备用模型；定时任务正常创建的 Agent 仍携带 `lark.modelRouting` 标签并增加断言。
+2. 动态并发度改为模型级配置：协议在 `AggregatorTargetModelSchema` 增加可选 `dynamicConcurrency`（更新间隔、统计窗口、分位、档位），移除该 schema 内字段默认值改由服务端校验时补全以避免协议默认表生成器无法处理联合分支；全局 `quota.dynamicConcurrency` 仅保留兼容解析并被忽略。服务端校验逐模型检查启用前置条件、档位严格递增与并发令牌不增，错误信息带模型 endpoint；运行时快照改为每个目标输出 `modelDynamicConcurrency` 映射；聚合器运行器按目标+模型读取配置并分别生成并发授权与动态锁上限。App 移除额度卡片的全局动态并发度表单，在目标三级页面每个模型增加独立开关、更新间隔/统计窗口/分位与档位增删编辑，保存到 `targets[].models[].dynamicConcurrency`。
+
+Owned：`packages/protocol/src/{model-aggregator.ts,generated/validation/message-defaults.ts}`、`packages/server/src/server/model-aggregator/{routing.ts,routing.test.ts,store.ts,store.test.ts,aggregator-runner.mjs,runner-source.ts,quota.integration.test.ts}`、`packages/server/src/server/model-scenarios/{lark-routing.ts,lark-routing.test.ts}`、`packages/server/src/server/schedule/service-model-scenarios.test.ts`、`packages/app/src/provider-settings/internal/{model-aggregator-form.ts,model-aggregator-form.test.ts,model-aggregator-panel.tsx,model-aggregator-panel.browser.test.tsx,model-aggregator-target-page.tsx,model-aggregator-model-dynamic-concurrency.tsx}`、`packages/app/test-stubs/lucide-react-native.ts`（补齐浏览器测试依赖扫描缺失图标导出）、`docs/product-extensions/model-aggregator.md`、`docs/extension-development-standard.md`。
+
+验证：协议校验器重新生成并通过构建；server 定向单测 4 文件 91 项通过，额度集成测试 18 项通过（含仅启用动态并发度的模型降档、另一模型保持静态并发度）；app 表单单测 24 项与 Chromium 浏览器测试 28 项通过（含目标页 per-model 动态并发度保存且保存配置不含全局 `quota.dynamicConcurrency`、额度卡片不再渲染全局动态并发度控件）；`@getpaseo/protocol`、`@getpaseo/server`、`@getpaseo/app` typecheck 通过（server 构建需 `NODE_OPTIONS=--max-old-space-size=8192`）；改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。改动位于独立 worktree 分支 `feat/per-model-dynamic-concurrency-20261222`，未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-22 sidebar-select-all-workspaces
 
 侧边栏项目分组的「选择项目」入口改为「全选项目工作区」：点击后直接进入工作区批量选择模式，预选当前可见项目下的全部活动工作区（跳过已归档/归档中的工作区），之后可逐行取消勾选，再对所选工作区执行批量归档或删除；与「批量选择工作区」（空选进入）并存。原项目级批量选择（整项目批量归档/删除）入口及 `sidebar-project-bulk-archive` 模块移除，单项目归档/删除仍保留在项目行菜单；`useSidebarWorkspaceBulkArchiveStore.start` 支持传入初始选中键，`useSidebarWorkspaceBulkArchive` 新增 `startWithAll`。

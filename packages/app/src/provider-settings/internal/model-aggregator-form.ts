@@ -40,6 +40,11 @@ export interface AggregatorTargetModelDraft {
   contextWindow: string;
   tokensPerMinute: string;
   maxConcurrency: string;
+  dynamicConcurrencyEnabled: boolean;
+  dynamicUpdateIntervalMinutes: string;
+  dynamicWindowMinutes: string;
+  dynamicPercentile: string;
+  dynamicTiers: AggregatorDynamicConcurrencyTierDraft[];
   /** Comma-separated supported reasoning levels. */
   reasoningEfforts: string;
   /** Model list ordering priority; blank means the default 100. */
@@ -111,11 +116,6 @@ export interface AggregatorFormState {
   quotaMaxWaitMs: string;
   quotaSafetyRatio: string;
   quotaOutputReserveTokens: string;
-  quotaDynamicConcurrencyEnabled: boolean;
-  quotaDynamicUpdateIntervalMinutes: string;
-  quotaDynamicWindowMinutes: string;
-  quotaDynamicPercentile: string;
-  quotaDynamicTiers: AggregatorDynamicConcurrencyTierDraft[];
   quotaCoordinatorMode: AggregatorQuotaCoordinatorMode;
   quotaCoordinatorUrl: string;
   quotaCoordinatorServeHost: string;
@@ -139,6 +139,13 @@ export function secretRefForTarget(targetId: string): string {
 
 export const QUOTA_COORDINATOR_SECRET_REF = "quota-coordinator";
 
+export function defaultDynamicTierDrafts(): AggregatorDynamicConcurrencyTierDraft[] {
+  return MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_TIERS.map((tier) => ({
+    usageRatePercent: String(tier.usageRatePercent),
+    concurrency: String(tier.concurrency),
+  }));
+}
+
 export function createEmptyModel(): AggregatorTargetModelDraft {
   return {
     endpoint: "",
@@ -147,6 +154,13 @@ export function createEmptyModel(): AggregatorTargetModelDraft {
     contextWindow: "",
     tokensPerMinute: "",
     maxConcurrency: "",
+    dynamicConcurrencyEnabled: false,
+    dynamicUpdateIntervalMinutes: String(
+      MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_UPDATE_INTERVAL_MS / 60_000,
+    ),
+    dynamicWindowMinutes: String(MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_WINDOW_MS / 60_000),
+    dynamicPercentile: String(MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_PERCENTILE),
+    dynamicTiers: defaultDynamicTierDrafts(),
     reasoningEfforts: "",
     priority: "",
   };
@@ -227,18 +241,6 @@ export function createDefaultFormState(): AggregatorFormState {
     quotaMaxWaitMs: String(MODEL_AGGREGATOR_DEFAULT_QUOTA_MAX_WAIT_MS),
     quotaSafetyRatio: String(MODEL_AGGREGATOR_DEFAULT_QUOTA_SAFETY_RATIO),
     quotaOutputReserveTokens: String(MODEL_AGGREGATOR_DEFAULT_OUTPUT_RESERVE_TOKENS),
-    quotaDynamicConcurrencyEnabled: false,
-    quotaDynamicUpdateIntervalMinutes: String(
-      MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_UPDATE_INTERVAL_MS / 60_000,
-    ),
-    quotaDynamicWindowMinutes: String(
-      MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_WINDOW_MS / 60_000,
-    ),
-    quotaDynamicPercentile: String(MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_PERCENTILE),
-    quotaDynamicTiers: MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_TIERS.map((tier) => ({
-      usageRatePercent: String(tier.usageRatePercent),
-      concurrency: String(tier.concurrency),
-    })),
     quotaCoordinatorMode: "local",
     quotaCoordinatorUrl: "",
     quotaCoordinatorServeHost: "127.0.0.1",
@@ -414,6 +416,31 @@ function parseModelPriority(text: string): number | undefined {
   return Number.isInteger(value) ? value : undefined;
 }
 
+function dynamicConcurrencyFromModelDraft(
+  model: AggregatorTargetModelDraft,
+): AggregatorTargetModel["dynamicConcurrency"] {
+  if (!model.dynamicConcurrencyEnabled) return undefined;
+  const intervalMinutes = Number.parseInt(model.dynamicUpdateIntervalMinutes, 10);
+  const windowMinutes = Number.parseInt(model.dynamicWindowMinutes, 10);
+  const percentile = Number.parseFloat(model.dynamicPercentile);
+  return {
+    enabled: true,
+    updateIntervalMs: Number.isFinite(intervalMinutes)
+      ? intervalMinutes * 60_000
+      : MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_UPDATE_INTERVAL_MS,
+    windowMs: Number.isFinite(windowMinutes)
+      ? windowMinutes * 60_000
+      : MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_WINDOW_MS,
+    percentile: Number.isFinite(percentile)
+      ? percentile
+      : MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_PERCENTILE,
+    tiers: model.dynamicTiers.map((tier) => ({
+      usageRatePercent: Number.parseFloat(tier.usageRatePercent),
+      concurrency: Number.parseInt(tier.concurrency, 10),
+    })),
+  };
+}
+
 function modelEntriesFromDraft(draft: AggregatorTargetDraft): AggregatorTargetModel[] {
   return draft.models
     .map((model) => {
@@ -422,6 +449,7 @@ function modelEntriesFromDraft(draft: AggregatorTargetDraft): AggregatorTargetMo
       const contextWindow = Number.parseInt(model.contextWindow, 10);
       const tokensPerMinute = Number.parseInt(model.tokensPerMinute, 10);
       const maxConcurrency = Number.parseInt(model.maxConcurrency, 10);
+      const dynamicConcurrency = dynamicConcurrencyFromModelDraft(model);
       const reasoningEfforts = parseReasoningEfforts(model.reasoningEfforts);
       const priority = parseModelPriority(model.priority);
       return {
@@ -431,6 +459,7 @@ function modelEntriesFromDraft(draft: AggregatorTargetDraft): AggregatorTargetMo
         ...(Number.isInteger(contextWindow) && contextWindow > 0 ? { contextWindow } : {}),
         ...(Number.isInteger(tokensPerMinute) && tokensPerMinute > 0 ? { tokensPerMinute } : {}),
         ...(Number.isInteger(maxConcurrency) && maxConcurrency > 0 ? { maxConcurrency } : {}),
+        ...(dynamicConcurrency ? { dynamicConcurrency } : {}),
         ...(reasoningEfforts ? { reasoningEfforts } : {}),
         ...(priority !== undefined ? { priority } : {}),
       } satisfies AggregatorTargetModel;
@@ -531,13 +560,6 @@ export function buildSavePayload(form: AggregatorFormState): {
   const outputReserveTokens = Number.parseInt(form.quotaOutputReserveTokens, 10);
   const coordinatorUrl = form.quotaCoordinatorUrl.trim();
   const servePort = Number.parseInt(form.quotaCoordinatorServePort, 10);
-  const dynamicIntervalMinutes = Number.parseInt(form.quotaDynamicUpdateIntervalMinutes, 10);
-  const dynamicWindowMinutes = Number.parseInt(form.quotaDynamicWindowMinutes, 10);
-  const dynamicPercentile = Number.parseFloat(form.quotaDynamicPercentile);
-  const dynamicTiers = form.quotaDynamicTiers.map((tier) => ({
-    usageRatePercent: Number.parseFloat(tier.usageRatePercent),
-    concurrency: Number.parseInt(tier.concurrency, 10),
-  }));
   const quota: NonNullable<AggregatorConfig["quota"]> = {
     enabled: form.quotaEnabled,
     concurrencyEnabled: form.quotaConcurrencyEnabled,
@@ -548,23 +570,6 @@ export function buildSavePayload(form: AggregatorFormState): {
     outputReserveTokens: Number.isFinite(outputReserveTokens)
       ? outputReserveTokens
       : MODEL_AGGREGATOR_DEFAULT_OUTPUT_RESERVE_TOKENS,
-    ...(form.quotaDynamicConcurrencyEnabled
-      ? {
-          dynamicConcurrency: {
-            enabled: true,
-            updateIntervalMs: Number.isFinite(dynamicIntervalMinutes)
-              ? dynamicIntervalMinutes * 60_000
-              : MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_UPDATE_INTERVAL_MS,
-            windowMs: Number.isFinite(dynamicWindowMinutes)
-              ? dynamicWindowMinutes * 60_000
-              : MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_WINDOW_MS,
-            percentile: Number.isFinite(dynamicPercentile)
-              ? dynamicPercentile
-              : MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_PERCENTILE,
-            tiers: dynamicTiers,
-          },
-        }
-      : {}),
     groups: [],
     ...(form.quotaCoordinatorMode === "client"
       ? {
@@ -608,7 +613,7 @@ function coordinatorModeFromQuota(
 }
 
 function dynamicTierDraftsFromConfig(
-  dynamic: NonNullable<AggregatorConfig["quota"]>["dynamicConcurrency"],
+  dynamic: AggregatorTargetModel["dynamicConcurrency"] | undefined,
 ): AggregatorDynamicConcurrencyTierDraft[] {
   const tiers = dynamic?.tiers?.length
     ? dynamic.tiers
@@ -620,7 +625,6 @@ function dynamicTierDraftsFromConfig(
 }
 
 function quotaLimitsDraftFromStatus(quota: AggregatorConfig["quota"]) {
-  const dynamic = quota?.dynamicConcurrency;
   return {
     quotaEnabled: quota?.enabled ?? false,
     quotaConcurrencyEnabled: quota?.concurrencyEnabled ?? false,
@@ -629,28 +633,6 @@ function quotaLimitsDraftFromStatus(quota: AggregatorConfig["quota"]) {
     quotaOutputReserveTokens: String(
       quota?.outputReserveTokens ?? MODEL_AGGREGATOR_DEFAULT_OUTPUT_RESERVE_TOKENS,
     ),
-    quotaDynamicConcurrencyEnabled: dynamic?.enabled ?? false,
-    quotaDynamicUpdateIntervalMinutes: String(
-      Math.max(
-        1,
-        Math.round(
-          (dynamic?.updateIntervalMs ??
-            MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_UPDATE_INTERVAL_MS) / 60_000,
-        ),
-      ),
-    ),
-    quotaDynamicWindowMinutes: String(
-      Math.max(
-        1,
-        Math.round(
-          (dynamic?.windowMs ?? MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_WINDOW_MS) / 60_000,
-        ),
-      ),
-    ),
-    quotaDynamicPercentile: String(
-      dynamic?.percentile ?? MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_PERCENTILE,
-    ),
-    quotaDynamicTiers: dynamicTierDraftsFromConfig(dynamic),
   };
 }
 
@@ -702,13 +684,37 @@ function modelDraftFromEntry(
 ): AggregatorTargetModelDraft {
   const tokensPerMinute = entry.tokensPerMinute ?? quota;
   const maxConcurrency = entry.maxConcurrency ?? concurrency;
+  const dynamic = entry.dynamicConcurrency;
   return {
+    ...createEmptyModel(),
     endpoint: entry.endpoint,
     modelName: entry.modelName ?? "",
     displayName: entry.displayName ?? "",
     contextWindow: entry.contextWindow ? String(entry.contextWindow) : "",
     tokensPerMinute: tokensPerMinute ? String(tokensPerMinute) : "",
     maxConcurrency: maxConcurrency ? String(maxConcurrency) : "",
+    dynamicConcurrencyEnabled: dynamic?.enabled ?? false,
+    dynamicUpdateIntervalMinutes: String(
+      Math.max(
+        1,
+        Math.round(
+          (dynamic?.updateIntervalMs ??
+            MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_UPDATE_INTERVAL_MS) / 60_000,
+        ),
+      ),
+    ),
+    dynamicWindowMinutes: String(
+      Math.max(
+        1,
+        Math.round(
+          (dynamic?.windowMs ?? MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_WINDOW_MS) / 60_000,
+        ),
+      ),
+    ),
+    dynamicPercentile: String(
+      dynamic?.percentile ?? MODEL_AGGREGATOR_DEFAULT_DYNAMIC_CONCURRENCY_PERCENTILE,
+    ),
+    dynamicTiers: dynamicTierDraftsFromConfig(dynamic),
     reasoningEfforts: entry.reasoningEfforts?.join(", ") ?? "",
     priority: entry.priority !== undefined ? String(entry.priority) : "",
   };
@@ -792,27 +798,18 @@ function targetDraftFromConfig(
     if (byEndpoint.has(endpoint)) continue;
     const concurrency = legacyConcurrency[endpoint];
     byEndpoint.set(endpoint, {
+      ...createEmptyModel(),
       endpoint,
-      modelName: "",
-      displayName: "",
-      contextWindow: "",
       tokensPerMinute: String(legacyQuotas[endpoint]),
       maxConcurrency: concurrency ? String(concurrency) : "",
-      reasoningEfforts: "",
-      priority: "",
     });
   }
   for (const endpoint of Object.keys(legacyConcurrency)) {
     if (byEndpoint.has(endpoint)) continue;
     byEndpoint.set(endpoint, {
+      ...createEmptyModel(),
       endpoint,
-      modelName: "",
-      displayName: "",
-      contextWindow: "",
-      tokensPerMinute: "",
       maxConcurrency: String(legacyConcurrency[endpoint]),
-      reasoningEfforts: "",
-      priority: "",
     });
   }
   const config = status.config!;
@@ -911,8 +908,48 @@ export function exposedModelIdsForDraft(target: AggregatorTargetDraft): string[]
   return [...exposed];
 }
 
+function validateModelDynamicConcurrency(
+  model: AggregatorTargetModelDraft,
+  endpoint: string,
+  field: string,
+  quotaConcurrencyEnabled: boolean,
+): FormIssue[] {
+  if (!model.dynamicConcurrencyEnabled) return [];
+  const issues: FormIssue[] = [];
+  if (!quotaConcurrencyEnabled) {
+    issues.push({
+      field,
+      message: `模型 ${endpoint} 启用动态并发度前需先启用任务并发度。`,
+    });
+  }
+  const maxMinutes = MODEL_AGGREGATOR_MAX_QUOTA_WAIT_MS / 60_000;
+  const interval = Number.parseInt(model.dynamicUpdateIntervalMinutes, 10);
+  if (!Number.isInteger(interval) || interval < 1 || interval > maxMinutes) {
+    issues.push({
+      field,
+      message: `模型 ${endpoint} 的动态并发度更新间隔需为 1–${maxMinutes} 分钟的整数。`,
+    });
+  }
+  const window = Number.parseInt(model.dynamicWindowMinutes, 10);
+  if (!Number.isInteger(window) || window < 1 || window > maxMinutes) {
+    issues.push({
+      field,
+      message: `模型 ${endpoint} 的动态并发度统计窗口需为 1–${maxMinutes} 分钟的整数。`,
+    });
+  }
+  const percentile = Number(model.dynamicPercentile);
+  if (!Number.isFinite(percentile) || percentile < 1 || percentile > 100) {
+    issues.push({ field, message: `模型 ${endpoint} 的动态并发度分位需在 1–100 之间。` });
+  }
+  return [...issues, ...validateDynamicTierRows(model.dynamicTiers, field, endpoint)];
+}
+
 // oxlint-disable-next-line complexity -- Validates all per-target and per-model optional fields in one pass for actionable form errors.
-export function validateTargetExtras(target: AggregatorTargetDraft): FormIssue[] {
+export function validateTargetExtras(
+  target: AggregatorTargetDraft,
+  options: { quotaConcurrencyEnabled?: boolean } = {},
+): FormIssue[] {
+  const quotaConcurrencyEnabled = options.quotaConcurrencyEnabled ?? true;
   const issues: FormIssue[] = [];
   const field = `target:${target.id}`;
   const label = target.name || target.id;
@@ -958,6 +995,7 @@ export function validateTargetExtras(target: AggregatorTargetDraft): FormIssue[]
       model.contextWindow.trim() ||
       model.tokensPerMinute.trim() ||
       model.maxConcurrency.trim() ||
+      model.dynamicConcurrencyEnabled ||
       model.reasoningEfforts.trim() ||
       model.priority.trim();
     if (!endpoint) {
@@ -1007,6 +1045,14 @@ export function validateTargetExtras(target: AggregatorTargetDraft): FormIssue[]
         });
       }
     }
+    issues.push(
+      ...validateModelDynamicConcurrency(
+        model,
+        endpoint,
+        `target:${target.id}:model:${endpoint}:dynamicConcurrency`,
+        quotaConcurrencyEnabled,
+      ),
+    );
   }
   if (target.quotaTpm.trim()) {
     const quotaTpm = Number.parseInt(target.quotaTpm, 10);
@@ -1101,7 +1147,11 @@ function validateTargets(form: AggregatorFormState): { issues: FormIssue[]; ids:
     if (target.authKind === "header" && !target.headerName.trim()) {
       issues.push({ field, message: `目标 ${label} 的认证头名称必填。` });
     }
-    issues.push(...validateTargetExtras(target));
+    issues.push(
+      ...validateTargetExtras(target, {
+        quotaConcurrencyEnabled: form.quotaConcurrencyEnabled,
+      }),
+    );
   }
   issues.push(...validateTargetModelConflicts(form.targets));
   return { issues, ids };
@@ -1199,12 +1249,17 @@ function validateCoordinatorFields(form: AggregatorFormState): FormIssue[] {
   return issues;
 }
 
-function validateDynamicTierRows(tiers: AggregatorFormState["quotaDynamicTiers"]): FormIssue[] {
+function validateDynamicTierRows(
+  tiers: AggregatorDynamicConcurrencyTierDraft[],
+  field: string,
+  modelEndpoint?: string,
+): FormIssue[] {
   const issues: FormIssue[] = [];
+  const prefix = modelEndpoint ? `模型 ${modelEndpoint} 的` : "";
   if (tiers.length < 1 || tiers.length > MODEL_AGGREGATOR_MAX_DYNAMIC_CONCURRENCY_TIERS) {
     issues.push({
-      field: "quotaDynamicTiers",
-      message: `动态并发度档位需为 1–${MODEL_AGGREGATOR_MAX_DYNAMIC_CONCURRENCY_TIERS} 行。`,
+      field,
+      message: `${prefix}动态并发度档位需为 1–${MODEL_AGGREGATOR_MAX_DYNAMIC_CONCURRENCY_TIERS} 行。`,
     });
   }
   let previousPercent = -Infinity;
@@ -1218,13 +1273,13 @@ function validateDynamicTierRows(tiers: AggregatorFormState["quotaDynamicTiers"]
       usageRatePercent > 100
     ) {
       issues.push({
-        field: "quotaDynamicTiers",
-        message: "档位的 token 使用率上限需在 0–100 之间。",
+        field,
+        message: `${prefix}档位的 token 使用率上限需在 0–100 之间。`,
       });
     } else if (usageRatePercent <= previousPercent) {
       issues.push({
-        field: "quotaDynamicTiers",
-        message: "动态并发度档位的 token 使用率上限必须严格递增。",
+        field,
+        message: `${prefix}动态并发度档位的 token 使用率上限必须严格递增。`,
       });
       previousPercent = usageRatePercent;
     } else {
@@ -1237,13 +1292,13 @@ function validateDynamicTierRows(tiers: AggregatorFormState["quotaDynamicTiers"]
       concurrency > MODEL_AGGREGATOR_MAX_MODEL_CONCURRENCY
     ) {
       issues.push({
-        field: "quotaDynamicTiers",
-        message: `档位并发令牌需为 1–${MODEL_AGGREGATOR_MAX_MODEL_CONCURRENCY} 的整数。`,
+        field,
+        message: `${prefix}档位并发令牌需为 1–${MODEL_AGGREGATOR_MAX_MODEL_CONCURRENCY} 的整数。`,
       });
     } else if (concurrency > previousConcurrency) {
       issues.push({
-        field: "quotaDynamicTiers",
-        message: "动态并发度档位必须随 token 使用率升高保持并发令牌不增。",
+        field,
+        message: `${prefix}动态并发度档位必须随 token 使用率升高保持并发令牌不增。`,
       });
       previousConcurrency = concurrency;
     } else {
@@ -1253,43 +1308,8 @@ function validateDynamicTierRows(tiers: AggregatorFormState["quotaDynamicTiers"]
   return issues;
 }
 
-function validateDynamicConcurrency(form: AggregatorFormState): FormIssue[] {
-  if (!form.quotaDynamicConcurrencyEnabled) return [];
-  const issues: FormIssue[] = [];
-  if (!form.quotaConcurrencyEnabled) {
-    issues.push({
-      field: "quotaDynamicConcurrency",
-      message: "启用动态并发度前需先启用任务并发度。",
-    });
-  }
-  const maxMinutes = MODEL_AGGREGATOR_MAX_QUOTA_WAIT_MS / 60_000;
-  const interval = Number.parseInt(form.quotaDynamicUpdateIntervalMinutes, 10);
-  if (!Number.isInteger(interval) || interval < 1 || interval > maxMinutes) {
-    issues.push({
-      field: "quotaDynamicUpdateIntervalMinutes",
-      message: `更新间隔需为 1–${maxMinutes} 分钟的整数。`,
-    });
-  }
-  const window = Number.parseInt(form.quotaDynamicWindowMinutes, 10);
-  if (!Number.isInteger(window) || window < 1 || window > maxMinutes) {
-    issues.push({
-      field: "quotaDynamicWindowMinutes",
-      message: `统计窗口需为 1–${maxMinutes} 分钟的整数。`,
-    });
-  }
-  const percentile = Number(form.quotaDynamicPercentile);
-  if (!Number.isFinite(percentile) || percentile < 1 || percentile > 100) {
-    issues.push({ field: "quotaDynamicPercentile", message: "分位需在 1–100 之间。" });
-  }
-  return [...issues, ...validateDynamicTierRows(form.quotaDynamicTiers)];
-}
-
 function validateQuota(form: AggregatorFormState): FormIssue[] {
-  return [
-    ...validateQuotaLimits(form),
-    ...validateDynamicConcurrency(form),
-    ...validateCoordinatorFields(form),
-  ];
+  return [...validateQuotaLimits(form), ...validateCoordinatorFields(form)];
 }
 
 /** Lightweight client-side validation; the daemon repeats the authoritative checks. */

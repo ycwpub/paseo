@@ -9,6 +9,7 @@ import {
   MODEL_AGGREGATOR_DEFAULT_MODEL_PRIORITY,
   MODEL_AGGREGATOR_REMOTE_SECRET_KEY,
   type AggregatorConfig,
+  type AggregatorDynamicConcurrency,
   type AggregatorTarget,
 } from "@getpaseo/protocol/model-aggregator";
 import type {
@@ -87,6 +88,7 @@ function targetRuntimeModels(target: AggregatorTarget) {
   for (const [model, concurrency] of Object.entries(target.modelConcurrency ?? {})) {
     modelConcurrency[model] = concurrency;
   }
+  const modelDynamicConcurrency: Record<string, AggregatorDynamicConcurrency> = {};
   for (const entry of entries) {
     if (
       entry.modelName ||
@@ -105,12 +107,16 @@ function targetRuntimeModels(target: AggregatorTarget) {
     }
     if (entry.tokensPerMinute !== undefined) modelQuotas[entry.endpoint] = entry.tokensPerMinute;
     if (entry.maxConcurrency !== undefined) modelConcurrency[entry.endpoint] = entry.maxConcurrency;
+    if (entry.dynamicConcurrency) {
+      modelDynamicConcurrency[entry.endpoint] = entry.dynamicConcurrency;
+    }
   }
   return {
     models: entries.map((entry) => entry.endpoint),
     ...(Object.keys(modelConfigs).length ? { modelConfigs } : {}),
     ...(Object.keys(modelQuotas).length ? { modelQuotas } : {}),
     ...(Object.keys(modelConcurrency).length ? { modelConcurrency } : {}),
+    ...(Object.keys(modelDynamicConcurrency).length ? { modelDynamicConcurrency } : {}),
   };
 }
 
@@ -178,6 +184,10 @@ export function buildRuntimeSnapshot(
         ...(runtimeModels.modelConcurrency && Object.keys(runtimeModels.modelConcurrency).length
           ? { modelConcurrency: runtimeModels.modelConcurrency }
           : {}),
+        ...(runtimeModels.modelDynamicConcurrency &&
+        Object.keys(runtimeModels.modelDynamicConcurrency).length
+          ? { modelDynamicConcurrency: runtimeModels.modelDynamicConcurrency }
+          : {}),
       };
       if (auth.type === "none") {
         return {
@@ -210,9 +220,6 @@ export function buildRuntimeSnapshot(
           enabled: config.quota.enabled,
           concurrencyEnabled: config.quota.concurrencyEnabled ?? false,
           concurrencyOwner: config.quota.concurrencyOwner ?? "client",
-          ...(config.quota.dynamicConcurrency
-            ? { dynamicConcurrency: config.quota.dynamicConcurrency }
-            : {}),
           maxWaitMs: config.quota.maxWaitMs,
           safetyRatio: config.quota.safetyRatio,
           outputReserveTokens: config.quota.outputReserveTokens,

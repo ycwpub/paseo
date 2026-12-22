@@ -803,6 +803,43 @@ it("does not skip chats when the directory is reordered between sync pages", asy
   );
 });
 
+it("resumes background warm from a recent partial sync cursor", async () => {
+  const s = await setup();
+  const chats = Array.from({ length: 8 }, (_, i) => ({
+    id: String(i + 10),
+    name: String(i),
+    type: 2,
+    memberCount: 5,
+    userCount: 5,
+    chatMode: 1,
+    lastMessagePosition: 1,
+    avatarUrl: "",
+    updateTime: Date.now(),
+  }));
+  s.client.listChats = async () => chats;
+  const recent = vi.fn(async () => []);
+  s.client.recentHistory = recent;
+  const cursor = Buffer.from(
+    JSON.stringify({
+      accountId: s.account.id,
+      version: s.account.version,
+      token: "directory",
+      processedChatIds: chats.slice(0, 5).map((chat) => chat.id),
+    }),
+  ).toString("base64url");
+  await s.service.store.setSync({
+    accountId: s.account.id,
+    state: "partial",
+    cursor,
+    updatedAt: new Date().toISOString(),
+  });
+  s.service.start();
+  await vi.waitFor(() => expect(s.service.store.syncStatus(s.account.id)?.state).toBe("complete"));
+  expect(new Set(recent.mock.calls.map((call) => call[0]))).toEqual(
+    new Set(chats.slice(5).map((chat) => chat.id)),
+  );
+});
+
 it("warms again after disable and reenable to fill the disabled interval", async () => {
   const s = await setup();
   const recent = vi.fn(async () => []);

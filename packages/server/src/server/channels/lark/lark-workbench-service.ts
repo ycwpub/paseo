@@ -85,10 +85,12 @@ const cursorSchema = z.object({
 });
 const MAX_WORKBENCH_RESOURCE_BYTES = 10 * 1024 * 1024;
 const SYNC_REQUEST_TIMEOUT_MS = 60_000;
-const SYNC_DIRECTORY_TIMEOUT_MS = 120_000;
+const SYNC_DIRECTORY_TIMEOUT_MS = 300_000;
 const SYNC_DIRECTORY_CACHE_MS = 300_000;
 const SYNC_CHAT_TIMEOUT_MS = 45_000;
 const SYNC_CHATS_PER_BATCH = 5;
+const WARM_SYNC_DEADLINE_MS = 1_800_000;
+const WARM_CURSOR_RESUME_MAX_AGE_MS = 600_000;
 const ASSISTANT_ORGANIZE_DEBOUNCE_MS = 20_000;
 
 function imageMimeType(bytes: Uint8Array): string {
@@ -376,6 +378,16 @@ export class LarkWorkbenchService {
     this.timer = setInterval(warm, 60000);
     this.timer.unref();
   }
+  private resumableWarmCursor(accountId: string): string | undefined {
+    const stored = this.store.syncStatus(accountId);
+    if (stored?.state !== "partial" || !stored.cursor || stored.chatId || stored.threadId)
+      return undefined;
+    const updatedAt = stored.updatedAt ? Date.parse(stored.updatedAt) : Number.NaN;
+    if (!Number.isFinite(updatedAt) || Date.now() - updatedAt > WARM_CURSOR_RESUME_MAX_AGE_MS)
+      return undefined;
+    return stored.cursor;
+  }
+
   private async warmAccount(accountId: string) {
     if (this.warming.has(accountId)) return;
     const operation = (async () => {
@@ -387,8 +399,8 @@ export class LarkWorkbenchService {
         return;
       }
       if (this.warmed.get(accountId) === version) return;
-      let cursor: string | undefined;
-      const deadline = Date.now() + 600000;
+      let cursor = this.resumableWarmCursor(accountId);
+      const deadline = Date.now() + WARM_SYNC_DEADLINE_MS;
       do {
         if (
           this.stopped ||

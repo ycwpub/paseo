@@ -473,6 +473,9 @@ export class DaemonSession {
   ): Promise<void> {
     try {
       const relay = readRelayConfig(this.daemonRuntimeConfig);
+      const relayRequireProtectedSecurity = (
+        relay as (RelayStatusPayload & { requireProtectedSecurity?: boolean }) | null
+      )?.requireProtectedSecurity;
       const pairing = await generateLocalPairingOffer({
         paseoHome: this.paseoHome,
         relayEnabled: relay?.enabled ?? false,
@@ -483,6 +486,7 @@ export class DaemonSession {
         relayPublicEndpoint: relay?.publicEndpoint,
         relayUseTls: relay?.useTls,
         relayPublicUseTls: relay?.publicUseTls,
+        relayRequireProtectedSecurity,
         appBaseUrl: this.daemonRuntimeConfig?.appBaseUrl,
         includeQr: true,
         logger: this.logger,

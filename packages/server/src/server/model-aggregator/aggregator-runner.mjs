@@ -2677,7 +2677,7 @@ async function spawnConversionChild(runtime, snapshot, signature) {
     if (activeConversionChild === record) activeConversionChild = null;
     log({ level: "warn", msg: "conversion runtime exited", code, signal });
   });
-  const timeoutMs = Number(process.env.AGGREGATOR_CONVERSION_READY_TIMEOUT_MS || 30_000);
+  const timeoutMs = Number(process.env.AGGREGATOR_CONVERSION_READY_TIMEOUT_MS || 90_000);
   const deadline = Date.now() + timeoutMs;
   let healthy = false;
   for (;;) {
@@ -2699,7 +2699,7 @@ async function spawnConversionChild(runtime, snapshot, signature) {
   }
   if (!healthy) {
     child.kill("SIGTERM");
-    const detail = redactLine(stderrTail().trim(), secrets).slice(-1200);
+    const detail = redactLine(stderrTail.trim(), secrets).slice(-1200);
     throw new ConversionRuntimeError(
       `LiteLLM 协议转换服务启动失败${detail ? `：${detail}` : "，请检查运行环境安装状态与聚合代理日志。"}`,
     );

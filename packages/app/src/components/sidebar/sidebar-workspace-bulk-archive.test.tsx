@@ -7,6 +7,7 @@ import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list"
 import {
   useSidebarWorkspaceBulkArchive,
   useSidebarWorkspaceBulkArchiveStore,
+  useSidebarWorkspaceBulkProjectSelection,
 } from "./sidebar-workspace-bulk-archive";
 
 vi.mock("react-i18next", () => ({
@@ -54,19 +55,29 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-it("selects every active workspace across projects and allows clearing single rows", () => {
+it("selects every active workspace of one project and allows clearing single rows", () => {
   const entries = new Map([
     ["a:ws-1", workspaceEntry("a", "ws-1")],
     ["a:ws-2", workspaceEntry("a", "ws-2")],
     ["a:ws-3", workspaceEntry("a", "ws-3", "2026-01-01T00:00:00.000Z")],
     ["b:ws-1", workspaceEntry("b", "ws-1")],
   ]);
-  const { result } = renderHook(() => useSidebarWorkspaceBulkArchive(entries));
+  const projectWorkspaceKeys = ["a:ws-1", "a:ws-2", "a:ws-3"];
+  const { result } = renderHook(() => ({
+    bulk: useSidebarWorkspaceBulkArchive(entries),
+    project: useSidebarWorkspaceBulkProjectSelection(projectWorkspaceKeys, entries),
+  }));
 
-  act(() => result.current.startWithAll());
+  act(() => result.current.bulk.start());
+  act(() => useSidebarWorkspaceBulkArchiveStore.getState().toggle("b:ws-1"));
+  expect(result.current.project.allSelected).toBe(false);
+  expect(result.current.project.indeterminate).toBe(false);
 
-  expect(result.current.active).toBe(true);
-  expect(result.current.selectedCount).toBe(3);
+  act(() => result.current.project.toggle());
+
+  expect(result.current.project.allSelected).toBe(true);
+  expect(result.current.project.indeterminate).toBe(false);
+  expect(result.current.project.selectedCount).toBe(2);
   expect([...useSidebarWorkspaceBulkArchiveStore.getState().selectedKeys].sort()).toEqual([
     "a:ws-1",
     "a:ws-2",
@@ -75,11 +86,33 @@ it("selects every active workspace across projects and allows clearing single ro
 
   act(() => useSidebarWorkspaceBulkArchiveStore.getState().toggle("a:ws-2"));
 
-  expect(result.current.selectedCount).toBe(2);
-  expect(useSidebarWorkspaceBulkArchiveStore.getState().selectedKeys.has("a:ws-2")).toBe(false);
+  expect(result.current.project.allSelected).toBe(false);
+  expect(result.current.project.indeterminate).toBe(true);
+  expect(result.current.project.selectedCount).toBe(1);
+
+  act(() => result.current.project.toggle());
+  expect(result.current.project.allSelected).toBe(true);
+  expect(result.current.project.selectedCount).toBe(2);
+
+  act(() => result.current.project.toggle());
+  expect(result.current.project.allSelected).toBe(false);
+  expect(result.current.project.indeterminate).toBe(false);
+  expect([...useSidebarWorkspaceBulkArchiveStore.getState().selectedKeys]).toEqual(["b:ws-1"]);
 });
 
-it("starts empty unless initial keys are provided", () => {
+it("ignores project selection toggles outside selection mode or when archived", () => {
+  const entries = new Map([["a:ws-1", workspaceEntry("a", "ws-1", "2026-01-01T00:00:00.000Z")]]);
+  const { result } = renderHook(() => useSidebarWorkspaceBulkProjectSelection(["a:ws-1"], entries));
+
+  act(() => result.current.toggle());
+  expect(result.current.selectedCount).toBe(0);
+
+  act(() => useSidebarWorkspaceBulkArchiveStore.getState().start());
+  act(() => result.current.toggle());
+  expect(useSidebarWorkspaceBulkArchiveStore.getState().selectedKeys.size).toBe(0);
+});
+
+it("starts with an empty selection", () => {
   const { result } = renderHook(() => useSidebarWorkspaceBulkArchive(new Map()));
 
   act(() => result.current.start());

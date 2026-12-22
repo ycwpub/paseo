@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-22 sidebar-project-workspace-select-all
+
+工作区批量选择模式下，项目分组行改为项目级三态复选框：点击项目行可全选或取消该项目的全部活动工作区（跳过已归档/归档中的工作区，不影响其他项目已选工作区），部分选中时显示半选态，再次点击补全为全选；若项目处于折叠状态，全选时会自动展开以便逐个取消勾选。头部 `folder-check` 入口改为「选择项目工作区」，与「批量选择工作区」一样以空选进入工作区批量选择模式，不再全局预选所有项目的工作区；移除 `startWithAll`，`useSidebarWorkspaceBulkArchiveStore` 新增 `toggleKeys`，新增 `useSidebarWorkspaceBulkProjectSelection` 与项目行三态选择行，`SidebarBulkSelectionIndicator` 支持 `indeterminate` 半选态。
+
+Owned：`packages/app/src/components/sidebar/{sidebar-workspace-bulk-archive.tsx,sidebar-workspace-bulk-archive.test.tsx,sidebar-workspaces-section-header.tsx,sidebar-workspaces-section-header.test.tsx}`、`packages/app/src/components/sidebar-workspace-list.tsx`、`packages/app/src/i18n/resources/feature-additions.ts`、`docs/extension-development-standard.md`。
+
+验证：定向测试通过（`sidebar-workspace-bulk-archive.test.tsx` 4 项、`sidebar-workspaces-section-header.test.tsx` 8 项）；改动文件 oxlint 与 oxfmt 通过；`@getpaseo/app` typecheck 通过。改动位于独立 worktree 分支 `feat/sidebar-project-workspace-select-all-20261222`，未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-22 sidebar-select-all-workspaces
 
 侧边栏项目分组的「选择项目」入口改为「全选项目工作区」：点击后直接进入工作区批量选择模式，预选当前可见项目下的全部活动工作区（跳过已归档/归档中的工作区），之后可逐行取消勾选，再对所选工作区执行批量归档或删除；与「批量选择工作区」（空选进入）并存。原项目级批量选择（整项目批量归档/删除）入口及 `sidebar-project-bulk-archive` 模块移除，单项目归档/删除仍保留在项目行菜单；`useSidebarWorkspaceBulkArchiveStore.start` 支持传入初始选中键，`useSidebarWorkspaceBulkArchive` 新增 `startWithAll`。

@@ -279,7 +279,7 @@ describe("Bash group processor service", () => {
   );
 
   test.each([false, true])(
-    "running Bash settles paused after Project policy changes (enabled=%s)",
+    "running Bash completes after Project policy changes (enabled=%s)",
     async (enabled) => {
       const h = await fixture(
         "printf ready > started\nwhile [ ! -f continue ]; do sleep 0.02; done\nprintf output > result",
@@ -320,15 +320,14 @@ describe("Bash group processor service", () => {
           )
           .toBe(0);
         expect(await readFile(path.join(h.home, "result"), "utf8")).toBe("output");
-        expect(h.taskForId(task.id)?.status).toBe("paused");
+        expect(h.taskForId(task.id)?.status).toBe("completed");
         const persisted = JSON.parse(
           await readFile(path.join(h.home, "channels/lark-group-processor-tasks.json"), "utf8"),
         );
-        expect(persisted.tasks[0]).toMatchObject({ id: task.id, status: "paused" });
-        expect(await h.service.retryGroupMessageProcessorTasks(h.processor.id, [task.id])).toEqual([
-          task.id,
-        ]);
-        await expect.poll(() => h.taskForId(task.id)?.status).toBe("completed");
+        expect(persisted.tasks[0]).toMatchObject({ id: task.id, status: "completed" });
+        expect(await h.service.retryGroupMessageProcessorTasks(h.processor.id, [task.id])).toEqual(
+          [],
+        );
       } finally {
         await h.close();
       }
@@ -363,7 +362,7 @@ describe("Bash group processor service", () => {
     }
   });
 
-  test("a changed Project policy still pauses a captured delayed snapshot", async () => {
+  test("a changed Project policy does not invalidate a captured delayed snapshot", async () => {
     const h = await fixture("printf stale > must-not-run", false, undefined, true);
     try {
       await h.projectArchiveSettings!.save(
@@ -393,17 +392,15 @@ describe("Bash group processor service", () => {
         snapshot,
         normalizeLarkApiMessage(h.messages.get("policy-change"), "chat")!,
       );
-      expect(h.taskForMessage("policy-change")?.status).toBe("paused");
-      await expect(readFile(path.join(h.home, "must-not-run"), "utf8")).rejects.toMatchObject({
-        code: "ENOENT",
-      });
+      expect(h.taskForMessage("policy-change")?.status).toBe("completed");
+      expect(await readFile(path.join(h.home, "must-not-run"), "utf8")).toBe("stale");
     } finally {
       await h.close();
     }
   });
 
   test.each(["listener", "scan", "failed-retry"] as const)(
-    "%s uses effective Project retention with legacy processor fields",
+    "%s runs Bash without projecting Project retention onto legacy processor fields",
     async (source) => {
       const h = await fixture(
         "printf '%s' {{message_text}} > effective-policy",
@@ -424,11 +421,8 @@ describe("Bash group processor service", () => {
         expect(
           internals.groupMessageProcessorStore.get(h.processor.id)?.autoDeleteAgent,
         ).toBeUndefined();
-        expect(h.service.listGroupMessageProcessors()[0]).toMatchObject({
-          autoArchiveAgent: false,
-          autoDeleteAgent: true,
-          autoArchiveDays: 7,
-        });
+        expect(h.service.listGroupMessageProcessors()[0]).not.toHaveProperty("autoDeleteAgent");
+        expect(h.service.listGroupMessageProcessors()[0]?.autoArchiveDays).toBeUndefined();
         if (source === "failed-retry") {
           // Seed a failure using the same original message and identity as listener tasks.
           await h.service.updateGroupMessageProcessor(h.processor.id, {

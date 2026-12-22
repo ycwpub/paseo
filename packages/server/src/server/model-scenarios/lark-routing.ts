@@ -814,7 +814,9 @@ export class LarkModelRouting {
     const agent = this.raw.getAgent(id);
     const route = this.read(agent?.labels, agent);
     if (!route) {
-      yield* this.raw.streamAgent(id, prompt, options, start);
+      if (start !== undefined) yield* this.raw.streamAgent(id, prompt, options, start);
+      else if (options !== undefined) yield* this.raw.streamAgent(id, prompt, options);
+      else yield* this.raw.streamAgent(id, prompt);
       return;
     }
     const run = this.begin(id);

@@ -47,6 +47,7 @@ it("arbitrates legacy bot substitute execution and send against a group processo
     const service = Object.assign(Object.create(LarkChannelService.prototype), {
       paseoHome: home,
       substituteTaskStore: substitutes,
+      substituteModeStore: { get: () => undefined },
       groupMessageProcessorTaskStore: groups,
       store: { getBot: () => ({ config: { appId: "app" } }) },
     });
@@ -108,6 +109,7 @@ it.each(["review", "unknown"] as const)(
       const service = Object.assign(Object.create(LarkChannelService.prototype), {
         paseoHome: home,
         substituteTaskStore: substitutes,
+        substituteModeStore: { get: () => undefined },
         groupMessageProcessorTaskStore: groups,
         store: { getBot: () => ({ config: { appId: "app" } }) },
       });
@@ -192,6 +194,7 @@ it.each(
       const service = Object.assign(Object.create(LarkChannelService.prototype), {
         paseoHome: home,
         substituteTaskStore: reopenedSubstitutes,
+        substituteModeStore: { get: () => undefined },
         groupMessageProcessorTaskStore: reopenedGroups,
         store: { getBot: () => ({ config: { appId: "app" } }) },
       });

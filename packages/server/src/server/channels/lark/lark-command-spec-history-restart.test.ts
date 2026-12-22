@@ -52,6 +52,7 @@ function protocol(messages: LarkIncomingMessage[]) {
   let backfill: LarkIncomingMessage[] = [];
   const windows: number[] = [];
   const sent: string[] = [];
+  const sentIds = new Set<string>();
   const client: LarkProtocolClientLike = {
     start: (input) => {
       callbacks = input;
@@ -60,9 +61,16 @@ function protocol(messages: LarkIncomingMessage[]) {
     reconnect: () => {},
     sendText: async ({ text }) => {
       sent.push(text);
-      return { messageId: `reply-${sent.length}` };
+      const messageId = `reply-${sent.length}`;
+      sentIds.add(messageId);
+      return { messageId };
     },
-    messagesByIds: async (ids) => messages.filter((entry) => ids.includes(entry.messageId)),
+    messagesByIds: async (ids) => [
+      ...messages.filter((entry) => ids.includes(entry.messageId)),
+      ...ids
+        .filter((id) => sentIds.has(id))
+        .map((messageId) => ({ messageId }) as LarkIncomingMessage),
+    ],
     syncRecent: async (since, options) => {
       windows.push(since);
       const selected = backfill.filter((entry) => entry.createTime >= since);
@@ -219,7 +227,10 @@ test("first history stays ineligible through stop/start and store reload with a 
     ).toEqual([false, false]);
     expect(harness.modelCalls).toEqual(["101", "102"]);
     expect(harness.agents).toEqual(["agent-101", "agent-102"]);
-    expect(adapter.sent).toEqual(["answer-101", "answer-102"]);
+    expect(adapter.sent).toEqual([
+      "@123 【机器人代答】\n\nanswer-101",
+      "@123 【机器人代答】\n\nanswer-102",
+    ]);
     expect(
       commands
         .listExecutions()
@@ -255,7 +266,7 @@ test("first history stays ineligible through stop/start and store reload with a 
     ]);
     expect(harness.modelCalls).toEqual(["103"]);
     expect(harness.agents).toEqual(["agent-103"]);
-    expect(reloadedAdapter.sent).toEqual(["answer-103"]);
+    expect(reloadedAdapter.sent).toEqual(["@123 【机器人代答】\n\nanswer-103"]);
     expect(
       reloadedCommands
         .listExecutions()
@@ -315,7 +326,7 @@ test("legacy cursor without a history fence excludes overlap history but preserv
       ["102", true],
     ]);
     expect(harness.agents).toEqual(["agent-102"]);
-    expect(adapter.sent).toEqual(["answer-102"]);
+    expect(adapter.sent).toEqual(["@123 【机器人代答】\n\nanswer-102"]);
     expect(commands.listExecutions().map((entry) => entry.messageId)).toEqual(["102"]);
     expect(harness.legacyCalls).toEqual([]);
     expect(harness.botReplies).toEqual([]);
@@ -378,7 +389,7 @@ test("credential rollover fences old output and keeps slow-handshake and reconne
     await adapter.realtime(duringHandshake);
     expect(adapter.windows.at(-1)).toBe(startedAt + 500 - 30_000);
     expect(harness.modelCalls).toEqual(["100", "102"]);
-    expect(adapter.sent).toEqual(["answer-102"]);
+    expect(adapter.sent).toEqual(["@123 【机器人代答】\n\nanswer-102"]);
     expect(
       harness.observed.map((entry) => [entry.message.messageId, entry.commandEligible]),
     ).toEqual([
@@ -395,7 +406,10 @@ test("credential rollover fences old output and keeps slow-handshake and reconne
     await harness.personal.drain();
     await adapter.realtime(disconnected);
     expect(harness.modelCalls).toEqual(["100", "102", "103"]);
-    expect(adapter.sent).toEqual(["answer-102", "answer-103"]);
+    expect(adapter.sent).toEqual([
+      "@123 【机器人代答】\n\nanswer-102",
+      "@123 【机器人代答】\n\nanswer-103",
+    ]);
     expect(
       commands
         .listExecutions()

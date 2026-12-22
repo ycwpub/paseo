@@ -28,7 +28,7 @@ test("service returns a resumed native turn to the originating personal command 
     stop: () => {},
     reconnect: () => {},
     sendText,
-    messagesByIds: async () => [source],
+    messagesByIds: async () => [source, { ...source, messageId: "receipt" }],
   };
   const modelTurns = vi.fn();
   const h = await commandQualityFixture({

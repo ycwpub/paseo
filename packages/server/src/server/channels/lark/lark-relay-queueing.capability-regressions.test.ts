@@ -4,6 +4,7 @@ import path from "node:path";
 import pino from "pino";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { AgentManager, ManagedAgent } from "../../agent/agent-manager.js";
+import { AgentRunState, type ForegroundPromptStart } from "../../agent/agent-run-state.js";
 import type { AgentStorage } from "../../agent/agent-storage.js";
 import { createAgentMessageDeliveryStub } from "../../test-utils/session-stubs.js";
 import type { BoundCreateAgentCommand } from "../../agent/create-agent/create.js";
@@ -97,14 +98,22 @@ test("a follow-up relay queues instead of interrupting an in-flight answer", asy
     pendingPermissions: new Set(),
   } as unknown as ManagedAgent;
 
-  const streamAgent = vi.fn((_id: string, prompt: string) => {
-    busy = true;
-    agent.lifecycle = "running";
-    dispatched.push(prompt);
-    return (async function* () {
-      yield { type: "turn_started", provider: "claude", turnId: "fixture-turn" } as const;
-    })();
-  });
+  const streamAgent = vi.fn(
+    (id: string, prompt: string, _options?: unknown, start?: ForegroundPromptStart) => {
+      busy = true;
+      agent.lifecycle = "running";
+      dispatched.push(prompt);
+      if (start) {
+        const runs = new AgentRunState();
+        const run = runs.createPendingRun(id);
+        start.bind(run);
+        runs.settleForegroundStart(run, { status: "started", turnId: "fixture-turn" });
+      }
+      return (async function* () {
+        yield { type: "turn_started", provider: "claude", turnId: "fixture-turn" } as const;
+      })();
+    },
+  );
 
   const dispatched: string[] = [];
   let emitAgentState!: (lifecycle: string) => Promise<void>;
@@ -143,11 +152,27 @@ test("a follow-up relay queues instead of interrupting an in-flight answer", asy
       getLastAssistantMessage: async () => "Answer a",
       getPendingPermissions: () => [],
       hasInFlightRun: () => busy,
-      tryRunOutOfBand: () => false,
+      tryRunOutOfBand: async () => false,
+      reloadAgentSession: async () => undefined,
+      reloadStalePluginSession: async () => undefined,
       streamAgent,
     } as unknown as AgentManager,
     agentStorage: {
-      get: async () => null,
+      get: async (id: string) =>
+        id === "agent-shared"
+          ? {
+              id,
+              provider: "claude",
+              cwd: home,
+              workspaceId: null,
+              config: { provider: "claude", cwd: home },
+              labels: {
+                "lark.botId": bot.id,
+                "paseo.lark.botId": bot.id,
+                "paseo.lark.appId": "cli_source",
+              },
+            }
+          : null,
     } as unknown as AgentStorage,
     createAgent: vi.fn() as unknown as BoundCreateAgentCommand,
     assistantStore: { initialize: async () => {}, get: () => null } as unknown as AssistantStore,

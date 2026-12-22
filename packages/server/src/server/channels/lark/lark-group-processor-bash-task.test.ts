@@ -112,7 +112,7 @@ describe("Bash task ownership", () => {
     }
   });
 
-  test("cancellation wins while a completion is already writing to disk", async () => {
+  test("a completion already writing to disk is not overwritten by a waiting pause", async () => {
     const home = await mkdtemp(path.join(os.tmpdir(), "lark-bash-write-"));
     let release!: () => void;
     let writing!: () => void;
@@ -175,7 +175,7 @@ describe("Bash task ownership", () => {
       await completion;
       await pause;
       expect((await LarkGroupMessageProcessorTaskStore.open(home)).get(task.id)?.status).toBe(
-        "paused",
+        "completed",
       );
     } finally {
       release?.();

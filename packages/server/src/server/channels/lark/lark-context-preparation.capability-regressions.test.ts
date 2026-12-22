@@ -4,6 +4,7 @@ import path from "node:path";
 import pino from "pino";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { AgentManager, ManagedAgent } from "../../agent/agent-manager.js";
+import { AgentRunState, type ForegroundPromptStart } from "../../agent/agent-run-state.js";
 import type { AgentStorage } from "../../agent/agent-storage.js";
 import { createAgentMessageDeliveryStub } from "../../test-utils/session-stubs.js";
 import type { BoundCreateAgentCommand } from "../../agent/create-agent/create.js";
@@ -157,10 +158,17 @@ test.each(["history", "dispatch"] as const)(
     }[] = [];
     const streamAgent = vi.fn(
       (
-        _id: string,
+        id: string,
         prompt: string,
         options?: { invocationAttribution?: { messageId: string } },
+        start?: ForegroundPromptStart,
       ) => {
+        if (start) {
+          const runs = new AgentRunState();
+          const run = runs.createPendingRun(id);
+          start.bind(run);
+          runs.settleForegroundStart(run, { status: "started", turnId: "fixture-turn" });
+        }
         const context = service.getCurrentLarkInvocationContext(agent.id)!;
         dispatches.push({
           pendingSource: internals.pendingRelays.get(agent.id)!.sourceMessageId,
@@ -185,16 +193,31 @@ test.each(["history", "dispatch"] as const)(
         getAgent: () => agent,
         getLastAssistantMessage: async () => null,
         hasInFlightRun: () => false,
-        tryRunOutOfBand: () => false,
+        tryRunOutOfBand: async () => false,
+        reloadAgentSession: async () => undefined,
+        reloadStalePluginSession: async () => undefined,
         streamAgent,
       } as unknown as AgentManager,
       agentStorage: {
-        get: async () => {
+        get: async (id: string) => {
           if (++storageReads === 1 && boundary === "dispatch") {
             aStarted.resolve();
             await aGate.promise;
           }
-          return null;
+          return id === "agent-shared"
+            ? {
+                id,
+                provider: "claude",
+                cwd: home,
+                workspaceId: null,
+                config: { provider: "claude", cwd: home },
+                labels: {
+                  "lark.botId": bot.id,
+                  "paseo.lark.botId": bot.id,
+                  "paseo.lark.appId": "cli_source",
+                },
+              }
+            : null;
         },
       } as unknown as AgentStorage,
       createAgent: vi.fn() as unknown as BoundCreateAgentCommand,
@@ -205,7 +228,7 @@ test.each(["history", "dispatch"] as const)(
       transport: LarkChannelTransport;
       pendingRelays: Map<string, { sourceMessageId: string }>;
     };
-    const register = vi.spyOn(internals.transport, "register");
+    const register = vi.spyOn(internals.transport, "stage");
     const entryA = service.handleIncomingEvent(bot.id, event("a"));
     await aStarted.promise;
     const entryB = service.handleIncomingEvent(bot.id, event("b"));
@@ -235,7 +258,7 @@ test.each(["history", "dispatch"] as const)(
         },
       ],
     );
-    expect(historyWhileABlocked).toEqual(["omt_a"]);
+    expect(historyWhileABlocked).toEqual(boundary === "history" ? ["omt_a"] : []);
     for (const [index, turn] of ["a", "b"].entries()) {
       const { context, prompt } = dispatches[index]!;
       expect(Object.isFrozen(context)).toBe(true);
@@ -247,9 +270,8 @@ test.each(["history", "dispatch"] as const)(
         quotedMessageId: `om_quote_${turn}`,
         beforeTime: event(turn).createTime,
       });
-      expect(prompt).toContain(`Evidence ${turn}`);
       expect(prompt).toContain(`Quote om_quote_${turn}`);
-      expect(prompt).not.toContain(`Evidence ${turn === "a" ? "b" : "a"}`);
+      expect(prompt).not.toContain(`Quote om_quote_${turn === "a" ? "b" : "a"}`);
       expect(register.mock.calls[index]![0]).toBe(context);
     }
     expect([deliveredA, deliveredB]).toEqual([

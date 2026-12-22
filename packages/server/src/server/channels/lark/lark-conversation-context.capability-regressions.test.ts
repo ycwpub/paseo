@@ -5,6 +5,7 @@ import pino from "pino";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS } from "@getpaseo/protocol/messages";
 import type { AgentManager } from "../../agent/agent-manager.js";
+import { AgentRunState, type ForegroundPromptStart } from "../../agent/agent-run-state.js";
 import type { AgentStorage } from "../../agent/agent-storage.js";
 import { createAgentMessageDeliveryStub } from "../../test-utils/session-stubs.js";
 import type { BoundCreateAgentCommand } from "../../agent/create-agent/create.js";
@@ -23,6 +24,7 @@ import {
 } from "./lark-message-format.js";
 
 let home: string;
+const realSetTimeout = setTimeout;
 beforeEach(async () => {
   home = await mkdtemp(path.join(tmpdir(), "lark-context-regression-"));
 });
@@ -169,7 +171,17 @@ test.each(["available", "failed"] as const)(
     });
     await store.approvePairing(bot.id, pairing.code, new Date().toISOString());
     async function* acceptedStream() {}
-    const streamAgent = vi.fn((_id: string, _prompt: string) => acceptedStream());
+    const streamAgent = vi.fn(
+      (id: string, _prompt: string, _options?: unknown, start?: ForegroundPromptStart) => {
+        if (start) {
+          const runs = new AgentRunState();
+          const run = runs.createPendingRun(id);
+          start.bind(run);
+          runs.settleForegroundStart(run, { status: "started", turnId: "fixture-turn" });
+        }
+        return acceptedStream();
+      },
+    );
     const listChatMessages = vi.fn(async () => {
       if (availability === "failed") throw new Error("sensitive failure");
       return ["om_root", "om_other_root"].map((root) => ({
@@ -202,7 +214,9 @@ test.each(["available", "failed"] as const)(
         getAgent: () => ({ lifecycle: "idle" }),
         getLastAssistantMessage: async () => null,
         hasInFlightRun: () => false,
-        tryRunOutOfBand: () => false,
+        tryRunOutOfBand: async () => false,
+        reloadAgentSession: async () => undefined,
+        reloadStalePluginSession: async () => undefined,
         clearAgentAttention: async () => undefined,
         streamAgent,
       } as unknown as AgentManager,
@@ -234,6 +248,10 @@ test.each(["available", "failed"] as const)(
       ],
     });
     await vi.advanceTimersByTimeAsync(DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS * 1000);
+    for (let i = 0; i < 100; i++) {
+      if (service.getCurrentLarkInvocationContext("agent-root-only")) break;
+      await new Promise<void>((resolve) => realSetTimeout(resolve, 10));
+    }
     const context = service.getCurrentLarkInvocationContext("agent-root-only");
     expect(context).toMatchObject({
       historyScope: "topic",
@@ -284,8 +302,16 @@ test("public incoming-message entry injects invocation identity and reports hist
   });
   await store.approvePairing(bot.id, pairing.code, new Date().toISOString());
   async function* acceptedStream() {}
-  const streamAgent = vi.fn((_agentId: string, _prompt: string, _options?: unknown) =>
-    acceptedStream(),
+  const streamAgent = vi.fn(
+    (id: string, _prompt: string, _options?: unknown, start?: ForegroundPromptStart) => {
+      if (start) {
+        const runs = new AgentRunState();
+        const run = runs.createPendingRun(id);
+        start.bind(run);
+        runs.settleForegroundStart(run, { status: "started", turnId: "fixture-turn" });
+      }
+      return acceptedStream();
+    },
   );
   const adapter = {
     testConnection: vi.fn(async () => ({ appId: "cli_receiving", openId: "ou_bot" })),
@@ -309,7 +335,9 @@ test("public incoming-message entry injects invocation identity and reports hist
       getAgent: () => ({ lifecycle: "idle" }),
       getLastAssistantMessage: async () => null,
       hasInFlightRun: () => false,
-      tryRunOutOfBand: () => false,
+      tryRunOutOfBand: async () => false,
+      reloadAgentSession: async () => undefined,
+      reloadStalePluginSession: async () => undefined,
       clearAgentAttention: async () => undefined,
       streamAgent,
     } as unknown as AgentManager,

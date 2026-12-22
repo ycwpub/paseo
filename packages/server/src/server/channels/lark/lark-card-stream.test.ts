@@ -38,7 +38,7 @@ describe("Lark bounded native CardKit streaming", () => {
         expect(vi.getTimerCount()).toBe(0);
         expect(signal.aborted).toBe(true);
         expect(getEventListeners(signal, "abort")).toHaveLength(0);
-        expect(() => stream.setText("late")).toThrow("closed");
+        await expect(stream.setText("late")).rejects.toThrow("closed");
         await expect(stream.finish("late")).rejects.toThrow();
         const calls = [api.content.mock.calls.length, api.patch.mock.calls.length];
         release();

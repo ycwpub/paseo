@@ -70,6 +70,7 @@ test.each([
       );
       const text = answerForOutcome(outcome, task.id);
       const service = Object.assign(Object.create(LarkChannelService.prototype), {
+        paseoHome: home,
         groupMessageProcessorTaskStore: tasks,
         groupMessageProcessorStore: { get: () => ({ autoArchiveAgent: archive }) },
         store: { getBot: () => ({ config: {} }) },
@@ -118,7 +119,16 @@ test.each([
           failureStage: "processing",
           error: "ALARM_WORKFLOW_REJECTED：缺少工作项",
         });
-        expect(complete).toHaveBeenCalledWith("agent", "群回复", "message");
+        expect(complete).toHaveBeenCalledWith(
+          "agent",
+          '<at user_id="user"></at> 群回复',
+          "message",
+          undefined,
+          false,
+          false,
+          undefined,
+          undefined,
+        );
       }
       if (waiting) {
         expect(complete).not.toHaveBeenCalled();

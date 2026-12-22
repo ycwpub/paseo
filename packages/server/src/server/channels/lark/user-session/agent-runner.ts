@@ -3,6 +3,7 @@ import type { AgentManager } from "../../../agent/agent-manager.js";
 import type { LarkUserMode } from "@getpaseo/protocol/channel/lark/user-identity";
 import type { PersonalAgentInput } from "./runtime.js";
 import { LarkUserError } from "./errors.js";
+import { larkSubstituteSessionTitle } from "../lark-substitute-session-title.js";
 import {
   modelScenarioAgentMatches,
   modelScenarioProviderOptions,
@@ -51,7 +52,15 @@ export function personalAgentRunner(options: {
     }
     if (agentId) await options.manager.setLabels(agentId, target.labels);
     if (!agentId) {
-      const title = `${input.classification ? "规则判定" : "个人替身"}：${input.mode.name}`;
+      const title = input.classification
+        ? `规则判定：${input.mode.name}`
+        : larkSubstituteSessionTitle({
+            messageText: input.task.message.content,
+            chatName: input.task.message.chatName,
+            senderName: input.task.message.senderName,
+            modeName: input.mode.name,
+            triggerPrefix: input.mode.triggerPrefix,
+          });
       const { snapshot, initialPromptError } = await options.createAgent({
         kind: "mcp",
         provider: target.provider,

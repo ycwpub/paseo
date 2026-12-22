@@ -153,7 +153,19 @@ test.each([
         modes: [LarkSubstituteModeSchema.parse(deniedConfig)],
         botId: "bot",
         appId: "app",
-        event: incoming,
+        event: {
+          ...incoming,
+          mentions: [
+            {
+              key: "@_user_1",
+              name: "target",
+              openId: "target",
+              userId: null,
+              appId: null,
+              idType: "open_id",
+            },
+          ],
+        },
         directory: null,
         authorizedUser: { openId: "target", name: null, email: null },
         onRejected: async (_matched, reason) => {

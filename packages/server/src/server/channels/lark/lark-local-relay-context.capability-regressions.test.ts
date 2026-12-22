@@ -5,6 +5,7 @@ import pino from "pino";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS } from "@getpaseo/protocol/messages";
 import type { AgentManager, AgentManagerEvent, ManagedAgent } from "../../agent/agent-manager.js";
+import { AgentRunState, type ForegroundPromptStart } from "../../agent/agent-run-state.js";
 import type { AgentStorage } from "../../agent/agent-storage.js";
 import { createAgentMessageDeliveryStub } from "../../test-utils/session-stubs.js";
 import type { BoundCreateAgentCommand } from "../../agent/create-agent/create.js";
@@ -17,6 +18,7 @@ import { LarkChannelStore } from "./lark-channel-store.js";
 import type { LarkSendMessageInput } from "./lark-transport-types.js";
 
 let home: string;
+const realSetTimeout = setTimeout;
 beforeEach(async () => {
   home = await mkdtemp(path.join(tmpdir(), "lark-local-relay-context-"));
   vi.useFakeTimers();
@@ -81,7 +83,17 @@ async function exerciseLocalRelay(deferredDelivery: boolean): Promise<void> {
     now: new Date().toISOString(),
   });
   async function* acceptedStream() {}
-  const streamAgent = vi.fn((_id: string, _prompt: string, _options?: unknown) => acceptedStream());
+  const streamAgent = vi.fn(
+    (id: string, _prompt: string, _options?: unknown, start?: ForegroundPromptStart) => {
+      if (start) {
+        const runs = new AgentRunState();
+        const run = runs.createPendingRun(id);
+        start.bind(run);
+        runs.settleForegroundStart(run, { status: "started", turnId: "fixture-turn" });
+      }
+      return acceptedStream();
+    },
+  );
   const answers = new Map<string, string>();
   const agent = (id: string, lifecycle: ManagedAgent["lifecycle"] = "idle") =>
     ({
@@ -151,11 +163,29 @@ async function exerciseLocalRelay(deferredDelivery: boolean): Promise<void> {
       getAgent: (id: string) => agent(id),
       getLastAssistantMessage: async (id: string) => answers.get(id) ?? null,
       hasInFlightRun: () => false,
-      tryRunOutOfBand: () => false,
+      tryRunOutOfBand: async () => false,
+      reloadAgentSession: async () => undefined,
+      reloadStalePluginSession: async () => undefined,
       clearAgentAttention: async () => undefined,
       streamAgent,
     } as unknown as AgentManager,
-    agentStorage: { get: async () => null } as unknown as AgentStorage,
+    agentStorage: {
+      get: async (id: string) =>
+        id === "agent-source"
+          ? {
+              id,
+              provider: "claude",
+              cwd: home,
+              workspaceId: null,
+              config: { provider: "claude", cwd: home },
+              labels: {
+                "lark.botId": source.id,
+                "paseo.lark.botId": source.id,
+                "paseo.lark.appId": "cli_source",
+              },
+            }
+          : null,
+    } as unknown as AgentStorage,
     createAgent: vi.fn(async () => ({
       snapshot: agent("agent-substitute"),
     })) as unknown as BoundCreateAgentCommand,
@@ -287,6 +317,15 @@ async function exerciseLocalRelay(deferredDelivery: boolean): Promise<void> {
     await completion;
   }
   await vi.advanceTimersByTimeAsync(DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS * 1000);
+  for (let i = 0; i < 100; i++) {
+    const prompt = streamAgent.mock.calls.at(-1)?.[1] ?? "";
+    if (
+      service.getCurrentLarkInvocationContext("agent-substitute") &&
+      prompt.includes("<local_substitute_relay>")
+    )
+      break;
+    await new Promise<void>((resolve) => realSetTimeout(resolve, 10));
+  }
 
   const relayed = service.getCurrentLarkInvocationContext("agent-substitute")!;
   expect(relayed).toMatchObject({

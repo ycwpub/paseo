@@ -205,7 +205,7 @@ describe("automatic personal-to-bot task delivery", () => {
           chatId: "oc_source",
           replyMessageId: "om_root",
           replyInThread: true,
-          content: JSON.stringify({ text: "【机器人代答】回答" }),
+          content: JSON.stringify({ text: "【机器人代答】\n\n回答" }),
         });
         const reopened = await LarkInvocationContextStore.open(h.config.target.cwd);
         expect(reopened.getCurrentLarkInvocationContext("agent")).toMatchObject({
@@ -238,7 +238,7 @@ describe("automatic personal-to-bot task delivery", () => {
           chatId: "oc_source",
           replyMessageId: "om_root",
           replyInThread: true,
-          content: JSON.stringify({ text: "【机器人代答】回答" }),
+          content: JSON.stringify({ text: "【机器人代答】\n\n回答" }),
         }),
       );
     },
@@ -262,7 +262,7 @@ describe("automatic personal-to-bot task delivery", () => {
       const h = await harness({ disclosure: { enabled: true, prompt: "【自定义代答】" } });
       await h.service.deliverIdentityTask("substitute", h.task.id, body);
       expect(h.adapter.sendMessage.mock.calls[0]![1].content).toBe(
-        JSON.stringify({ text: "【自定义代答】回答" }),
+        JSON.stringify({ text: "【自定义代答】\n\n回答" }),
       );
     },
   );
@@ -472,7 +472,16 @@ describe("automatic personal-to-bot task delivery", () => {
         expect.objectContaining({ chatId: privateChat ? "oc_relay" : "oc_source" }),
       );
       if (privateChat) expect(register.mock.calls[0]![1]).toBe("om_answer");
-      expect(complete).toHaveBeenCalledWith("agent", "回答", "456", undefined, false, false);
+      expect(complete).toHaveBeenCalledWith(
+        "agent",
+        "回答",
+        "456",
+        undefined,
+        false,
+        false,
+        undefined,
+        undefined,
+      );
       expect(h.tasks.get(h.task.id)?.identityDelivery?.messageId).toBe("om_final");
     },
   );

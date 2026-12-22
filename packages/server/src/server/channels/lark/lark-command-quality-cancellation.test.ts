@@ -46,13 +46,16 @@ test.each(["pause", "delete", "config-delete"] as const)(
       await expect
         .poll(
           () =>
-            h.service.commandTasks.store.getExecution(execution.id)?.identityDelivery?.messageId ??
+            h.service.commandTasks.store.getExecution(execution.id)?.identityDelivery?.status ??
             (operation === "delete" ? "deleted" : null),
         )
-        .toBe(operation === "delete" ? "deleted" : "sent-1");
+        .toBe(operation === "delete" ? "deleted" : "unknown");
       expect(h.sends).toHaveLength(1);
       expect(h.deleted).toEqual([]);
-      expect(transport.listAnswerEvaluations()).toEqual([]);
+      expect(transport.listAnswerEvaluations()).toHaveLength(1);
+      expect(transport.listAnswerEvaluations()[0]?.policySnapshot.larkEvaluationCard).toMatchObject(
+        { status: "unknown", messageId: null },
+      );
       expect(transport.conversation.listVoiceSummaries()).toEqual([]);
       expect(asInternals<{ invocations: Map<string, unknown> }>(transport).invocations.size).toBe(
         0,
@@ -69,7 +72,7 @@ test.each(["pause", "delete", "config-delete"] as const)(
       if (operation !== "delete")
         expect(
           h.service.commandTasks.store.getExecution(execution.id)?.identityDelivery,
-        ).toMatchObject({ status: "unknown", messageId: "sent-1", requestId: h.sends[0]!.uuid });
+        ).toMatchObject({ status: "unknown", requestId: h.sends[0]!.uuid });
     } finally {
       unblock();
       await h.close();

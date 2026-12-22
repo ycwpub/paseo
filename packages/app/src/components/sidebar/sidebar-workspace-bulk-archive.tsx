@@ -298,15 +298,25 @@ const checkColorMapping = (theme: Theme) => ({
 });
 const ThemedCheck = withUnistyles(Check);
 
-export function SidebarWorkspaceBulkSelectionIndicator({ selected }: { selected: boolean }) {
+export function SidebarBulkSelectionIndicator({
+  selected,
+  testID,
+}: {
+  selected: boolean;
+  testID?: string;
+}) {
   return (
     <View
       style={[styles.checkbox, selected && styles.checkboxSelected]}
-      testID={selected ? "sidebar-workspace-selected" : "sidebar-workspace-unselected"}
+      testID={testID ?? (selected ? "sidebar-workspace-selected" : "sidebar-workspace-unselected")}
     >
       {selected ? <ThemedCheck size={12} uniProps={checkColorMapping} /> : null}
     </View>
   );
+}
+
+export function SidebarWorkspaceBulkSelectionIndicator({ selected }: { selected: boolean }) {
+  return <SidebarBulkSelectionIndicator selected={selected} />;
 }
 
 const styles = StyleSheet.create((theme) => ({

@@ -13,6 +13,36 @@ import {
   type ProjectLifecycleOutcome,
 } from "./project-lifecycle";
 
+export function buildProjectLifecycleWorkspacesMap(project: LifecycleProject) {
+  const sessions = useSessionStore.getState().sessions;
+  return new Map(
+    project.hosts.map((host) => [
+      JSON.stringify([host.serverId, host.projectId]),
+      Array.from(sessions[host.serverId]?.workspaces.values() ?? []).filter(
+        (workspace) => workspace.projectId === host.projectId,
+      ),
+    ]),
+  );
+}
+
+export function applyProjectLifecycleCompletion(input: {
+  action: ProjectLifecycleAction;
+  target: { serverId: string; projectId: string };
+  workspacesByTarget: ReturnType<typeof buildProjectLifecycleWorkspacesMap>;
+  runtime: ReturnType<typeof getHostRuntimeStore>;
+}) {
+  for (const workspace of input.workspacesByTarget.get(
+    JSON.stringify([input.target.serverId, input.target.projectId]),
+  ) ?? []) {
+    const key = `${input.target.serverId}:${workspace.id}`;
+    const layout = useWorkspaceLayoutStore.getState();
+    if (input.action === "delete") layout.purgeWorkspace(key);
+    if (input.action === "archive") layout.retainArchivedWorkspaceTabs(key);
+  }
+  useSessionStore.getState().bumpHistorySyncGeneration(input.target.serverId);
+  void input.runtime.refreshDirectories(input.target.serverId).catch(() => undefined);
+}
+
 export function useProjectLifecycle(project: (LifecycleProject & { projectName: string }) | null) {
   const { t } = useTranslation();
   const toast = useToast();
@@ -52,29 +82,12 @@ export function useProjectLifecycle(project: (LifecycleProject & { projectName: 
           destructive: action === "delete",
         });
         if (!confirmed) return false;
-        const workspacesByTarget = new Map(
-          project.hosts.map((host) => [
-            JSON.stringify([host.serverId, host.projectId]),
-            Array.from(
-              useSessionStore.getState().sessions[host.serverId]?.workspaces.values() ?? [],
-            ).filter((workspace) => workspace.projectId === host.projectId),
-          ]),
-        );
+        const workspacesByTarget = buildProjectLifecycleWorkspacesMap(project);
         const outcome = await runProjectLifecycle({
           ...input,
           action,
-          onCompleted: (target) => {
-            for (const workspace of workspacesByTarget.get(
-              JSON.stringify([target.serverId, target.projectId]),
-            ) ?? []) {
-              const key = `${target.serverId}:${workspace.id}`;
-              const layout = useWorkspaceLayoutStore.getState();
-              if (action === "delete") layout.purgeWorkspace(key);
-              if (action === "archive") layout.retainArchivedWorkspaceTabs(key);
-            }
-            useSessionStore.getState().bumpHistorySyncGeneration(target.serverId);
-            void runtime.refreshDirectories(target.serverId).catch(() => undefined);
-          },
+          onCompleted: (target) =>
+            applyProjectLifecycleCompletion({ action, target, workspacesByTarget, runtime }),
         });
         if (outcome.kind !== "completed") {
           report(outcome);

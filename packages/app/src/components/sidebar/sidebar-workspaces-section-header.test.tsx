@@ -10,6 +10,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 const sidebarModel = vi.hoisted(() => ({
   allWorkspaceGroupsCollapsed: false,
   setAllWorkspaceGroupsCollapsed: vi.fn(),
+  projects: [] as Array<{ viewKey: string }>,
+  groupMode: "project" as "project" | "status",
 }));
 const bulkActions = vi.hoisted(() => ({
   active: false,
@@ -23,6 +25,19 @@ const bulkActions = vi.hoisted(() => ({
   archiveSelected: vi.fn(),
   removeSelected: vi.fn(),
 }));
+const projectBulkActions = vi.hoisted(() => ({
+  active: false,
+  selectedCount: 0,
+  archiving: false,
+  removing: false,
+  busy: false,
+  allSelected: false,
+  toggleAll: vi.fn(),
+  start: vi.fn(),
+  cancel: vi.fn(),
+  archiveSelected: vi.fn(),
+  removeSelected: vi.fn(),
+}));
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -31,8 +46,10 @@ vi.mock("react-i18next", () => ({
 vi.mock("lucide-react-native", async (importOriginal) => ({
   ...(await importOriginal<typeof import("lucide-react-native")>()),
   Archive: () => <span />,
+  CheckCheck: () => <span data-testid="check-check-icon" />,
   ChevronsDown: () => <span />,
   ChevronsUp: () => <span />,
+  FolderCheck: () => <span data-testid="folder-check-icon" />,
   ListChecks: ({ color }: { color?: string }) => (
     <span data-testid="selection-icon" data-color={color} />
   ),
@@ -50,6 +67,10 @@ vi.mock("@/components/sidebar/sidebar-model", () => ({
 
 vi.mock("@/components/sidebar/sidebar-workspace-bulk-archive", () => ({
   useSidebarWorkspaceBulkArchive: () => bulkActions,
+}));
+
+vi.mock("@/components/sidebar/sidebar-project-bulk-archive", () => ({
+  useSidebarProjectBulkArchive: () => projectBulkActions,
 }));
 
 vi.mock("@/components/sidebar/display-preferences/menu", () => ({
@@ -125,6 +146,8 @@ describe("Workspaces section header", () => {
   beforeEach(() => {
     sidebarModel.allWorkspaceGroupsCollapsed = false;
     sidebarModel.setAllWorkspaceGroupsCollapsed.mockReset();
+    sidebarModel.projects = [];
+    sidebarModel.groupMode = "project";
     bulkActions.active = false;
     bulkActions.selectedCount = 0;
     bulkActions.archiving = false;
@@ -135,6 +158,17 @@ describe("Workspaces section header", () => {
     bulkActions.cancel.mockReset();
     bulkActions.archiveSelected.mockReset();
     bulkActions.removeSelected.mockReset();
+    projectBulkActions.active = false;
+    projectBulkActions.selectedCount = 0;
+    projectBulkActions.archiving = false;
+    projectBulkActions.removing = false;
+    projectBulkActions.busy = false;
+    projectBulkActions.allSelected = false;
+    projectBulkActions.toggleAll.mockReset();
+    projectBulkActions.start.mockReset();
+    projectBulkActions.cancel.mockReset();
+    projectBulkActions.archiveSelected.mockReset();
+    projectBulkActions.removeSelected.mockReset();
   });
 
   afterEach(cleanup);
@@ -194,5 +228,51 @@ describe("Workspaces section header", () => {
     fireEvent.click(screen.getByTestId("sidebar-bulk-remove-workspaces"));
     expect(bulkActions.archiveSelected).not.toHaveBeenCalled();
     expect(bulkActions.removeSelected).not.toHaveBeenCalled();
+  });
+
+  it("offers project selection in project grouping and clears workspace selection", () => {
+    sidebarModel.projects = [{ viewKey: "p1" }];
+    render(<WorkspacesSectionHeader />);
+    fireEvent.click(screen.getByTestId("sidebar-select-projects"));
+    expect(bulkActions.cancel).toHaveBeenCalledTimes(1);
+    expect(projectBulkActions.start).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides project selection outside project grouping or without projects", () => {
+    sidebarModel.projects = [{ viewKey: "p1" }];
+    sidebarModel.groupMode = "status";
+    const { rerender } = render(<WorkspacesSectionHeader />);
+    expect(screen.queryByTestId("sidebar-select-projects")).toBeNull();
+    sidebarModel.groupMode = "project";
+    sidebarModel.projects = [];
+    rerender(<WorkspacesSectionHeader />);
+    expect(screen.queryByTestId("sidebar-select-projects")).toBeNull();
+  });
+
+  it("offers select-all, archive, delete, and cancel for selected projects", () => {
+    sidebarModel.projects = [{ viewKey: "p1" }, { viewKey: "p2" }];
+    projectBulkActions.active = true;
+    projectBulkActions.selectedCount = 2;
+    render(<WorkspacesSectionHeader />);
+
+    expect(screen.getByText("sidebar.project.bulkArchive.selected")).not.toBeNull();
+    fireEvent.click(screen.getByTestId("sidebar-toggle-all-projects"));
+    fireEvent.click(screen.getByTestId("sidebar-bulk-archive-projects"));
+    fireEvent.click(screen.getByTestId("sidebar-bulk-remove-projects"));
+    fireEvent.click(screen.getByTestId("sidebar-cancel-project-selection"));
+
+    expect(projectBulkActions.toggleAll).toHaveBeenCalledTimes(1);
+    expect(projectBulkActions.archiveSelected).toHaveBeenCalledTimes(1);
+    expect(projectBulkActions.removeSelected).toHaveBeenCalledTimes(1);
+    expect(projectBulkActions.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables project archive and delete without a selection", () => {
+    projectBulkActions.active = true;
+    render(<WorkspacesSectionHeader />);
+    fireEvent.click(screen.getByTestId("sidebar-bulk-archive-projects"));
+    fireEvent.click(screen.getByTestId("sidebar-bulk-remove-projects"));
+    expect(projectBulkActions.archiveSelected).not.toHaveBeenCalled();
+    expect(projectBulkActions.removeSelected).not.toHaveBeenCalled();
   });
 });

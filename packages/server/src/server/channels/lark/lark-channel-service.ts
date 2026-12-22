@@ -12122,16 +12122,9 @@ export class LarkChannelService {
         );
         return true;
       }
-      if (
-        event.agent.lifecycle !== "idle" ||
-        !identityRelay.hasSeenRunning ||
-        this.agentManager.hasInFlightRun(event.agent.id)
-      )
-        return true;
-      if (this.isRelayWaitingForUser(event.agent)) {
-        identityRelay.hasSeenRunning = false;
-        return true;
-      }
+      const terminal = event.agent.lifecycle === "idle" || event.agent.lifecycle === "closed";
+      if (!terminal || this.agentManager.hasInFlightRun(event.agent.id)) return true;
+      if (event.agent.lifecycle === "idle" && this.isRelayWaitingForUser(event.agent)) return true;
       this.identitySubstituteRelays.delete(event.agent.id);
       const message = await this.agentManager.getLastAssistantMessage(event.agent.id);
       const text = resolveCompletedRelayText(message, identityRelay.lastAssistantMessage);
@@ -12180,16 +12173,16 @@ export class LarkChannelService {
       );
       return;
     }
-    if (agent.lifecycle !== "idle" || !relay.hasSeenRunning) return;
+    const terminal = agent.lifecycle === "idle" || agent.lifecycle === "closed";
+    if (!terminal || this.agentManager.hasInFlightRun(agent.id)) return;
     if (
-      this.agentManager.getPendingPermissions(agent.id).length ||
-      agent.waitState?.reason === "question" ||
-      agent.waitState?.reason === "permission" ||
-      agent.waitState?.reason === "provider"
-    ) {
-      relay.hasSeenRunning = false;
+      agent.lifecycle === "idle" &&
+      (this.agentManager.getPendingPermissions(agent.id).length ||
+        agent.waitState?.reason === "question" ||
+        agent.waitState?.reason === "permission" ||
+        agent.waitState?.reason === "provider")
+    )
       return;
-    }
     this.pendingGroupMessageProcessorRelays.delete(agent.id);
     await this.completeGroupMessageProcessorRelay(agent, relay);
   }

@@ -368,7 +368,7 @@ import {
   resolveAgentShareRelayBaseUrl,
 } from "./agent-share/agent-share-service.js";
 import { AgentShareStore } from "./agent-share/agent-share-store.js";
-import { importProviderResources } from "./shared-resource-importer.js";
+import { refreshSharedResourcesFromDisk } from "./shared-resource-refresh.js";
 import { DownloadTokenStore } from "./file-download/token-store.js";
 import type { PushNotifications } from "./push/index.js";
 import {
@@ -1670,6 +1670,16 @@ export class Session {
       emit: (msg) => this.emit(msg),
     });
     this.getSourceLocalEndpoint = options.getSourceLocalEndpoint;
+    const refreshSharedResourceState =
+      mcpStore && skillStore
+        ? () =>
+            refreshSharedResourcesFromDisk({
+              paseoHome: this.paseoHome,
+              mcpStore,
+              skillStore,
+              logger: this.sessionLogger,
+            })
+        : undefined;
     this.daemonSession = new DaemonSession({
       host: {
         emit: (msg) => this.emit(msg),
@@ -1711,6 +1721,7 @@ export class Session {
       logger: this.sessionLogger,
       hubRelationships: options.hubRelationships,
       reloadConfig: () => daemonConfigStore.reloadAndWaitForRuntime(),
+      refreshResources: refreshSharedResourceState,
       bytedcliLarkAuthService: options.bytedcliLarkAuthService,
     });
     this.hubExecutionController = options.hubExecutionAgents
@@ -1800,17 +1811,11 @@ export class Session {
           logger: this.sessionLogger,
         })
       : null;
-    const refreshSharedResources =
-      mcpStore && skillStore
-        ? async () => {
-            await importProviderResources({
-              paseoHome: this.paseoHome,
-              mcpStore,
-              skillStore,
-              logger: this.sessionLogger,
-            });
-          }
-        : undefined;
+    const refreshSharedResources = refreshSharedResourceState
+      ? async () => {
+          await refreshSharedResourceState();
+        }
+      : undefined;
     this.mcpSession = mcpStore
       ? new McpSession({
           host: { emit: (msg) => this.emit(msg) },
@@ -4345,6 +4350,8 @@ export class Session {
         return undefined;
       case "daemon.config.reload.request":
         return this.daemonSession.handleConfigReloadRequest(msg);
+      case "daemon.resources.refresh.request":
+        return this.daemonSession.handleResourcesRefreshRequest(msg);
       case "daemon.auth.password.set.request":
         return this.daemonSession.handleSetPasswordRequest(msg);
       case "hub.management.daemon.connect.request":

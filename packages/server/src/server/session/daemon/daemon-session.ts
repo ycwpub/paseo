@@ -22,6 +22,7 @@ import type { HubRelationshipManagement } from "../../hub/relationship-controlle
 import type { LocalRelayStatus } from "@getpaseo/relay";
 import type { RelayDeviceType } from "@getpaseo/protocol/relay-endpoint-config";
 import type { DaemonConfigReloadResult } from "../../daemon-config-store.js";
+import type { SharedResourceRefreshResult } from "../../shared-resource-refresh.js";
 import type { BytedcliLarkAuthService } from "../../bytedcli-lark-auth-service.js";
 import {
   DaemonPasswordError,
@@ -139,6 +140,7 @@ export interface DaemonSessionOptions {
   logger: pino.Logger;
   hubRelationships?: HubRelationshipManagement;
   reloadConfig: () => DaemonConfigReloadResult | Promise<DaemonConfigReloadResult>;
+  refreshResources?: () => SharedResourceRefreshResult | Promise<SharedResourceRefreshResult>;
   bytedcliLarkAuthService?: Pick<
     BytedcliLarkAuthService,
     "getStatus" | "startAuthorization" | "verifyAuthorization"
@@ -174,6 +176,9 @@ export class DaemonSession {
   private readonly selfUpdate: DaemonSelfUpdateSessionController;
   private readonly hubRelationships: HubRelationshipManagement | null;
   private readonly reloadConfig: () => DaemonConfigReloadResult | Promise<DaemonConfigReloadResult>;
+  private readonly refreshResources:
+    | (() => SharedResourceRefreshResult | Promise<SharedResourceRefreshResult>)
+    | undefined;
   private readonly bytedcliLarkAuthService:
     | Pick<BytedcliLarkAuthService, "getStatus" | "startAuthorization" | "verifyAuthorization">
     | undefined;
@@ -199,6 +204,7 @@ export class DaemonSession {
     this.logger = options.logger;
     this.hubRelationships = options.hubRelationships ?? null;
     this.reloadConfig = options.reloadConfig;
+    this.refreshResources = options.refreshResources;
     this.bytedcliLarkAuthService = options.bytedcliLarkAuthService;
     this.selfUpdate = new DaemonSelfUpdateSessionController({
       clientId: this.clientId,
@@ -276,6 +282,39 @@ export class DaemonSession {
       });
     } catch (error) {
       this.logger.error({ err: error }, "Failed to reload daemon config");
+      this.host.emit({
+        type: "rpc_error",
+        payload: {
+          requestId: msg.requestId,
+          requestType: msg.type,
+          error: error instanceof Error ? error.message : String(error),
+          code: "handler_error",
+        },
+      });
+    }
+  }
+
+  async handleResourcesRefreshRequest(
+    msg: Extract<SessionInboundMessage, { type: "daemon.resources.refresh.request" }>,
+  ): Promise<void> {
+    try {
+      if (!this.refreshResources) {
+        throw new Error("Resource refresh is unavailable for this daemon instance");
+      }
+      const result = await this.refreshResources();
+      this.host.emit({ type: "skill.changed", payload: { skills: result.skills } });
+      this.host.emit({ type: "mcp.changed", payload: { servers: result.mcpServers } });
+      this.host.emit({
+        type: "daemon.resources.refresh.response",
+        payload: {
+          requestId: msg.requestId,
+          skills: result.skills.length,
+          mcpServers: result.mcpServers.length,
+          updatedSkills: result.updatedSkills,
+        },
+      });
+    } catch (error) {
+      this.logger.error({ err: error }, "Failed to refresh daemon resources");
       this.host.emit({
         type: "rpc_error",
         payload: {

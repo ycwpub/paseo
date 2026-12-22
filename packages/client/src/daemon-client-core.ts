@@ -205,6 +205,7 @@ import type {
   DaemonTailscaleSetResponse,
   DaemonGetPairingOfferResponse,
   DaemonConfigReloadResponse,
+  DaemonResourcesRefreshResponse,
   DaemonAuthPasswordSetResponse,
   DiagnosticsResponse,
   AgentRewindResponseMessage,
@@ -7247,6 +7248,16 @@ export class DaemonClientCore {
     });
   }
 
+  async refreshDaemonResources(
+    requestId?: string,
+  ): Promise<DaemonResourcesRefreshResponse["payload"]> {
+    this.requireDaemonResourceRefreshSupport();
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId,
+      message: { type: "daemon.resources.refresh.request" },
+    });
+  }
+
   async setDaemonPassword(
     input: { password: string | null; currentPassword?: string },
     requestId?: string,
@@ -8734,6 +8745,13 @@ export class DaemonClientCore {
     // COMPAT(daemonConfigReload): added in v0.4.0, remove gate after 2027-02-14.
     if (this.lastServerInfoMessage?.features?.daemonConfigReload !== true) {
       throw new Error("Update the host to reload daemon configuration.");
+    }
+  }
+
+  private requireDaemonResourceRefreshSupport(): void {
+    // COMPAT(daemonResourceRefresh): added on 2026-12-22, remove gate after 2027-12-22.
+    if (this.lastServerInfoMessage?.features?.daemonResourceRefresh !== true) {
+      throw new Error("Update the host to refresh daemon resources from disk.");
     }
   }
 

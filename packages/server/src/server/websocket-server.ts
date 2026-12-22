@@ -3023,6 +3023,8 @@ export class VoiceAssistantWebSocketServer {
         bytedcliLarkAuth: true,
         // COMPAT(daemonConfigReload): added in v0.4.0, remove gate after 2027-02-14.
         daemonConfigReload: true,
+        // COMPAT(daemonResourceRefresh): added on 2026-12-22, remove gate after 2027-12-22.
+        daemonResourceRefresh: true,
         // COMPAT(relayConfig): added in v0.2.6, remove gate after 2027-01-31.
         ...(this.advertiseRelayConfig ? { relayConfig: true } : {}),
         ...(this.advertiseProjectExternalProxy ? { projectExternalProxy: true } : {}),

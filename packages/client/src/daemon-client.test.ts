@@ -2678,6 +2678,65 @@ test("sends and parses daemon config reload", async () => {
   });
 });
 
+test("gates resource refresh on the daemon capability", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+
+  await expect(client.refreshDaemonResources("refresh-old-host")).rejects.toThrow(
+    "Update the host to refresh daemon resources from disk.",
+  );
+  expect(mock.sent).toEqual([]);
+});
+
+test("sends and parses daemon resource refresh", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: { daemonResourceRefresh: true } });
+  await connectPromise;
+
+  const response = client.refreshDaemonResources("refresh-new-host");
+  expect(parseSentFrame(mock.sent[0])).toEqual({
+    type: "daemon.resources.refresh.request",
+    requestId: "refresh-new-host",
+  });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "daemon.resources.refresh.response",
+      payload: {
+        requestId: "refresh-new-host",
+        skills: 3,
+        mcpServers: 2,
+        updatedSkills: 1,
+      },
+    }),
+  );
+
+  await expect(response).resolves.toEqual({
+    requestId: "refresh-new-host",
+    skills: 3,
+    mcpServers: 2,
+    updatedSkills: 1,
+  });
+});
+
 test("gets a structured plugin log snapshot", async () => {
   const mock = createMockTransport();
   const client = new DaemonClient({

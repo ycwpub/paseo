@@ -6,6 +6,7 @@ import { daemonRestartCommand } from "./restart.js";
 import { runSetPasswordCommand } from "./set-password.js";
 import { pairCommand } from "./pair.js";
 import { daemonReloadCommand } from "./reload.js";
+import { daemonRefreshCommand } from "./refresh.js";
 import { daemonConfigCommand } from "./config.js";
 import { runDaemonHttpsTrustCommand } from "./https-trust.js";
 import { createRelayCommand } from "./relay.js";
@@ -22,6 +23,7 @@ export function createDaemonCommand(): Command {
     daemonStopCommand(),
     daemonRestartCommand(),
     daemonReloadCommand(),
+    daemonRefreshCommand(),
     pairCommand(),
     daemonConfigCommand(),
     createRelayCommand(),

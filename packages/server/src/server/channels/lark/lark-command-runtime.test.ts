@@ -84,11 +84,16 @@ async function fixture(
   const config = await runtime.create(configInput);
   return { home, store, runtime, config, calls, reply, cancel, changed };
 }
-test("review options override the admitted configuration snapshot", async () => {
+test("review options override the admitted snapshot without forking the topic session", async () => {
   const h = await fixture();
   await h.runtime.execute(h.config, event("review-zero"), { kind: "mode", mode: 0 });
   expect(h.calls[0]!.execution.configurationSnapshot.target).toMatchObject({
     review: { enabled: true, mode: 0 },
+  });
+  await h.runtime.execute(h.config, event("review-follow"), { kind: "disable" });
+  expect(h.calls[1]!.agentId).toBe("agent-1");
+  expect(h.calls[1]!.execution.configurationSnapshot.target).toMatchObject({
+    review: { enabled: false },
   });
   const configured = await h.runtime.update(h.config.id, {
     target: {
@@ -97,7 +102,7 @@ test("review options override the admitted configuration snapshot", async () => 
     },
   });
   await h.runtime.execute(configured!, event("review-off"), { kind: "disable" });
-  expect(h.calls[1]!.execution.configurationSnapshot.target).toMatchObject({
+  expect(h.calls[2]!.execution.configurationSnapshot.target).toMatchObject({
     review: { enabled: false, mode: 2, provider: "openai", model: "gpt-5" },
   });
 });

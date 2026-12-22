@@ -323,6 +323,32 @@ test("scenario changes reach the real task runner without freezing inherited int
   ]);
 });
 
+test("resolveConfig preserves reviewer policy resolved from the model scenario", async () => {
+  const h = await fixture();
+  const resolve = h.host.resolve;
+  h.host.resolve = (config, prompt, labels) => {
+    const target = resolve(config, prompt, labels);
+    return target
+      ? { ...target, review: { enabled: true, mode: 1, provider: "openai", model: "gpt-5" } }
+      : null;
+  };
+  const saved = await h.runner.resolveConfig(h.config);
+  expect(saved.target.review).toMatchObject({
+    enabled: true,
+    mode: 1,
+    provider: "openai",
+    model: "gpt-5",
+  });
+  await h.runtime.update(h.config.id, { target: saved.target });
+  await h.runtime.execute(saved, h.event, { kind: "enable" });
+  expect(h.runtime.store.listExecutions()[0]?.configurationSnapshot.target.review).toMatchObject({
+    enabled: true,
+    mode: 1,
+    provider: "openai",
+    model: "gpt-5",
+  });
+});
+
 async function nativeDefaultsFixture(mode = "default", omitted = "both") {
   const h = await fixture({
     beforeCreateSession: async (config) => {

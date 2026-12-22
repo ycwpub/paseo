@@ -172,7 +172,22 @@ test("parses and applies /ai -review mode switches", () => {
     option: { kind: "disable" },
   });
   expect(parseLarkCommandReviewOption("-review 3 请继续").error).toContain("无效的审核参数");
-  expect(parseLarkCommandReviewOption("-review").error).toContain("请在 -review 后指定");
+  expect(parseLarkCommandReviewOption("-review")).toEqual({
+    request: "",
+    option: { kind: "mode", mode: 0 },
+  });
+  expect(parseLarkCommandReviewOption("-review 请分析这个告警")).toEqual({
+    request: "请分析这个告警",
+    option: { kind: "mode", mode: 0 },
+  });
+  expect(parseLarkCommandReviewOption("--review 请分析")).toEqual({
+    request: "请分析",
+    option: { kind: "mode", mode: 0 },
+  });
+  expect(parseLarkCommandReviewOption("--review=off 请继续")).toEqual({
+    request: "请继续",
+    option: { kind: "disable" },
+  });
 
   const modeZero = applyLarkCommandReviewOption(commandConfig, { kind: "mode", mode: 0 });
   expect(modeZero.target.review).toMatchObject({ enabled: true, mode: 0 });
@@ -180,6 +195,29 @@ test("parses and applies /ai -review mode switches", () => {
   expect(reviewOptionValidationError(commandConfig, { kind: "mode", mode: 1 })).toContain(
     "需要先为任务配置审核模型",
   );
+  expect(reviewOptionValidationError(commandConfig, { kind: "mode", mode: 2 })).toContain(
+    "需要先为任务配置审核模型",
+  );
+  expect(reviewOptionValidationError(commandConfig, { kind: "enable" })).toContain(
+    "需要先为任务配置审核模型",
+  );
+  const policyEnabled = applyLarkCommandReviewOption(
+    {
+      ...commandConfig,
+      target: {
+        ...commandConfig.target,
+        review: { enabled: false, mode: 1, provider: "openai", model: "gpt-5" },
+      },
+    },
+    { kind: "enable" },
+  );
+  expect(policyEnabled.target.review).toMatchObject({
+    enabled: true,
+    mode: 1,
+    provider: "openai",
+    model: "gpt-5",
+  });
+  expect(reviewOptionValidationError(policyEnabled, { kind: "enable" })).toBeNull();
   const configured = applyLarkCommandReviewOption(
     {
       ...commandConfig,

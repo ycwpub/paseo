@@ -296,6 +296,7 @@ export class RecoveryEngine {
         }
       });
     }
+    await this.refreshLastActivity(paseo);
     await this.store.update((state) => {
       const now = Date.now();
       for (const turn of state.turns) {
@@ -348,6 +349,56 @@ export class RecoveryEngine {
     });
     await this.rehydrate(paseo);
     await this.changed();
+  }
+  /** Cold-start audits have no live hook activity; recover missing activity time from the turn timeline. */
+  private async refreshLastActivity(paseo: PaseoApi): Promise<void> {
+    const state = await this.store.read();
+    const missing = state.turns.filter(
+      (turn) =>
+        turn.outcome === "open" &&
+        turn.source === "plugin" &&
+        turn.lastActivityAt === undefined &&
+        !this.live.has(turn.key) &&
+        !state.records.some((record) => record.key === turn.key),
+    );
+    if (!missing.length) return;
+    const keysByAgent = new Map<string, Set<string>>();
+    for (const turn of missing) {
+      const keys = keysByAgent.get(turn.agentId) ?? new Set<string>();
+      keys.add(turn.key);
+      keysByAgent.set(turn.agentId, keys);
+    }
+    const latest = new Map<string, number>();
+    await Promise.all(
+      [...keysByAgent].map(async ([agentId, keys]) => {
+        try {
+          const page = await paseo.agents.ref(agentId).timeline.refetch({
+            direction: "tail",
+            limit: 1,
+            wholeTurns: true,
+          });
+          if (page.error || page.gap || page.staleCursor) return;
+          for (const entry of page.entries) {
+            if (!entry.turnId) continue;
+            const key = `${agentId}:${entry.turnId}`;
+            if (!keys.has(key)) continue;
+            const timestamp = Date.parse(entry.timestamp);
+            if (Number.isFinite(timestamp))
+              latest.set(key, Math.max(latest.get(key) ?? 0, timestamp));
+          }
+        } catch {
+          // Keep the conservative startedAt fallback when history is unavailable.
+        }
+      }),
+    );
+    if (!latest.size) return;
+    await this.store.update((draft) => {
+      for (const turn of draft.turns) {
+        if (turn.outcome !== "open" || turn.lastActivityAt !== undefined) continue;
+        const timestamp = latest.get(turn.key);
+        if (timestamp !== undefined) turn.lastActivityAt = timestamp;
+      }
+    });
   }
   private async rehydrate(paseo: PaseoApi): Promise<void> {
     const state = await this.store.read();

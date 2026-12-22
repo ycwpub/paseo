@@ -1,19 +1,27 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+/* oxlint-disable react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-new-object-as-prop -- Dynamic target rows and pickers bind edits to the current notification draft. */
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
-import { SelectField, type SelectFieldOption } from "@/components/ui/select-field";
+import { SelectField } from "@/components/ui/select-field";
 import { Button } from "@/components/ui/button";
+import { CheckboxRow } from "@/components/ui/checkbox";
 import type { ControlSize } from "@/components/ui/control-geometry";
 import { useSessionStore } from "@/stores/session-store";
 import {
   buildScheduleNotification,
+  createScheduleNotificationTarget,
   resetScheduleNotificationIdentity,
+  type ScheduleNotificationChatType,
   type ScheduleNotificationDraft,
+  type ScheduleNotificationTargetDraft,
 } from "@/schedules/schedule-notification-model";
 import type { DaemonClient } from "@getpaseo/client";
-import type { ScheduleNotificationEvaluation } from "@getpaseo/protocol/schedule/result-notifications";
+import type {
+  ScheduleNotificationEvaluation,
+  ScheduleNotificationMention,
+} from "@getpaseo/protocol/schedule/result-notifications";
 import type {
   LarkUserIdentityAction,
   LarkUserIdentityResponse,
@@ -44,6 +52,9 @@ interface RecipientGroup {
   id: string;
   name: string;
 }
+interface BotDirectoryUser extends RecipientUser {
+  appId: string;
+}
 type RecipientPick = ({ kind: "group" } & RecipientGroup) | ({ kind: "user" } & RecipientUser);
 interface FieldsProps {
   serverId: string;
@@ -53,6 +64,19 @@ interface FieldsProps {
   taskName: string;
   size: ControlSize;
 }
+interface TargetListProps {
+  serverId: string;
+  client: DaemonClient | null | undefined;
+  connected: boolean;
+  draft: ScheduleNotificationDraft;
+  targets: ScheduleNotificationTargetDraft[];
+  identities: Option[];
+  botChats: (Option & { appId: string })[];
+  botUsers: BotDirectoryUser[];
+  size: ControlSize;
+  onTargetsChange: (targets: ScheduleNotificationTargetDraft[]) => void;
+}
+const MAX_TARGETS = 20;
 const CHANNELS: { id: ScheduleNotificationDraft["channel"]; label: string }[] = [
   { id: "none", label: "不通知" },
   { id: "lark-user", label: "飞书 · 用户身份" },
@@ -68,6 +92,10 @@ const CONTENTS: { id: ScheduleNotificationDraft["content"]; label: string }[] = 
   { id: "result", label: "完整最终结果" },
   { id: "match", label: "正则匹配内容" },
   { id: "template", label: "自定义模板" },
+];
+const CHAT_TYPES: { id: ScheduleNotificationChatType; label: string }[] = [
+  { id: "private", label: "私聊" },
+  { id: "group", label: "群聊" },
 ];
 function Choice<T extends string>({
   label,
@@ -103,9 +131,16 @@ function Choice<T extends string>({
     />
   );
 }
-function recipientHint(channel: ScheduleNotificationDraft["channel"]): string {
-  if (channel === "lark-bot") return "机器人可访问的 chat_id（oc_ 开头）";
-  return "单聊填写 userid，群聊填写 chatid";
+function recipientHint(
+  channel: ScheduleNotificationDraft["channel"],
+  chatType: ScheduleNotificationChatType,
+) {
+  if (channel === "lark-bot") {
+    return chatType === "private"
+      ? "单聊填写用户 open_id（ou_ 开头）"
+      : "群聊填写 chat_id（oc_ 开头）";
+  }
+  return chatType === "private" ? "单聊填写 userid" : "群聊填写 chatid";
 }
 function formatRecipientUserLabel(user: RecipientUser, self = false): string {
   const name = user.name.trim() || user.id;
@@ -122,6 +157,19 @@ function failureText(error: unknown): string {
 }
 function dedupeById<T extends { id: string }>(items: T[]): T[] {
   return [...new Map(items.map((item) => [item.id, item])).values()];
+}
+function recipientFieldHint(target: ScheduleNotificationTargetDraft): string {
+  if (target.chatId) return "已选择；切换发送身份后需重新选择。";
+  if (target.chatType === "group") return "请搜索并选择群聊，可在下方选择要 @ 的群成员。";
+  return "请搜索姓名、邮箱或用户 ID，或点击「发给自己」。";
+}
+function summarizeTarget(target: ScheduleNotificationTargetDraft): string {
+  const kind = target.chatType === "group" ? "群聊" : "私聊";
+  const place = target.label.trim() || target.chatId.trim() || "未选择";
+  if (target.chatType === "group" && target.mentions.length > 0) {
+    return `${kind} · ${place} · @ ${target.mentions.map((mention) => mention.name).join("、")}`;
+  }
+  return `${kind} · ${place}`;
 }
 async function searchPersonalRecipients({
   request,
@@ -182,161 +230,103 @@ async function searchPersonalRecipients({
     notices,
   };
 }
-function LarkUserRecipientSearchField({
-  size,
-  identityId,
-  connected,
-  searching,
-  resolving,
-  query,
-  canSearch,
-  p2pChatSupported,
-  groupSearchSupported,
-  contactSearchSupported,
-  onQueryChange,
-  onSearch,
-  onSelf,
+function MentionChecklist({
+  users,
+  selectedIds,
+  onToggle,
+  testID,
+  emptyText,
 }: {
-  size: ControlSize;
-  identityId: string;
-  connected: boolean;
-  searching: boolean;
-  resolving: boolean;
-  query: string;
-  canSearch: boolean;
-  p2pChatSupported: boolean;
-  groupSearchSupported: boolean;
-  contactSearchSupported: boolean;
-  onQueryChange: (value: string) => void;
-  onSearch: () => void;
-  onSelf: () => void;
+  users: RecipientUser[];
+  selectedIds: ReadonlySet<string>;
+  onToggle: (user: RecipientUser) => void;
+  testID: string;
+  emptyText: string;
 }) {
+  const [filter, setFilter] = useState("");
+  const matches = useMemo(() => {
+    const normalized = filter.trim().toLocaleLowerCase();
+    const filtered = normalized
+      ? users.filter((user) =>
+          [user.name, user.email, user.id].some((value) =>
+            value?.toLocaleLowerCase().includes(normalized),
+          ),
+        )
+      : users;
+    return filtered.slice(0, 40);
+  }, [filter, users]);
   return (
-    <Field label="查找接收对象" hint="按姓名、邮箱、群名称或 ID 直接搜索；不会读取完整会话目录。">
-      <FormTextInput
-        size={size}
-        initialValue={query}
-        resetKey={identityId}
-        onChangeText={onQueryChange}
-        onSubmitEditing={onSearch}
-        returnKeyType="search"
-        placeholder="姓名、邮箱、群名称或 ID"
-        testID="schedule-notification-search"
-      />
-      <View style={styles.actions}>
-        <Button
-          variant="secondary"
-          disabled={!identityId || !connected || searching || !canSearch}
-          onPress={onSearch}
-          testID="schedule-notification-search-button"
-        >
-          {searching ? "查找中…" : "查找"}
-        </Button>
-        <Button
-          variant="secondary"
-          disabled={!identityId || !connected || resolving}
-          onPress={onSelf}
-          testID="schedule-notification-self"
-        >
-          {resolving ? "处理中…" : "发给自己"}
-        </Button>
-      </View>
-      {!p2pChatSupported ? (
-        <Text style={styles.hint}>请更新主机后按姓名/邮箱选择接收对象和使用「发给自己」。</Text>
-      ) : null}
-      {!groupSearchSupported || !contactSearchSupported ? (
-        <Text style={styles.hint}>当前主机仅支持部分搜索，请更新主机以搜索全部接收对象。</Text>
-      ) : null}
+    <Field
+      label="群内 @ 用户（可选）"
+      hint="选择要在同一条消息里 @ 的用户；不选择则发送普通消息。"
+      testID={testID}
+    >
+      {users.length > 0 ? (
+        <>
+          <FormTextInput
+            size="sm"
+            initialValue={filter}
+            onChangeText={setFilter}
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder="筛选群成员姓名或邮箱"
+            testID={`${testID}-filter`}
+          />
+          {matches.length === 0 ? (
+            <Text style={styles.hint}>没有匹配的群成员。</Text>
+          ) : (
+            <View style={styles.optionList}>
+              {matches.map((user) => (
+                <CheckboxRow
+                  key={user.id}
+                  checked={selectedIds.has(user.id)}
+                  onToggle={() => onToggle(user)}
+                  accessibilityLabel={`选择 @ ${user.name}`}
+                  testID={`${testID}-${user.id}`}
+                  style={styles.optionRow}
+                >
+                  <View style={styles.optionText}>
+                    <Text style={styles.text}>{user.name}</Text>
+                    {user.email ? <Text style={styles.hint}>{user.email}</Text> : null}
+                  </View>
+                </CheckboxRow>
+              ))}
+            </View>
+          )}
+          {users.length > 40 ? (
+            <Text style={styles.hint}>共 {users.length} 位可 @ 用户，请输入关键词缩小范围。</Text>
+          ) : null}
+        </>
+      ) : (
+        <Text style={styles.hint}>{emptyText}</Text>
+      )}
     </Field>
   );
 }
-function LarkUserRecipientSelection({
-  draft,
-  size,
-  error,
-  notice,
-  hasResults,
-  hasSearch,
-  searching,
-  resolving,
-  options,
-  onPick,
-}: {
-  draft: ScheduleNotificationDraft;
-  size: ControlSize;
-  error: string | null;
-  notice: string | null | undefined;
-  hasResults: boolean;
-  hasSearch: boolean;
-  searching: boolean;
-  resolving: boolean;
-  options: SelectFieldOption<RecipientPick>[];
-  onPick: (pick: RecipientPick) => void;
-}) {
-  return (
-    <>
-      {error ? (
-        <Text style={styles.error} testID="schedule-notification-recipient-error">
-          {error}
-        </Text>
-      ) : null}
-      {notice ? <Text style={styles.hint}>{notice}</Text> : null}
-      {hasSearch && !hasResults && !searching ? (
-        <Text style={styles.hint}>没有匹配的接收对象，可修改关键词。</Text>
-      ) : null}
-      {hasResults ? (
-        <SelectField
-          label="选择接收对象"
-          value={null}
-          selectedDisplay={null}
-          options={options}
-          onChange={onPick}
-          placeholder="从搜索结果中选择"
-          emptyText="没有匹配的接收对象"
-          size={size}
-          disabled={resolving}
-          testID="schedule-notification-recipient-options"
-        />
-      ) : null}
-      <Field
-        label="接收对象"
-        hint={
-          draft.chatId
-            ? "已选择；切换发送身份后需重新选择。"
-            : "请搜索姓名、邮箱或群名称，或点击「发给自己」。"
-        }
-      >
-        <Text
-          style={draft.chatId ? styles.recipient : styles.hint}
-          selectable
-          testID="schedule-notification-recipient-label"
-        >
-          {draft.chatId ? draft.label || "已保存接收对象，请重新搜索选择" : "尚未选择"}
-        </Text>
-      </Field>
-    </>
-  );
-}
-function LarkUserRecipientFields({
+// oxlint-disable-next-line complexity -- Notification target editor coordinates private/group search, mention loading, and error states for the active draft target.
+function LarkUserTargetEditor({
   serverId,
   client,
   connected,
   draft,
-  onChange,
+  target,
   size,
   identities,
+  update,
 }: {
   serverId: string;
   client: DaemonClient | null | undefined;
   connected: boolean;
   draft: ScheduleNotificationDraft;
-  onChange: (value: ScheduleNotificationDraft) => void;
+  target: ScheduleNotificationTargetDraft;
   size: ControlSize;
   identities: Option[];
+  update: (patch: Partial<ScheduleNotificationTargetDraft>) => void;
 }) {
   const groupSearchSupported = useHostFeature(serverId, "larkPersonalGroupSearch");
   const contactSearchSupported = useHostFeature(serverId, "larkPersonalContactSearch");
   const p2pChatSupported = useHostFeature(serverId, "larkPersonalP2PChat");
+  const chatMembersSupported = useHostFeature(serverId, "larkPersonalChatMembers");
   const [recipientQuery, setRecipientQuery] = useState("");
   const [recipientSearch, setRecipientSearch] = useState<{
     users: RecipientUser[];
@@ -346,22 +336,30 @@ function LarkUserRecipientFields({
   const [recipientError, setRecipientError] = useState<string | null>(null);
   const [searchingRecipient, setSearchingRecipient] = useState(false);
   const [resolvingRecipient, setResolvingRecipient] = useState(false);
+  const [members, setMembers] = useState<RecipientUser[]>([]);
+  const [membersLoading, setMembersLoading] = useState(false);
+  const [membersError, setMembersError] = useState<string | null>(null);
   const searchGeneration = useRef(0);
   const p2pGeneration = useRef(0);
-  const scopeRef = useRef({ client, serverId, identityId: draft.identityId });
-  scopeRef.current = { client, serverId, identityId: draft.identityId };
+  const membersGeneration = useRef(0);
+  const scopeRef = useRef({
+    client,
+    serverId,
+    identityId: draft.identityId,
+    targetId: target.id,
+  });
+  scopeRef.current = { client, serverId, identityId: draft.identityId, targetId: target.id };
   const sameScope = useCallback(
-    (identityId: string) => {
+    (identityId: string, targetId: string) => {
       const scope = scopeRef.current;
       return (
-        scope.client === client && scope.serverId === serverId && scope.identityId === identityId
+        scope.client === client &&
+        scope.serverId === serverId &&
+        scope.identityId === identityId &&
+        scope.targetId === targetId
       );
     },
     [client, serverId],
-  );
-  const change = useCallback(
-    (patch: Partial<ScheduleNotificationDraft>) => onChange({ ...draft, ...patch }),
-    [draft, onChange],
   );
   const requestIdentity = useCallback(
     async (action: LarkUserIdentityAction) => {
@@ -370,24 +368,6 @@ function LarkUserRecipientFields({
     },
     [client, connected],
   );
-  const recipientOptions = useMemo(() => {
-    if (!recipientSearch) return [];
-    return [
-      ...recipientSearch.groups.map((group) => ({
-        id: `group:${group.id}`,
-        value: { kind: "group", ...group } as RecipientPick,
-        label: group.name.trim() || group.id,
-        description:
-          group.name.trim() && group.name.trim() !== group.id ? `群聊 · ${group.id}` : "群聊",
-      })),
-      ...recipientSearch.users.map((user) => ({
-        id: `user:${user.id}`,
-        value: { kind: "user", ...user } as RecipientPick,
-        label: user.name.trim() || user.id,
-        description: [user.email?.trim(), "个人"].filter(Boolean).join(" · "),
-      })),
-    ];
-  }, [recipientSearch]);
   useEffect(() => {
     searchGeneration.current += 1;
     p2pGeneration.current += 1;
@@ -400,7 +380,76 @@ function LarkUserRecipientFields({
       searchGeneration.current += 1;
       p2pGeneration.current += 1;
     };
-  }, [client, serverId, draft.identityId]);
+  }, [client, serverId, draft.identityId, target.id, target.chatType]);
+  const groupChatId = target.chatType === "group" ? target.chatId.trim() : "";
+  const loadMembers = useCallback(async () => {
+    const current = ++membersGeneration.current;
+    setMembers([]);
+    setMembersError(null);
+    setMembersLoading(false);
+    if (!groupChatId || !chatMembersSupported) return;
+    if (!/^\d+$/.test(groupChatId)) return;
+    if (!client || !connected) {
+      setMembersError("主机未连接");
+      return;
+    }
+    const identityId = draft.identityId;
+    const targetId = target.id;
+    setMembersLoading(true);
+    try {
+      const response = await client.manageLarkUserIdentity({
+        op: "chat_members",
+        accountId: identityId,
+        chatId: groupChatId,
+      });
+      if (current !== membersGeneration.current || !sameScope(identityId, targetId)) return;
+      if (response.error) throw new Error(response.error);
+      setMembers(
+        (response.users ?? []).map((user) => ({
+          id: user.id,
+          name: user.name || user.id,
+          email: user.email || undefined,
+        })),
+      );
+    } catch (error) {
+      if (current === membersGeneration.current && sameScope(identityId, targetId))
+        setMembersError(failureText(error));
+    } finally {
+      if (current === membersGeneration.current) setMembersLoading(false);
+    }
+  }, [
+    chatMembersSupported,
+    client,
+    connected,
+    draft.identityId,
+    groupChatId,
+    sameScope,
+    target.id,
+  ]);
+  useEffect(() => {
+    void loadMembers();
+    return () => {
+      membersGeneration.current += 1;
+    };
+  }, [loadMembers]);
+  const recipientOptions = useMemo(() => {
+    if (!recipientSearch) return [];
+    if (target.chatType === "group") {
+      return recipientSearch.groups.map((group) => ({
+        id: `group:${group.id}`,
+        value: { kind: "group", ...group } as RecipientPick,
+        label: group.name.trim() || group.id,
+        description:
+          group.name.trim() && group.name.trim() !== group.id ? `群聊 · ${group.id}` : "群聊",
+      }));
+    }
+    return recipientSearch.users.map((user) => ({
+      id: `user:${user.id}`,
+      value: { kind: "user", ...user } as RecipientPick,
+      label: user.name.trim() || user.id,
+      description: [user.email?.trim(), "个人"].filter(Boolean).join(" · "),
+    }));
+  }, [recipientSearch, target.chatType]);
   const openP2P = useCallback(
     async (identityId: string, user: RecipientUser, self = false) => {
       if (!p2pChatSupported) {
@@ -416,19 +465,24 @@ function LarkUserRecipientFields({
           accountId: identityId,
           userId: user.id,
         });
-        if (current !== p2pGeneration.current || !sameScope(identityId)) return;
+        if (current !== p2pGeneration.current || !sameScope(identityId, target.id)) return;
         if (response.error) throw new Error(response.error);
         const chatId = response.p2pChat?.id;
         if (!chatId || !/^\d+$/.test(chatId)) throw new Error("飞书未返回有效的私聊会话");
-        change({ chatId, label: formatRecipientUserLabel(user, self) });
+        update({
+          chatType: "private",
+          chatId,
+          label: formatRecipientUserLabel(user, self),
+          mentions: [],
+        });
       } catch (error) {
-        if (current === p2pGeneration.current && sameScope(identityId))
+        if (current === p2pGeneration.current && sameScope(identityId, target.id))
           setRecipientError(failureText(error));
       } finally {
         if (current === p2pGeneration.current) setResolvingRecipient(false);
       }
     },
-    [change, p2pChatSupported, requestIdentity, sameScope],
+    [p2pChatSupported, requestIdentity, sameScope, target.id, update],
   );
   const runSearch = useCallback(async () => {
     const normalized = recipientQuery.trim();
@@ -449,6 +503,7 @@ function LarkUserRecipientFields({
       return;
     }
     const identityId = draft.identityId;
+    const targetId = target.id;
     const current = ++searchGeneration.current;
     setSearchingRecipient(true);
     setRecipientError(null);
@@ -461,7 +516,7 @@ function LarkUserRecipientFields({
         groupSearchSupported,
         contactSearchSupported,
       });
-      if (current !== searchGeneration.current || !sameScope(identityId)) return;
+      if (current !== searchGeneration.current || !sameScope(identityId, targetId)) return;
       if (result.failures.length && !result.groups.length && !result.users.length) {
         setRecipientError(result.failures.join("；"));
         return;
@@ -473,7 +528,7 @@ function LarkUserRecipientFields({
         notice: notices.length ? notices.join("；") : null,
       });
     } catch (error) {
-      if (current === searchGeneration.current && sameScope(identityId))
+      if (current === searchGeneration.current && sameScope(identityId, targetId))
         setRecipientError(failureText(error));
     } finally {
       if (current === searchGeneration.current) setSearchingRecipient(false);
@@ -487,6 +542,7 @@ function LarkUserRecipientFields({
     recipientQuery,
     requestIdentity,
     sameScope,
+    target.id,
   ]);
   const selectSelf = useCallback(async () => {
     const identityId = draft.identityId;
@@ -517,7 +573,7 @@ function LarkUserRecipientFields({
           accountId: identityId,
           userIds: [self.id],
         });
-        if (!sameScope(identityId)) return;
+        if (!sameScope(identityId, target.id)) return;
         const matched = response.users?.find((user) => user.id === self.id);
         if (matched)
           self = {
@@ -529,7 +585,7 @@ function LarkUserRecipientFields({
         // Keep the account name when profile enrichment is unavailable.
       }
     }
-    if (!sameScope(identityId)) return;
+    if (!sameScope(identityId, target.id)) return;
     await openP2P(identityId, self, true);
   }, [
     contactSearchSupported,
@@ -539,17 +595,23 @@ function LarkUserRecipientFields({
     p2pChatSupported,
     requestIdentity,
     sameScope,
+    target.id,
   ]);
   const pickRecipient = useCallback(
     (pick: RecipientPick) => {
       if (pick.kind === "group") {
         setRecipientError(null);
-        change({ chatId: pick.id, label: formatRecipientGroupLabel(pick) });
+        update({
+          chatType: "group",
+          chatId: pick.id,
+          label: formatRecipientGroupLabel(pick),
+          mentions: [],
+        });
         return;
       }
       void openP2P(draft.identityId, pick);
     },
-    [change, draft.identityId, openP2P],
+    [draft.identityId, openP2P, update],
   );
   const triggerSearch = useCallback(() => {
     void runSearch();
@@ -557,36 +619,481 @@ function LarkUserRecipientFields({
   const triggerSelf = useCallback(() => {
     void selectSelf();
   }, [selectSelf]);
+  const kindChanged = useCallback(
+    (chatType: ScheduleNotificationChatType) => {
+      if (chatType === target.chatType) return;
+      setRecipientError(null);
+      update({ chatType, chatId: "", label: "", mentions: [] });
+    },
+    [target.chatType, update],
+  );
+  const selectedMentionIds = useMemo(
+    () => new Set(target.mentions.map((mention) => mention.id)),
+    [target.mentions],
+  );
+  const toggleMention = useCallback(
+    (user: RecipientUser) => {
+      const exists = target.mentions.some((mention) => mention.id === user.id);
+      const mentions: ScheduleNotificationMention[] = exists
+        ? target.mentions.filter((mention) => mention.id !== user.id)
+        : [...target.mentions, { id: user.id, name: user.name }];
+      update({ mentions });
+    },
+    [target.mentions, update],
+  );
+  const searchLabel = target.chatType === "group" ? "查找群聊" : "查找用户";
+  const selectionLabel = target.chatType === "group" ? "选择群聊" : "选择用户";
+  let mentionSection: ReactNode = null;
+  if (target.chatType === "group") {
+    if (!target.chatId) {
+      mentionSection = <Text style={styles.hint}>先选择群聊，再选择要 @ 的用户。</Text>;
+    } else if (!chatMembersSupported) {
+      mentionSection = <Text style={styles.hint}>请更新主机后在群聊中选择 @ 用户。</Text>;
+    } else if (membersLoading) {
+      mentionSection = <Text style={styles.hint}>正在读取群成员…</Text>;
+    } else if (membersError) {
+      mentionSection = (
+        <View style={styles.actions}>
+          <Text style={styles.error}>{membersError}</Text>
+          <Button
+            variant="secondary"
+            onPress={() => void loadMembers()}
+            testID="schedule-notification-members-retry"
+          >
+            重试读取
+          </Button>
+        </View>
+      );
+    } else {
+      mentionSection = (
+        <MentionChecklist
+          key={`${target.id}:${target.chatId}`}
+          users={members}
+          selectedIds={selectedMentionIds}
+          onToggle={toggleMention}
+          testID="schedule-notification-group-mentions"
+          emptyText="未读取到可选群成员。"
+        />
+      );
+    }
+  }
   return (
     <>
-      <LarkUserRecipientSearchField
-        size={size}
-        identityId={draft.identityId}
-        connected={connected}
-        searching={searchingRecipient}
-        resolving={resolvingRecipient}
-        query={recipientQuery}
-        canSearch={groupSearchSupported || contactSearchSupported}
-        p2pChatSupported={p2pChatSupported}
-        groupSearchSupported={groupSearchSupported}
-        contactSearchSupported={contactSearchSupported}
-        onQueryChange={setRecipientQuery}
-        onSearch={triggerSearch}
-        onSelf={triggerSelf}
+      <Choice
+        label="会话类型"
+        value={target.chatType}
+        options={CHAT_TYPES}
+        onChange={kindChanged}
+        size="sm"
       />
-      <LarkUserRecipientSelection
-        draft={draft}
-        size={size}
-        error={recipientError}
-        notice={recipientSearch?.notice}
-        hasResults={recipientOptions.length > 0}
-        hasSearch={recipientSearch !== null}
-        searching={searchingRecipient}
-        resolving={resolvingRecipient}
-        options={recipientOptions}
-        onPick={pickRecipient}
-      />
+      <Field label={searchLabel} hint="按姓名、邮箱、群名称或 ID 直接搜索；不会读取完整会话目录。">
+        <FormTextInput
+          size="sm"
+          initialValue={recipientQuery}
+          resetKey={`${draft.identityId}:${target.id}:${target.chatType}`}
+          onChangeText={setRecipientQuery}
+          onSubmitEditing={triggerSearch}
+          returnKeyType="search"
+          placeholder="姓名、邮箱、群名称或 ID"
+          testID="schedule-notification-search"
+        />
+        <View style={styles.actions}>
+          <Button
+            variant="secondary"
+            disabled={
+              !draft.identityId ||
+              !connected ||
+              searchingRecipient ||
+              !(groupSearchSupported || contactSearchSupported)
+            }
+            onPress={triggerSearch}
+            testID="schedule-notification-search-button"
+          >
+            {searchingRecipient ? "查找中…" : "查找"}
+          </Button>
+          {target.chatType === "private" ? (
+            <Button
+              variant="secondary"
+              disabled={!draft.identityId || !connected || resolvingRecipient}
+              onPress={triggerSelf}
+              testID="schedule-notification-self"
+            >
+              {resolvingRecipient ? "处理中…" : "发给自己"}
+            </Button>
+          ) : null}
+        </View>
+        {!p2pChatSupported ? (
+          <Text style={styles.hint}>请更新主机后按姓名/邮箱选择接收对象和使用「发给自己」。</Text>
+        ) : null}
+        {!groupSearchSupported || !contactSearchSupported ? (
+          <Text style={styles.hint}>当前主机仅支持部分搜索，请更新主机以搜索全部接收对象。</Text>
+        ) : null}
+      </Field>
+      {recipientError ? (
+        <Text style={styles.error} testID="schedule-notification-recipient-error">
+          {recipientError}
+        </Text>
+      ) : null}
+      {recipientSearch?.notice ? <Text style={styles.hint}>{recipientSearch.notice}</Text> : null}
+      {recipientSearch && recipientOptions.length === 0 && !searchingRecipient ? (
+        <Text style={styles.hint}>没有匹配的接收对象，可修改关键词。</Text>
+      ) : null}
+      {recipientOptions.length > 0 ? (
+        <SelectField
+          label={selectionLabel}
+          value={null}
+          selectedDisplay={null}
+          options={recipientOptions}
+          onChange={pickRecipient}
+          placeholder="从搜索结果中选择"
+          emptyText="没有匹配的接收对象"
+          size={size}
+          disabled={resolvingRecipient}
+          testID="schedule-notification-recipient-options"
+        />
+      ) : null}
+      <Field
+        label={target.chatType === "group" ? "群聊" : "用户"}
+        hint={recipientFieldHint(target)}
+      >
+        <Text
+          style={target.chatId ? styles.recipient : styles.hint}
+          selectable
+          testID="schedule-notification-recipient-label"
+        >
+          {target.chatId ? target.label || "已保存接收对象，请重新搜索选择" : "尚未选择"}
+        </Text>
+      </Field>
+      {mentionSection}
     </>
+  );
+}
+function LarkBotTargetEditor({
+  draft,
+  target,
+  identities,
+  botChats,
+  botUsers,
+  size,
+  update,
+}: {
+  draft: ScheduleNotificationDraft;
+  target: ScheduleNotificationTargetDraft;
+  identities: Option[];
+  botChats: (Option & { appId: string })[];
+  botUsers: BotDirectoryUser[];
+  size: ControlSize;
+  update: (patch: Partial<ScheduleNotificationTargetDraft>) => void;
+}) {
+  const recipientInput = useRef<EditingTextInputHandle>(null);
+  const identity = identities.find(
+    (option) => option.channel === "lark-bot" && option.id === draft.identityId,
+  );
+  const appId = identity?.appId;
+  const chatOptions = useMemo(
+    () =>
+      botChats
+        .filter((chat) => chat.appId === appId)
+        .map((chat) => ({ id: chat.id, value: chat.id, label: chat.label })),
+    [appId, botChats],
+  );
+  const directoryUsers = useMemo(
+    () => botUsers.filter((user) => user.appId === appId),
+    [appId, botUsers],
+  );
+  const kindChanged = useCallback(
+    (chatType: ScheduleNotificationChatType) => {
+      if (chatType === target.chatType) return;
+      update({ chatType, chatId: "", label: "", mentions: [] });
+    },
+    [target.chatType, update],
+  );
+  const chatSelected = useCallback(
+    (chatId: string) => {
+      const selected = botChats.find((chat) => chat.appId === appId && chat.id === chatId);
+      recipientInput.current?.replaceText(chatId);
+      update({ chatId, label: selected?.label ?? "" });
+    },
+    [appId, botChats, update],
+  );
+  const userSelected = useCallback(
+    (userId: string) => {
+      const user = directoryUsers.find((entry) => entry.id === userId);
+      if (!user) return;
+      recipientInput.current?.replaceText(user.id);
+      update({ chatId: user.id, label: formatRecipientUserLabel(user), mentions: [] });
+    },
+    [directoryUsers, update],
+  );
+  const selectedMentionIds = useMemo(
+    () => new Set(target.mentions.map((mention) => mention.id)),
+    [target.mentions],
+  );
+  const toggleMention = useCallback(
+    (user: RecipientUser) => {
+      const exists = target.mentions.some((mention) => mention.id === user.id);
+      const mentions: ScheduleNotificationMention[] = exists
+        ? target.mentions.filter((mention) => mention.id !== user.id)
+        : [...target.mentions, { id: user.id, name: user.name }];
+      update({ mentions });
+    },
+    [target.mentions, update],
+  );
+  let selector: ReactNode = null;
+  if (target.chatType === "private" && directoryUsers.length > 0) {
+    selector = (
+      <SelectField
+        label="选择用户"
+        value={directoryUsers.some((user) => user.id === target.chatId) ? target.chatId : null}
+        selectedDisplay={target.chatId ? { label: target.label || target.chatId } : null}
+        options={directoryUsers.map((user) => ({
+          id: user.id,
+          value: user.id,
+          label: formatRecipientUserLabel(user),
+        }))}
+        onChange={userSelected}
+        placeholder="选择机器人通讯录中的用户"
+        emptyText="机器人通讯录暂无用户"
+        size={size}
+        testID="schedule-notification-bot-user"
+      />
+    );
+  } else if (target.chatType === "group" && chatOptions.length > 0) {
+    selector = (
+      <SelectField
+        label="选择群聊"
+        value={chatOptions.some((chat) => chat.id === target.chatId) ? target.chatId : null}
+        selectedDisplay={target.chatId ? { label: target.label || target.chatId } : null}
+        options={chatOptions}
+        onChange={chatSelected}
+        placeholder="选择群聊"
+        emptyText="没有可用群聊"
+        size={size}
+        testID="schedule-notification-bot-chat"
+      />
+    );
+  }
+  return (
+    <>
+      <Choice
+        label="会话类型"
+        value={target.chatType}
+        options={CHAT_TYPES}
+        onChange={kindChanged}
+        size="sm"
+      />
+      {selector}
+      <Field label="接收对象 ID" hint={recipientHint("lark-bot", target.chatType)}>
+        <FormTextInput
+          ref={recipientInput}
+          size={size}
+          key={`${draft.identityId}:${target.id}:${target.chatType}`}
+          initialValue={target.chatId}
+          onChangeText={(chatId) => update({ chatId, label: "" })}
+          autoCapitalize="none"
+          autoCorrect={false}
+          testID="schedule-notification-recipient"
+        />
+      </Field>
+      {target.chatType === "group" ? (
+        <MentionChecklist
+          key={`${draft.identityId}:${target.id}`}
+          users={directoryUsers}
+          selectedIds={selectedMentionIds}
+          onToggle={toggleMention}
+          testID="schedule-notification-group-mentions"
+          emptyText="机器人通讯录暂无用户，无法选择 @ 用户。"
+        />
+      ) : null}
+    </>
+  );
+}
+function WecomTargetEditor({
+  draft,
+  target,
+  size,
+  update,
+}: {
+  draft: ScheduleNotificationDraft;
+  target: ScheduleNotificationTargetDraft;
+  size: ControlSize;
+  update: (patch: Partial<ScheduleNotificationTargetDraft>) => void;
+}) {
+  const kindChanged = useCallback(
+    (chatType: ScheduleNotificationChatType) => {
+      if (chatType === target.chatType) return;
+      update({ chatType, chatId: "", label: "", mentions: [] });
+    },
+    [target.chatType, update],
+  );
+  return (
+    <>
+      <Choice
+        label="会话类型"
+        value={target.chatType}
+        options={CHAT_TYPES}
+        onChange={kindChanged}
+        size="sm"
+      />
+      <Field label="接收对象 ID" hint={recipientHint("wecom", target.chatType)}>
+        <FormTextInput
+          size={size}
+          key={`${draft.identityId}:${target.id}:${target.chatType}`}
+          initialValue={target.chatId}
+          onChangeText={(chatId) => update({ chatId, label: "" })}
+          autoCapitalize="none"
+          autoCorrect={false}
+          testID="schedule-notification-recipient"
+        />
+      </Field>
+    </>
+  );
+}
+function NotificationTargetsFields({
+  serverId,
+  client,
+  connected,
+  draft,
+  targets,
+  identities,
+  botChats,
+  botUsers,
+  size,
+  onTargetsChange,
+}: TargetListProps) {
+  const [editingTargetId, setEditingTargetId] = useState<string | null>(null);
+  const updateTarget = useCallback(
+    (id: string, patch: Partial<ScheduleNotificationTargetDraft>) => {
+      onTargetsChange(
+        targets.map((target) => (target.id === id ? { ...target, ...patch } : target)),
+      );
+    },
+    [onTargetsChange, targets],
+  );
+  const removeTarget = useCallback(
+    (id: string) => {
+      onTargetsChange(targets.filter((target) => target.id !== id));
+      setEditingTargetId((current) => (current === id ? null : current));
+    },
+    [onTargetsChange, targets],
+  );
+  const addTarget = useCallback(() => {
+    if (targets.length >= MAX_TARGETS) return;
+    const target = createScheduleNotificationTarget();
+    onTargetsChange([...targets, target]);
+    setEditingTargetId(target.id);
+  }, [onTargetsChange, targets]);
+  return (
+    <Field
+      label="通知方"
+      hint="可添加多个通知方；每个通知方单独选择私聊或群聊，群聊可选择要 @ 的用户。"
+      testID="schedule-notification-targets"
+    >
+      {targets.length === 0 ? (
+        <Text style={styles.hint}>尚未添加通知方，点击「添加通知方」开始配置。</Text>
+      ) : (
+        <View style={styles.targetList}>
+          {targets.map((target, index) => {
+            const editing = editingTargetId === target.id;
+            let editor: ReactNode = null;
+            if (editing) {
+              if (draft.channel === "lark-user") {
+                editor = (
+                  <LarkUserTargetEditor
+                    serverId={serverId}
+                    client={client}
+                    connected={connected}
+                    draft={draft}
+                    target={target}
+                    size={size}
+                    identities={identities}
+                    update={(patch) => updateTarget(target.id, patch)}
+                  />
+                );
+              } else if (draft.channel === "lark-bot") {
+                editor = (
+                  <LarkBotTargetEditor
+                    draft={draft}
+                    target={target}
+                    identities={identities}
+                    botChats={botChats}
+                    botUsers={botUsers}
+                    size={size}
+                    update={(patch) => updateTarget(target.id, patch)}
+                  />
+                );
+              } else {
+                editor = (
+                  <WecomTargetEditor
+                    draft={draft}
+                    target={target}
+                    size={size}
+                    update={(patch) => updateTarget(target.id, patch)}
+                  />
+                );
+              }
+            }
+            return (
+              <View
+                key={target.id}
+                style={styles.targetRow}
+                testID={`schedule-notification-target-${index}`}
+              >
+                <View style={styles.targetHeader}>
+                  <Text
+                    selectable
+                    style={styles.text}
+                    testID={`schedule-notification-target-summary-${index}`}
+                  >
+                    {index + 1}. {summarizeTarget(target)}
+                  </Text>
+                  <View style={styles.actions}>
+                    {!editing ? (
+                      <Button
+                        variant="secondary"
+                        onPress={() => setEditingTargetId(target.id)}
+                        testID={`schedule-notification-target-edit-${index}`}
+                      >
+                        编辑
+                      </Button>
+                    ) : null}
+                    <Button
+                      variant="ghost"
+                      onPress={() => removeTarget(target.id)}
+                      testID={`schedule-notification-target-delete-${index}`}
+                    >
+                      删除
+                    </Button>
+                  </View>
+                </View>
+                {editing ? (
+                  <View style={styles.targetEditor} testID="schedule-notification-target-editor">
+                    {editor}
+                    <View style={styles.actions}>
+                      <Button
+                        variant="secondary"
+                        onPress={() => setEditingTargetId(null)}
+                        testID="schedule-notification-target-done"
+                      >
+                        完成编辑
+                      </Button>
+                    </View>
+                  </View>
+                ) : null}
+              </View>
+            );
+          })}
+        </View>
+      )}
+      <Button
+        variant="secondary"
+        disabled={targets.length >= MAX_TARGETS}
+        onPress={addTarget}
+        testID="schedule-notification-target-add"
+      >
+        添加通知方
+      </Button>
+    </Field>
   );
 }
 function NotificationRules({
@@ -803,10 +1310,11 @@ export function ScheduleNotificationFields(props: FieldsProps) {
   const supported = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.scheduleResultNotifications === true,
   );
+  const targetsSupported = useHostFeature(serverId, "scheduleNotificationTargets");
   const [identities, setIdentities] = useState<Option[]>([]);
   const [botChats, setBotChats] = useState<(Option & { appId: string })[]>([]);
+  const [botUsers, setBotUsers] = useState<BotDirectoryUser[]>([]);
   const [loadErrors, setLoadErrors] = useState<Record<string, string>>({});
-  const recipientInput = useRef<EditingTextInputHandle>(null);
   const change = useCallback(
     (patch: Partial<ScheduleNotificationDraft>) => onChange({ ...draft, ...patch }),
     [draft, onChange],
@@ -817,15 +1325,7 @@ export function ScheduleNotificationFields(props: FieldsProps) {
     [draft, onChange],
   );
   const identityChanged = useCallback(
-    (identityId: string) => change({ identityId, chatId: "", label: "" }),
-    [change],
-  );
-  const recipientChanged = useCallback((chatId: string) => change({ chatId, label: "" }), [change]);
-  const chatSelected = useCallback(
-    (chatId: string, display: { label: string }) => {
-      recipientInput.current?.replaceText(chatId);
-      change({ chatId, label: display.label });
-    },
+    (identityId: string) => change({ identityId, targets: [] }),
     [change],
   );
   const identityOptions = useMemo(
@@ -848,98 +1348,106 @@ export function ScheduleNotificationFields(props: FieldsProps) {
         : null,
     [identities, draft.channel, draft.identityId],
   );
-  const chatOptions = useMemo(() => {
-    if (draft.channel !== "lark-bot") return [];
-    const identity = identities.find(
-      (option) => option.channel === draft.channel && option.id === draft.identityId,
-    );
-    return botChats
-      .filter((chat) => chat.appId === identity?.appId)
-      .map((chat) => ({ id: chat.id, value: chat.id, label: chat.label }));
-  }, [botChats, identities, draft.channel, draft.identityId]);
-  const chatDisplay = useMemo(
-    () => (draft.chatId ? { label: draft.label || draft.chatId } : null),
-    [draft.chatId, draft.label],
-  );
   useEffect(() => {
     let alive = true;
     setIdentities([]);
     setBotChats([]);
+    setBotUsers([]);
     setLoadErrors({});
-    if (!client || !supported) return;
+    if (!client || !supported || !targetsSupported) return;
     void Promise.allSettled([
       client.manageLarkUserIdentity({ op: "list" }),
       client.getLarkChannelStatus(),
       client.manageWecomChannel({ action: "list" }),
-    ]).then(([users, bots, wecom]) => {
-      if (!alive) return undefined;
-      const options: Option[] = [];
-      const errors: Record<string, string> = {};
-      if (users.status === "fulfilled" && !users.value.error)
-        options.push(
-          ...users.value.accounts.map((account) => ({
-            id: account.id,
-            label:
-              (account.name || account.id) +
-              " · " +
-              (account.state === "connected" ? "已连接" : "未连接"),
-            channel: "lark-user" as const,
-            userId: account.userId,
-            name: account.name || account.id,
-            email: account.email,
-          })),
-        );
-      else
-        errors["lark-user"] =
-          users.status === "rejected"
-            ? String(users.reason)
-            : (users.value.error ?? "加载账号失败");
-      if (bots.status === "fulfilled" && !bots.value.error) {
-        options.push(
-          ...(bots.value.status?.bots ?? []).map((bot) => ({
-            id: bot.id,
-            appId: bot.appId ?? "",
-            label: (bot.name || bot.id) + (bot.enabled ? "" : " · 已停用"),
-            channel: "lark-bot" as const,
-            answerEvaluationEnabled: bot.answerEvaluationEnabled,
-            answerCardActions: bot.answerCardActions,
-          })),
-        );
-        setBotChats(
-          (bots.value.status?.directory?.chats ?? []).map((chat) => ({
-            id: chat.chatId,
-            label: chat.name || chat.chatId,
-            appId: chat.appId,
-          })),
-        );
-      } else
-        errors["lark-bot"] =
-          bots.status === "rejected" ? String(bots.reason) : (bots.value.error ?? "加载机器人失败");
-      if (wecom.status === "fulfilled" && !wecom.value.error)
-        options.push(
-          ...wecom.value.bots.map((bot) => ({
-            id: bot.botKey,
-            label: (bot.config.name || bot.config.botId) + (bot.config.enabled ? "" : " · 已停用"),
-            channel: "wecom" as const,
-          })),
-        );
-      else
-        errors.wecom =
-          wecom.status === "rejected"
-            ? String(wecom.reason)
-            : (wecom.value.error ?? "加载企业微信机器人失败");
-      setIdentities(options);
-      setLoadErrors(errors);
-      return undefined;
-    });
+    ]).then(
+      // oxlint-disable-next-line complexity -- Resolves channel identities, bot directories, and account load errors together.
+      ([users, bots, wecom]) => {
+        if (!alive) return undefined;
+        const options: Option[] = [];
+        const errors: Record<string, string> = {};
+        if (users.status === "fulfilled" && !users.value.error)
+          options.push(
+            ...users.value.accounts.map((account) => ({
+              id: account.id,
+              label:
+                (account.name || account.id) +
+                " · " +
+                (account.state === "connected" ? "已连接" : "未连接"),
+              channel: "lark-user" as const,
+              userId: account.userId,
+              name: account.name || account.id,
+              email: account.email,
+            })),
+          );
+        else
+          errors["lark-user"] =
+            users.status === "rejected"
+              ? String(users.reason)
+              : (users.value.error ?? "加载账号失败");
+        if (bots.status === "fulfilled" && !bots.value.error) {
+          options.push(
+            ...(bots.value.status?.bots ?? []).map((bot) => ({
+              id: bot.id,
+              appId: bot.appId ?? "",
+              label: (bot.name || bot.id) + (bot.enabled ? "" : " · 已停用"),
+              channel: "lark-bot" as const,
+              answerEvaluationEnabled: bot.answerEvaluationEnabled,
+              answerCardActions: bot.answerCardActions,
+            })),
+          );
+          setBotChats(
+            (bots.value.status?.directory?.chats ?? []).map((chat) => ({
+              id: chat.chatId,
+              label: chat.name || chat.chatId,
+              appId: chat.appId,
+            })),
+          );
+          setBotUsers(
+            (bots.value.status?.directory?.users ?? []).map((user) => ({
+              id: user.openId,
+              name: user.displayName || user.openId,
+              email: user.email || undefined,
+              appId: user.appId,
+            })),
+          );
+        } else
+          errors["lark-bot"] =
+            bots.status === "rejected"
+              ? String(bots.reason)
+              : (bots.value.error ?? "加载机器人失败");
+        if (wecom.status === "fulfilled" && !wecom.value.error)
+          options.push(
+            ...wecom.value.bots.map((bot) => ({
+              id: bot.botKey,
+              label:
+                (bot.config.name || bot.config.botId) + (bot.config.enabled ? "" : " · 已停用"),
+              channel: "wecom" as const,
+            })),
+          );
+        else
+          errors.wecom =
+            wecom.status === "rejected"
+              ? String(wecom.reason)
+              : (wecom.value.error ?? "加载企业微信机器人失败");
+        setIdentities(options);
+        setLoadErrors(errors);
+        return undefined;
+      },
+    );
     return () => {
       alive = false;
     };
-  }, [client, serverId, supported]);
+  }, [client, serverId, supported, targetsSupported]);
   if (!supported)
     return (
       <Field label="结果通知" hint="请更新主机以使用飞书或企业微信结果通知">
         <Text style={styles.hint}>当前主机不支持结果通知</Text>
+      </Field>
+    );
+  if (!targetsSupported)
+    return (
+      <Field label="结果通知" hint="请更新主机以使用多通知方结果通知">
+        <Text style={styles.hint}>当前主机不支持多通知方结果通知</Text>
       </Field>
     );
   return (
@@ -967,43 +1475,24 @@ export function ScheduleNotificationFields(props: FieldsProps) {
           {loadErrors[draft.channel] ? (
             <Text style={styles.error}>{loadErrors[draft.channel]}</Text>
           ) : null}
-          {draft.channel === "lark-user" ? (
-            <LarkUserRecipientFields
+          {draft.identityId ? (
+            <NotificationTargetsFields
+              key={`${serverId}:${draft.channel}:${draft.identityId}`}
               serverId={serverId}
               client={client}
               connected={connected}
               draft={draft}
-              onChange={onChange}
-              size={size}
+              targets={draft.targets}
               identities={identities}
+              botChats={botChats}
+              botUsers={botUsers}
+              size={size}
+              onTargetsChange={(targets) => change({ targets })}
             />
           ) : (
-            <>
-              {chatOptions.length ? (
-                <SelectField
-                  label="接收会话"
-                  value={draft.chatId || null}
-                  selectedDisplay={chatDisplay}
-                  options={chatOptions}
-                  onChange={chatSelected}
-                  placeholder="选择接收会话"
-                  emptyText="没有可用会话"
-                  size={size}
-                />
-              ) : null}
-              <Field label="接收对象 ID" hint={recipientHint(draft.channel)}>
-                <FormTextInput
-                  ref={recipientInput}
-                  size={size}
-                  key={serverId + ":" + draft.channel + ":" + draft.identityId}
-                  initialValue={draft.chatId}
-                  onChangeText={recipientChanged}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  testID="schedule-notification-recipient"
-                />
-              </Field>
-            </>
+            <Field label="通知方" hint="请先选择发送身份。">
+              <Text style={styles.hint}>选择发送身份后添加通知方</Text>
+            </Field>
           )}
           {draft.channel === "lark-bot" ? (
             <ScheduleBotCardFields
@@ -1021,7 +1510,7 @@ export function ScheduleNotificationFields(props: FieldsProps) {
 }
 const styles = StyleSheet.create((theme) => ({
   fields: { gap: 16 },
-  actions: { flexDirection: "row", gap: 8, flexWrap: "wrap" },
+  actions: { flexDirection: "row", gap: 8, flexWrap: "wrap", alignItems: "center" },
   preview: {
     gap: 8,
     padding: 12,
@@ -1033,4 +1522,17 @@ const styles = StyleSheet.create((theme) => ({
   recipient: { color: theme.colors.foreground, fontSize: 13 },
   hint: { color: theme.colors.foregroundMuted, fontSize: 12 },
   error: { color: theme.colors.destructive, fontSize: 12 },
+  targetList: { gap: 10 },
+  targetRow: {
+    gap: 10,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: 8,
+  },
+  targetHeader: { gap: 8 },
+  targetEditor: { gap: 12 },
+  optionList: { gap: 4 },
+  optionRow: { gap: 8, paddingVertical: 4, paddingHorizontal: 4 },
+  optionText: { flex: 1, gap: 2 },
 }));

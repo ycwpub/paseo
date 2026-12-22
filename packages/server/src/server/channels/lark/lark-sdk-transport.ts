@@ -59,7 +59,7 @@ export class LarkSdkTransport {
           ? { reply_in_thread: input.replyInThread ?? input.inThread ?? true }
           : { receive_id: input.chatId }),
       },
-      input.replyMessageId ? undefined : { receive_id_type: "chat_id" },
+      input.replyMessageId ? undefined : { receive_id_type: input.receiveIdType ?? "chat_id" },
       input.signal,
     );
     if (!result.data?.message_id) throw new Error("Lark message response is missing message_id");

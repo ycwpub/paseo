@@ -379,6 +379,22 @@ export class LarkUserRuntime {
       }));
   }
 
+  async chatMembers(accountId: string, chatId: string) {
+    this.requireConnection(accountId);
+    const connection = this.connections.get(accountId)!;
+    if (!connection.client.listChatMembers)
+      throw new LarkUserError("当前连接不支持读取群成员，请更新 daemon。");
+    const members = await connection.client.listChatMembers(chatId);
+    if (this.connections.get(accountId) !== connection)
+      throw new LarkUserError("账号连接已变化，请重新查询。");
+    const order = new Map(members.memberIds.map((id, index) => [id, index]));
+    const resolved: Array<{ id: string; name: string; email?: string }> = [];
+    for (let index = 0; index < members.memberIds.length; index += 50) {
+      resolved.push(...(await this.users(accountId, members.memberIds.slice(index, index + 50))));
+    }
+    return resolved.sort((left, right) => (order.get(left.id) ?? 0) - (order.get(right.id) ?? 0));
+  }
+
   async p2pChat(accountId: string, userId: string): Promise<LarkUserChat> {
     this.requireConnection(accountId);
     const connection = this.connections.get(accountId)!;

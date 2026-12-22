@@ -8671,8 +8671,18 @@ export class DaemonClientCore {
   }
 
   private requireScheduleNotifications(config: CreateScheduleOptions["resultNotification"]): void {
-    if (config && this.getLastServerInfoMessage()?.features?.scheduleResultNotifications !== true)
+    const features = this.getLastServerInfoMessage()?.features;
+    if (config && features?.scheduleResultNotifications !== true)
       throw new Error("请更新主机以使用定时任务结果通知");
+    if (
+      config &&
+      features?.scheduleNotificationTargets !== true &&
+      ((config.targets?.length ?? 0) > 0 ||
+        [config.destination, ...(config.targets ?? [])].some(
+          (target) => target.chatType !== undefined || (target.mentions?.length ?? 0) > 0,
+        ))
+    )
+      throw new Error("请更新主机以使用多通知方和群内 @ 用户");
   }
 
   async previewScheduleNotification(

@@ -5398,6 +5398,8 @@ export const ServerInfoStatusPayloadSchema = z
         wecomBotApplication: z.boolean().optional(),
         wecomChannelManagement: z.boolean().optional(),
         scheduleResultNotifications: z.boolean().optional(),
+        // COMPAT(scheduleNotificationTargets): added in v0.19.2; gate multi-target and mention config.
+        scheduleNotificationTargets: z.boolean().optional(),
         // COMPAT(miniappContacts): added 2026-12-08; old hosts cannot parse directory RPCs.
         miniappContacts: z.boolean().optional(),
         // COMPAT(larkReminders): added on 2026-08-18. Older daemons do not
@@ -5420,6 +5422,7 @@ export const ServerInfoStatusPayloadSchema = z
         larkPersonalGroupSearch: z.boolean().optional(),
         larkPersonalContactSearch: z.boolean().optional(),
         larkPersonalP2PChat: z.boolean().optional(),
+        larkPersonalChatMembers: z.boolean().optional(),
         larkTaskIdentities: z.boolean().optional(),
         // COMPAT(larkMessageRuleInput): added in v0.7.0, remove gate after 2027-06-05.
         larkMessageRuleInput: z.boolean().optional(),

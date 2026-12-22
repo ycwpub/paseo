@@ -67,6 +67,78 @@ it("maps uncertain Lark delivery to the persisted unknown state", async () => {
   ).rejects.toBeInstanceOf(ScheduleNotificationUnknownError);
 });
 
+it("forwards private/group target metadata and mentions to Lark", async () => {
+  const lark = {
+    sendScheduledText: vi.fn(async () => ({ messageId: "m" })),
+    sendScheduledNotification: vi.fn(async () => ({ messageId: "card" })),
+  };
+  const wecom = { sendScheduledText: vi.fn() };
+  const mentions = [
+    { id: "42", name: "张三" },
+    { id: "43", name: "李四" },
+  ];
+  await createScheduleNotificationSender(
+    lark,
+    wecom,
+  )({
+    destination: {
+      channel: "lark",
+      identity: { type: "user", accountId: "a" },
+      chatId: "123",
+      chatType: "group",
+      mentions,
+    },
+    text: "结果",
+    requestId: "run",
+  });
+  expect(lark.sendScheduledText).toHaveBeenCalledWith({
+    identity: { type: "user", accountId: "a" },
+    chatId: "123",
+    chatType: "group",
+    mentions,
+    text: "结果",
+    requestId: "run",
+  });
+  await createScheduleNotificationSender(
+    lark,
+    wecom,
+  )({
+    destination: {
+      channel: "lark",
+      identity: { type: "bot", botId: "b" },
+      chatId: "oc_group",
+      chatType: "group",
+      mentions: [{ id: "ou_1", name: "Alice" }],
+    },
+    text: "结果",
+    requestId: "run",
+    notification: {
+      destination: {
+        channel: "lark",
+        identity: { type: "bot", botId: "b" },
+        chatId: "oc_group",
+        chatType: "group",
+        mentions: [{ id: "ou_1", name: "Alice" }],
+      },
+      condition: "always",
+      content: "result",
+    },
+  });
+  expect(lark.sendScheduledNotification).toHaveBeenCalledWith({
+    identity: { type: "bot", botId: "b" },
+    chatId: "oc_group",
+    chatType: "group",
+    mentions: [{ id: "ou_1", name: "Alice" }],
+    text: "结果",
+    requestId: "run",
+    scheduleId: undefined,
+    runId: undefined,
+    agentId: null,
+    answerEvaluationEnabled: null,
+    answerCardActions: null,
+  });
+});
+
 it("passes frozen bot card policy and run attribution to scheduled notifications", async () => {
   const lark = {
     sendScheduledText: vi.fn(),

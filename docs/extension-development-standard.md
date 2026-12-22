@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-22 schedule-notification-targets
+
+定时任务结果通知支持以列表形式配置多个通知方（最多 20 个，支持添加、编辑、删除），所有通知方使用同一发送身份。每个通知方先选择私聊或群聊：飞书用户身份私聊只能选择一个用户且发送普通消息不 @ 用户；群聊先选择群聊，再可选多个群内用户，选择后在一条消息中 @ 多个用户，未选择则发送普通消息。飞书机器人私聊使用 `ou_` 开头的 `open_id` 或机器人通讯录用户，群聊使用 `oc_` 开头的 `chat_id` 并可从机器人通讯录选择 @ 用户；企业微信保持私聊 `userid`/群聊 `chatid`，暂不支持 @。协议新增可选 `chatType`、`mentions`、`targets` 及逐目标回执，保留 `destination` 作为首个通知方的兼容镜像，新增主机能力位 `scheduleNotificationTargets` 与 `larkPersonalChatMembers`；客户端在旧主机不支持时拒绝发送新字段，表单提示升级。服务端逐目标独立发送、独立 30 秒超时并记录回执，单个目标失败继续发送其他目标，整体状态按未知、失败、已跳过、已发送汇总；Daemon 重启将仍在发送的目标标为未知且不自动重发。个人飞书用户身份新增 `chat_members` 动作分批读取并解析群成员，个人/机器人发送同一条消息携带多个 mention；运行历史逐项展示通知方类型、对象、@ 名单、状态、接收 ID、原因和消息 ID。
+
+Owned：`packages/protocol/src/{schedule/result-notifications.ts,schedule/result-notifications.test.ts,channel/lark/user-identity.ts,messages.ts}`、`packages/client/src/{daemon-client-core.ts,schedule-notification-rpc-client.test.ts}`、`packages/server/src/server/{websocket-server.ts,schedule/result-notification-delivery.ts,schedule/result-notification-delivery.test.ts,schedule/result-notification-sender.ts,schedule/result-notification-sender.test.ts,channels/lark/lark-channel-service.ts,channels/lark/lark-channel-service.test.ts,channels/lark/lark-scheduled-notification.ts,channels/lark/lark-sdk-transport.ts,channels/lark/lark-transport-types.ts,channels/lark/user-session/runtime.ts,channels/lark/user-session/runtime.test.ts,channels/lark/user-session/service.ts}`、`packages/app/src/{schedules/schedule-notification-model.ts,schedules/schedule-notification-model.test.ts,components/schedules/schedule-notification-fields.tsx,components/schedules/schedule-notification-fields.browser.test.tsx,components/schedules/schedule-notification-receipt.tsx}`；文档 `docs/product-extensions/schedule-result-notifications.md`、`docs/extension-development-standard.md`。
+
+验证：protocol 通知与身份 schema 16 项、client 通知 RPC 4 项、server 通知投递/发送 16 项、个人用户运行时 43 项、飞书渠道定时通知定向 3 项、app 通知模型 11 项与 Chromium 浏览器测试 12 项通过；`@getpaseo/protocol`、`@getpaseo/client`、`@getpaseo/server`、`@getpaseo/app` typecheck 通过；改动文件 oxlint（0 warning / 0 error）与 oxfmt 检查通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-21 model-dynamic-concurrency
 
 模型聚合代理并发令牌与 token 令牌桶结合：新增 `quota.dynamicConcurrency`（启用开关、默认 1 小时的更新间隔与统计窗口、可调 P90 分位、可增删档位；默认档位 10% 以内 5 个并发令牌、20% 以内 3 个、30% 以内 2 个、其余 1 个），档位要求使用率上限严格递增且并发令牌随使用率升高不增，启用动态并发度前需先启用任务并发度。运行器按分钟桶记录已结算 token 用量，周期更新使用统计窗口内非空分钟样本的分位值计算档位；周期内当前使用率突增到更高档位时立即降档且只降不升，静态任务并发度作为动态上限，TPM 单独配置也可生成客户端并发授权。`LockManager` 按最新动态上限钳制客户端陈旧 `limit` 并重新评估排队等待者，在额度申请/结算、并发锁申请与读取并发授权时同步刷新。单模型 `acquireLockWithRetry` 与多模型 `LarkModelRouting` 最多重试 5 轮（仍受 `lockWaitMs` 约束），命中限流后重新申请并发令牌会等待调小后的新并发度。App「额度与并发」卡片新增动态并发度开关、更新间隔、统计窗口、分位与档位编辑及中文校验；文档补充动态并发度与 5 轮重试说明。

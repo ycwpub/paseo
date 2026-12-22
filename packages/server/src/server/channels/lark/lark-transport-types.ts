@@ -28,6 +28,8 @@ export interface LarkMessagePayload {
 
 export interface LarkSendMessageInput extends LarkMessagePayload {
   chatId: string;
+  /** Defaults to chat_id; private bot notifications address a user open_id. */
+  receiveIdType?: "chat_id" | "open_id";
   uuid: string;
   inThread?: boolean;
   signal?: AbortSignal;

@@ -144,6 +144,142 @@ it("recovers in-flight receipts as unknown without resending", async () => {
   expect((await store.get(schedule.id))?.runs[0].notification?.status).toBe("unknown");
 });
 
+it("sends once to each target and stores per-target receipts", async () => {
+  const destination = {
+    channel: "lark" as const,
+    identity: { type: "user" as const, accountId: "a" },
+    chatId: "123",
+    chatType: "group" as const,
+    mentions: [{ id: "42", name: "张三" }],
+  };
+  const second = {
+    channel: "lark" as const,
+    identity: { type: "user" as const, accountId: "a" },
+    chatId: "456",
+    chatType: "private" as const,
+  };
+  const multiConfig = { ...config, destination, targets: [destination, second] };
+  const schedule = await store.create({
+    name: "巡检",
+    prompt: "check",
+    cadence: { type: "every" as const, everyMs: 60000 },
+    target: { type: "bash" as const, config: { cwd: home } },
+    expiresAt: null,
+    maxRuns: null,
+    status: "active",
+    createdAt: now().toISOString(),
+    updatedAt: now().toISOString(),
+    nextRunAt: null,
+    lastRunAt: null,
+    pausedAt: null,
+    resultNotification: multiConfig,
+    runs: [
+      {
+        id: "run",
+        scheduledFor: now().toISOString(),
+        startedAt: now().toISOString(),
+        endedAt: now().toISOString(),
+        status: "succeeded",
+        agentId: null,
+        output: "异常：磁盘",
+        finalOutput: "异常：磁盘",
+        error: null,
+        configSnapshot: {
+          name: "巡检",
+          prompt: "check",
+          cadence: { type: "every" as const, everyMs: 60000 },
+          target: { type: "bash" as const, config: { cwd: home } },
+          expiresAt: null,
+          maxRuns: null,
+          resultNotification: multiConfig,
+        },
+      },
+    ],
+  });
+  const sender = vi.fn(async ({ requestId }: { requestId: string }) => ({
+    messageId: `message:${requestId}`,
+  }));
+  await deliverScheduleResultNotification(store, schedule.id, "run", sender, now);
+  expect(sender).toHaveBeenCalledTimes(2);
+  expect(sender.mock.calls.map(([input]) => input.requestId)).toEqual(["run:1", "run:2"]);
+  const receipt = (await store.get(schedule.id))?.runs[0].notification!;
+  expect(receipt).toMatchObject({
+    status: "sent",
+    destination,
+    reason: null,
+    messageId: "message:run:1",
+    targets: [
+      { destination, status: "sent", messageId: "message:run:1" },
+      { destination: second, status: "sent", messageId: "message:run:2" },
+    ],
+  });
+});
+it("continues other targets after a failure and reports aggregate failure", async () => {
+  const destination = {
+    channel: "lark" as const,
+    identity: { type: "user" as const, accountId: "a" },
+    chatId: "123",
+    chatType: "private" as const,
+  };
+  const second = {
+    channel: "lark" as const,
+    identity: { type: "user" as const, accountId: "a" },
+    chatId: "456",
+    chatType: "group" as const,
+  };
+  const multiConfig = { ...config, destination, targets: [destination, second] };
+  const schedule = await store.create({
+    name: "巡检",
+    prompt: "check",
+    cadence: { type: "every" as const, everyMs: 60000 },
+    target: { type: "bash" as const, config: { cwd: home } },
+    expiresAt: null,
+    maxRuns: null,
+    status: "active",
+    createdAt: now().toISOString(),
+    updatedAt: now().toISOString(),
+    nextRunAt: null,
+    lastRunAt: null,
+    pausedAt: null,
+    resultNotification: multiConfig,
+    runs: [
+      {
+        id: "run",
+        scheduledFor: now().toISOString(),
+        startedAt: now().toISOString(),
+        endedAt: now().toISOString(),
+        status: "succeeded",
+        agentId: null,
+        output: "异常：磁盘",
+        finalOutput: "异常：磁盘",
+        error: null,
+        configSnapshot: {
+          name: "巡检",
+          prompt: "check",
+          cadence: { type: "every" as const, everyMs: 60000 },
+          target: { type: "bash" as const, config: { cwd: home } },
+          expiresAt: null,
+          maxRuns: null,
+          resultNotification: multiConfig,
+        },
+      },
+    ],
+  });
+  const sender = vi.fn(async ({ destination: target }: { destination: { chatId: string } }) => {
+    if (target.chatId === "123") throw new Error("机器人停用");
+    return { messageId: "ok" };
+  });
+  await deliverScheduleResultNotification(store, schedule.id, "run", sender, now);
+  expect(sender).toHaveBeenCalledTimes(2);
+  const receipt = (await store.get(schedule.id))?.runs[0].notification!;
+  expect(receipt.status).toBe("failed");
+  expect(receipt.reason).toContain("机器人停用");
+  expect(receipt.targets).toMatchObject([
+    { destination, status: "failed", reason: "机器人停用", messageId: null },
+    { destination: second, status: "sent", messageId: "ok" },
+  ]);
+});
+
 it("passes schedule/run ownership and the frozen notification snapshot to the sender", async () => {
   const schedule = await fixture();
   const sender = vi.fn(async () => ({ messageId: "m" }));

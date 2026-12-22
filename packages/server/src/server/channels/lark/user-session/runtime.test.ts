@@ -192,6 +192,23 @@ it("queries users through the selected personal connection and refuses unavailab
   await expect(s.runtime.users("other-account", ["2"])).rejects.toThrow("请先登录");
   expect(s.sendText).not.toHaveBeenCalled();
 });
+it("resolves group members in bounded batches for notification mentions", async () => {
+  const s = await setup();
+  const ids = Array.from({ length: 55 }, (_, index) => String(index + 1));
+  s.client.listChatMembers = vi.fn(async () => ({
+    memberIds: ids,
+    memberCount: ids.length,
+    complete: true,
+  }));
+  s.client.resolveUsers = vi.fn(async (batch) => batch.map((id) => ({ id, name: `用户${id}` })));
+  const members = await s.runtime.chatMembers(s.account.id, "880");
+  expect(members).toHaveLength(55);
+  expect(members[0]).toEqual({ id: "1", name: "用户1" });
+  expect(s.client.listChatMembers).toHaveBeenCalledWith("880");
+  expect(s.client.resolveUsers).toHaveBeenCalledTimes(2);
+  await expect(s.runtime.chatMembers("other-account", "880")).rejects.toThrow("请重新登录");
+});
+
 it("searches personal contacts without reading chats, shares concurrent queries and preserves emails", async () => {
   const s = await setup();
   const users = [{ id: "2", name: "张同学", email: "zhang@example.com" }];

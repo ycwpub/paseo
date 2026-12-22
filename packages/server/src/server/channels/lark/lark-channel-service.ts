@@ -18,7 +18,12 @@ import { effectiveWorkbenchRouting } from "@getpaseo/protocol/channel/lark/workb
 import { resolveManagedProjectStorageRoot } from "../../project/project-storage-paths.js";
 import { LarkUserError } from "./user-session/errors.js";
 import { readFile } from "node:fs/promises";
-import { confirmLarkScheduledNotification } from "./lark-scheduled-notification.js";
+import {
+  buildPersonalScheduledNotification,
+  confirmLarkScheduledNotification,
+  formatBotScheduledNotificationText,
+  type LarkScheduledNotificationMention,
+} from "./lark-scheduled-notification.js";
 import { writeJsonFileAtomic } from "../../atomic-file.js";
 import { LarkModelRouting } from "../../model-scenarios/lark-routing.js";
 import {
@@ -5405,27 +5410,54 @@ export class LarkChannelService {
     chatId: string;
     text: string;
     requestId: string;
+    chatType?: "private" | "group";
+    mentions?: LarkScheduledNotificationMention[];
   }): Promise<{ messageId: string }> {
-    const { identity, chatId, text, requestId } = input;
+    const { identity, chatId, text, requestId, chatType } = input;
+    const mentions = input.mentions ?? [];
+    if (chatType === "private" && mentions.length > 0) throw new Error("私聊通知不能 @ 用户");
+    if (mentions.length > 0 && chatType !== "group") throw new Error("只有群聊通知可以 @ 用户");
     if (identity.type === "user") {
       if (!/^\d+$/u.test(chatId)) throw new Error("请选择飞书用户身份目录中的会话 ID");
+      if (mentions.some((mention) => !/^\d+$/u.test(mention.id)))
+        throw new Error("飞书用户身份 @ 用户需选择个人目录中的数字用户 ID");
       const { client } = this.userIdentity.runtime.requireConnection(identity.accountId);
+      const body = buildPersonalScheduledNotification(text, mentions);
       return confirmLarkScheduledNotification(
-        () => client.sendText({ chatId, text, requestId }),
+        () => client.sendText({ chatId, ...body, requestId }),
         (id) => /^\d+$/u.test(id),
       );
     }
     const bot = this.requireStoredBot(identity.botId);
     if (!bot.config.enabled) throw new Error("飞书机器人未启用");
+    if (chatType === "private") {
+      if (!chatId.startsWith("ou_"))
+        throw new Error("飞书机器人私聊请选择用户或填写 ou_ 开头的 open_id");
+      if (!this.adapter.sendMessage) throw new Error("机器人发送接口不可用");
+      return confirmLarkScheduledNotification(
+        () =>
+          this.adapter.sendMessage!(bot.config, {
+            chatId,
+            receiveIdType: "open_id",
+            uuid: requestId,
+            msgType: "text",
+            content: JSON.stringify({ text }),
+          }),
+        Boolean,
+      );
+    }
     if (!chatId.startsWith("oc_")) throw new Error("请填写飞书机器人可访问的 chat_id（oc_ 开头）");
+    if (mentions.some((mention) => !mention.id.startsWith("ou_")))
+      throw new Error("飞书机器人 @ 用户需为 ou_ 开头的 open_id");
     if (!this.adapter.sendMessage) throw new Error("机器人发送接口不可用");
+    const messageText = formatBotScheduledNotificationText(text, mentions);
     return confirmLarkScheduledNotification(
       () =>
         this.adapter.sendMessage!(bot.config, {
           chatId,
           uuid: requestId,
           msgType: "text",
-          content: JSON.stringify({ text }),
+          content: JSON.stringify({ text: messageText }),
         }),
       Boolean,
     );
@@ -5436,24 +5468,32 @@ export class LarkChannelService {
     chatId: string;
     text: string;
     requestId: string;
+    chatType?: "private" | "group";
+    mentions?: LarkScheduledNotificationMention[];
     scheduleId?: string;
     runId?: string;
     agentId?: string | null;
     answerEvaluationEnabled?: boolean | null;
     answerCardActions?: LarkAnswerCardAction[] | null;
   }): Promise<{ messageId: string }> {
-    const { identity, chatId, text, requestId } = input;
+    const { identity, chatId, text, requestId, chatType } = input;
+    const mentions = input.mentions ?? [];
     if (identity.type === "user") return this.sendScheduledText(input);
+    if (chatType === "private") return this.sendScheduledText(input);
+    if (mentions.length > 0 && chatType !== "group") throw new Error("只有群聊通知可以 @ 用户");
     const bot = this.requireStoredBot(identity.botId);
     if (!bot.config.enabled) throw new Error("飞书机器人未启用");
     if (!chatId.startsWith("oc_")) throw new Error("请填写飞书机器人可访问的 chat_id（oc_ 开头）");
+    if (mentions.some((mention) => !mention.id.startsWith("ou_")))
+      throw new Error("飞书机器人 @ 用户需为 ou_ 开头的 open_id");
     if (!this.adapter.sendMessage) throw new Error("机器人发送接口不可用");
+    const messageText = formatBotScheduledNotificationText(text, mentions);
     const sendText = () =>
       this.adapter.sendMessage!(bot.config, {
         chatId,
         uuid: requestId,
         msgType: "text",
-        content: JSON.stringify({ text }),
+        content: JSON.stringify({ text: messageText }),
       });
     const evaluationEnabled =
       input.answerEvaluationEnabled ?? bot.config.answerEvaluationEnabled === true;
@@ -5476,7 +5516,7 @@ export class LarkChannelService {
         botId: identity.botId,
         appId,
         chatId,
-        text,
+        text: messageText,
         actions,
         requestId,
       });

@@ -10,7 +10,7 @@ const config = {
   condition: "always" as const,
   content: "result" as const,
 };
-async function connect(supported: boolean) {
+async function connect(supported: boolean, targetsSupported = true) {
   const sent: Array<Record<string, unknown>> = [];
   let receive: (data: unknown) => void = () => {};
   let open: () => void = () => {};
@@ -50,7 +50,10 @@ async function connect(supported: boolean) {
       serverId: "host",
       hostname: null,
       version: null,
-      features: { scheduleResultNotifications: supported },
+      features: {
+        scheduleResultNotifications: supported,
+        scheduleNotificationTargets: targetsSupported,
+      },
     },
   });
   await ready;
@@ -74,6 +77,53 @@ it("gates notification requests before writing to an old host", async () => {
     }),
   ).rejects.toThrow("更新主机");
   expect(sent).toEqual([]);
+});
+it("gates multi-target and mention configs on hosts without the target capability", async () => {
+  const { client, sent } = await connect(true, false);
+  const targetConfig = {
+    ...config,
+    destination: {
+      channel: "lark" as const,
+      identity: { type: "user" as const, accountId: "a" },
+      chatId: "123",
+      chatType: "group" as const,
+      mentions: [{ id: "42", name: "张三" }],
+    },
+  };
+  await expect(
+    client.scheduleCreate({
+      prompt: "echo ok",
+      target: { type: "bash", config: { cwd: "/tmp" } },
+      cadence: { type: "every", everyMs: 60000 },
+      resultNotification: targetConfig,
+    }),
+  ).rejects.toThrow("多通知方");
+  expect(sent).toEqual([]);
+  const legacy = await connect(true, true);
+  const pending = legacy.client.previewScheduleNotification({
+    config: targetConfig,
+    context: { taskName: "task", result: "ok", status: "succeeded", error: "" },
+  });
+  expect(legacy.sent[0]).toMatchObject({
+    type: "schedule.notification.preview.request",
+    config: targetConfig,
+  });
+  legacy.respond({
+    type: "schedule.notification.preview.response",
+    payload: {
+      requestId: legacy.sent[0]!.requestId,
+      evaluation: {
+        shouldNotify: true,
+        text: "ok",
+        reason: null,
+        match: "",
+        captures: [],
+        groups: {},
+      },
+      error: null,
+    },
+  });
+  await expect(pending).resolves.toMatchObject({ shouldNotify: true });
 });
 it("correlates preview results and surfaces rule errors", async () => {
   const { client, sent, respond } = await connect(true);

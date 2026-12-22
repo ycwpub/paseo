@@ -12,6 +12,10 @@ export function createScheduleNotificationSender(
   wecom: Pick<WecomChannelManagement, "sendScheduledText">,
 ): ScheduleNotificationSender {
   return async ({ destination, text, requestId, scheduleId, runId, agentId, notification }) => {
+    const target = {
+      ...(destination.chatType ? { chatType: destination.chatType } : {}),
+      ...(destination.mentions?.length ? { mentions: destination.mentions } : {}),
+    };
     try {
       if (destination.channel === "lark") {
         if (destination.identity.type === "bot" && lark.sendScheduledNotification) {
@@ -20,6 +24,7 @@ export function createScheduleNotificationSender(
             chatId: destination.chatId,
             text,
             requestId,
+            ...target,
             scheduleId,
             runId,
             agentId: agentId ?? null,
@@ -32,6 +37,7 @@ export function createScheduleNotificationSender(
           chatId: destination.chatId,
           text,
           requestId,
+          ...target,
         });
       }
       return await wecom.sendScheduledText(destination.botId, {

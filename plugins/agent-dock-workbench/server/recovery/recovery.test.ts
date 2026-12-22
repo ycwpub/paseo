@@ -539,3 +539,44 @@ test("human dismissal is durable and an uncertain failed send is not presented a
   await restart.decide(record.id, "resume", paseo);
   expect(send).toHaveBeenCalledTimes(1);
 });
+
+test("audit skips agents managed by lark command recovery", async () => {
+  const { service, file, paseo, send, daemon, snapshot } = await fixture();
+  await service.configure({ mode: "confirm" });
+  await service.before({ agent, turnId: "t" }, paseo);
+  await service.close();
+  vi.mocked(daemon.fetchAgent).mockResolvedValue({
+    agent: { ...snapshot, labels: { "lark.commandExecutionId": "execution" } },
+    project: null,
+  });
+  const cold = new RecoveryEngine(file);
+  cleanup.push(() => cold.close());
+  await cold.audit(paseo);
+  expect((await cold.snapshot()).records[0]).toMatchObject({
+    status: "skipped",
+    reason: "lark_command_managed",
+  });
+  expect(send).not.toHaveBeenCalled();
+});
+
+test("lark command label blocks an already scheduled recovery send", async () => {
+  const { service, file, paseo, send, daemon, snapshot } = await fixture();
+  await service.configure({ mode: "confirm" });
+  await service.before({ agent, turnId: "t" }, paseo);
+  await service.close();
+  const cold = new RecoveryEngine(file);
+  cleanup.push(() => cold.close());
+  await cold.audit(paseo);
+  const record = (await cold.snapshot()).records[0]!;
+  expect(record).toMatchObject({ status: "pending_confirm", reason: null });
+  vi.mocked(daemon.fetchAgent).mockResolvedValue({
+    agent: { ...snapshot, labels: { "lark.commandExecutionId": "execution" } },
+    project: null,
+  });
+  await cold.decide(record.id, "resume", paseo);
+  expect((await cold.snapshot()).records[0]).toMatchObject({
+    status: "skipped",
+    reason: "lark_command_managed",
+  });
+  expect(send).not.toHaveBeenCalled();
+});

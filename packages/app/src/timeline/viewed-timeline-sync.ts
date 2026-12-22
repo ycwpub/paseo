@@ -459,6 +459,12 @@ export interface ViewedTimelineSync extends ViewedTimelineUiBridge {
   replaceOpenTabAgentIds(agentIds: string[]): void;
   setActive(active: boolean): void;
   setConnected(connected: boolean): void;
+  /**
+   * The host bumped the authoritative history generation while the connection stayed up
+   * (for example a transport upgrade). Every opened chat must confirm its history again,
+   * otherwise its stale generation keeps it in "updating" with no request in flight.
+   */
+  refreshTimelines(): void;
   recoverGap(agentId: string, cursor: { epoch: string; endSeq: number }): void;
   dispose(): void;
 }
@@ -1375,6 +1381,35 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       membershipGeneration += 1;
       notifyListeners();
       void reconcileMembership();
+    },
+    refreshTimelines() {
+      if (disposed || !connected) return;
+      const canCheck = ports.canCheckFreshness();
+      for (const agentId of desired) {
+        if (freshnessChecks.has(agentId) || catchUps.get(agentId)?.status === "running") continue;
+        if (visibilityCatchUpErrors.has(agentId)) {
+          retryFailedCatchUp(agentId);
+          continue;
+        }
+        markCatchUpOwed(agentId);
+        if (
+          canCheck &&
+          catchUps.get(agentId)?.status === "complete" &&
+          !pendingCatchUps.has(agentId) &&
+          ports.readCursor(agentId)
+        ) {
+          catchUps.delete(agentId);
+          startFreshnessCheck(agentId, "resume");
+          freshnessCheckOwed = true;
+          continue;
+        }
+        startCatchUp(agentId, { supersede: true });
+      }
+      if (freshnessCheckOwed) {
+        membershipGeneration += 1;
+        void reconcileMembership();
+      }
+      notifyListeners();
     },
     recoverGap(agentId, cursor) {
       if (!isDesired(agentId) || catchUps.get(agentId)?.status === "error") return;

@@ -68,6 +68,7 @@ describe("AgentDirectoryReplica", () => {
       flushStreamAgent: vi.fn(),
       setActive: vi.fn(),
       setConnected: vi.fn(),
+      refreshTimelines: vi.fn(),
       requestAgentCatchUp,
       recoverGap: vi.fn(),
       dispose: vi.fn(),

@@ -235,6 +235,10 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
   const focusedTerminalId = useSessionStore(
     (state) => state.sessions[serverId]?.focusedTerminalId ?? null,
   );
+  const historySyncGeneration = useSessionStore(
+    (state) => state.sessions[serverId]?.historySyncGeneration ?? 0,
+  );
+  const lastHistorySyncGenerationRef = useRef(historySyncGeneration);
   const _sessionStateTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const attentionNotifiedRef = useRef<Map<string, number>>(new Map());
   const appStateRef = useRef(AppState.currentState);
@@ -580,6 +584,15 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
   useEffect(() => {
     viewedTimelineSyncRef.current?.setConnected(isConnected);
   }, [isConnected]);
+
+  // A reconnect can bump the generation without toggling `isConnected` (a transport
+  // upgrade keeps the connection online), so timeline sync would never recheck its
+  // opened chats and they would stay in "updating" forever.
+  useEffect(() => {
+    if (lastHistorySyncGenerationRef.current === historySyncGeneration) return;
+    lastHistorySyncGenerationRef.current = historySyncGeneration;
+    viewedTimelineSyncRef.current?.refreshTimelines();
+  }, [historySyncGeneration]);
 
   // Daemon message handlers - directly update Zustand store
   useEffect(() => {

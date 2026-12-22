@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-22 recovery-timeline-last-activity
+
+工作台重启恢复审计在 turn 缺少 `lastActivityAt` 时（例如 daemon 正常关闭超时后被 SIGKILL，关闭取消钩子与原生恢复快照都未落盘），从该 turn 的时间线读取最后一条记录的时间补齐 `lastActivityAt`，避免把刚中断的长任务按开始时间误判为 `stale` 而跳过自动恢复；时间线不可用、存在 gap 或游标过期时仍保留原来的 `startedAt` 回退；原生恢复候选来源的 turn 保持既有行为。
+
+Owned：`plugins/agent-dock-workbench/server/recovery/{service.ts,recovery.test.ts}`、`docs/extension-development-standard.md`。
+
+验证：恢复定向测试 23 项通过（含新增时间线补齐最近活动、时间线不可用时回退 `startedAt` 两项）；`@getpaseo/server` typecheck 通过；改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。改动位于独立 worktree 分支 `fix/recovery-timeline-activity-20261222`，未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-22 sidebar-project-workspace-select-all
 
 工作区批量选择模式下，项目分组行改为项目级三态复选框：点击项目行可全选或取消该项目的全部活动工作区（跳过已归档/归档中的工作区，不影响其他项目已选工作区），部分选中时显示半选态，再次点击补全为全选；若项目处于折叠状态，全选时会自动展开以便逐个取消勾选。头部 `folder-check` 入口改为「选择项目工作区」，与「批量选择工作区」一样以空选进入工作区批量选择模式，不再全局预选所有项目的工作区；移除 `startWithAll`，`useSidebarWorkspaceBulkArchiveStore` 新增 `toggleKeys`，新增 `useSidebarWorkspaceBulkProjectSelection` 与项目行三态选择行，`SidebarBulkSelectionIndicator` 支持 `indeterminate` 半选态。

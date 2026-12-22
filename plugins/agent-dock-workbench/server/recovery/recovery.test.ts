@@ -371,18 +371,62 @@ test("recovery markers preserve chain root and enforce the total attempt limit",
 });
 
 test("stale audit and manual dismissal persist without sends", async () => {
-  const { service, file, paseo, send } = await fixture();
+  const { service, file, paseo, send, timeline } = await fixture();
   await service.configure({ mode: "confirm", windowMinutes: 1 });
   await service.before({ agent, turnId: "t" }, paseo);
   await service.close();
   const state = JSON.parse(await readFile(file, "utf8"));
   state.turns[0].startedAt = Date.now() - 120000;
   await writeFile(file, JSON.stringify(state));
+  timeline.entries[0]!.timestamp = new Date(Date.now() - 120000).toISOString();
   const cold = new RecoveryEngine(file);
   cleanup.push(() => cold.close());
   await cold.audit(paseo);
   expect((await cold.snapshot()).records[0]?.reason).toBe("stale");
   expect(send).not.toHaveBeenCalled();
+});
+
+test("audit recovers last activity from timeline when shutdown skipped hooks", async () => {
+  const { service, file, paseo, timeline } = await fixture();
+  await service.configure({ mode: "confirm", windowMinutes: 1 });
+  await service.before({ agent, turnId: "t" }, paseo);
+  await service.close();
+  const state = JSON.parse(await readFile(file, "utf8"));
+  state.turns[0].startedAt = Date.now() - 120000;
+  delete state.turns[0].lastActivityAt;
+  await writeFile(file, JSON.stringify(state));
+  const lastActivityAt = Date.now() - 5000;
+  timeline.entries[0]!.timestamp = new Date(lastActivityAt).toISOString();
+  const cold = new RecoveryEngine(file);
+  cleanup.push(() => cold.close());
+  await cold.audit(paseo);
+  expect((await cold.snapshot()).records[0]).toMatchObject({
+    status: "pending_confirm",
+    reason: null,
+    interruptedAt: lastActivityAt,
+  });
+  const saved = JSON.parse(await readFile(file, "utf8"));
+  expect(saved.turns[0].lastActivityAt).toBe(lastActivityAt);
+});
+
+test("audit keeps startedAt fallback when timeline activity is unavailable", async () => {
+  const { service, file, paseo, daemon } = await fixture();
+  await service.configure({ mode: "confirm", windowMinutes: 1 });
+  await service.before({ agent, turnId: "t" }, paseo);
+  await service.close();
+  const state = JSON.parse(await readFile(file, "utf8"));
+  state.turns[0].startedAt = Date.now() - 120000;
+  delete state.turns[0].lastActivityAt;
+  await writeFile(file, JSON.stringify(state));
+  vi.mocked(daemon.fetchAgentTimeline).mockRejectedValueOnce(new Error("history unavailable"));
+  const cold = new RecoveryEngine(file);
+  cleanup.push(() => cold.close());
+  await cold.audit(paseo);
+  expect((await cold.snapshot()).records[0]).toMatchObject({
+    status: "skipped",
+    reason: "stale",
+    interruptedAt: state.turns[0].startedAt,
+  });
 });
 
 test("long-running turns interrupted recently stay recoverable using last activity", async () => {

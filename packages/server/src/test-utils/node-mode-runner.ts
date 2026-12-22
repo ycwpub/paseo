@@ -1,5 +1,15 @@
-import { copyFile, readFile, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
+
+const ARGOS_FIXTURE_COMMANDS = [
+  "prepare-single-troubleshoot-data",
+  "publish-troubleshooting-doc",
+  "publish-sop-doc",
+  "validate-result-dir",
+  "close-ready-work-items",
+  "auto-troubleshoot-drain",
+  "render-run-report",
+] as const;
 
 export async function writeNodeModeRunnerFixture(
   directory: string,
@@ -7,22 +17,10 @@ export async function writeNodeModeRunnerFixture(
   auditPayload: Record<string, unknown>,
 ): Promise<string> {
   const runnerPath = path.join(directory, `${kind}-runner.mjs`);
-  const sourceDirectory = new URL(
-    `../../../../skills/life-settle-ai-assistant/scripts/${kind === "bamboo" ? "bamboo" : "argos_alarm"}/`,
-    import.meta.url,
-  );
-  let contract = "";
-  if (kind === "bamboo") {
-    await copyFile(
-      new URL("bamboo-alert-runner-contracts.mjs", sourceDirectory),
-      path.join(directory, "bamboo-alert-runner-contracts.mjs"),
-    );
-  } else {
-    const source = await readFile(new URL("argos-alarm-runner.mjs", sourceDirectory), "utf8");
-    contract = [...source.matchAll(/subcommand === "[^"]+"/gu)]
-      .map(([match]) => `// ${match}`)
-      .join("\n");
-  }
+  const contract =
+    kind === "argos"
+      ? ARGOS_FIXTURE_COMMANDS.map((command) => `// subcommand === "${command}"`).join("\n")
+      : "";
   await writeFile(
     runnerPath,
     `${contract}

@@ -1,7 +1,7 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   argosBundledRunnerCandidates,
   assertArgosRunnerContract,
@@ -11,6 +11,7 @@ import {
 const directories: string[] = [];
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true })));
 });
 
@@ -46,10 +47,19 @@ describe("assertArgosRunnerContract", () => {
     await expect(assertArgosRunnerContract(runner)).rejects.toThrow("Argos Runner 契约不兼容");
   });
 
-  it("resolves the bundled Runner before falling back to a global installation", async () => {
-    await expect(resolveCompatibleArgosRunnerPath()).resolves.toContain(
-      "/skills/life-settle-ai-assistant/scripts/argos_alarm/argos-alarm-runner.mjs",
-    );
+  it("resolves an explicit Runner path override and validates its contract", async () => {
+    const runner = await runnerWithCommands([
+      "prepare-single-troubleshoot-data",
+      "publish-troubleshooting-doc",
+      "publish-sop-doc",
+      "validate-result-dir",
+      "close-ready-work-items",
+      "auto-troubleshoot-drain",
+      "render-run-report",
+    ]);
+    vi.stubEnv("PASEO_ARGOS_ALERT_RUNNER_PATH", runner);
+
+    await expect(resolveCompatibleArgosRunnerPath()).resolves.toBe(await realpath(runner));
   });
 
   it("includes the packaged dist/server/skills location used by the built daemon", () => {

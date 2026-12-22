@@ -352,3 +352,81 @@ test("substitute scans record unmentioned whitelist candidates only in broader s
   expect(dispatched).toHaveLength(2);
   poller.stop();
 });
+
+test("names the audience whitelist or blacklist rule that rejected the message", async () => {
+  const allow = await evaluateLarkMessageAudienceRules(
+    {
+      audienceAllowRuleGroups: [
+        {
+          id: "allow",
+          conversationRules: [
+            { id: "chat", type: "group", chatId: "other", groupId: null, name: "研发群" },
+          ],
+          userRules: [
+            { id: "user", type: "user_open_id", openId: "sender", name: null, email: null },
+          ],
+        },
+      ],
+      audienceDenyRuleGroups: [],
+    },
+    event,
+    null,
+    "app",
+  );
+  expect(allow.failureReason).toBe("未命中群/用户允许规则（白名单）：群「研发群」 + 用户 sender");
+  const deny = await evaluateLarkMessageAudienceRules(
+    {
+      audienceAllowRuleGroups: [],
+      audienceDenyRuleGroups: [
+        {
+          id: "deny",
+          conversationRules: [
+            { id: "chat", type: "group", chatId: "chat", groupId: null, name: "研发群" },
+          ],
+          userRules: [
+            { id: "user", type: "user_open_id", openId: "sender", name: null, email: null },
+          ],
+        },
+      ],
+    },
+    event,
+    null,
+    "app",
+  );
+  expect(deny.failureReason).toBe("命中群/用户拒绝规则（黑名单）：群「研发群」 + 用户 sender");
+});
+
+test("group processor rejection reason names the specific message rule", async () => {
+  const processor = LarkGroupMessageProcessorSchema.parse({
+    ...config,
+    taskListScope: "group_user_whitelist",
+    messageAllowlist: [{ id: "allow", type: "contains", value: "allowed" }],
+    messageDenylist: [{ id: "deny", type: "contains", value: "blocked" }],
+  });
+  expect(
+    await evaluateLarkGroupMessageProcessor({
+      processor,
+      event: { ...event, text: "blocked" },
+      chatName: null,
+    }),
+  ).toMatchObject({
+    proceed: false,
+    recordRejected: true,
+    reason: "命中消息拒绝规则（黑名单）：包含「blocked」",
+  });
+  expect(
+    await evaluateLarkGroupMessageProcessor({
+      processor: LarkGroupMessageProcessorSchema.parse({
+        ...config,
+        taskListScope: "group_user_whitelist",
+        messageAllowlist: [{ id: "allow", type: "contains", value: "allowed" }],
+      }),
+      event: { ...event, text: "hello" },
+      chatName: null,
+    }),
+  ).toMatchObject({
+    proceed: false,
+    recordRejected: true,
+    reason: "未命中消息允许规则（白名单）：包含「allowed」",
+  });
+});

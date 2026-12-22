@@ -16,6 +16,11 @@ import {
   evaluateLarkPythonMessagePredicate,
   type LarkPythonMessagePredicateOptions,
 } from "./lark-python-message-predicate.js";
+import {
+  describeLarkConversationRule,
+  describeLarkMessageRule,
+  describeLarkUserRule,
+} from "./lark-rule-description.js";
 
 export type LarkRuleTreeResult =
   | boolean
@@ -31,6 +36,7 @@ interface TreeContext {
   pythonOptions?: LarkPythonMessagePredicateOptions;
   ai?: (description: string, scope: "conversation" | "message") => Promise<boolean>;
   conversationOnly?: boolean;
+  onLeafResult?: (node: Extract<LarkRuleTree, { type: "leaf" }>, result: boolean | "ai") => void;
 }
 
 function combine(type: "and" | "or", children: LarkRuleTreeResult[]): LarkRuleTreeResult {
@@ -62,6 +68,45 @@ export async function evaluateLarkRuleTree(
       message: context.event.rawMessage,
       messageText: context.event.text,
     });
+  const evaluateLeaf = async (
+    node: Extract<LarkRuleTree, { type: "leaf" }>,
+  ): Promise<LarkRuleTreeResult> => {
+    const { event } = context;
+    if ("pattern" in node.rule) RegExp(node.rule.pattern, "u");
+    if (node.scope !== "message" && node.rule.type === "python") {
+      return await evaluatePythonLeaf(node.rule.script, node.scope);
+    }
+    if (node.scope === "message") {
+      if (node.rule.type !== "ai")
+        return await testStaticMessageRule(node.rule, event.text, python, event.rawMessage);
+      return { type: "ai", id: node.id, scope: "message", description: node.rule.description };
+    }
+    if (node.scope === "user")
+      return await matchesUserRule(
+        node.rule,
+        event,
+        context.directory ?? null,
+        context.appId ?? null,
+        python,
+      );
+    if (node.rule.type === "group_ai_category") {
+      if (event.chatType?.toLowerCase() === "p2p") return false;
+      return {
+        type: "ai",
+        id: node.id,
+        scope: "conversation",
+        description: node.rule.description,
+      };
+    }
+    return await matchesConversationRule(
+      node.rule,
+      event,
+      context.directory ?? null,
+      context.appId ?? null,
+      python,
+      context.conversationContext,
+    );
+  };
   const evaluate = async (node: LarkRuleTree): Promise<LarkRuleTreeResult> => {
     try {
       if (node.type !== "leaf") {
@@ -70,42 +115,10 @@ export async function evaluateLarkRuleTree(
         for (const child of node.children) children.push(await evaluate(child));
         return combine(node.type, children);
       }
-      const { event } = context;
-      if ("pattern" in node.rule) RegExp(node.rule.pattern, "u");
       if (context.conversationOnly && node.scope === "user") return true;
-      if (node.scope !== "message" && node.rule.type === "python") {
-        return await evaluatePythonLeaf(node.rule.script, node.scope);
-      }
-      if (node.scope === "message") {
-        if (node.rule.type !== "ai")
-          return await testStaticMessageRule(node.rule, event.text, python, event.rawMessage);
-        return { type: "ai", id: node.id, scope: "message", description: node.rule.description };
-      }
-      if (node.scope === "user")
-        return await matchesUserRule(
-          node.rule,
-          event,
-          context.directory ?? null,
-          context.appId ?? null,
-          python,
-        );
-      if (node.rule.type === "group_ai_category") {
-        if (event.chatType?.toLowerCase() === "p2p") return false;
-        return {
-          type: "ai",
-          id: node.id,
-          scope: "conversation",
-          description: node.rule.description,
-        };
-      }
-      return await matchesConversationRule(
-        node.rule,
-        event,
-        context.directory ?? null,
-        context.appId ?? null,
-        python,
-        context.conversationContext,
-      );
+      const result = await evaluateLeaf(node);
+      context.onLeafResult?.(node, typeof result === "boolean" ? result : "ai");
+      return result;
     } catch (error) {
       throw new Error(
         `Rule tree node ${node.id}: ${error instanceof Error ? error.message : String(error)}`,
@@ -140,15 +153,47 @@ export function larkRuleTreePendingRules(result: LarkRuleTreeResult): string[] {
     : [LARK_RULE_TREE_AI_INSTRUCTION + JSON.stringify(result)];
 }
 
+interface LarkRuleTreeLeafResult {
+  node: Extract<LarkRuleTree, { type: "leaf" }>;
+  result: boolean | "ai";
+}
+
+function describeLarkRuleTreeLeaf(node: Extract<LarkRuleTree, { type: "leaf" }>): string {
+  if (node.scope === "message") return describeLarkMessageRule(node.rule);
+  if (node.scope === "user") return describeLarkUserRule(node.rule);
+  return describeLarkConversationRule(node.rule);
+}
+
+function leafResultLabels(
+  leaves: readonly LarkRuleTreeLeafResult[],
+  predicate: (result: boolean | "ai") => boolean,
+): string[] {
+  return leaves
+    .filter(({ result }) => predicate(result))
+    .map(({ node }) => describeLarkRuleTreeLeaf(node));
+}
+
 export async function evaluateLarkRuleTreePolicy(
   allow: LarkRuleTree | null,
   deny: LarkRuleTree | null,
   context: TreeContext,
   emptyAllowDenies: boolean,
 ) {
+  const denyLeaves: LarkRuleTreeLeafResult[] = [];
+  const allowLeaves: LarkRuleTreeLeafResult[] = [];
   try {
-    const denyResult = deny ? await evaluateLarkRuleTree(deny, context) : false;
-    const allowResult = allow ? await evaluateLarkRuleTree(allow, context) : !emptyAllowDenies;
+    const denyResult = deny
+      ? await evaluateLarkRuleTree(deny, {
+          ...context,
+          onLeafResult: (node, result) => denyLeaves.push({ node, result }),
+        })
+      : false;
+    const allowResult = allow
+      ? await evaluateLarkRuleTree(allow, {
+          ...context,
+          onLeafResult: (node, result) => allowLeaves.push({ node, result }),
+        })
+      : !emptyAllowDenies;
     return {
       proceed: denyResult !== true && allowResult !== false,
       staticAllow: allowResult === true,
@@ -156,6 +201,8 @@ export async function evaluateLarkRuleTreePolicy(
       allowRules: larkRuleTreePendingRules(allowResult),
       denyRules: larkRuleTreePendingRules(denyResult),
       error: null as string | null,
+      denyMatchedRules: leafResultLabels(denyLeaves, (result) => result === true),
+      allowUnmatchedRules: leafResultLabels(allowLeaves, (result) => result === false),
     };
   } catch (error) {
     return {
@@ -165,6 +212,8 @@ export async function evaluateLarkRuleTreePolicy(
       allowRules: [],
       denyRules: [],
       error: error instanceof Error ? error.message : String(error),
+      denyMatchedRules: [],
+      allowUnmatchedRules: [],
     };
   }
 }

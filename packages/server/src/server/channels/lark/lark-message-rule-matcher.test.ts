@@ -1,6 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
 import type { LarkSubstituteMessageRule } from "@getpaseo/protocol/messages";
 import {
+  evaluateLarkMessageRuleConfig,
   evaluateLarkMessageRules,
   resolveLarkMessageRuleDecision,
 } from "./lark-message-rule-matcher.js";
@@ -244,5 +245,94 @@ describe("evaluateLarkMessageRules", () => {
       aiAllowRules: [],
       aiDenyRules: [],
     });
+  });
+
+  test("explains which message whitelist rules missed and which deny rule matched", async () => {
+    const allow = await evaluateLarkMessageRules(
+      [
+        {
+          id: "a",
+          type: "contains",
+          value: "【数据监控-bamboo-",
+          input: { type: "raw_message", path: "message_content.title" },
+        },
+        { id: "b", type: "regex", pattern: "bamboo" },
+      ],
+      [],
+      text,
+    );
+    expect(allow.failureReason).toBe(
+      "未命中消息允许规则（白名单）：包含「【数据监控-bamboo-」（取值 message_content.title）、正则 /bamboo/",
+    );
+    const deny = await evaluateLarkMessageRules(
+      [],
+      [{ id: "d", type: "contains", value: "线上" }],
+      text,
+    );
+    expect(deny.failureReason).toBe("命中消息拒绝规则（黑名单）：包含「线上」");
+  });
+
+  test("reports the unmatched or matched leaf of a message rule tree", async () => {
+    const event = {
+      eventId: "event",
+      messageId: "message",
+      chatId: "chat",
+      chatType: "group",
+      openId: "sender",
+      unionId: null,
+      threadId: null,
+      rootMessageId: null,
+      displayName: "sender",
+      topicName: "",
+      text: "hello",
+    };
+    const allow = await evaluateLarkMessageRuleConfig(
+      {
+        messageAllowTree: {
+          id: "root",
+          type: "or",
+          children: [
+            {
+              id: "a",
+              type: "leaf",
+              scope: "message",
+              rule: { id: "r1", type: "contains", value: "bamboo" },
+            },
+            {
+              id: "b",
+              type: "leaf",
+              scope: "message",
+              rule: { id: "r2", type: "regex", pattern: "支付" },
+            },
+          ],
+        },
+      },
+      event,
+    );
+    expect(allow.failureReason).toBe("未命中消息允许规则（白名单）：包含「bamboo」、正则 /支付/");
+    const deny = await evaluateLarkMessageRuleConfig(
+      {
+        messageDenyTree: {
+          id: "root",
+          type: "or",
+          children: [
+            {
+              id: "a",
+              type: "leaf",
+              scope: "message",
+              rule: { id: "r1", type: "contains", value: "hello" },
+            },
+            {
+              id: "b",
+              type: "leaf",
+              scope: "message",
+              rule: { id: "r2", type: "contains", value: "world" },
+            },
+          ],
+        },
+      },
+      event,
+    );
+    expect(deny.failureReason).toBe("命中消息拒绝规则（黑名单）：包含「hello」");
   });
 });

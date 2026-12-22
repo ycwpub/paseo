@@ -255,6 +255,7 @@ export function LarkUserModeEditor({
           planMode: form.target.planMode,
           models: form.target.models,
           modeId: form.target.modeId,
+          review: form.target.review,
         };
         if (value === "workspace") patch("target", { ...common, kind: "workspace" });
         else if (value.startsWith("assistant:"))
@@ -280,6 +281,8 @@ export function LarkUserModeEditor({
         disabled={busy || saving}
         cwd={form.target.cwd}
         allowCustomModel
+        review={form.target.review}
+        onReviewChange={(review) => patchTarget({ review: review ?? null })}
       />
       {input(
         "触发前缀",

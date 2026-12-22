@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-22 model-review-modes
+
+审核模型增加三种模式：`0` 异会话同模型（独立内部审核 Agent 复用主模型与参数，无需配置审核模型）、`1` 同会话异模型（在主 Agent 会话内临时切换审核模型与参数，审核期间抑制该 Agent 的原始流事件，结束后仅恢复发生变化的模型/思考/参数；要求与主模型同一提供方，跨提供方失败时 fail-open 保留原结果）、`2` 异会话异模型（原有行为，需配置审核模型）；旧配置缺省 `mode` 仍按 `2` 兼容。飞书机器人配置页、指令任务、替身模式、群消息处理器和用户身份模式均可配置审核开关与模式；模型场景编辑器的审核配置区新增模式选择，`0` 隐藏审核模型字段。飞书指令支持 `-review 0|1|2|on|off`（及 `--review=` 形式）临时覆盖本次任务的审核开关与模式并写入执行快照；`1/2` 未配置审核模型时直接回复配置错误且不执行任务，`off` 保留既有审核模型配置并关闭审核。
+
+Owned：`packages/protocol/src/{model-review.ts,model-review.test.ts}`、`packages/server/src/server/model-review/{config.ts,reviewer.ts,review-gate.ts,review-gate.test.ts}`、`packages/server/src/server/model-scenarios/{lark-routing.ts,lark-routing-review.test.ts}`、`packages/server/src/server/channels/lark/{lark-channel-service.ts,lark-command-ingress.ts,lark-user-command-ingress.ts,lark-command-runtime.ts,lark-command-runtime.test.ts,lark-command-review-option.ts,lark-command-router.test.ts,lark-command-identities-ingress.test.ts}`、`packages/app/{vitest.config.ts,test-stubs/react-native-svg.ts}`、`packages/app/src/model-scenarios/{model-review-fields.tsx,model-config-box.tsx,model-config-box.test.tsx,model-scenario-editor.tsx}`、`packages/app/src/screens/settings/channels/{lark-channel-section.tsx,lark-command-form.ts,lark-command-form.test.ts,lark-command-target-fields.tsx,lark-group-message-processor-form-model.ts,lark-group-message-processor-editor.tsx,lark-substitute-mode-form-model.ts,lark-substitute-mode-editor.tsx,lark-user-mode-editor.tsx,lark-user-identity.browser.test.tsx}`、`docs/extension-development-standard.md`。
+
+验证：protocol 审核配置 3 项、server 审核门控/路由/指令/入口/运行时 5 文件 63 项、app 表单与配置单测 255 项通过；`@getpaseo/protocol`、`@getpaseo/server`、`@getpaseo/app` typecheck 通过；改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过；修复浏览器测试依赖扫描后，Chromium 浏览器测试 6 文件 106 项通过（模型场景 13 项及飞书任务/用户身份等 93 项）。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-21 model-dynamic-concurrency
 
 模型聚合代理并发令牌与 token 令牌桶结合：新增 `quota.dynamicConcurrency`（启用开关、默认 1 小时的更新间隔与统计窗口、可调 P90 分位、可增删档位；默认档位 10% 以内 5 个并发令牌、20% 以内 3 个、30% 以内 2 个、其余 1 个），档位要求使用率上限严格递增且并发令牌随使用率升高不增，启用动态并发度前需先启用任务并发度。运行器按分钟桶记录已结算 token 用量，周期更新使用统计窗口内非空分钟样本的分位值计算档位；周期内当前使用率突增到更高档位时立即降档且只降不升，静态任务并发度作为动态上限，TPM 单独配置也可生成客户端并发授权。`LockManager` 按最新动态上限钳制客户端陈旧 `limit` 并重新评估排队等待者，在额度申请/结算、并发锁申请与读取并发授权时同步刷新。单模型 `acquireLockWithRetry` 与多模型 `LarkModelRouting` 最多重试 5 轮（仍受 `lockWaitMs` 约束），命中限流后重新申请并发令牌会等待调小后的新并发度。App「额度与并发」卡片新增动态并发度开关、更新间隔、统计窗口、分位与档位编辑及中文校验；文档补充动态并发度与 5 轮重试说明。

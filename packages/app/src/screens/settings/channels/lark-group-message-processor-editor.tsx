@@ -279,6 +279,11 @@ export function LarkGroupMessageProcessorEditor({
   const { projects } = useProjects();
   const [form, setForm] = useState(() => formFromProcessor(processor, bots));
   const { provider: effectiveProvider } = useModelScenarioParameters(serverId, form);
+  const updateReview = useCallback(
+    (review: import("@getpaseo/protocol/model-review").ModelReviewConfig | undefined) =>
+      setForm((current) => ({ ...current, review: review ?? null })),
+    [],
+  );
   const updateModelConfig = useCallback((patch: ModelConfigPatch) => {
     setForm((current) => ({
       ...current,
@@ -662,6 +667,8 @@ export function LarkGroupMessageProcessorEditor({
             onChange={updateModelConfig}
             disabled={isSaving}
             cwd={form.cwd}
+            review={form.review}
+            onReviewChange={updateReview}
           />
           <LarkExecutionModeField
             providerEntry={selectedProvider}

@@ -293,6 +293,8 @@ test("saves a Project-bound paused mode with an editable rule tree", async () =>
   await page.getByRole("button", { name: "添加条件", exact: true }).nth(0).click();
   await page.getByRole("button", { name: "折叠条件", exact: true }).click();
   await page.getByRole("button", { name: "展开条件", exact: true }).click();
+  await page.getByRole("button", { name: "会话范围类型 (群)", exact: true }).click();
+  await page.getByRole("button", { name: "Python 脚本", exact: true }).click();
   // Populate the real leaf expression through its visible text field.
   await page.getByPlaceholder("例如：result = value.startswith('oc_')").fill("result = True");
   await page.getByRole("button", { name: "保存用户身份替身", exact: true }).click();

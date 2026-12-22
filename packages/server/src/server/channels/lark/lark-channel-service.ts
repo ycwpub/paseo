@@ -4404,7 +4404,9 @@ export class LarkChannelService {
         userId: commandAccount?.userId ?? "",
         message: input.message,
         configs: this.commandTasks.store.list(),
-        execute: (command, event) => this.commandTasks.execute(command, event),
+        resolveConfig: (command) => this.commandTasks.resolveConfigForCommand(command),
+        execute: (command, event, reviewOption) =>
+          this.commandTasks.execute(command, event, reviewOption),
         reply: (event, text) =>
           this.commandIdentityTransport.replyUsage(input.accountId, input.version, event, text),
       }))
@@ -7279,6 +7281,7 @@ export class LarkChannelService {
       botId,
       event,
       runtime: this.commandTasks,
+      resolveConfig: (command) => this.commandTasks.resolveConfigForCommand(command),
       prepare: async () => {
         await this.initialize();
         const bot = this.store.getBot(botId);

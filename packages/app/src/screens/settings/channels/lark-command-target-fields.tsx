@@ -107,6 +107,11 @@ export function LarkCommandTargetFields({
     (patch: ModelConfigPatch) => model.setModelConfig(patch),
     [model],
   );
+  const handleReviewChange = useCallback(
+    (review: import("@getpaseo/protocol/model-review").ModelReviewConfig | undefined) =>
+      model.setTargetReview(review),
+    [model],
+  );
   const target = useCallback(
     (value: string, selected?: { label: string }) =>
       model.setTarget(value, selected ?? display(targetOptions, value)),
@@ -184,6 +189,8 @@ export function LarkCommandTargetFields({
         disabled={disabled}
         entries={entries}
         cwd={form.cwd}
+        review={form.target.review}
+        onReviewChange={handleReviewChange}
       />
       <LarkExecutionModeField
         providerEntry={providerEntry}

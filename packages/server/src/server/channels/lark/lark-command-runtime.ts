@@ -24,6 +24,10 @@ import {
   larkTaskIdentityKey,
   type LarkTaskIdentitySnapshot,
 } from "@getpaseo/protocol/channel/lark/task-identity";
+import {
+  applyLarkCommandReviewOption,
+  type LarkCommandReviewOption,
+} from "./lark-command-review-option.js";
 
 export interface LarkCommandRunInput {
   execution: LarkCommandExecution;
@@ -57,6 +61,12 @@ export interface LarkCommandRuntimeOptions {
     admission: PromptAdmission,
   ) => Promise<string | null>;
   onError?: (error: unknown) => void;
+}
+function withReviewOption(
+  config: LarkCommandConfig,
+  reviewOption?: LarkCommandReviewOption,
+): LarkCommandConfig {
+  return reviewOption ? applyLarkCommandReviewOption(config, reviewOption) : config;
 }
 interface CommandJob {
   execution: LarkCommandExecution;
@@ -151,6 +161,9 @@ export class LarkCommandRuntime {
   private resolveConfig(config: LarkCommandConfig): Promise<LarkCommandConfig> {
     return this.options.resolveConfig?.(config) ?? Promise.resolve(config);
   }
+  resolveConfigForCommand(config: LarkCommandConfig): Promise<LarkCommandConfig> {
+    return this.resolveConfig(config);
+  }
   private async changed() {
     this.options.changed(await this.listConfigs());
   }
@@ -221,14 +234,18 @@ export class LarkCommandRuntime {
     if (deleted) await this.changed();
     return deleted;
   }
-  async execute(config: LarkCommandConfig, event: NormalizedLarkMessageEvent): Promise<void> {
+  async execute(
+    config: LarkCommandConfig,
+    event: NormalizedLarkMessageEvent,
+    reviewOption?: LarkCommandReviewOption,
+  ): Promise<void> {
     event = structuredClone(event);
     if (this.stopped || this.deleted.has(config.id)) return;
     const current = this.store.get(config.id);
     if (!current?.enabled) return;
     let identity: LarkTaskIdentitySnapshot | undefined;
     try {
-      config = structuredClone(await this.resolveConfig(current));
+      config = withReviewOption(structuredClone(await this.resolveConfig(current)), reviewOption);
       identity = await this.options.captureIdentity?.(config);
       await this.verifyIdentity({
         identity,

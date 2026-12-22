@@ -84,6 +84,24 @@ async function fixture(
   const config = await runtime.create(configInput);
   return { home, store, runtime, config, calls, reply, cancel, changed };
 }
+test("review options override the admitted configuration snapshot", async () => {
+  const h = await fixture();
+  await h.runtime.execute(h.config, event("review-zero"), { kind: "mode", mode: 0 });
+  expect(h.calls[0]!.execution.configurationSnapshot.target).toMatchObject({
+    review: { enabled: true, mode: 0 },
+  });
+  const configured = await h.runtime.update(h.config.id, {
+    target: {
+      ...configInput.target,
+      review: { enabled: true, mode: 2, provider: "openai", model: "gpt-5" },
+    },
+  });
+  await h.runtime.execute(configured!, event("review-off"), { kind: "disable" });
+  expect(h.calls[1]!.execution.configurationSnapshot.target).toMatchObject({
+    review: { enabled: false, mode: 2, provider: "openai", model: "gpt-5" },
+  });
+});
+
 test("persists dedupe/result/agent, serializes topic reuse and isolates tasks/chats/targets", async () => {
   const h = await fixture();
   await Promise.all([

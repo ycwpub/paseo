@@ -1,6 +1,7 @@
 import { migrateLarkTriggerRules } from "@getpaseo/protocol/channel/lark/trigger-rules";
 import { taskAnswerCardActionsInput } from "./lark-task-answer-card-actions-model";
 import type { ModelScenarioExecutionParameters } from "@getpaseo/protocol/model-scenarios";
+import type { ModelReviewConfig } from "@getpaseo/protocol/model-review";
 import type {
   LarkChannelBotStatus,
   LarkChannelTarget,
@@ -95,6 +96,7 @@ export interface LarkSubstituteModeFormState
   modeId: string | null;
   thinkingOptionId: string | null;
   cwd: string;
+  review?: ModelReviewConfig | null;
 }
 
 export function getLarkBotLabel(bot: LarkChannelBotStatus): string {
@@ -203,6 +205,7 @@ function createDefaultFormState(
     models: initialTarget.models,
     planMode: initialTarget.planMode ?? null,
     cwd: initialTarget.cwd ?? "",
+    review: initialTarget.review ?? null,
   };
 }
 
@@ -329,6 +332,7 @@ function createTargetFields(
   | "speed"
   | "models"
   | "planMode"
+  | "review"
 > {
   return {
     targetSelection: getTargetSelection(target),
@@ -341,6 +345,7 @@ function createTargetFields(
     models: target.models,
     planMode: target.planMode ?? null,
     cwd: target.cwd ?? "",
+    review: target.review ?? null,
   };
 }
 
@@ -420,6 +425,7 @@ function buildTarget(form: LarkSubstituteModeFormState): LarkChannelTarget {
     planMode: form.planMode,
     cwd: form.cwd.trim(),
     workspaceId: null,
+    review: form.review ?? null,
   };
   if (form.targetSelection.startsWith(TARGET_ASSISTANT_PREFIX)) {
     return {

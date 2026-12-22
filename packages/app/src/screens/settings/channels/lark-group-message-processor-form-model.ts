@@ -1,6 +1,7 @@
 import { migrateLarkTriggerRules } from "@getpaseo/protocol/channel/lark/trigger-rules";
 import { taskAnswerCardActionsInput } from "./lark-task-answer-card-actions-model";
 import type { ModelScenarioExecutionParameters } from "@getpaseo/protocol/model-scenarios";
+import type { ModelReviewConfig } from "@getpaseo/protocol/model-review";
 import type {
   LarkChannelBotStatus,
   LarkChannelTarget,
@@ -83,6 +84,7 @@ export interface ProcessorForm
   modeId: string | null;
   thinkingOptionId: string | null;
   targetSelection: string;
+  review?: ModelReviewConfig | null;
 }
 
 export type TextFormField =
@@ -141,6 +143,7 @@ function targetFormValues(target: LarkChannelTarget | null) {
     models: target?.models,
     planMode: target?.planMode ?? null,
     targetSelection: targetSelectionFor(target),
+    review: target?.review ?? null,
   };
 }
 
@@ -246,6 +249,7 @@ function buildTarget(input: {
   thinkingOptionId: string | null;
   cwd: string;
   projectId: string | null;
+  review?: ModelReviewConfig | null;
 }): LarkChannelTarget {
   const shared = {
     provider: input.modelScenarioId ? null : input.provider || null,
@@ -259,6 +263,7 @@ function buildTarget(input: {
     cwd: input.cwd,
     workspaceId: null,
     projectId: input.projectId,
+    review: input.review ?? null,
   };
   if (input.targetSelection.startsWith(TARGET_ASSISTANT_PREFIX)) {
     return {
@@ -418,6 +423,7 @@ export function buildProcessorInput(input: {
       planMode: input.form.planMode,
       cwd: input.cwd,
       projectId: input.projectId,
+      review: input.form.review,
     }),
   };
 }

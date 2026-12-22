@@ -40,7 +40,8 @@ function assertReviewScenarioExists(
   review: ModelReviewConfig | undefined,
   scenarios: readonly ModelScenario[],
 ) {
-  if (!review || review.enabled === false || !review.modelScenarioId) return;
+  if (!review || review.enabled === false || (review.mode ?? 2) === 0 || !review.modelScenarioId)
+    return;
   if (!scenarios.some((item) => item.id === review.modelScenarioId))
     throw new Error("审核模型场景不存在");
 }

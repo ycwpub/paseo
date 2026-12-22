@@ -5,6 +5,11 @@ import { personalTaskEvent } from "./lark-task-identity-adapter.js";
 import { personalCommandHuman, personalCommandResources } from "./lark-user-command-source.js";
 import { commandIdentityKey } from "./lark-command-config.js";
 import { personalCommandHistoryScope } from "./lark-command-personal-history.js";
+import {
+  parseLarkCommandReviewOption,
+  reviewOptionValidationError,
+  type LarkCommandReviewOption,
+} from "./lark-command-review-option.js";
 
 export function personalCommandEvent(message: LarkIncomingMessage): NormalizedLarkMessageEvent {
   const event = personalTaskEvent(message);
@@ -37,7 +42,12 @@ export async function handleLarkUserCommandIncoming(input: {
   userId: string;
   message: LarkIncomingMessage;
   configs: LarkCommandConfig[];
-  execute: (config: LarkCommandConfig, event: NormalizedLarkMessageEvent) => Promise<void>;
+  resolveConfig?: (config: LarkCommandConfig) => Promise<LarkCommandConfig>;
+  execute: (
+    config: LarkCommandConfig,
+    event: NormalizedLarkMessageEvent,
+    reviewOption?: LarkCommandReviewOption,
+  ) => Promise<void>;
   reply: (event: NormalizedLarkMessageEvent, text: string) => Promise<unknown>;
 }): Promise<boolean> {
   const text = input.message.content.trimStart();
@@ -63,9 +73,29 @@ export async function handleLarkUserCommandIncoming(input: {
   }
   const config = configs.find((entry) => entry.command === command && entry.enabled);
   if (!config) return true;
-  event.text = (match[2] ?? "").trim();
+  const parsed = parseLarkCommandReviewOption((match[2] ?? "").trim());
+  if (parsed.error) {
+    event.text = (match[2] ?? "").trim();
+    await input.reply(event, parsed.error);
+    return true;
+  }
+  event.text = parsed.request;
   if (!event.text && !event.resources?.length)
     await input.reply(event, `请在 /${config.command} 后填写请求，或附上附件。`);
-  else await input.execute(config, event);
+  else {
+    let validation: string | null = null;
+    if (parsed.option) {
+      let resolved = config;
+      try {
+        resolved = input.resolveConfig ? await input.resolveConfig(config) : config;
+      } catch {
+        resolved = config;
+      }
+      validation = reviewOptionValidationError(resolved, parsed.option);
+    }
+    if (validation) await input.reply(event, validation);
+    else if (parsed.option) await input.execute(config, event, parsed.option);
+    else await input.execute(config, event);
+  }
   return true;
 }

@@ -1,7 +1,12 @@
 import { z } from "zod";
 import type { AgentPromptInput } from "../agent/agent-sdk-types.js";
 import type { AgentManager } from "../agent/agent-manager.js";
-import { generateStructuredAgentResponse } from "../agent/agent-response-loop.js";
+import {
+  generateStructuredAgentResponse,
+  getStructuredAgentResponse,
+  StructuredAgentTimeoutError,
+} from "../agent/agent-response-loop.js";
+import type { ProviderOptionsPatch } from "../agent/option-controls.js";
 import { modelScenarioProviderOptions } from "@getpaseo/protocol/model-scenarios";
 import type { ResolvedModelReviewTarget } from "@getpaseo/protocol/model-review";
 
@@ -27,6 +32,7 @@ export interface ModelReviewHistoryEntry {
 
 export interface ModelReviewInput {
   manager: AgentManager;
+  agentId: string;
   cwd: string;
   taskPrompt: AgentPromptInput;
   currentResult: string;
@@ -149,6 +155,7 @@ export async function runModelReview(input: ModelReviewInput): Promise<ModelRevi
     customPrompt: input.target.prompt,
   });
   try {
+    if (input.target.mode === 1) return await runSameSessionModelReview(input, prompt);
     return await generateStructuredAgentResponse({
       manager: input.manager,
       agentConfig: {
@@ -177,10 +184,154 @@ export async function runModelReview(input: ModelReviewInput): Promise<ModelRevi
       {
         err: error,
         round: input.round,
+        mode: input.target.mode,
         reviewer: `${input.target.provider}/${input.target.model}`,
       },
       "Model review failed; keeping the original result",
     );
     return null;
+  }
+}
+
+async function restoreSameSessionReview(input: {
+  manager: AgentManager;
+  agentId: string;
+  provider: string;
+  model: string | null;
+  thinkingOptionId: string | null;
+  providerOptions: ProviderOptionsPatch;
+  reviewerOptions: Record<string, unknown>;
+  modelChanged: boolean;
+  thinkingChanged: boolean;
+  optionsChanged: boolean;
+  logger?: ModelReviewLogger;
+}): Promise<void> {
+  const attempt = async (label: string, action: () => Promise<unknown>) => {
+    try {
+      await action();
+    } catch (error) {
+      input.logger?.warn(
+        { err: error, agentId: input.agentId, step: label },
+        "Failed to restore main agent configuration after same-session review",
+      );
+    }
+  };
+  if (input.modelChanged) {
+    await attempt("model", () =>
+      input.manager.setAgentModel(input.agentId, input.model, {
+        expectedProvider: input.provider,
+      }),
+    );
+  }
+  if (input.thinkingChanged) {
+    await attempt("thinkingOption", () =>
+      input.manager.setAgentThinkingOption(input.agentId, input.thinkingOptionId, {
+        expectedProvider: input.provider,
+      }),
+    );
+  }
+  if (!input.optionsChanged) return;
+  const restorePatch: ProviderOptionsPatch = {};
+  for (const key of Object.keys(input.reviewerOptions)) {
+    restorePatch[key] = key in input.providerOptions ? input.providerOptions[key] : null;
+  }
+  await attempt("providerOptions", () =>
+    input.manager.setAgentOptions(input.agentId, restorePatch, {
+      expectedProvider: input.provider,
+    }),
+  );
+}
+
+async function runSameSessionModelReview(
+  input: ModelReviewInput,
+  prompt: string,
+): Promise<ModelReviewVerdict> {
+  const agent = input.manager.getAgent(input.agentId);
+  if (!agent) throw new Error("主 Agent 不存在，无法执行同会话审核");
+  if (agent.provider !== input.target.provider) {
+    throw new Error(
+      `同会话审核要求审核模型与主模型使用同一提供方（主模型 ${agent.provider}，审核模型 ${input.target.provider}）`,
+    );
+  }
+  const originalModel = agent.config.model ?? null;
+  const originalThinkingOptionId = agent.config.thinkingOptionId ?? null;
+  const originalProviderOptions = Object.assign(
+    {},
+    agent.config.providerOptions,
+  ) as ProviderOptionsPatch;
+  const reviewerOptions = modelScenarioProviderOptions({
+    provider: input.target.provider,
+    speed: input.target.speed,
+    planMode: input.target.planMode,
+  });
+  const timeoutMs = input.timeoutMs ?? MODEL_REVIEW_TIMEOUT_MS;
+  const modelChanged = input.target.model !== originalModel;
+  const thinkingChanged = (input.target.thinkingOptionId ?? null) !== originalThinkingOptionId;
+  const optionsChanged = Object.keys(reviewerOptions).length > 0;
+  try {
+    if (modelChanged) {
+      await input.manager.setAgentModel(input.agentId, input.target.model, {
+        expectedProvider: input.target.provider,
+      });
+    }
+    if (thinkingChanged) {
+      await input.manager.setAgentThinkingOption(
+        input.agentId,
+        input.target.thinkingOptionId ?? null,
+        { expectedProvider: input.target.provider },
+      );
+    }
+    if (optionsChanged) {
+      await input.manager.setAgentOptions(input.agentId, reviewerOptions, {
+        expectedProvider: input.target.provider,
+      });
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        getStructuredAgentResponse({
+          caller: async (nextPrompt) => {
+            const result = await input.manager.runAgent(
+              input.agentId,
+              `${MODEL_REVIEW_SYSTEM_PROMPT}\n\n${nextPrompt}`,
+            );
+            if (typeof result.finalText === "string" && result.finalText.length > 0) {
+              return result.finalText;
+            }
+            return (
+              result.timeline.findLast((item) => item.type === "assistant_message")?.text ?? ""
+            );
+          },
+          prompt,
+          schema: ModelReviewVerdictSchema,
+          schemaName: "ModelReviewVerdict",
+          maxRetries: 1,
+        }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            if (typeof input.manager.cancelAgentRun === "function") {
+              void input.manager.cancelAgentRun(input.agentId).catch(() => undefined);
+            }
+            reject(new StructuredAgentTimeoutError(timeoutMs));
+          }, timeoutMs);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  } finally {
+    await restoreSameSessionReview({
+      manager: input.manager,
+      agentId: input.agentId,
+      provider: input.target.provider,
+      model: originalModel,
+      thinkingOptionId: originalThinkingOptionId,
+      providerOptions: originalProviderOptions,
+      reviewerOptions,
+      modelChanged,
+      thinkingChanged,
+      optionsChanged,
+      logger: input.logger,
+    });
   }
 }

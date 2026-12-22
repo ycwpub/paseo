@@ -120,6 +120,60 @@ test("own help and empty body avoid model; unknown, disabled, deleted and cross-
   expect(execute).not.toHaveBeenCalled();
   expect(reply).toHaveBeenCalledTimes(2);
 });
+test("parses -review mode, strips the flag and forwards the review option", async () => {
+  const execute = vi.fn(async () => {});
+  const reply = vi.fn(async () => {});
+  await handleLarkUserCommandIncoming({
+    accountId: "account",
+    userId: "self",
+    message: message("/c1 -review 0 check logs"),
+    configs: [config],
+    execute,
+    reply,
+  });
+  expect(execute).toHaveBeenCalledWith(config, expect.objectContaining({ text: "check logs" }), {
+    kind: "mode",
+    mode: 0,
+  });
+  expect(reply).not.toHaveBeenCalled();
+});
+
+test("-review 1/2 requires a configured reviewer model while -review off always works", async () => {
+  const execute = vi.fn(async () => {});
+  const reply = vi.fn(async () => {});
+  const handle = (content: string, configs = [config]) =>
+    handleLarkUserCommandIncoming({
+      accountId: "account",
+      userId: "self",
+      message: message(content),
+      configs,
+      execute,
+      reply,
+    });
+  await handle("/c1 -review 1 check");
+  expect(execute).not.toHaveBeenCalled();
+  expect(reply).toHaveBeenLastCalledWith(
+    expect.anything(),
+    expect.stringContaining("需要先为任务配置审核模型"),
+  );
+  const configured: LarkCommandConfig = {
+    ...config,
+    target: {
+      ...config.target,
+      review: { enabled: true, mode: 1, provider: "openai", model: "gpt-5" },
+    },
+  };
+  await handle("/c1 -review 1 check", [configured]);
+  expect(execute).toHaveBeenLastCalledWith(configured, expect.objectContaining({ text: "check" }), {
+    kind: "mode",
+    mode: 1,
+  });
+  await handle("/c1 -review off check", [configured]);
+  expect(execute).toHaveBeenLastCalledWith(configured, expect.objectContaining({ text: "check" }), {
+    kind: "disable",
+  });
+});
+
 test("attachment-only self command is admitted without bot lookup", async () => {
   const execute = vi.fn(async () => {});
   const reply = vi.fn(async () => {});

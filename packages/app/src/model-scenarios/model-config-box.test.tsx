@@ -145,6 +145,30 @@ vi.mock("@/components/ui/select-field", () => ({
     </label>
   ),
 }));
+vi.mock("@/components/ui/switch", () => ({
+  Switch: ({
+    value,
+    onValueChange,
+    disabled,
+    accessibilityLabel,
+    testID,
+  }: {
+    value: boolean | null;
+    onValueChange?: (value: boolean) => void;
+    disabled?: boolean;
+    accessibilityLabel?: string;
+    testID?: string;
+  }) => (
+    <input
+      type="checkbox"
+      aria-label={accessibilityLabel}
+      data-testid={testID}
+      checked={value === true}
+      disabled={disabled}
+      onChange={(event) => onValueChange?.(event.target.checked)}
+    />
+  ),
+}));
 vi.mock("@/hooks/use-daemon-config", () => ({
   useDaemonConfig: () => ({
     config: { modelScenarios: state.scenarios as ModelScenario[] },

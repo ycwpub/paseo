@@ -21,6 +21,21 @@ describe("model review config", () => {
       modelScenarioId: "reviewer",
     });
     expect(ModelReviewConfigSchema.parse({ enabled: false })).toMatchObject({ enabled: false });
+    expect(ModelReviewConfigSchema.parse({ enabled: true, mode: 0 })).toMatchObject({
+      enabled: true,
+      mode: 0,
+    });
+    expect(ModelReviewConfigSchema.safeParse({ enabled: true, mode: 1 }).success).toBe(false);
+    expect(ModelReviewConfigSchema.safeParse({ enabled: true, mode: 2 }).success).toBe(false);
+    expect(
+      ModelReviewConfigSchema.safeParse({
+        enabled: true,
+        mode: 1,
+        provider: "openai",
+        model: "gpt",
+      }).success,
+    ).toBe(true);
+    expect(ModelReviewConfigSchema.safeParse({ enabled: true, mode: 3 }).success).toBe(false);
     expect(ModelReviewConfigSchema.safeParse({ enabled: true }).success).toBe(false);
     expect(ModelReviewConfigSchema.safeParse({ enabled: true, provider: "openai" }).success).toBe(
       false,
@@ -63,6 +78,7 @@ describe("model review config", () => {
     ]);
     const resolved = resolveModelReviewTarget({ provider: "openai", model: "gpt-5" }, scenarios);
     expect(resolved).toEqual({
+      mode: 2,
       provider: "openai",
       model: "gpt-5",
       thinkingOptionId: null,
@@ -73,6 +89,7 @@ describe("model review config", () => {
     expect(
       resolveModelReviewTarget({ modelScenarioId: "reviewer", maxRounds: 4 }, scenarios),
     ).toEqual({
+      mode: 2,
       provider: "openai",
       model: "gpt-5",
       thinkingOptionId: "high",
@@ -80,6 +97,30 @@ describe("model review config", () => {
       planMode: null,
       maxRounds: 4,
     });
+    expect(
+      resolveModelReviewTarget({ enabled: true, mode: 0, maxRounds: 1 }, scenarios, {
+        provider: "deepseek",
+        model: "deepseek-v4",
+        thinkingOptionId: "medium",
+        speed: "fast",
+        planMode: true,
+      }),
+    ).toEqual({
+      mode: 0,
+      provider: "deepseek",
+      model: "deepseek-v4",
+      thinkingOptionId: "medium",
+      speed: "fast",
+      planMode: true,
+      maxRounds: 1,
+    });
+    expect(resolveModelReviewTarget({ enabled: true, mode: 0 }, scenarios)).toBeNull();
+    expect(
+      resolveModelReviewTarget({ enabled: true, mode: 1, modelScenarioId: "reviewer" }, scenarios, {
+        provider: "openai",
+        model: "gpt-5",
+      }),
+    ).toMatchObject({ mode: 1, provider: "openai", model: "gpt-5" });
     expect(resolveModelReviewTarget({ enabled: false }, scenarios)).toBeNull();
     expect(resolveModelReviewTarget({ modelScenarioId: "missing" }, scenarios)).toBeNull();
 

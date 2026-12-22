@@ -379,6 +379,10 @@ export const sidebarWorkspaceRowStyles = StyleSheet.create((theme) => ({
   rowIndented: {
     paddingLeft: theme.spacing[2] + theme.spacing[2],
   },
+  locatedRow: {
+    borderWidth: 1,
+    borderColor: theme.colors.accent,
+  },
   rowRight: {
     flexDirection: "row",
     alignItems: "flex-start",

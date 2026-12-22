@@ -20,6 +20,7 @@ import {
   ArrowLeftToLine,
   ArrowRightToLine,
   Copy,
+  LocateFixed,
   Pencil,
   RotateCw,
   Columns2,
@@ -133,6 +134,7 @@ const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const ThemedX = withUnistyles(X);
 const ThemedCopy = withUnistyles(Copy);
 
+const ThemedLocateFixed = withUnistyles(LocateFixed);
 const ThemedRotateCw = withUnistyles(RotateCw);
 const ThemedArrowLeftToLine = withUnistyles(ArrowLeftToLine);
 const ThemedArrowRightToLine = withUnistyles(ArrowRightToLine);
@@ -432,6 +434,8 @@ function TabContextMenuItem({
     switch (entry.icon) {
       case "copy":
         return <ThemedCopy size={16} uniProps={mutedColorMapping} />;
+      case "locate":
+        return <ThemedLocateFixed size={16} uniProps={mutedColorMapping} />;
       case "rotate-cw":
         return <ThemedRotateCw size={16} uniProps={mutedColorMapping} />;
       case "arrow-left-to-line":
@@ -1191,6 +1195,7 @@ function ResolvedWorkspaceDesktopTabsRow({
     () => ({
       copyResumeCommand: t("workspace.tabs.menu.copyResumeCommand"),
       copyAgentId: t("workspace.tabs.menu.copyAgentId"),
+      locateWorkspace: t("workspace.tabs.menu.locateWorkspace"),
       copyTerminalId: t("workspace.tabs.menu.copyTerminalId"),
       rename: t("workspace.tabs.menu.rename"),
       closeAbove: t("workspace.tabs.menu.closeAbove"),
@@ -1573,6 +1578,8 @@ function ResolvedDesktopTabChip({
     () =>
       buildWorkspaceDesktopTabActions({
         tab: item.tab,
+        serverId,
+        workspaceId,
         index,
         tabCount,
         onCopyResumeCommand,
@@ -1589,6 +1596,8 @@ function ResolvedDesktopTabChip({
     [
       index,
       item.tab,
+      serverId,
+      workspaceId,
       onCloseOtherTabs,
       onCloseTab,
       onCloseTabsToLeft,

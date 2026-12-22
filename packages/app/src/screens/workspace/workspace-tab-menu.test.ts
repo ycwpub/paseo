@@ -4,6 +4,11 @@ import {
   buildWorkspaceTabMenuEntries,
 } from "@/screens/workspace/workspace-tab-menu";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
+import { usePanelStore } from "@/stores/panel-store";
+import { useSidebarLocateStore } from "@/stores/sidebar-locate-store";
+
+const SERVER_ID = "server-1";
+const WORKSPACE_ID = "workspace-1";
 
 function createAgentTab(): WorkspaceTabDescriptor {
   return {
@@ -28,6 +33,8 @@ describe("buildWorkspaceTabMenuEntries", () => {
     const entries = buildWorkspaceTabMenuEntries({
       surface: "desktop",
       tab: createAgentTab(),
+      serverId: SERVER_ID,
+      workspaceId: WORKSPACE_ID,
       index: 1,
       tabCount: 3,
       menuTestIDBase: "workspace-tab-context-agent_123",
@@ -45,6 +52,7 @@ describe("buildWorkspaceTabMenuEntries", () => {
     expect(entries.filter((entry) => entry.kind === "item").map((entry) => entry.label)).toEqual([
       "Copy resume command",
       "Copy agent id",
+      "Locate project and workspace",
       "Rename",
       "Close to the left",
       "Close to the right",
@@ -58,6 +66,8 @@ describe("buildWorkspaceTabMenuEntries", () => {
     const entries = buildWorkspaceTabMenuEntries({
       surface: "mobile",
       tab: createAgentTab(),
+      serverId: SERVER_ID,
+      workspaceId: WORKSPACE_ID,
       index: 1,
       tabCount: 3,
       menuTestIDBase: "workspace-tab-menu-agent_123",
@@ -75,6 +85,7 @@ describe("buildWorkspaceTabMenuEntries", () => {
     expect(entries.filter((entry) => entry.kind === "item").map((entry) => entry.label)).toEqual([
       "Copy resume command",
       "Copy agent id",
+      "Locate project and workspace",
       "Rename",
       "Close tabs above",
       "Close tabs below",
@@ -93,6 +104,8 @@ describe("buildWorkspaceTabMenuEntries", () => {
         kind: "draft",
         target: { kind: "draft", draftId: "draft_123" },
       },
+      serverId: SERVER_ID,
+      workspaceId: WORKSPACE_ID,
       index: 0,
       tabCount: 1,
       menuTestIDBase: "workspace-tab-menu-draft_123",
@@ -114,6 +127,11 @@ describe("buildWorkspaceTabMenuEntries", () => {
       false,
     );
     expect(entries.some((entry) => entry.kind === "item" && entry.label === "Rename")).toBe(false);
+    expect(
+      entries.some(
+        (entry) => entry.kind === "item" && entry.label === "Locate project and workspace",
+      ),
+    ).toBe(false);
     expect(entries.some((entry) => entry.kind === "separator")).toBe(false);
   });
 
@@ -121,6 +139,8 @@ describe("buildWorkspaceTabMenuEntries", () => {
     const entries = buildWorkspaceTabMenuEntries({
       surface: "desktop",
       tab: createAgentTab(),
+      serverId: SERVER_ID,
+      workspaceId: WORKSPACE_ID,
       index: 0,
       tabCount: 1,
       menuTestIDBase: "workspace-tab-context-agent_123",
@@ -150,6 +170,8 @@ describe("buildWorkspaceTabMenuEntries", () => {
     const entries = buildWorkspaceTabMenuEntries({
       surface: "desktop",
       tab,
+      serverId: SERVER_ID,
+      workspaceId: WORKSPACE_ID,
       index: 0,
       tabCount: 1,
       menuTestIDBase: "workspace-tab-context-agent_123",
@@ -185,6 +207,8 @@ describe("buildWorkspaceTabMenuEntries", () => {
     const entries = buildWorkspaceTabMenuEntries({
       surface: "desktop",
       tab: terminalTab,
+      serverId: SERVER_ID,
+      workspaceId: WORKSPACE_ID,
       index: 0,
       tabCount: 1,
       menuTestIDBase: "workspace-tab-context-terminal_abc",
@@ -205,6 +229,7 @@ describe("buildWorkspaceTabMenuEntries", () => {
     expect(labels).not.toContain("Copy resume command");
     expect(labels).not.toContain("Copy agent id");
     expect(labels).not.toContain("Copy file path");
+    expect(labels).not.toContain("Locate project and workspace");
     expect(labels).not.toContain("Reload agent");
 
     const copyTerminalIdEntry = entries.find(
@@ -233,6 +258,8 @@ describe("buildWorkspaceTabMenuEntries", () => {
         kind: "file",
         target: { kind: "file", path: "/some/path.ts", lineStart: 1, lineEnd: 10 },
       },
+      serverId: SERVER_ID,
+      workspaceId: WORKSPACE_ID,
       index: 0,
       tabCount: 1,
       menuTestIDBase: "workspace-tab-context-file_abc",
@@ -270,6 +297,8 @@ describe("buildWorkspaceTabMenuEntries", () => {
           focusRequestId: 1,
         },
       },
+      serverId: SERVER_ID,
+      workspaceId: WORKSPACE_ID,
       index: 0,
       tabCount: 1,
       onCopyResumeCommand: vi.fn(),
@@ -299,6 +328,8 @@ describe("buildWorkspaceTabMenuEntries", () => {
     const menuTestIDBase = "workspace-tab-context";
     const sharedInput = {
       surface: "desktop" as const,
+      serverId: SERVER_ID,
+      workspaceId: WORKSPACE_ID,
       index: 0,
       tabCount: 1,
       menuTestIDBase,
@@ -346,5 +377,49 @@ describe("buildWorkspaceTabMenuEntries", () => {
       .find((entry) => entry.kind === "separator");
     expect(agentSeparator?.key).toBe("rename-separator");
     expect(terminalSeparator?.key).toBe("rename-separator");
+  });
+
+  it("locates the workspace in the sidebar when the locate entry is selected", () => {
+    useSidebarLocateStore.setState({ request: null, highlightedWorkspaceKey: null });
+    usePanelStore.setState((state) => ({
+      desktop: { ...state.desktop, agentListOpen: false, focusModeEnabled: true },
+    }));
+    const entries = buildWorkspaceTabMenuEntries({
+      surface: "desktop",
+      tab: createAgentTab(),
+      serverId: SERVER_ID,
+      workspaceId: WORKSPACE_ID,
+      index: 0,
+      tabCount: 1,
+      menuTestIDBase: "workspace-tab-context-agent_123",
+      onCopyResumeCommand: vi.fn(),
+      onCopyAgentId: vi.fn(),
+      onCopyTerminalId: vi.fn(),
+      onReloadAgent: vi.fn(),
+      onRenameTab: vi.fn(),
+      onCloseTab: vi.fn(),
+      onCloseTabsBefore: vi.fn(),
+      onCloseTabsAfter: vi.fn(),
+      onCloseOtherTabs: vi.fn(),
+    });
+
+    const locateEntry = entries.find(
+      (entry) => entry.kind === "item" && entry.key === "locate-workspace",
+    );
+    if (!locateEntry || locateEntry.kind !== "item") {
+      throw new Error("Locate entry missing");
+    }
+    locateEntry.onSelect();
+
+    expect(useSidebarLocateStore.getState().request).toMatchObject({
+      serverId: SERVER_ID,
+      workspaceId: WORKSPACE_ID,
+      workspaceKey: `${SERVER_ID}:${WORKSPACE_ID}`,
+    });
+    expect(usePanelStore.getState().desktop).toMatchObject({
+      agentListOpen: true,
+      focusModeEnabled: false,
+    });
+    useSidebarLocateStore.setState({ request: null, highlightedWorkspaceKey: null });
   });
 });

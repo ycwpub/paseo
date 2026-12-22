@@ -35,6 +35,7 @@ vi.mock("lucide-react-native", () => {
     Copy: StubIcon,
     CopyX: StubIcon,
     Ellipsis: StubIcon,
+    LocateFixed: StubIcon,
     Pencil: StubIcon,
     RotateCw: StubIcon,
     X: StubIcon,
@@ -137,6 +138,8 @@ function renderAccessory(
   const menuEntries = buildWorkspaceTabMenuEntries({
     surface: "mobile",
     tab,
+    serverId: "server-1",
+    workspaceId: "workspace-1",
     index: 0,
     tabCount: 2,
     menuTestIDBase: base,

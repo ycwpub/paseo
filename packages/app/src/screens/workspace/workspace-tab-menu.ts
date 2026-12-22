@@ -1,6 +1,7 @@
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { i18n } from "@/i18n/i18next";
 import { encodeFilePathForPathSegment, encodeWorkspaceIdForPathSegment } from "@/utils/host-routes";
+import { locateWorkspaceInSidebar } from "@/utils/locate-workspace-in-sidebar";
 import { buildDeterministicWorkspaceTabId } from "@/workspace-tabs/identity";
 
 export type WorkspaceTabMenuSurface = "desktop" | "mobile";
@@ -8,6 +9,7 @@ export type WorkspaceTabMenuSurface = "desktop" | "mobile";
 export interface WorkspaceTabMenuLabels {
   copyResumeCommand: string;
   copyAgentId: string;
+  locateWorkspace: string;
   copyTerminalId: string;
   rename: string;
   closeAbove: string;
@@ -23,6 +25,7 @@ export interface WorkspaceTabMenuLabels {
 export const DEFAULT_WORKSPACE_TAB_MENU_LABELS: WorkspaceTabMenuLabels = {
   copyResumeCommand: i18n.t("workspace.tabs.menu.copyResumeCommand"),
   copyAgentId: i18n.t("workspace.tabs.menu.copyAgentId"),
+  locateWorkspace: i18n.t("workspace.tabs.menu.locateWorkspace"),
   copyTerminalId: i18n.t("workspace.tabs.menu.copyTerminalId"),
   rename: i18n.t("workspace.tabs.menu.rename"),
   closeAbove: i18n.t("workspace.tabs.menu.closeAbove"),
@@ -42,6 +45,7 @@ export type WorkspaceTabMenuEntry =
       label: string;
       icon?:
         | "copy"
+        | "locate"
         | "rotate-cw"
         | "arrow-left-to-line"
         | "arrow-right-to-line"
@@ -73,6 +77,8 @@ export type WorkspaceTabMenuEntry =
 interface BuildWorkspaceTabMenuEntriesInput {
   surface: WorkspaceTabMenuSurface;
   tab: WorkspaceTabDescriptor;
+  serverId: string;
+  workspaceId: string;
   index: number;
   tabCount: number;
   menuTestIDBase: string;
@@ -90,6 +96,8 @@ interface BuildWorkspaceTabMenuEntriesInput {
 
 interface BuildWorkspaceDesktopTabActionsInput {
   tab: WorkspaceTabDescriptor;
+  serverId: string;
+  workspaceId: string;
   index: number;
   tabCount: number;
   onCopyResumeCommand: (agentId: string) => Promise<void> | void;
@@ -179,6 +187,8 @@ export function buildWorkspaceTabMenuEntries(
   const {
     surface,
     tab,
+    serverId,
+    workspaceId,
     index,
     tabCount,
     menuTestIDBase,
@@ -219,6 +229,16 @@ export function buildWorkspaceTabMenuEntries(
       testID: `${menuTestIDBase}-copy-agent-id`,
       onSelect: () => {
         void onCopyAgentId(agentId);
+      },
+    });
+    entries.push({
+      kind: "item",
+      key: "locate-workspace",
+      label: labels.locateWorkspace,
+      icon: "locate",
+      testID: `${menuTestIDBase}-locate-workspace`,
+      onSelect: () => {
+        locateWorkspaceInSidebar({ serverId, workspaceId });
       },
     });
   }
@@ -331,6 +351,8 @@ export function buildWorkspaceDesktopTabActions(
     menuEntries: buildWorkspaceTabMenuEntries({
       surface: "desktop",
       tab: input.tab,
+      serverId: input.serverId,
+      workspaceId: input.workspaceId,
       index: input.index,
       tabCount: input.tabCount,
       menuTestIDBase: contextMenuTestId,

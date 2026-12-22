@@ -202,6 +202,7 @@ export const featureTranslationAdditions = {
         },
         bulkArchive: {
           select: "Select workspaces",
+          selectAll: "Select all workspaces",
           selected: "{{count}} selected",
           cancel: "Cancel selection",
           title: "Archive {{count}} workspaces?",
@@ -3904,6 +3905,7 @@ export const featureTranslationAdditions = {
         },
         bulkArchive: {
           select: "批量选择工作区",
+          selectAll: "全选项目工作区",
           selected: "已选择 {{count}} 项",
           cancel: "取消选择",
           title: "归档 {{count}} 个工作区？",

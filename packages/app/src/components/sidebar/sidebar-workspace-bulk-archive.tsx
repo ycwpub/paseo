@@ -26,7 +26,7 @@ interface SidebarWorkspaceBulkArchiveState {
   archiving: boolean;
   removing: boolean;
   selectedKeys: ReadonlySet<string>;
-  start: () => void;
+  start: (initialKeys?: readonly string[]) => void;
   cancel: () => void;
   toggle: (workspaceKey: string) => void;
   setArchiving: (archiving: boolean) => void;
@@ -40,7 +40,7 @@ export const useSidebarWorkspaceBulkArchiveStore = create<SidebarWorkspaceBulkAr
     archiving: false,
     removing: false,
     selectedKeys: new Set<string>(),
-    start: () => set({ active: true, selectedKeys: new Set<string>() }),
+    start: (initialKeys) => set({ active: true, selectedKeys: new Set<string>(initialKeys ?? []) }),
     cancel: () =>
       set({
         active: false,
@@ -117,6 +117,13 @@ export function useSidebarWorkspaceBulkArchive(
     (workspace) => removeSupportedByServerId.get(workspace.serverId) !== true,
   ).length;
   const busy = archiving || removing;
+  const startWithAll = useCallback(() => {
+    start(
+      Array.from(workspaceEntriesByKey.values())
+        .filter((workspace) => workspace.archivingAt === null)
+        .map((workspace) => workspace.workspaceKey),
+    );
+  }, [start, workspaceEntriesByKey]);
 
   const archiveSelected = useCallback(async () => {
     if (busy || selectedWorkspaces.length === 0) {
@@ -287,6 +294,7 @@ export function useSidebarWorkspaceBulkArchive(
     selectedCount: selectedWorkspaces.length,
     removeUnsupportedCount,
     start,
+    startWithAll,
     cancel,
     archiveSelected,
     removeSelected,

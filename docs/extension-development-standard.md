@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-22 sidebar-select-all-workspaces
+
+侧边栏项目分组的「选择项目」入口改为「全选项目工作区」：点击后直接进入工作区批量选择模式，预选当前可见项目下的全部活动工作区（跳过已归档/归档中的工作区），之后可逐行取消勾选，再对所选工作区执行批量归档或删除；与「批量选择工作区」（空选进入）并存。原项目级批量选择（整项目批量归档/删除）入口及 `sidebar-project-bulk-archive` 模块移除，单项目归档/删除仍保留在项目行菜单；`useSidebarWorkspaceBulkArchiveStore.start` 支持传入初始选中键，`useSidebarWorkspaceBulkArchive` 新增 `startWithAll`。
+
+Owned：`packages/app/src/components/sidebar/{sidebar-workspace-bulk-archive.tsx,sidebar-workspace-bulk-archive.test.tsx,sidebar-workspaces-section-header.tsx,sidebar-workspaces-section-header.test.tsx}`、`packages/app/src/components/sidebar-workspace-list.tsx`、`packages/app/src/i18n/resources/{feature-additions.ts,chinese-translation-overrides.ts,english-translation-overrides.ts}`、`docs/extension-development-standard.md`；删除 `packages/app/src/components/sidebar/{sidebar-project-bulk-archive.tsx,sidebar-project-bulk-archive.test.tsx}`。
+
+验证：定向测试通过（`sidebar-workspace-bulk-archive.test.tsx`、`sidebar-workspaces-section-header.test.tsx`）；`@getpaseo/app` typecheck、改动文件 oxlint 与 oxfmt 通过。改动位于独立 worktree 分支 `feat/sidebar-workspace-bulk-select-all-20261222`，未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-22 sidebar-project-bulk-lifecycle
 
 侧边栏「工作区」项目分组新增项目批量选择：头部提供「选择项目」入口（仅项目分组且有项目时显示），进入后项目行显示复选框并支持逐个勾选与「全选/取消全选」，头部显示已选项目数量并提供批量归档、批量删除与取消选择按钮；项目选择模式与工作区批量选择互斥，离开项目分组时自动退出。批量操作复用项目生命周期能力，执行前统一检查各 host 连接与功能就绪状态，仅弹出一次确认框（删除确认列出托管数据路径并标记破坏性操作），按项目层级深度降序执行（子项目先于父项目）以避开服务端“存在子项目时禁止归档/删除”的限制；成功后同步清理或保留项目下工作区的标签页状态并刷新目录，部分失败时保留失败项目选中并提示数量。

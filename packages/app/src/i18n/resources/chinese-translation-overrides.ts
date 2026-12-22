@@ -544,23 +544,6 @@ export const chineseTranslationOverrides = {
         openFolderFailed: "无法打开文件夹",
         remove: "移除项目",
       },
-      bulkArchive: {
-        select: "选择项目",
-        selected: "已选择 {{count}} 个项目",
-        selectAll: "全选",
-        clearSelection: "取消全选",
-        cancel: "取消选择",
-        archiveTitle: "归档 {{count}} 个项目？",
-        archiveMessage:
-          "归档选中的 {{count}} 个项目？归档后可在历史页面查看，并支持撤销归档。\n\n{{projects}}",
-        archiveConfirm: "归档选中项目",
-        archiveFailed: "有 {{count}} 个项目归档失败，已保留选中状态",
-        removeTitle: "永久删除 {{count}} 个项目？",
-        removeMessage:
-          "永久删除选中的 {{count}} 个项目及以下目录中的全部托管数据：\n{{projects}}\n\n将停止关联 Agent 和终端，删除历史记录，删除后无法恢复。不会删除外部源目录。",
-        removeConfirm: "删除选中项目",
-        removeFailed: "有 {{count}} 个项目删除失败，已保留选中状态",
-      },
       confirmations: {
         removeTitle: "删除 项目？",
         removeMessage:

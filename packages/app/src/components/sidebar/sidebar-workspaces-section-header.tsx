@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
   Archive,
-  CheckCheck,
   ChevronsDown,
   ChevronsUp,
   FolderCheck,
@@ -15,7 +14,6 @@ import {
 import { useTranslation } from "react-i18next";
 import { SidebarDisplayPreferencesMenu } from "@/components/sidebar/display-preferences/menu";
 import { useSidebarModel } from "@/components/sidebar/sidebar-model";
-import { useSidebarProjectBulkArchive } from "@/components/sidebar/sidebar-project-bulk-archive";
 import { useSidebarWorkspaceBulkArchive } from "@/components/sidebar/sidebar-workspace-bulk-archive";
 import { Shortcut } from "@/components/ui/shortcut";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
@@ -28,7 +26,6 @@ const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foregrou
 const foregroundMutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 const ThemedArchive = withUnistyles(Archive);
-const ThemedCheckCheck = withUnistyles(CheckCheck);
 const ThemedChevronsDown = withUnistyles(ChevronsDown);
 const ThemedChevronsUp = withUnistyles(ChevronsUp);
 const ThemedFolderCheck = withUnistyles(FolderCheck);
@@ -39,7 +36,6 @@ const ThemedX = withUnistyles(X);
 
 type HeaderIconName =
   | "archive"
-  | "check-check"
   | "chevrons-down"
   | "chevrons-up"
   | "folder-check"
@@ -55,9 +51,6 @@ function HeaderIcon({ highlighted, name }: { highlighted: boolean; name: HeaderI
   switch (name) {
     case "archive":
       icon = <ThemedArchive size={14} uniProps={uniProps} />;
-      break;
-    case "check-check":
-      icon = <ThemedCheckCheck size={14} uniProps={uniProps} />;
       break;
     case "chevrons-down":
       icon = <ThemedChevronsDown size={14} uniProps={uniProps} />;
@@ -149,14 +142,6 @@ export function WorkspacesSectionHeader() {
     groupMode,
   } = useSidebarModel();
   const bulkArchive = useSidebarWorkspaceBulkArchive(workspaceEntriesByKey);
-  const projectBulkArchive = useSidebarProjectBulkArchive(projects);
-  const projectSelectionActive = projectBulkArchive.active;
-  const cancelProjectSelection = projectBulkArchive.cancel;
-  useEffect(() => {
-    if (projectSelectionActive && groupMode !== "project") {
-      cancelProjectSelection();
-    }
-  }, [cancelProjectSelection, groupMode, projectSelectionActive]);
   const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
   const commandCenterKeys = useShortcutKeys("toggle-command-center");
   const handleSearchPress = useCallback(() => setCommandCenterOpen(true), [setCommandCenterOpen]);
@@ -171,29 +156,17 @@ export function WorkspacesSectionHeader() {
     void bulkArchive.removeSelected();
   }, [bulkArchive]);
   const handleSelectWorkspacesPress = useCallback(() => {
-    projectBulkArchive.cancel();
     bulkArchive.start();
-  }, [bulkArchive, projectBulkArchive]);
-  const handleSelectProjectsPress = useCallback(() => {
-    bulkArchive.cancel();
-    projectBulkArchive.start();
-  }, [bulkArchive, projectBulkArchive]);
-  const handleProjectBulkArchivePress = useCallback(() => {
-    void projectBulkArchive.archiveSelected();
-  }, [projectBulkArchive]);
-  const handleProjectBulkRemovePress = useCallback(() => {
-    void projectBulkArchive.removeSelected();
-  }, [projectBulkArchive]);
+  }, [bulkArchive]);
+  const handleSelectAllWorkspacesPress = useCallback(() => {
+    bulkArchive.startWithAll();
+  }, [bulkArchive]);
   const toggleAllIcon = allWorkspaceGroupsCollapsed ? "chevrons-down" : "chevrons-up";
   const toggleAllLabel = allWorkspaceGroupsCollapsed
     ? t("sidebar.actions.expandAllWorkspaces")
     : t("sidebar.actions.collapseAllWorkspaces");
   let title = t("shell.commandCenter.workspaces");
-  if (projectBulkArchive.active) {
-    title = t("sidebar.project.bulkArchive.selected", {
-      count: projectBulkArchive.selectedCount,
-    });
-  } else if (bulkArchive.active) {
+  if (bulkArchive.active) {
     title = t("sidebar.workspace.bulkArchive.selected", { count: bulkArchive.selectedCount });
   }
 
@@ -201,43 +174,7 @@ export function WorkspacesSectionHeader() {
     <View style={styles.header}>
       <Text style={styles.title}>{title}</Text>
       <View style={styles.actions}>
-        {projectBulkArchive.active ? (
-          <>
-            <HeaderIconButton
-              label={
-                projectBulkArchive.allSelected
-                  ? t("sidebar.project.bulkArchive.clearSelection")
-                  : t("sidebar.project.bulkArchive.selectAll")
-              }
-              testID="sidebar-toggle-all-projects"
-              icon="check-check"
-              onPress={projectBulkArchive.toggleAll}
-              disabled={projects.length === 0 || projectBulkArchive.busy}
-            />
-            <HeaderIconButton
-              label={t("sidebar.project.bulkArchive.archiveConfirm")}
-              testID="sidebar-bulk-archive-projects"
-              icon="archive"
-              onPress={handleProjectBulkArchivePress}
-              disabled={projectBulkArchive.selectedCount === 0 || projectBulkArchive.busy}
-            />
-            <HeaderIconButton
-              label={t("sidebar.project.bulkArchive.removeConfirm")}
-              testID="sidebar-bulk-remove-projects"
-              icon="trash"
-              onPress={handleProjectBulkRemovePress}
-              disabled={projectBulkArchive.selectedCount === 0 || projectBulkArchive.busy}
-            />
-            <HeaderIconButton
-              label={t("sidebar.project.bulkArchive.cancel")}
-              testID="sidebar-cancel-project-selection"
-              icon="x"
-              onPress={projectBulkArchive.cancel}
-              disabled={projectBulkArchive.busy}
-            />
-          </>
-        ) : null}
-        {!projectBulkArchive.active && bulkArchive.active ? (
+        {bulkArchive.active ? (
           <>
             <HeaderIconButton
               label={t("sidebar.workspace.bulkArchive.confirm")}
@@ -272,14 +209,14 @@ export function WorkspacesSectionHeader() {
             />
           </>
         ) : null}
-        {!projectBulkArchive.active && !bulkArchive.active ? (
+        {!bulkArchive.active ? (
           <>
             {groupMode === "project" && projects.length > 0 ? (
               <HeaderIconButton
-                label={t("sidebar.project.bulkArchive.select")}
-                testID="sidebar-select-projects"
+                label={t("sidebar.workspace.bulkArchive.selectAll")}
+                testID="sidebar-select-all-workspaces"
                 icon="folder-check"
-                onPress={handleSelectProjectsPress}
+                onPress={handleSelectAllWorkspacesPress}
               />
             ) : null}
             <HeaderIconButton

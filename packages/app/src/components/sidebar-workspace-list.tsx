@@ -124,10 +124,6 @@ import {
   SidebarWorkspaceTrailingActionSlot,
 } from "@/components/sidebar/sidebar-workspace-row-content";
 import { useSidebarWorkspaceBulkSelection } from "@/components/sidebar/sidebar-workspace-bulk-archive";
-import {
-  SidebarProjectBulkSelectionIndicator,
-  useSidebarProjectBulkSelection,
-} from "@/components/sidebar/sidebar-project-bulk-archive";
 import { useOpenKebabMenuVisibility } from "@/components/sidebar/use-open-kebab-menu-visibility";
 import {
   SidebarFilterEmptyState,
@@ -275,9 +271,6 @@ interface ProjectHeaderRowProps {
   onWorktreeCreated?: (workspaceId: string) => void;
   shortcutNumber?: number | null;
   showShortcutBadge?: boolean;
-  bulkSelectionActive?: boolean;
-  bulkSelected?: boolean;
-  onToggleBulkSelect?: () => void;
   drag?: () => void;
   isDragging: boolean;
   isArchiving?: boolean;
@@ -952,76 +945,7 @@ function NewWorkspaceGhostRow({
   );
 }
 
-function ProjectBulkSelectionRow({
-  projectViewKey,
-  displayName,
-  bulkSelected,
-  onToggleBulkSelect,
-  dragHandleProps,
-}: {
-  projectViewKey: string;
-  displayName: string;
-  bulkSelected: boolean;
-  onToggleBulkSelect?: () => void;
-  dragHandleProps?: DraggableListDragHandleProps;
-}) {
-  const [isHovered, setIsHovered] = useState(false);
-  const handlePointerEnter = useCallback(() => setIsHovered(true), []);
-  const handlePointerLeave = useCallback(() => setIsHovered(false), []);
-  const handleHighlightChange = useCallback(() => {}, []);
-  const accessibilityState = useMemo(() => ({ checked: bulkSelected }), [bulkSelected]);
-  const rowStyle = useMemo(
-    () => [
-      styles.projectRow,
-      bulkSelected && styles.sidebarRowSelected,
-      isHovered && styles.projectRowHovered,
-    ],
-    [bulkSelected, isHovered],
-  );
-  return (
-    <View
-      ref={dragHandleProps?.setActivatorNodeRef as unknown as Ref<View>}
-      onPointerEnter={handlePointerEnter}
-      onPointerLeave={handlePointerLeave}
-    >
-      <PressHighlight
-        accessibilityRole="checkbox"
-        accessibilityState={accessibilityState}
-        style={rowStyle}
-        highlightStyle={styles.projectRowPressed}
-        onHighlightChange={handleHighlightChange}
-        onPress={onToggleBulkSelect}
-        testID={`sidebar-project-row-${projectViewKey}`}
-      >
-        <View style={styles.projectRowLeft}>
-          <SidebarProjectBulkSelectionIndicator selected={bulkSelected} />
-          <View style={styles.projectTitleGroup}>
-            <Text style={styles.projectTitle} numberOfLines={1}>
-              {displayName}
-            </Text>
-          </View>
-        </View>
-      </PressHighlight>
-    </View>
-  );
-}
-
-function ProjectHeaderRow(props: ProjectHeaderRowProps) {
-  if (props.bulkSelectionActive) {
-    return (
-      <ProjectBulkSelectionRow
-        projectViewKey={props.project.viewKey}
-        displayName={props.displayName}
-        bulkSelected={props.bulkSelected ?? false}
-        onToggleBulkSelect={props.onToggleBulkSelect}
-        dragHandleProps={props.dragHandleProps}
-      />
-    );
-  }
-  return <ProjectHeaderRowInner {...props} />;
-}
-
-function ProjectHeaderRowInner({
+function ProjectHeaderRow({
   project,
   displayName,
   iconDataUri,
@@ -1937,7 +1861,6 @@ function ProjectBlock({
     void archiveProject();
   }, [archiveProject]);
 
-  const projectBulkSelection = useSidebarProjectBulkSelection(project.viewKey);
   const handleToggleCollapsed = useCallback(() => {
     onToggleCollapsed(project.viewKey);
   }, [onToggleCollapsed, project.viewKey]);
@@ -2023,9 +1946,6 @@ function ProjectBlock({
         isProjectActive={active}
         onWorkspacePress={onWorkspacePress}
         onWorktreeCreated={onWorktreeCreated}
-        bulkSelectionActive={projectBulkSelection.active}
-        bulkSelected={projectBulkSelection.selected}
-        onToggleBulkSelect={projectBulkSelection.toggle}
         drag={drag}
         isDragging={isDragging}
         isArchiving={isRemovingProject}

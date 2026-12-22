@@ -110,6 +110,38 @@ describe("LarkSubstituteTaskStore", () => {
     expect(store.list()).toEqual([promoted]);
   });
 
+  it("detects identity delivery echoes without cloning or serializing tasks", async () => {
+    const store = await createStore();
+    const now = "2026-09-07T06:00:00.000Z";
+    const identity = {
+      read: { type: "user" as const, accountId: "acc-1" },
+      reply: { type: "user" as const, accountId: "acc-1" },
+      configUpdatedAt: now,
+    };
+    const task = await store.enqueue({ ...input, identity }, now);
+    await store.beginIdentityDelivery(task.id, {
+      requestId: "req-1",
+      chatId: "oc_private",
+      body: "reply",
+      status: "sent",
+      messageId: "om_reply",
+    });
+    const serialize = vi.spyOn(JSON, "stringify");
+    try {
+      expect(store.hasIdentityDeliveryMessage("acc-1", "om_reply", "")).toBe(true);
+      expect(store.hasIdentityDeliveryMessage("acc-1", "", "req-1")).toBe(true);
+      expect(store.hasIdentityDeliveryMessage("acc-1", "om_other", "req-other")).toBe(false);
+      expect(store.hasIdentityDeliveryMessage("acc-2", "om_reply", "req-1")).toBe(false);
+      expect(serialize).not.toHaveBeenCalled();
+      const listed = store.list();
+      expect(listed).toHaveLength(1);
+      expect(listed[0]?.identityDelivery?.messageId).toBe("om_reply");
+      expect(serialize).not.toHaveBeenCalled();
+    } finally {
+      serialize.mockRestore();
+    }
+  });
+
   it("coalesces an eligible recording-only message into another pending conversation task", async () => {
     const store = await createStore();
     const pending = await store.enqueue(input, "2026-09-07T06:00:00.000Z");
@@ -578,5 +610,33 @@ describe("LarkSubstituteTaskStore", () => {
       { taskId: task.id, status: "completed", hidden: false },
       { taskId: task.id, status: null, hidden: false },
     ]);
+  });
+
+  it("prunes old recording-only skipped history on load while keeping active tasks", async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), "paseo-sub-skipped-prune-"));
+    const store = await LarkSubstituteTaskStore.open(home);
+    const active = await store.enqueue(input, "2026-09-07T06:00:00.000Z");
+    const base = Date.parse("2026-09-07T06:00:00.000Z");
+    const skipped = Array.from({ length: 205 }, (_, index) => ({
+      ...active,
+      id: `skipped-${index}`,
+      messageId: `om_skipped_${index}`,
+      status: "skipped" as const,
+      recordingOnly: true,
+      updatedAt: new Date(base + (index + 1) * 1000).toISOString(),
+    }));
+    const file = path.join(home, "channels/lark-substitute-tasks.json");
+    writeFileSync(
+      file,
+      JSON.stringify({ version: 1, tasks: [active, ...skipped], deliveryAuthorities: {} }),
+    );
+
+    const reopened = await LarkSubstituteTaskStore.open(home);
+    const tasks = reopened.list();
+    expect(tasks.some((task) => task.id === active.id)).toBe(true);
+    expect(tasks.filter((task) => task.recordingOnly)).toHaveLength(200);
+    expect(tasks.some((task) => task.id === "skipped-0")).toBe(false);
+    expect(tasks.some((task) => task.id === "skipped-204")).toBe(true);
+    expect(JSON.parse(readFileSync(file, "utf8")).tasks).toHaveLength(201);
   });
 });

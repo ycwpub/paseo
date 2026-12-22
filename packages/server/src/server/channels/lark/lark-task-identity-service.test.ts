@@ -109,7 +109,10 @@ it.each(["manual", "echo", "late", "other-chat", "concurrent-manual"] as const)(
           logger: pino({ level: "silent" }),
           substituteTaskStore: tasks,
           substituteModeStore: { get: () => mode },
-          groupMessageProcessorTaskStore: { list: () => [] },
+          groupMessageProcessorTaskStore: {
+            list: () => [],
+            hasIdentityDeliveryMessage: () => false,
+          },
           substituteDebouncer: debouncer,
           scheduledIdentitySubstituteTasks: new Map(),
           requireTaskIdentity: () => {},
@@ -1462,8 +1465,8 @@ it.each(["disabled", "outside", "replied"] as const)(
       Object.create(LarkChannelService.prototype),
       {
         substituteModeStore: { list: () => [mode] },
-        substituteTaskStore: { list: () => [] },
-        groupMessageProcessorTaskStore: { list: () => [] },
+        substituteTaskStore: { list: () => [], hasIdentityDeliveryMessage: () => false },
+        groupMessageProcessorTaskStore: { list: () => [], hasIdentityDeliveryMessage: () => false },
         groupMessageProcessorStore: { list: () => [] },
         taskIdentityDirectory: async () => null,
         admitIdentitySubstitute,

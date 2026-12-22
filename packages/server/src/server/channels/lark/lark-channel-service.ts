@@ -4527,13 +4527,9 @@ export class LarkChannelService {
   }
 
   private isPersonalTaskEcho(accountId: string, messageId: string, cid: string): boolean {
-    return [...this.substituteTaskStore.list(), ...this.groupMessageProcessorTaskStore.list()].some(
-      (task) =>
-        task.identity?.reply.type === "user" &&
-        task.identity.reply.accountId === accountId &&
-        task.identityDelivery &&
-        (task.identityDelivery.messageId === messageId ||
-          (Boolean(cid) && task.identityDelivery.requestId === cid)),
+    return (
+      this.substituteTaskStore.hasIdentityDeliveryMessage(accountId, messageId, cid) ||
+      this.groupMessageProcessorTaskStore.hasIdentityDeliveryMessage(accountId, messageId, cid)
     );
   }
 

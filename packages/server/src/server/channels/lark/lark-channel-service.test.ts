@@ -9316,6 +9316,99 @@ describe("LarkChannelService", () => {
     );
     expect(harness.createAgent).toHaveBeenCalled();
   });
+  test("scheduled personal notifications mention selected group members once and keep private plain", async () => {
+    const h = await createHarness();
+    const sendText = vi.fn(async () => ({ messageId: "123456" }));
+    vi.spyOn(h.service.userIdentity.runtime, "requireConnection").mockReturnValue({
+      client: { sendText },
+    } as never);
+    await expect(
+      h.service.sendScheduledText({
+        identity: { type: "user", accountId: "personal" },
+        chatId: "880",
+        chatType: "group",
+        mentions: [
+          { id: "42", name: "张三" },
+          { id: "43", name: "李四" },
+        ],
+        text: "巡检完成",
+        requestId: "run-1",
+      }),
+    ).resolves.toEqual({ messageId: "123456" });
+    expect(sendText).toHaveBeenCalledWith({
+      chatId: "880",
+      text: "@张三 @李四 巡检完成",
+      mentions: [
+        { userId: "42", content: "张三", offset: 0 },
+        { userId: "43", content: "李四", offset: 4 },
+      ],
+      requestId: "run-1",
+    });
+    await h.service.sendScheduledText({
+      identity: { type: "user", accountId: "personal" },
+      chatId: "990",
+      chatType: "private",
+      text: "仅私聊",
+      requestId: "run-2",
+    });
+    expect(sendText).toHaveBeenLastCalledWith({
+      chatId: "990",
+      text: "仅私聊",
+      requestId: "run-2",
+    });
+    await expect(
+      h.service.sendScheduledText({
+        identity: { type: "user", accountId: "personal" },
+        chatId: "990",
+        chatType: "private",
+        mentions: [{ id: "42", name: "张三" }],
+        text: "错误",
+        requestId: "run-3",
+      }),
+    ).rejects.toThrow("私聊通知不能 @ 用户");
+  });
+
+  test("scheduled bot notifications support private open_id and one group message with mentions", async () => {
+    const h = await createHarness();
+    const transport = enableTransport(h);
+    await h.service.sendScheduledText({
+      identity: { type: "bot", botId: h.botId },
+      chatId: "ou_private",
+      chatType: "private",
+      text: "私聊结果",
+      requestId: "run-private",
+    });
+    const privateInput = transport.sent.at(-1)!;
+    expect(privateInput).toMatchObject({
+      chatId: "ou_private",
+      receiveIdType: "open_id",
+      msgType: "text",
+      uuid: "run-private",
+    });
+    expect(JSON.parse(privateInput.content)).toEqual({ text: "私聊结果" });
+    await h.service.sendScheduledNotification({
+      identity: { type: "bot", botId: h.botId },
+      chatId: "oc_sched",
+      chatType: "group",
+      mentions: [
+        { id: "ou_1", name: "Alice" },
+        { id: "ou_2", name: "Bob" },
+      ],
+      text: "群结果",
+      requestId: "run-group",
+      answerEvaluationEnabled: false,
+    });
+    const groupInput = transport.sent.at(-1)!;
+    expect(groupInput).toMatchObject({
+      chatId: "oc_sched",
+      msgType: "text",
+      uuid: "run-group",
+    });
+    expect(JSON.parse(groupInput.content)).toEqual({
+      text: '<at user_id="ou_1">Alice</at> <at user_id="ou_2">Bob</at> 群结果',
+    });
+  });
+
   test("scheduled notifications carry frozen card policy and callbacks stay run-scoped", async () => {
     const h = await createHarness({ withVoice: true });
     const transport = enableTransport(h);

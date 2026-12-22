@@ -180,6 +180,11 @@ export const LarkUserIdentityActionSchema = z.discriminatedUnion("op", [
     userId: PersonalId,
   }),
   z.object({
+    op: z.literal("chat_members"),
+    accountId: z.string(),
+    chatId: PersonalId,
+  }),
+  z.object({
     op: z.literal("save"),
     modeId: z.string().optional(),
     mode: LarkUserModeInputSchema,

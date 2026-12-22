@@ -63,6 +63,108 @@ it("registers preview as a pure wire message", () => {
   ).toBe("schedule.notification.preview.request");
 });
 
+it("parses multiple targets with private chats and group mentions", () => {
+  const destination = {
+    channel: "lark" as const,
+    identity: { type: "user" as const, accountId: "a" },
+    chatId: "123",
+    label: "测试群",
+    chatType: "group" as const,
+    mentions: [
+      { id: "42", name: "张三" },
+      { id: "43", name: "李四" },
+    ],
+  };
+  const config = {
+    ...notification,
+    destination,
+    targets: [
+      destination,
+      {
+        channel: "lark" as const,
+        identity: { type: "user" as const, accountId: "a" },
+        chatId: "456",
+        chatType: "private" as const,
+      },
+    ],
+  };
+  expect(ScheduleResultNotificationSchema.parse(config)).toEqual(config);
+});
+it("rejects mentions on private targets and duplicate destinations", () => {
+  expect(() =>
+    validateScheduleNotification({
+      ...notification,
+      destination: {
+        channel: "lark",
+        identity: { type: "user", accountId: "a" },
+        chatId: "456",
+        chatType: "private",
+        mentions: [{ id: "42", name: "张三" }],
+      },
+    }),
+  ).toThrow("私聊通知方不能 @ 用户");
+  expect(() =>
+    validateScheduleNotification({
+      ...notification,
+      destination: {
+        channel: "lark",
+        identity: { type: "user", accountId: "a" },
+        chatId: "123",
+        chatType: "group",
+      },
+      targets: [
+        {
+          channel: "lark",
+          identity: { type: "user", accountId: "a" },
+          chatId: "123",
+          chatType: "group",
+        },
+        {
+          channel: "lark",
+          identity: { type: "user", accountId: "a" },
+          chatId: "123",
+          chatType: "private",
+        },
+      ],
+    }),
+  ).toThrow("通知方不能重复");
+});
+it("validates mention namespaces and target identity consistency", () => {
+  expect(() =>
+    validateScheduleNotification({
+      ...notification,
+      destination: {
+        channel: "lark",
+        identity: { type: "user", accountId: "a" },
+        chatId: "123",
+        chatType: "group",
+        mentions: [{ id: "ou_user", name: "张三" }],
+      },
+    }),
+  ).toThrow("数字用户 ID");
+  const first = {
+    channel: "lark" as const,
+    identity: { type: "user" as const, accountId: "a" },
+    chatId: "123",
+    chatType: "group" as const,
+  };
+  expect(() =>
+    validateScheduleNotification({
+      ...notification,
+      destination: first,
+      targets: [
+        first,
+        {
+          channel: "lark",
+          identity: { type: "user", accountId: "b" },
+          chatId: "456",
+          chatType: "private",
+        },
+      ],
+    }),
+  ).toThrow("所有通知方必须使用同一发送身份");
+});
+
 it("preserves frozen bot card policy on result notifications and validates actions", () => {
   const config = {
     ...notification,

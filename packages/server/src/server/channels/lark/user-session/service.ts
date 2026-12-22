@@ -31,7 +31,10 @@ export class LarkUserIdentityService {
     await this.runtime.stop();
   }
   private async resolveRecipient(
-    action: Extract<LarkUserIdentityAction, { op: "users" | "user_search" | "p2p_chat" }>,
+    action: Extract<
+      LarkUserIdentityAction,
+      { op: "users" | "user_search" | "p2p_chat" | "chat_members" }
+    >,
   ): Promise<Partial<LarkUserIdentityResponse>> {
     switch (action.op) {
       case "users":
@@ -40,6 +43,8 @@ export class LarkUserIdentityService {
         return { users: await this.runtime.searchUsers(action.accountId, action.queries) };
       case "p2p_chat":
         return { p2pChat: await this.runtime.p2pChat(action.accountId, action.userId) };
+      case "chat_members":
+        return { users: await this.runtime.chatMembers(action.accountId, action.chatId) };
     }
   }
   private async handleAuth(
@@ -142,6 +147,7 @@ export class LarkUserIdentityService {
         case "users":
         case "user_search":
         case "p2p_chat":
+        case "chat_members":
           result = await this.resolveRecipient(action);
           break;
         default:

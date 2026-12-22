@@ -3174,6 +3174,8 @@ export class VoiceAssistantWebSocketServer {
         wecomBotApplication: Boolean(this.wecomChannelService),
         wecomChannelManagement: Boolean(this.wecomChannelManagement),
         scheduleResultNotifications: true,
+        // COMPAT(scheduleNotificationTargets): added in v0.19.2; gate multi-target notifications.
+        scheduleNotificationTargets: true,
         // COMPAT(miniappContacts): added 2026-12-08; gate RPCs on older hosts.
         miniappContacts: this.miniappContactStore !== null,
         larkReminders: true,
@@ -3190,6 +3192,7 @@ export class VoiceAssistantWebSocketServer {
         larkPersonalGroupSearch: true,
         larkPersonalContactSearch: true,
         larkPersonalP2PChat: true,
+        larkPersonalChatMembers: true,
         larkUnifiedTasks: true,
         larkPersonalSubstituteScanJobs: true,
         larkPersonalSubstituteScanTargets: true,

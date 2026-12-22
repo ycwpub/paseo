@@ -989,7 +989,7 @@ describe("matchLarkSubstituteMode", () => {
         onUnmatched,
       }),
     ).toBeNull();
-    expect(reasons).toEqual(["未命中群/用户允许规则（白名单）"]);
+    expect(reasons).toEqual(["未命中群/用户允许规则（白名单）：用户「其他用户」"]);
 
     reasons.length = 0;
     expect(
@@ -1005,7 +1005,7 @@ describe("matchLarkSubstituteMode", () => {
         onUnmatched,
       }),
     ).toBeNull();
-    expect(reasons).toEqual(["命中消息拒绝规则（黑名单）"]);
+    expect(reasons).toEqual(["命中消息拒绝规则（黑名单）：包含「发布」"]);
 
     reasons.length = 0;
     expect(
@@ -1021,6 +1021,6 @@ describe("matchLarkSubstituteMode", () => {
         onUnmatched,
       }),
     ).toBeNull();
-    expect(reasons).toEqual(["未命中消息允许规则（白名单）"]);
+    expect(reasons).toEqual(["未命中消息允许规则（白名单）：包含「不会出现的内容」"]);
   });
 });

@@ -137,7 +137,9 @@ export async function evaluateLarkGroupMessageProcessor(input: {
     getLarkMessageRejectionReason({
       active,
       audiencePasses: audience.passes,
+      audienceFailureReason: audience.failureReason,
       messagePasses: decision.proceed,
+      messageFailureReason: evaluation.failureReason,
     });
   return {
     proceed: reason === null,

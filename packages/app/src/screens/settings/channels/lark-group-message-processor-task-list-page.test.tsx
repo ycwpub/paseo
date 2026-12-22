@@ -385,4 +385,23 @@ describe("群消息处理任务批量选择", () => {
       expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
     }
   });
+
+  test("展示中文失败阶段和具体规则原因", () => {
+    taskState.tasks = [
+      {
+        ...task("skipped-scan", "skipped", "scan"),
+        error: "未命中消息允许规则（白名单）：包含「allowed」",
+      },
+      {
+        ...task("failed-reply", "failed", "listener"),
+        failureStage: "reply",
+        error: "发送飞书回复失败",
+      },
+    ];
+    render(page());
+    expect(
+      screen.getByText(/失败阶段：\s*群消息扫描\s*· 未命中消息允许规则（白名单）：包含「allowed」/),
+    ).toBeTruthy();
+    expect(screen.getByText(/失败阶段：\s*飞书回复\s*· 发送飞书回复失败/)).toBeTruthy();
+  });
 });

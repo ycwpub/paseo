@@ -14,6 +14,7 @@ import { LarkTaskWorkspaceAction } from "./lark-task-workspace-action";
 import { useLarkGroupMessageProcessorTasks } from "./use-lark-group-message-processor-tasks";
 import { LarkGroupMessageProcessorBashResult } from "./lark-group-message-processor-bash-result";
 import { canPauseGroupProcessorTask } from "./lark-group-message-processor-task-model";
+import { larkGroupMessageProcessorFailureStageLabel } from "./lark-group-message-processor-task-failure-display";
 import { LarkTaskIdentityDetails } from "./lark-task-identity-details";
 
 function formatDate(value: string | null): string {
@@ -76,7 +77,13 @@ function TaskRow({
         <TokenStatisticsAction serverId={serverId} taskId={task.id} taskType="group-handler" />
         {task.error ? (
           <Text style={settingsStyles.rowError}>
-            失败阶段：{task.failureStage ?? "未知"} · {task.error}
+            失败阶段：
+            {larkGroupMessageProcessorFailureStageLabel(
+              task.failureStage,
+              task.status,
+              task.source,
+            )}{" "}
+            · {task.error}
           </Text>
         ) : null}
       </View>

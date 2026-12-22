@@ -14,6 +14,13 @@ import {
 import { evaluateLarkRuleTree, evaluateLarkRuleTreePolicy } from "./lark-rule-tree.js";
 import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
 import { evaluateLarkPythonMessagePredicate as evaluateLarkPythonPredicate } from "./lark-python-message-predicate.js";
+import {
+  describeLarkAudienceRuleGroup,
+  describeLarkConversationRule,
+  describeLarkMessageRule,
+  describeLarkUserRule,
+  summarizeRuleLabels,
+} from "./lark-rule-description.js";
 
 export type LarkPythonPredicate = typeof evaluateLarkPythonPredicate;
 
@@ -33,6 +40,8 @@ export interface LarkMessageRuleEvaluation {
   staticAllow: boolean;
   staticDeny: boolean;
   allowExists: boolean;
+  matchedDenyRule?: LarkSubstituteMessageRule | null;
+  failureReason?: string | null;
 }
 
 export async function evaluateLarkMessageRuleConfig(
@@ -62,15 +71,59 @@ export async function evaluateLarkMessageRuleConfig(
     { event, python },
     false,
   );
+  const staticDeny = legacy.staticDeny || result.staticDeny || !!result.error;
+  const allowExists =
+    config.messageAllowTree === undefined ? legacy.allowExists : !!config.messageAllowTree;
+  const staticAllow =
+    config.messageAllowTree === undefined ? legacy.staticAllow : result.staticAllow;
+  const aiAllowRules =
+    config.messageAllowTree === undefined ? legacy.aiAllowRules : result.allowRules;
+  const failureReason = result.error
+    ? null
+    : resolveMessageRuleFailureReason({
+        staticDeny,
+        staticAllow,
+        allowExists,
+        aiAllowRules,
+        matchedDenyLabels: [
+          ...(legacy.staticDeny && legacy.matchedDenyRule
+            ? [describeLarkMessageRule(legacy.matchedDenyRule)]
+            : []),
+          ...result.denyMatchedRules,
+        ],
+        allowLabels:
+          config.messageAllowTree !== undefined
+            ? result.allowUnmatchedRules
+            : rules("allow").map(describeLarkMessageRule),
+      });
   return {
-    aiAllowRules: config.messageAllowTree === undefined ? legacy.aiAllowRules : result.allowRules,
+    aiAllowRules,
     aiDenyRules: config.messageDenyTree === undefined ? legacy.aiDenyRules : result.denyRules,
-    staticAllow: config.messageAllowTree === undefined ? legacy.staticAllow : result.staticAllow,
-    staticDeny: legacy.staticDeny || result.staticDeny || !!result.error,
-    allowExists:
-      config.messageAllowTree === undefined ? legacy.allowExists : !!config.messageAllowTree,
+    staticAllow,
+    staticDeny,
+    allowExists,
     error: result.error,
+    ...(failureReason ? { failureReason } : {}),
   };
+}
+
+function resolveMessageRuleFailureReason(input: {
+  staticDeny: boolean;
+  staticAllow: boolean;
+  allowExists: boolean;
+  aiAllowRules: string[];
+  matchedDenyLabels: string[];
+  allowLabels: string[];
+}): string | null {
+  if (input.staticDeny) {
+    const detail = summarizeRuleLabels(input.matchedDenyLabels);
+    return detail ? `命中消息拒绝规则（黑名单）：${detail}` : "命中消息拒绝规则（黑名单）";
+  }
+  if (input.allowExists && !input.staticAllow && input.aiAllowRules.length === 0) {
+    const detail = summarizeRuleLabels(input.allowLabels);
+    return detail ? `未命中消息允许规则（白名单）：${detail}` : "未命中消息允许规则（白名单）";
+  }
+  return null;
 }
 
 function testMessageRegex(pattern: string, text: string): boolean {
@@ -121,11 +174,13 @@ export async function evaluateLarkMessageRules(
   const aiDenyRules: string[] = [];
   let staticAllow = false;
   let staticDeny = false;
+  let matchedDenyRule: LarkSubstituteMessageRule | null = null;
   for (const rule of deny) {
     if (rule.type === "ai") {
       aiDenyRules.push(rule.description);
-    } else {
-      staticDeny ||= await testStaticMessageRule(rule, text, python, rawMessage);
+    } else if (!staticDeny && (await testStaticMessageRule(rule, text, python, rawMessage))) {
+      staticDeny = true;
+      matchedDenyRule = rule;
     }
   }
   for (const rule of allow) {
@@ -135,7 +190,24 @@ export async function evaluateLarkMessageRules(
       staticAllow ||= await testStaticMessageRule(rule, text, python, rawMessage);
     }
   }
-  return { aiAllowRules, aiDenyRules, staticAllow, staticDeny, allowExists: allow.length > 0 };
+  const allowExists = allow.length > 0;
+  const failureReason = resolveMessageRuleFailureReason({
+    staticDeny,
+    staticAllow,
+    allowExists,
+    aiAllowRules,
+    matchedDenyLabels: matchedDenyRule ? [describeLarkMessageRule(matchedDenyRule)] : [],
+    allowLabels: allow.map(describeLarkMessageRule),
+  });
+  return {
+    aiAllowRules,
+    aiDenyRules,
+    staticAllow,
+    staticDeny,
+    allowExists,
+    ...(matchedDenyRule ? { matchedDenyRule } : {}),
+    ...(failureReason ? { failureReason } : {}),
+  };
 }
 
 export interface LarkMessageRuleDecision {
@@ -309,17 +381,17 @@ export async function matchesConversationRule(
   }
 }
 
-async function matchesRuleGroupUser(
+async function findMatchingUserRule(
   group: LarkSubstituteAudienceRuleGroup,
   event: NormalizedLarkMessageEvent,
   directory: LarkDirectory | null,
   appId: string | null,
   python: LarkPythonPredicate,
-): Promise<boolean> {
+): Promise<LarkSubstituteAudienceUserRule | null> {
   for (const rule of group.userRules) {
-    if (await matchesUserRule(rule, event, directory, appId, python)) return true;
+    if (await matchesUserRule(rule, event, directory, appId, python)) return rule;
   }
-  return false;
+  return null;
 }
 
 function isGroup(event: NormalizedLarkMessageEvent): boolean {
@@ -329,6 +401,7 @@ function isGroup(event: NormalizedLarkMessageEvent): boolean {
 interface AudienceGroupEvaluation {
   staticMatch: boolean;
   aiRules: string[];
+  matchedRule: LarkSubstituteAudienceConversationRule | null;
 }
 
 async function evaluateRuleGroupConversation(
@@ -339,13 +412,13 @@ async function evaluateRuleGroupConversation(
   python: LarkPythonPredicate,
   context?: LarkConversationRuleContext,
 ): Promise<AudienceGroupEvaluation> {
-  let staticMatch = false;
+  let matchedRule: LarkSubstituteAudienceConversationRule | null = null;
   for (const rule of group.conversationRules) {
     if (
       rule.type !== "group_ai_category" &&
       (await matchesConversationRule(rule, event, directory, appId, python, context))
     ) {
-      staticMatch = true;
+      matchedRule = rule;
       break;
     }
   }
@@ -354,7 +427,12 @@ async function evaluateRuleGroupConversation(
         rule.type === "group_ai_category" ? [rule.description] : [],
       )
     : [];
-  return { staticMatch, aiRules };
+  return { staticMatch: matchedRule !== null, aiRules, matchedRule };
+}
+
+interface AudienceRuleGroupMatch {
+  conversationRule: LarkSubstituteAudienceConversationRule;
+  userRule: LarkSubstituteAudienceUserRule;
 }
 
 async function evaluateRuleGroups(
@@ -365,13 +443,19 @@ async function evaluateRuleGroups(
   python: LarkPythonPredicate,
   context?: LarkConversationRuleContext,
   trackConversationProgress = false,
-): Promise<{ hasStaticMatch: boolean; aiRules: string[]; conversationMatch: boolean }> {
+): Promise<{
+  hasStaticMatch: boolean;
+  aiRules: string[];
+  conversationMatch: boolean;
+  matches: AudienceRuleGroupMatch[];
+}> {
   let hasStaticMatch = false;
   let conversationMatch = false;
   const aiRules: string[] = [];
+  const matches: AudienceRuleGroupMatch[] = [];
   for (const group of groups) {
-    const userMatches = await matchesRuleGroupUser(group, event, directory, appId, python);
-    if (!userMatches && !trackConversationProgress) continue;
+    const userRule = await findMatchingUserRule(group, event, directory, appId, python);
+    if (!userRule && !trackConversationProgress) continue;
     const conversation = await evaluateRuleGroupConversation(
       group,
       event,
@@ -381,12 +465,29 @@ async function evaluateRuleGroups(
       context,
     );
     conversationMatch ||= conversation.staticMatch;
-    if (userMatches) {
+    if (userRule) {
       hasStaticMatch ||= conversation.staticMatch;
       aiRules.push(...conversation.aiRules);
+      if (conversation.matchedRule) {
+        matches.push({ conversationRule: conversation.matchedRule, userRule });
+      }
     }
   }
-  return { hasStaticMatch, aiRules, conversationMatch };
+  return { hasStaticMatch, aiRules, conversationMatch, matches };
+}
+
+function formatAudienceDenyReason(matches: readonly AudienceRuleGroupMatch[]): string {
+  const labels = matches.map(
+    ({ conversationRule, userRule }) =>
+      `${describeLarkConversationRule(conversationRule)} + ${describeLarkUserRule(userRule)}`,
+  );
+  const detail = summarizeRuleLabels(labels);
+  return detail ? `命中群/用户拒绝规则（黑名单）：${detail}` : "命中群/用户拒绝规则（黑名单）";
+}
+
+function formatAudienceAllowReason(groups: readonly LarkSubstituteAudienceRuleGroup[]): string {
+  const detail = summarizeRuleLabels(groups.map(describeLarkAudienceRuleGroup));
+  return detail ? `未命中群/用户允许规则（白名单）：${detail}` : "未命中群/用户允许规则（白名单）";
 }
 
 export interface LarkAudienceRuleEvaluation {
@@ -437,7 +538,7 @@ export async function evaluateLarkMessageAudienceRules(
       groupDenyRules: [],
       groupWhitelistMatched: false,
       groupUserWhitelistMatched: false,
-      failureReason: "命中群/用户拒绝规则（黑名单）",
+      failureReason: formatAudienceDenyReason(deny.matches),
     };
   }
   const allow = await evaluateRuleGroups(
@@ -460,8 +561,8 @@ export async function evaluateLarkMessageAudienceRules(
       groupDenyRules: [],
       ...progress,
       failureReason: deny.hasStaticMatch
-        ? "命中群/用户拒绝规则（黑名单）"
-        : "未命中群/用户允许规则（白名单）",
+        ? formatAudienceDenyReason(deny.matches)
+        : formatAudienceAllowReason(rules.audienceAllowRuleGroups),
     };
   }
   return {
@@ -528,6 +629,7 @@ async function evaluateLarkAudienceTreeRules(
     result,
     legacyAllow,
     legacyDeny,
+    rules.audienceAllowRuleGroups,
     conversationMatch,
     trackWhitelistProgress,
   );
@@ -537,6 +639,7 @@ function summarizeAudienceTreePolicy(
   result: Awaited<ReturnType<typeof evaluateLarkRuleTreePolicy>>,
   legacyAllow: Awaited<ReturnType<typeof evaluateRuleGroups>> | null,
   legacyDeny: Awaited<ReturnType<typeof evaluateRuleGroups>> | null,
+  legacyAllowGroups: readonly LarkSubstituteAudienceRuleGroup[],
   conversationMatch: boolean,
   trackWhitelistProgress: boolean,
 ): LarkAudienceRuleEvaluation {
@@ -554,6 +657,15 @@ function summarizeAudienceTreePolicy(
     denyMatch,
     allowMatch,
     allowAI,
+    denyMatchedLabels: legacyDeny
+      ? legacyDeny.matches.map(
+          ({ conversationRule, userRule }) =>
+            `${describeLarkConversationRule(conversationRule)} + ${describeLarkUserRule(userRule)}`,
+        )
+      : result.denyMatchedRules,
+    allowUnmatchedLabels: legacyAllow
+      ? legacyAllowGroups.map(describeLarkAudienceRuleGroup)
+      : result.allowUnmatchedRules,
   });
   return {
     passes,
@@ -574,9 +686,19 @@ function resolveAudienceTreeFailureReason(input: {
   denyMatch: boolean;
   allowMatch: boolean;
   allowAI: string[];
+  denyMatchedLabels: string[];
+  allowUnmatchedLabels: string[];
 }): string | null {
   if (input.passes || input.error) return null;
-  if (input.denyMatch) return "命中群/用户拒绝规则（黑名单）";
-  if (!input.allowMatch && input.allowAI.length === 0) return "未命中群/用户允许规则（白名单）";
+  if (input.denyMatch) {
+    const detail = summarizeRuleLabels(input.denyMatchedLabels);
+    return detail ? `命中群/用户拒绝规则（黑名单）：${detail}` : "命中群/用户拒绝规则（黑名单）";
+  }
+  if (!input.allowMatch && input.allowAI.length === 0) {
+    const detail = summarizeRuleLabels(input.allowUnmatchedLabels);
+    return detail
+      ? `未命中群/用户允许规则（白名单）：${detail}`
+      : "未命中群/用户允许规则（白名单）";
+  }
   return "群或用户规则未通过";
 }

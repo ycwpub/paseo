@@ -185,6 +185,7 @@ function resolveSubstituteRuleRejectionReason(input: {
   if (input.evaluation.error) return `消息规则评估出错：${input.evaluation.error}`;
   if (!input.audience.passes) return input.audience.failureReason ?? "群/用户规则未通过";
   if (input.message.proceed) return null;
+  if (input.evaluation.failureReason) return input.evaluation.failureReason;
   if (input.evaluation.staticDeny) return "命中消息拒绝规则（黑名单）";
   if (input.evaluation.allowExists && !input.evaluation.staticAllow) {
     return "未命中消息允许规则（白名单）";

@@ -229,6 +229,23 @@ export const englishTranslationOverrides = {
       home: "Home",
     },
     project: {
+      bulkArchive: {
+        select: "Select projects",
+        selected: "{{count}} selected",
+        selectAll: "Select all",
+        clearSelection: "Clear selection",
+        cancel: "Cancel selection",
+        archiveTitle: "Archive {{count}} projects?",
+        archiveMessage:
+          "Archive the selected {{count}} projects? You can view their history and restore them on the History page.\n\n{{projects}}",
+        archiveConfirm: "Archive selected",
+        archiveFailed: "Failed to archive {{count}} project(s); failed selections were kept",
+        removeTitle: "Permanently delete {{count}} projects?",
+        removeMessage:
+          "Permanently delete the selected {{count}} projects and all managed data below:\n{{projects}}\n\nAssociated Agents and terminals will be stopped. History will be deleted and cannot be restored. External source directories are not deleted.",
+        removeConfirm: "Delete selected",
+        removeFailed: "Failed to delete {{count}} project(s); failed selections were kept",
+      },
       confirmations: {
         removeTitle: "Delete project?",
       },

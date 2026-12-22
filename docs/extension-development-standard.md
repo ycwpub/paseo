@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-22 sidebar-project-bulk-lifecycle
+
+侧边栏「工作区」项目分组新增项目批量选择：头部提供「选择项目」入口（仅项目分组且有项目时显示），进入后项目行显示复选框并支持逐个勾选与「全选/取消全选」，头部显示已选项目数量并提供批量归档、批量删除与取消选择按钮；项目选择模式与工作区批量选择互斥，离开项目分组时自动退出。批量操作复用项目生命周期能力，执行前统一检查各 host 连接与功能就绪状态，仅弹出一次确认框（删除确认列出托管数据路径并标记破坏性操作），按项目层级深度降序执行（子项目先于父项目）以避开服务端“存在子项目时禁止归档/删除”的限制；成功后同步清理或保留项目下工作区的标签页状态并刷新目录，部分失败时保留失败项目选中并提示数量。
+
+Owned：`packages/app/src/components/sidebar/{sidebar-project-bulk-archive.tsx,sidebar-project-bulk-archive.test.tsx,sidebar-workspace-bulk-archive.tsx,sidebar-workspaces-section-header.tsx,sidebar-workspaces-section-header.test.tsx}`、`packages/app/src/components/sidebar-workspace-list.tsx`、`packages/app/src/projects/use-project-lifecycle.ts`、`packages/app/src/i18n/resources/{chinese-translation-overrides.ts,english-translation-overrides.ts}`、`docs/extension-development-standard.md`。
+
+验证：定向测试 20 项通过（项目批量选择与操作 7 项、头部 9 项、项目生命周期 4 项）；`sidebar-workspace-list.test.tsx` 16 项通过（需 `NODE_OPTIONS=--max-old-space-size=8192`）；在 worktree 内以 `NODE_OPTIONS=--max-old-space-size=16384 npm run build --workspace=@getpaseo/server` 生成 server dist 后，`@getpaseo/app` typecheck 全量通过（0 error）；改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。改动位于独立 worktree 分支 `feat/sidebar-project-bulk-lifecycle-20261222`，未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-22 lark-substitute-workspace-title
 
 替身任务创建的 workspace 展示会话名称：身份替身任务创建 Agent 时补充 `workspaceTitle`，与其它飞书替身路径一致，使新建 workspace 标题取消息生成的会话标题而非默认项目名；服务启动时执行一次幂等回填，对尚未命名（无 `title` 且 `displayName` 等于 `projectId`）的替身任务 Agent workspace 写入该 Agent 的会话标题，已命名或非默认命名的 workspace 保持不变；host 新增 `setCommandWorkspaceTitle` 回调，由 bootstrap 调用 workspace registry 更新并广播。

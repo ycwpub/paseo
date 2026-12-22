@@ -65,6 +65,17 @@ describe("extension server integration regressions", () => {
     expect(bootstrap).toContain("createWorkspaceLabelService({");
     expect(bootstrap).toContain("await workspaceLabelService.initialize()");
   });
+  test("resolves model coordination from the user home like the aggregator service", () => {
+    const bootstrap = source("./bootstrap.ts");
+    expect(bootstrap).toContain(
+      "const modelAggregatorService = getModelAggregatorService(userHome)",
+    );
+    const clientIndex = bootstrap.indexOf("new ModelCoordinationClient({");
+    expect(clientIndex).toBeGreaterThan(-1);
+    const clientBlock = bootstrap.slice(clientIndex, clientIndex + 200);
+    expect(clientBlock).toContain("home: userHome");
+    expect(clientBlock).not.toContain("home: config.paseoHome");
+  });
   test("keeps main startup ordering and shared session services", () => {
     const bootstrap = source("./bootstrap.ts");
     const websocketServer = source("./websocket-server.ts");

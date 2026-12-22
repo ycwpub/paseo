@@ -2028,7 +2028,7 @@ async function assemblePaseoDaemon({
     },
   );
   const modelCoordinationClient = new ModelCoordinationClient({
-    home: config.paseoHome,
+    home: userHome,
     logger,
   });
   const resolveModelLockMaxWaitMs = async () =>

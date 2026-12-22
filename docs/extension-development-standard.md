@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-22 model-coordination-home
+
+修复 daemon 模型并发协调客户端误用 `config.paseoHome` 作为 home 的问题：此前会读取 `~/.paseo/Library/Application Support/ModelGateways/aggregator` 下的旧配置，`/model/control/concurrency` 返回 404 被当作无并发令牌，导致客户端模型并发锁与等锁状态/日志不生效；改为与 `getModelAggregatorService(userHome)` 一致使用 `userHome`（`config.userHome ?? config.paseoHome`），读取实际 ModelGateways 配置并向远端协调器申请并发令牌与并发锁。
+
+Owned：`packages/server/src/server/{bootstrap.ts,extension-service-wiring.capability-regressions.test.ts}`、`docs/extension-development-standard.md`。
+
+验证：`extension-service-wiring.capability-regressions.test.ts` 6 项通过；`@getpaseo/server` typecheck 通过；改动文件 oxlint（0 warning / 0 error）与 oxfmt 通过。未提交、未合并，未构建安装，未重启共享 6767 daemon。
+
 ## 2026-12-22 model-lock-deadline-only
 
 模型并发锁重试取消固定 5 轮上限，改为只按 `lockWaitMs` 最大等待时间判断：多模型路由（`run` 与 `stream`）持续按候选逐个尝试并在每轮全部失败后等待 60 秒进入下一轮，每个候选首次尝试时记录独立 deadline，超过配置的最大等待时间后在下一轮跳过，所有候选都被跳过或不可用时返回错误；单模型 `acquireLockWithRetry` 同样持续按 60 秒尝试、60 秒间隔重试直到超过 `maxWaitMs`（0 表示一直等待）或被取消。移除 `MODEL_LOCK_MAX_RETRY_ROUNDS` 常量、`modelConcurrencyLockMaxRounds` 选项与 `AcquireModelLockWithRetryInput.maxRounds` 输入。

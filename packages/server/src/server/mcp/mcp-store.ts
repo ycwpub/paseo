@@ -226,22 +226,34 @@ export class McpStore {
     });
   }
 
+  reload(): Promise<{ servers: McpServer[]; changed: boolean }> {
+    return this.operations.run(async () => {
+      const previous = this.payload;
+      const next = await this.readPayloadFromDisk();
+      this.payload = next;
+      this.loaded = true;
+      return { servers: clonePayload(next).servers, changed: !equal(previous, next) };
+    });
+  }
+
   private async ensureLoaded(): Promise<void> {
     if (this.loaded) return;
+    this.payload = await this.readPayloadFromDisk();
+    this.loaded = true;
+  }
+
+  private async readPayloadFromDisk(): Promise<McpStorePayload> {
     if (!(await pathExists(this.filePath))) {
-      this.payload = createDefaultPayload();
-      this.loaded = true;
-      return;
+      return createDefaultPayload();
     }
     await ensurePrivateFileAsync(this.filePath);
     const raw = await readFile(this.filePath, "utf8");
     try {
-      this.payload = McpStorePayloadSchema.parse(JSON.parse(raw));
+      return McpStorePayloadSchema.parse(JSON.parse(raw));
     } catch (error) {
       this.logger.error({ err: error, filePath: this.filePath }, "Failed to parse MCP store");
       throw error;
     }
-    this.loaded = true;
   }
 
   private async replaceAndPersist(payload: McpStorePayload): Promise<void> {

@@ -222,22 +222,47 @@ export class SkillStore {
     });
   }
 
+  reload(): Promise<{ skills: Skill[]; changed: boolean }> {
+    return this.operations.run(async () => {
+      const previous = this.payload;
+      const next = await this.readPayloadFromDisk();
+      this.payload = next;
+      this.loaded = true;
+      return { skills: clonePayload(next).skills, changed: !equal(previous, next) };
+    });
+  }
+
+  replaceAll(skills: readonly Skill[]): Promise<Skill[]> {
+    return this.operations.run(async () => {
+      await this.ensureLoaded();
+      const parsed = SkillStorePayloadSchema.parse({
+        version: SKILL_STORE_VERSION,
+        skills: [...skills],
+      });
+      await this.replaceAndPersist(parsed);
+      await this.notifyChanged();
+      return clonePayload(this.payload).skills;
+    });
+  }
+
   private async ensureLoaded(): Promise<void> {
     if (this.loaded) return;
+    this.payload = await this.readPayloadFromDisk();
+    this.loaded = true;
+  }
+
+  private async readPayloadFromDisk(): Promise<SkillStorePayload> {
     if (!(await pathExists(this.filePath))) {
-      this.payload = createDefaultPayload();
-      this.loaded = true;
-      return;
+      return createDefaultPayload();
     }
     await ensurePrivateFileAsync(this.filePath);
     const raw = await readFile(this.filePath, "utf8");
     try {
-      this.payload = SkillStorePayloadSchema.parse(JSON.parse(raw));
+      return SkillStorePayloadSchema.parse(JSON.parse(raw));
     } catch (error) {
       this.logger.error({ err: error, filePath: this.filePath }, "Failed to parse skill store");
       throw error;
     }
-    this.loaded = true;
   }
 
   private async replaceAndPersist(payload: SkillStorePayload): Promise<void> {

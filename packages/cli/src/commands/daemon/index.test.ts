@@ -16,6 +16,7 @@ describe("integrated daemon command surface", () => {
         "stop",
         "restart",
         "reload",
+        "refresh",
         "pair",
         "config",
         "relay",

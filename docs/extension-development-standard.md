@@ -3395,3 +3395,21 @@ initial-value behavior so an empty prompt regression cannot be hidden by a contr
   protocol/client/server/app typechecks, oxlint, and oxfmt on the touched files. Shared upstream
   files remain within the frozen `494` legacy budget; new functionality stays in feature-owned
   coordination modules.
+
+## Daemon 资源内存刷新
+
+- 新增 `paseo refresh` 与 `paseo daemon refresh`（RPC `daemon.resources.refresh.request`，
+  权限 `daemon.manage`，server_info 能力位 `daemonResourceRefresh`）：显式从磁盘重新加载 daemon
+  内存中的 `skills.json` / `mcp.json`，并把 mtime 晚于 `skills.json` 的
+  `$PASEO_HOME/skills/<name>/SKILL.md` 外部编辑反向导入内存，再持久化并触发 materializer 同步，
+  避免 agent 修改 skill 后被旧内存覆盖；刷新同时执行 provider 原生技能与 MCP 导入。
+- 仅反向导入非 plugin、合法名称的 skill，并按规范化名称检查重名；导入 frontmatter 名称/描述与
+  正文，更新 `updatedAt`。刷新成功后向当前会话广播 `skill.changed` / `mcp.changed`，返回技能数、
+  MCP 数与反向更新技能数。既有 `skill.list` / `mcp.list` 的 `refresh: true` 复用同一刷新逻辑；
+  客户端在能力位缺失时提示升级 Host。
+- 定向验证：技能磁盘反向导入、skill/materializer/MCP store、端到端刷新共 17 项，daemon
+  refresh handler 2 项，客户端能力门控与解析 2 项，CLI refresh/daemon 子命令 8 项，顶层与
+  daemon refresh 选项一致性 1 项，均通过；protocol/client/server/cli typecheck 与改动文件
+  oxlint、oxfmt 通过。`cli-surface.test.ts` 的 lazy/full help 一致性测试与
+  `daemon-session.test.ts` 的 pairing offer 测试在 `feature_paseo` 基线同样失败。未提交、未合并、
+  未构建安装，未重启共享 6767 daemon。

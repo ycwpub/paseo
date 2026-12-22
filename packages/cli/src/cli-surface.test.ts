@@ -56,6 +56,18 @@ describe("canonical CLI surface", () => {
     expect(nestedReload?.helpInformation()).toContain("--json");
   });
 
+  it("offers identical top-level and daemon resource refresh commands", async () => {
+    const cli = await createCli();
+    const refresh = cli.commands.find((command) => command.name() === "refresh");
+    const daemon = cli.commands.find((command) => command.name() === "daemon");
+    const nestedRefresh = daemon?.commands.find((command) => command.name() === "refresh");
+
+    expect(refresh?.helpInformation()).toContain("--host <host>");
+    expect(refresh?.helpInformation()).toContain("--json");
+    expect(nestedRefresh?.helpInformation()).toContain("--host <host>");
+    expect(nestedRefresh?.helpInformation()).toContain("--json");
+  });
+
   it("names explicit workspace creation without exposing older syntax", async () => {
     const run = (await createCli()).commands.find((command) => command.name() === "run");
     const help = run?.helpInformation();

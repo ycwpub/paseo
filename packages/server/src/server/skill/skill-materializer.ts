@@ -6,6 +6,7 @@ import type { Skill } from "@getpaseo/protocol/messages";
 import { writePrivateFileAtomic } from "../private-files.js";
 import { AsyncQueue, ensurePrivateDirectoryAsync, pathExists } from "../plugin/async-io.js";
 import { copyPluginSkillSource } from "./plugin-skill-source.js";
+import { formatSkillMarkdown } from "./skill-markdown.js";
 import {
   canonicalSkillName,
   isValidSkillName,
@@ -43,36 +44,6 @@ interface MaterializedSkill {
   skill: Skill;
   sourceDir: string;
   linkName: string;
-}
-
-function yamlQuoted(value: string): string {
-  return JSON.stringify(value);
-}
-
-function stripFrontMatter(content: string): string {
-  const normalized = content.replace(/^\uFEFF/u, "");
-  if (!normalized.startsWith("---")) {
-    return normalized.trim();
-  }
-  const match = /^---\s*\r?\n[\s\S]*?\r?\n---\s*(?:\r?\n|$)/u.exec(normalized);
-  if (!match) {
-    return normalized.trim();
-  }
-  return normalized.slice(match[0].length).trim();
-}
-
-function formatSkillMarkdown(skill: Skill): string {
-  const body = stripFrontMatter(skill.content ?? "");
-  const description = skill.description?.trim() || "Paseo-managed skill";
-  return [
-    "---",
-    `name: ${yamlQuoted(skill.name.trim())}`,
-    `description: ${yamlQuoted(description)}`,
-    "---",
-    "",
-    body,
-    "",
-  ].join("\n");
 }
 
 function pathContainsOrEquals(parent: string, child: string): boolean {

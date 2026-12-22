@@ -222,6 +222,12 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
     load: async () => (await import("./commands/daemon/reload.js")).daemonReloadCommand(),
   },
   {
+    name: "refresh",
+    args: [],
+    description: "从磁盘重新加载 daemon 内存中的技能与 MCP 资源",
+    load: async () => (await import("./commands/daemon/refresh.js")).daemonRefreshCommand(),
+  },
+  {
     name: "pair",
     args: [],
     description: "Print the daemon pairing QR code and link",

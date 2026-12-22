@@ -13,6 +13,8 @@ import type { ProviderAvailability } from "../../agent/agent-manager.js";
 import type { HubRelationshipManagement } from "../../hub/relationship-controller.js";
 import type { SessionOutboundMessage } from "../../messages.js";
 import type { DaemonConfigReloadResult } from "../../daemon-config-store.js";
+import type { SharedResourceRefreshResult } from "../../shared-resource-refresh.js";
+import type { Skill } from "@getpaseo/protocol/messages";
 
 const tempDirs: string[] = [];
 
@@ -44,6 +46,7 @@ function makeSubsystem(overrides: {
   getWebSocketRuntimeMetrics?: () => DaemonWebSocketRuntimeDiagnosticSnapshot | null;
   hubRelationships?: HubRelationshipManagement;
   reloadConfig?: () => Promise<DaemonConfigReloadResult>;
+  refreshResources?: () => Promise<SharedResourceRefreshResult>;
 }) {
   const emitted: SessionOutboundMessage[] = [];
   const restartIntents: Parameters<DaemonSessionHost["emitLifecycleIntent"]>[0][] = [];
@@ -72,6 +75,7 @@ function makeSubsystem(overrides: {
         restartRequiredPaths: [],
         overrideControlledPaths: [],
       })),
+    refreshResources: overrides.refreshResources,
     logger: pino({ level: "silent" }),
   });
   return { subsystem, emitted, paseoHome, restartIntents };
@@ -129,6 +133,66 @@ describe("DaemonSession", () => {
       },
     ]);
   });
+  test("resource refresh broadcasts changed resources and returns counts", async () => {
+    const skill: Skill = {
+      id: "skill-1",
+      name: "review",
+      description: "Review code",
+      source: "user",
+      enabled: true,
+      content: "Review body",
+      tags: [],
+      createdAt: 1,
+      updatedAt: 2,
+    };
+    const { subsystem, emitted } = makeSubsystem({
+      refreshResources: async () => ({
+        skills: [skill],
+        mcpServers: [],
+        updatedSkills: 1,
+      }),
+    });
+
+    await subsystem.handleResourcesRefreshRequest({
+      type: "daemon.resources.refresh.request",
+      requestId: "refresh-1",
+    });
+
+    expect(emitted).toEqual([
+      { type: "skill.changed", payload: { skills: [skill] } },
+      { type: "mcp.changed", payload: { servers: [] } },
+      {
+        type: "daemon.resources.refresh.response",
+        payload: { requestId: "refresh-1", skills: 1, mcpServers: 0, updatedSkills: 1 },
+      },
+    ]);
+  });
+
+  test("resource refresh failures return correlated RPC errors", async () => {
+    const { subsystem, emitted } = makeSubsystem({
+      refreshResources: async () => {
+        throw new Error("Invalid skills.json");
+      },
+    });
+
+    await subsystem.handleResourcesRefreshRequest({
+      type: "daemon.resources.refresh.request",
+      requestId: "refresh-2",
+    });
+
+    expect(emitted).toEqual([
+      {
+        type: "rpc_error",
+        payload: {
+          requestId: "refresh-2",
+          requestType: "daemon.resources.refresh.request",
+          error: "Invalid skills.json",
+          code: "handler_error",
+        },
+      },
+    ]);
+  });
+
   test("Hub relationship command failures return correlated RPC errors", async () => {
     const { subsystem, emitted } = makeSubsystem({
       hubRelationships: {

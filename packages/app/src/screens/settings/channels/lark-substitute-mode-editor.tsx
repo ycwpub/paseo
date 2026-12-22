@@ -343,6 +343,11 @@ function useSubstituteModeForm(
     [updateField],
   );
   const setCwd = useCallback((value: string) => updateField("cwd", value), [updateField]);
+  const setReview = useCallback(
+    (review: import("@getpaseo/protocol/model-review").ModelReviewConfig | undefined) =>
+      setForm((current) => ({ ...current, review: review ?? null })),
+    [],
+  );
   const setModelConfig = useCallback(
     (patch: ModelConfigPatch) =>
       setForm((current) => ({
@@ -400,6 +405,7 @@ function useSubstituteModeForm(
     setModeId,
     setThinkingOptionId,
     setCwd,
+    setReview,
     setModelConfig,
   };
 }
@@ -1158,6 +1164,8 @@ export function LarkSubstituteModeEditor({
             onChange={controller.setModelConfig}
             disabled={isSaving}
             cwd={form.cwd}
+            review={form.review}
+            onReviewChange={controller.setReview}
           />
           <LarkExecutionModeField
             providerEntry={providerEntry}

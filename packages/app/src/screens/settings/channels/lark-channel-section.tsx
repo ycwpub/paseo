@@ -3,6 +3,7 @@ import { WorkbenchSettings } from "@/lark-workbench/settings";
 import { useWorkbench } from "@/lark-workbench/use-workbench";
 import { useLocalSearchParams } from "expo-router";
 import type { ModelScenarioExecutionParameters } from "@getpaseo/protocol/model-scenarios";
+import type { ModelReviewConfig } from "@getpaseo/protocol/model-review";
 import { useModelScenarioParameters } from "@/model-scenarios/model-scenario-field";
 import { ModelConfigBox } from "@/model-scenarios/model-config-box";
 import type { ModelConfigPatch, ModelConfigValue } from "@/model-scenarios/model-config-value";
@@ -410,6 +411,8 @@ interface CredentialsCardProps {
   projectMode: LarkProjectBindingMode;
   modelConfigValue: ModelConfigValue;
   onModelConfigChange: (patch: ModelConfigPatch) => void;
+  review: ModelReviewConfig | null;
+  onReviewChange: (value: ModelReviewConfig | undefined) => void;
   newProjectName: string;
   newProjectNameRevision: number;
   supportsDirectorylessProjects: boolean;
@@ -512,6 +515,10 @@ function getActiveBotId(status: LarkChannelStatus | null): string | null {
   return status?.activeBotId ?? null;
 }
 
+function reviewOrNull(review: ModelReviewConfig | null | undefined): ModelReviewConfig | null {
+  return review ?? null;
+}
+
 function addTrimmedField<T extends string>(
   target: Record<string, string>,
   key: T,
@@ -532,6 +539,7 @@ function buildConfigureInput(input: {
   speed?: string | null;
   models?: ModelScenarioExecutionParameters["models"];
   planMode?: boolean | null;
+  review?: ModelReviewConfig | null;
   creating: boolean;
   appId: string;
   appSecret: string;
@@ -599,6 +607,7 @@ function buildConfigureInput(input: {
           speed: input.speed,
           models,
           planMode: input.planMode,
+          review: reviewOrNull(input.review),
           provider: input.provider,
           model: input.model,
           modeId: input.modeId,
@@ -614,6 +623,7 @@ function buildConfigureInput(input: {
           speed: input.speed,
           models,
           planMode: input.planMode,
+          review: reviewOrNull(input.review),
           provider: input.provider,
           model: input.model,
           modeId: input.modeId,
@@ -964,6 +974,8 @@ function CredentialsCard(props: CredentialsCardProps) {
           onChange={props.onModelConfigChange}
           disabled={props.saving}
           cwd={props.cwd}
+          review={props.review}
+          onReviewChange={props.onReviewChange}
         />
         <SelectField
           label="安全模式"
@@ -1477,6 +1489,7 @@ function useLarkBotFormSynchronization(input: {
   setModel: (value: string | null) => void;
   setModelScenarioId: (value: string | null) => void;
   setExecutionParameters: (value: ModelScenarioExecutionParameters) => void;
+  setReview: (value: ModelReviewConfig | null) => void;
   setModeId: (value: string | null) => void;
   setThinkingOptionId: (value: string | null) => void;
   setCwd: (value: string) => void;
@@ -1507,6 +1520,7 @@ function useLarkBotFormSynchronization(input: {
     setModel,
     setModelScenarioId,
     setExecutionParameters,
+    setReview,
     setModeId,
     setThinkingOptionId,
     setCwd,
@@ -1537,6 +1551,7 @@ function useLarkBotFormSynchronization(input: {
       setModel(null);
       setModelScenarioId(null);
       setExecutionParameters({});
+      setReview(null);
       setModeId(null);
       setThinkingOptionId(null);
       setCwd("");
@@ -1585,6 +1600,7 @@ function useLarkBotFormSynchronization(input: {
       speed: selectedBotStatus.target.speed,
       planMode: selectedBotStatus.target.planMode,
     });
+    setReview(reviewOrNull(selectedBotStatus.target.review));
     setThinkingOptionId(selectedBotStatus.target.thinkingOptionId ?? null);
     setCwd(selectedBotStatus.target.cwd ?? "");
     setProjectMode("existing");
@@ -1614,6 +1630,7 @@ function useLarkBotFormSynchronization(input: {
     setModel,
     setModelScenarioId,
     setExecutionParameters,
+    setReview,
     setNewProjectName,
     setNewProjectNameEdited,
     setProjectMode,
@@ -1680,6 +1697,7 @@ function LarkChannelLoadedContent({
   const [executionParameters, setExecutionParameters] = useState<ModelScenarioExecutionParameters>(
     {},
   );
+  const [review, setReview] = useState<ModelReviewConfig | null>(null);
   const { provider: scenarioProvider, model: scenarioModel } = useModelScenarioParameters(
     serverId,
     { provider, model, modelScenarioId, models: executionParameters.models },
@@ -1841,6 +1859,7 @@ function LarkChannelLoadedContent({
     setModel,
     setModelScenarioId,
     setExecutionParameters,
+    setReview,
     setModeId,
     setThinkingOptionId,
     setCwd,
@@ -1881,6 +1900,10 @@ function LarkChannelLoadedContent({
     },
     [provider],
   );
+  const handleReviewChange = useCallback((next: ModelReviewConfig | undefined) => {
+    setReview(next ?? null);
+    setSaveError(null);
+  }, []);
   const modelConfigValue = useMemo<ModelConfigValue>(
     () => ({
       provider,
@@ -1930,6 +1953,7 @@ function LarkChannelLoadedContent({
     setTeamId(null);
     setProvider(null);
     setModel(null);
+    setReview(null);
     setModeId(null);
     setThinkingOptionId(null);
     setCwd("");
@@ -2194,6 +2218,7 @@ function LarkChannelLoadedContent({
           teamId,
           modelScenarioId,
           ...executionParameters,
+          review,
           provider,
           model,
           modeId: effectiveModeId,
@@ -2256,6 +2281,7 @@ function LarkChannelLoadedContent({
     modelScenarioId,
     thinkingOptionId,
     executionParameters,
+    review,
     model,
     newProjectName,
     provider,
@@ -2373,6 +2399,8 @@ function LarkChannelLoadedContent({
       modeId={effectiveModeId}
       modelConfigValue={modelConfigValue}
       onModelConfigChange={handleModelConfigChange}
+      review={review}
+      onReviewChange={handleReviewChange}
       cwd={cwd}
       projectMode={projectMode}
       newProjectName={newProjectName}

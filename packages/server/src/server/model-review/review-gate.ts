@@ -1,6 +1,10 @@
-import type { ModelReviewConfig } from "@getpaseo/protocol/model-review";
+import type { ModelReviewConfig, ModelReviewMainModel } from "@getpaseo/protocol/model-review";
 import type { ModelScenario } from "@getpaseo/protocol/model-scenarios";
-import type { AgentManager, AgentPromptSubmissionOptions } from "../agent/agent-manager.js";
+import type {
+  AgentManager,
+  AgentPromptSubmissionOptions,
+  ManagedAgent,
+} from "../agent/agent-manager.js";
 import type {
   AgentPromptInput,
   AgentRunResult,
@@ -23,6 +27,8 @@ export interface ModelReviewGateOptions {
   logger?: ModelReviewLogger;
   runReview?: (input: ModelReviewInput) => Promise<ModelReviewVerdict | null>;
   timeoutMs?: number;
+  beginSameSessionReview?: (agentId: string) => void;
+  endSameSessionReview?: (agentId: string) => void;
 }
 
 export interface ModelReviewRunParams {
@@ -66,6 +72,30 @@ function continuationOptions(options?: AgentPromptSubmissionOptions) {
     ...rest
   } = options;
   return rest;
+}
+
+function mainModelOf(agent: ManagedAgent): ModelReviewMainModel | null {
+  const model = agent.config?.model ?? agent.runtimeInfo?.model ?? null;
+  if (!model) return null;
+  const options = Object.assign(
+    {},
+    agent.config?.providerOptions,
+    agent.effectiveOptions,
+  ) as Record<string, unknown>;
+  let speed: string | null = null;
+  if (agent.provider === "codex") {
+    if (typeof options.service_tier === "string") speed = options.service_tier;
+  } else if (typeof options.fast_mode === "boolean") {
+    speed = options.fast_mode ? "priority" : "default";
+  }
+  const planMode = typeof options.plan_mode === "boolean" ? options.plan_mode : null;
+  return {
+    provider: agent.provider,
+    model,
+    thinkingOptionId: agent.config?.thinkingOptionId ?? agent.runtimeInfo?.thinkingOptionId ?? null,
+    speed,
+    planMode,
+  };
 }
 
 function lastAssistantText(timeline: readonly AgentTimelineItem[]): string {
@@ -130,7 +160,11 @@ export class ModelReviewGate {
     const agent = this.options.manager.getAgent(input.agentId);
     if (!agent) return null;
     const effectiveReview = agent.config?.review ?? input.review;
-    const target = resolveEffectiveReviewConfig(effectiveReview, this.options.scenarios());
+    const target = resolveEffectiveReviewConfig(
+      effectiveReview,
+      this.options.scenarios(),
+      mainModelOf(agent),
+    );
     if (!target) return null;
 
     const timeline = [...input.timeline];
@@ -142,19 +176,23 @@ export class ModelReviewGate {
       const activity = curateAgentActivity(timeline);
       let verdict: ModelReviewVerdict | null;
       try {
-        verdict = await this.runReview({
-          manager: this.options.manager,
-          cwd: agent.cwd,
-          taskPrompt: input.prompt,
-          currentResult: currentText,
-          activity,
-          round,
-          maxRounds: target.maxRounds,
-          history: [...history],
-          target,
-          timeoutMs: this.options.timeoutMs,
-          logger: this.options.logger,
-        });
+        verdict = await this.runReviewWithMode(
+          {
+            manager: this.options.manager,
+            agentId: input.agentId,
+            cwd: agent.cwd,
+            taskPrompt: input.prompt,
+            currentResult: currentText,
+            activity,
+            round,
+            maxRounds: target.maxRounds,
+            history: [...history],
+            target,
+            timeoutMs: this.options.timeoutMs,
+            logger: this.options.logger,
+          },
+          target.mode === 1,
+        );
       } catch (error) {
         this.options.logger?.warn(
           { err: error, agentId: input.agentId, round },
@@ -207,6 +245,19 @@ export class ModelReviewGate {
       if (nextResult.canceled) return { finalText, timeline };
     }
     return { finalText, timeline };
+  }
+
+  private async runReviewWithMode(
+    input: ModelReviewInput,
+    sameSession: boolean,
+  ): Promise<ModelReviewVerdict | null> {
+    if (!sameSession) return this.runReview(input);
+    this.options.beginSameSessionReview?.(input.agentId);
+    try {
+      return await this.runReview(input);
+    } finally {
+      this.options.endSameSessionReview?.(input.agentId);
+    }
   }
 
   private async applyPassedVerdict(input: {

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
+import type { ModelReviewConfig } from "@getpaseo/protocol/model-review";
 import type { ModelScenario } from "@getpaseo/protocol/model-scenarios";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
@@ -18,6 +19,7 @@ import {
 import { formatThinkingOptionLabel } from "@/agent-controls/labels";
 import { settingsStyles } from "@/styles/settings";
 import { ModelParameterFields } from "./model-parameter-fields";
+import { ModelReviewFields } from "./model-review-fields";
 import { scenarioOptionDisplay } from "./model-scenario-controls";
 import {
   MODEL_CONFIG_CUSTOM_SCENARIO,
@@ -72,6 +74,8 @@ export interface ModelConfigBoxProps {
   testID?: string;
   allowCustomModel?: boolean;
   entries?: readonly ProviderSnapshotEntry[];
+  review?: ModelReviewConfig | null;
+  onReviewChange?: (review: ModelReviewConfig | undefined) => void;
 }
 
 function entryFromDraft(draft: EntryDraft, scenarios: readonly ModelScenario[]): ModelConfigEntry {
@@ -231,6 +235,8 @@ export function ModelConfigBox({
   testID = "model-config-box",
   allowCustomModel = false,
   entries: entriesOverride,
+  review,
+  onReviewChange,
 }: ModelConfigBoxProps) {
   const { config } = useDaemonConfig(serverId);
   const providers = useProvidersSnapshot(serverId, { cwd: cwd ?? null });
@@ -486,6 +492,17 @@ export function ModelConfigBox({
           {configEntries.length >= MODEL_CONFIG_MAX_MODELS ? (
             <Text style={styles.hint}>最多添加 {MODEL_CONFIG_MAX_MODELS} 个模型</Text>
           ) : null}
+        </View>
+      ) : null}
+      {onReviewChange ? (
+        <View style={styles.review} testID={`${testID}-review`}>
+          <ModelReviewFields
+            serverId={serverId}
+            value={review}
+            onChange={onReviewChange}
+            disabled={disabled}
+            excludeScenarioId={excludeScenarioId}
+          />
         </View>
       ) : null}
     </View>
@@ -867,6 +884,10 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[3],
+    paddingHorizontal: theme.spacing[4],
+    paddingBottom: theme.spacing[4],
+  },
+  review: {
     paddingHorizontal: theme.spacing[4],
     paddingBottom: theme.spacing[4],
   },

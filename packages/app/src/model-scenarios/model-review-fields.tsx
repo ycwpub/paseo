@@ -4,7 +4,9 @@ import { useCallback, useMemo } from "react";
 import { Text, View } from "react-native";
 import {
   DEFAULT_MODEL_REVIEW_MAX_ROUNDS,
+  DEFAULT_MODEL_REVIEW_MODE,
   type ModelReviewConfig,
+  type ModelReviewMode,
 } from "@getpaseo/protocol/model-review";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { SelectField, type SelectFieldOption } from "@/components/ui/select-field";
@@ -21,6 +23,26 @@ import { scenarioOptionDisplay } from "./model-scenario-controls";
 
 const CUSTOM_REVIEW_SCENARIO = "";
 const reviewFieldsStyle = { gap: 12 };
+const REVIEW_MODE_OPTIONS: SelectFieldOption<string>[] = [
+  {
+    id: "0",
+    value: "0",
+    label: "异会话同模型",
+    description: "独立会话使用主模型同款模型审核，无需配置审核模型",
+  },
+  {
+    id: "1",
+    value: "1",
+    label: "同会话异模型",
+    description: "在主模型会话内临时切换审核模型，需与主模型同一提供方",
+  },
+  {
+    id: "2",
+    value: "2",
+    label: "异会话异模型",
+    description: "独立会话使用单独配置的审核模型",
+  },
+];
 
 export interface ModelReviewFieldsProps {
   serverId: string;
@@ -46,6 +68,8 @@ export function ModelReviewFields({
     [config?.modelScenarios, excludeScenarioId],
   );
   const enabled = Boolean(value) && value?.enabled !== false;
+  const mode = value?.mode ?? DEFAULT_MODEL_REVIEW_MODE;
+  const requiresReviewerModel = mode !== 0;
   const scenarioId = value?.modelScenarioId ?? "";
   const useScenario = Boolean(scenarioId);
   const provider = providers.entries?.find((entry) => entry.provider === value?.provider);
@@ -80,16 +104,27 @@ export function ModelReviewFields({
   const toggleEnabled = useCallback(
     (next: boolean) => {
       if (!next) {
-        onChange(undefined);
+        onChange(value ? { ...value, enabled: false } : undefined);
         return;
       }
+      const base = value ?? {};
       onChange({
+        ...base,
         enabled: true,
-        modelScenarioId: null,
-        maxRounds: value?.maxRounds ?? DEFAULT_MODEL_REVIEW_MAX_ROUNDS,
+        mode: base.mode ?? DEFAULT_MODEL_REVIEW_MODE,
+        maxRounds: base.maxRounds ?? DEFAULT_MODEL_REVIEW_MAX_ROUNDS,
       });
     },
-    [onChange, value?.maxRounds],
+    [onChange, value],
+  );
+  const changeMode = useCallback(
+    (next: string) => {
+      if (!value) return;
+      const parsed = Number(next);
+      if (parsed !== 0 && parsed !== 1 && parsed !== 2) return;
+      onChange({ ...value, mode: parsed as ModelReviewMode });
+    },
+    [onChange, value],
   );
   const changeScenario = useCallback(
     (nextScenarioId: string) => {
@@ -176,7 +211,7 @@ export function ModelReviewFields({
     <View testID={`${testIDPrefix}-section`}>
       <Field
         label="审核模型"
-        hint="原模型完成任务后，由审核模型基于任务上下文审核结果；未通过时把审查建议发回原模型继续处理，通过后生成最终答案。"
+        hint="原模型完成任务后由审核模型审核结果；未通过时把审查建议发回原模型继续处理，通过后生成最终答案。"
       >
         <Switch
           value={enabled}
@@ -189,53 +224,76 @@ export function ModelReviewFields({
       {enabled && value ? (
         <View style={reviewFieldsStyle}>
           <SelectField
-            label="审核模型场景"
-            value={scenarioId || CUSTOM_REVIEW_SCENARIO}
-            options={scenarioOptions}
-            selectedDisplay={scenarioDisplay}
-            onChange={changeScenario}
+            label="审核模式"
+            value={String(mode)}
+            options={REVIEW_MODE_OPTIONS}
+            selectedDisplay={scenarioOptionDisplay(
+              REVIEW_MODE_OPTIONS,
+              String(mode),
+              "选择审核模式",
+            )}
+            onChange={changeMode}
             disabled={disabled}
-            placeholder="选择审核模型场景"
-            emptyText="暂无模型场景"
-            testID={`${testIDPrefix}-scenario`}
+            placeholder="选择审核模式"
+            emptyText="暂无审核模式"
+            testID={`${testIDPrefix}-mode`}
           />
-          {!useScenario ? (
+          {requiresReviewerModel ? (
             <>
               <SelectField
-                label="审核模型提供方"
-                value={value.provider ?? ""}
-                options={providerOptions}
-                selectedDisplay={providerDisplay}
-                onChange={changeProvider}
+                label="审核模型场景"
+                value={scenarioId || CUSTOM_REVIEW_SCENARIO}
+                options={scenarioOptions}
+                selectedDisplay={scenarioDisplay}
+                onChange={changeScenario}
                 disabled={disabled}
-                placeholder="选择提供方"
-                emptyText="暂无可用提供方"
-                testID={`${testIDPrefix}-provider`}
+                placeholder="选择审核模型场景"
+                emptyText="暂无模型场景"
+                testID={`${testIDPrefix}-scenario`}
               />
-              <SelectField
-                label="审核模型"
-                value={value.model ?? ""}
-                options={modelOptions}
-                selectedDisplay={modelDisplay}
-                onChange={changeModel}
-                disabled={disabled || !value.provider}
-                placeholder="选择模型"
-                emptyText="暂无可用模型"
-                testID={`${testIDPrefix}-model`}
-              />
-              <SelectField
-                label="审核模型智能等级"
-                value={value.thinkingOptionId ?? ""}
-                options={thinkingOptions}
-                selectedDisplay={thinkingDisplay}
-                onChange={changeThinking}
-                disabled={disabled || !model}
-                placeholder="选择智能等级"
-                emptyText="暂无可选智能等级"
-                testID={`${testIDPrefix}-thinking`}
-              />
+              {!useScenario ? (
+                <>
+                  <SelectField
+                    label="审核模型提供方"
+                    value={value.provider ?? ""}
+                    options={providerOptions}
+                    selectedDisplay={providerDisplay}
+                    onChange={changeProvider}
+                    disabled={disabled}
+                    placeholder="选择提供方"
+                    emptyText="暂无可用提供方"
+                    testID={`${testIDPrefix}-provider`}
+                  />
+                  <SelectField
+                    label="审核模型"
+                    value={value.model ?? ""}
+                    options={modelOptions}
+                    selectedDisplay={modelDisplay}
+                    onChange={changeModel}
+                    disabled={disabled || !value.provider}
+                    placeholder="选择模型"
+                    emptyText="暂无可用模型"
+                    testID={`${testIDPrefix}-model`}
+                  />
+                  <SelectField
+                    label="审核模型智能等级"
+                    value={value.thinkingOptionId ?? ""}
+                    options={thinkingOptions}
+                    selectedDisplay={thinkingDisplay}
+                    onChange={changeThinking}
+                    disabled={disabled || !model}
+                    placeholder="选择智能等级"
+                    emptyText="暂无可选智能等级"
+                    testID={`${testIDPrefix}-thinking`}
+                  />
+                </>
+              ) : null}
             </>
-          ) : null}
+          ) : (
+            <Text style={settingsStyles.rowHint}>
+              模式 0 无需配置审核模型，审核时使用主模型同款模型和参数。
+            </Text>
+          )}
           <Field
             label="最大审核次数"
             hint="原模型结果未通过审核时的最多审核轮数（1-10），达到上限后直接返回最新结果。"
@@ -261,8 +319,13 @@ export function ModelReviewFields({
             />
           </Field>
           {providers.error ? <Text style={settingsStyles.rowError}>{providers.error}</Text> : null}
-          {value.enabled !== false && !useScenario && !value.provider ? (
+          {requiresReviewerModel && !useScenario && !value.provider ? (
             <Text style={settingsStyles.rowHint}>请选择审核模型场景或提供方和模型。</Text>
+          ) : null}
+          {mode === 1 ? (
+            <Text style={settingsStyles.rowHint}>
+              同会话审核会临时切换主会话模型，要求审核模型与主模型使用同一提供方；不同提供方时将跳过审核。
+            </Text>
           ) : null}
         </View>
       ) : null}

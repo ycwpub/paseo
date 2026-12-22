@@ -265,6 +265,10 @@ export default defineConfig({
     ],
     alias: [
       {
+        find: /^@getpaseo\/plugin\/client\/ui$/,
+        replacement: path.resolve(__dirname, "src/plugins/react-native/ui.ts"),
+      },
+      {
         find: /^@getpaseo\/relay\/e2ee$/,
         replacement: path.resolve(__dirname, "../relay/src/e2ee.ts"),
       },

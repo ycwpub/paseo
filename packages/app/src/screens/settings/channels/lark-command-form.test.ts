@@ -51,6 +51,31 @@ it("roundtrips task buttons independently of target inheritance and retains iden
   expect(buildLarkCommandInput(valid(), "project", false)).not.toHaveProperty("answerCardActions");
 });
 
+it("roundtrips task review mode and preserves it when switching target", () => {
+  const review = {
+    enabled: true,
+    mode: 1 as const,
+    provider: "openai",
+    model: "gpt-5",
+    maxRounds: 2,
+  };
+  const input = buildLarkCommandInput(
+    { ...valid(), target: { ...valid().target, review } },
+    "project",
+  );
+  expect(input.target.review).toEqual(review);
+  const reopened = createLarkCommandForm(
+    { ...input, id: "config", createdAt: "now", updatedAt: "now" },
+    "bot",
+  );
+  expect(reopened.target.review).toEqual(review);
+  const model = openLarkCommandForm({ config: null, botId: "bot", bots: [] });
+  model.setTargetReview(review);
+  expect(model.getState().form.target.review).toEqual(review);
+  model.setTarget("assistant:a1", { label: "助手" });
+  expect(model.getState().form.target.review).toEqual(review);
+});
+
 it("saves Bash without requiring a Provider and preserves both processing drafts", () => {
   const form = {
     ...valid(),

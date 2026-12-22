@@ -246,6 +246,66 @@ describe("ModelReviewGate", () => {
     });
   });
 
+  it("passes the main model for mode 0 and runs same-session review hooks for mode 1", async () => {
+    const modeZero = fixture();
+    await modeZero.gate.applyToRun({
+      agentId: "agent-1",
+      prompt: "任务",
+      result: runResult("结果"),
+      review: { enabled: true, mode: 0, maxRounds: 1 },
+    });
+    expect(modeZero.runReview.mock.calls[0]?.[0]).toMatchObject({
+      agentId: "agent-1",
+      target: {
+        mode: 0,
+        provider: "deepseek",
+        model: "deepseek-v4",
+        maxRounds: 1,
+      },
+    });
+
+    const begin = vi.fn();
+    const end = vi.fn();
+    const agent = {
+      id: "agent-1",
+      cwd: "/workspace",
+      provider: "deepseek",
+      internal: false,
+      labels: {},
+      config: { model: "deepseek-v4" },
+    };
+    const manager = {
+      getAgent: vi.fn(() => agent),
+      runAgent: vi.fn(),
+      appendTimelineItem: vi.fn(),
+    };
+    const runReview = vi.fn(async () => ({
+      passed: true,
+      summary: "",
+      suggestions: "",
+      finalAnswer: "",
+    }));
+    const gate = new ModelReviewGate({
+      manager: manager as unknown as AgentManager,
+      scenarios: () => [],
+      runReview,
+      beginSameSessionReview: begin,
+      endSameSessionReview: end,
+    });
+    await gate.applyToRun({
+      agentId: "agent-1",
+      prompt: "任务",
+      result: runResult("结果"),
+      review: { enabled: true, mode: 1, provider: "deepseek", model: "deepseek-review" },
+    });
+    expect(begin).toHaveBeenCalledWith("agent-1");
+    expect(end).toHaveBeenCalledWith("agent-1");
+    expect(runReview.mock.calls[0]?.[0]).toMatchObject({
+      agentId: "agent-1",
+      target: { mode: 1, provider: "deepseek", model: "deepseek-review" },
+    });
+  });
+
   it("reviews streamed timelines and appends the reviewed answer", async () => {
     const f = fixture();
     f.runReview.mockResolvedValue({

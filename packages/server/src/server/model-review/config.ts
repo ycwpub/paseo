@@ -1,6 +1,7 @@
 import {
   resolveModelReviewTarget,
   type ModelReviewConfig,
+  type ModelReviewMainModel,
   type ResolvedModelReviewTarget,
 } from "@getpaseo/protocol/model-review";
 import type { ModelScenario } from "@getpaseo/protocol/model-scenarios";
@@ -11,6 +12,7 @@ export type EffectiveModelReviewConfig = ResolvedModelReviewTarget;
 export function resolveEffectiveReviewConfig(
   review: ModelReviewConfig | null | undefined,
   scenarios: readonly ModelScenario[],
+  mainModel?: ModelReviewMainModel | null,
 ): EffectiveModelReviewConfig | null {
-  return resolveModelReviewTarget(review, scenarios);
+  return resolveModelReviewTarget(review, scenarios, mainModel);
 }

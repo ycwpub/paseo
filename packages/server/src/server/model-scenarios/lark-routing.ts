@@ -204,6 +204,7 @@ export class LarkModelRouting {
   readonly manager: AgentManager;
   readonly health: ModelFailover;
   private readonly reviewGate: ModelReviewGate;
+  private readonly reviewingAgents = new Set<string>();
   private readonly runs = new Map<string, Run>();
   private readonly subscribers = new Set<{
     callback: AgentSubscriber;
@@ -233,6 +234,8 @@ export class LarkModelRouting {
       manager: raw,
       scenarios,
       logger: options.logger,
+      beginSameSessionReview: (agentId) => this.reviewingAgents.add(agentId),
+      endSameSessionReview: (agentId) => this.reviewingAgents.delete(agentId),
     });
     this.modelConcurrencyLockWaitMs =
       options.modelConcurrencyLockWaitMs ?? MODEL_LOCK_ATTEMPT_TIMEOUT_MS;
@@ -255,6 +258,7 @@ export class LarkModelRouting {
         const record = { callback, config };
         const unsubscribe = raw.subscribe((event) => {
           const id = eventAgentId(event);
+          if (id && this.reviewingAgents.has(id)) return;
           const run = id ? this.runs.get(id) : undefined;
           if (run && terminal(event)) {
             const snapshot =

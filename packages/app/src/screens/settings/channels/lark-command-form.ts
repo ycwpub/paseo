@@ -4,6 +4,7 @@ import type {
 } from "@getpaseo/protocol/channel/lark/command-types";
 import { taskAnswerCardActionsInput } from "./lark-task-answer-card-actions-model";
 import type { ModelScenarioExecutionParameters } from "@getpaseo/protocol/model-scenarios";
+import type { ModelReviewConfig } from "@getpaseo/protocol/model-review";
 import type { ModelConfigPatch } from "@/model-scenarios/model-config-value";
 import { buildModelScenarioCommandTarget } from "@/model-scenarios/command-target";
 import {
@@ -402,6 +403,7 @@ export function openLarkCommandForm(input: {
         cwd: form.cwd || null,
         projectId: form.target.projectId,
         workspaceId: form.target.workspaceId,
+        review: form.target.review ?? null,
       };
       let target: LarkCommandForm["target"] = { ...common, kind: "workspace" };
       if (value.startsWith("assistant:"))
@@ -446,6 +448,10 @@ export function openLarkCommandForm(input: {
         provider: { label: form.provider || "默认" },
         model: { label: form.model || "默认" },
       };
+      publish();
+    },
+    setTargetReview: (review: ModelReviewConfig | undefined) => {
+      form = { ...form, target: { ...form.target, review: review ?? null } };
       publish();
     },
   };

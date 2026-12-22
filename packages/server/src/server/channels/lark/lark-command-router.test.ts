@@ -3,6 +3,11 @@ import type { LarkCommandConfig } from "@getpaseo/protocol/channel/lark/command-
 import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
 import { normalizeLarkApiMessage, normalizeLarkMessageEvent } from "./lark-message-format.js";
 import { routeLarkCommand, formatLarkCommandHelp } from "./lark-command-router.js";
+import {
+  applyLarkCommandReviewOption,
+  parseLarkCommandReviewOption,
+  reviewOptionValidationError,
+} from "./lark-command-review-option.js";
 
 export const commandConfig: LarkCommandConfig = {
   id: "task",
@@ -152,4 +157,44 @@ test("help lists all this bot's commands including disabled; attachments survive
     request: "",
     event: { text: "", resources: event.resources },
   });
+});
+test("parses and applies /ai -review mode switches", () => {
+  expect(parseLarkCommandReviewOption("-review 0 请分析这个告警")).toEqual({
+    request: "请分析这个告警",
+    option: { kind: "mode", mode: 0 },
+  });
+  expect(parseLarkCommandReviewOption("请分析 --review=1")).toEqual({
+    request: "请分析",
+    option: { kind: "mode", mode: 1 },
+  });
+  expect(parseLarkCommandReviewOption("-review off 请继续")).toEqual({
+    request: "请继续",
+    option: { kind: "disable" },
+  });
+  expect(parseLarkCommandReviewOption("-review 3 请继续").error).toContain("无效的审核参数");
+  expect(parseLarkCommandReviewOption("-review").error).toContain("请在 -review 后指定");
+
+  const modeZero = applyLarkCommandReviewOption(commandConfig, { kind: "mode", mode: 0 });
+  expect(modeZero.target.review).toMatchObject({ enabled: true, mode: 0 });
+  expect(reviewOptionValidationError(commandConfig, { kind: "mode", mode: 0 })).toBeNull();
+  expect(reviewOptionValidationError(commandConfig, { kind: "mode", mode: 1 })).toContain(
+    "需要先为任务配置审核模型",
+  );
+  const configured = applyLarkCommandReviewOption(
+    {
+      ...commandConfig,
+      target: { ...commandConfig.target, review: { provider: "openai", model: "gpt-5" } },
+    },
+    { kind: "mode", mode: 1 },
+  );
+  expect(configured.target.review).toMatchObject({
+    enabled: true,
+    mode: 1,
+    provider: "openai",
+    model: "gpt-5",
+  });
+  expect(reviewOptionValidationError(configured, { kind: "mode", mode: 1 })).toBeNull();
+  expect(applyLarkCommandReviewOption(configured, { kind: "disable" }).target.review).toMatchObject(
+    { enabled: false, mode: 1 },
+  );
 });

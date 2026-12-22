@@ -1376,6 +1376,53 @@ test("reopening a cached chat while its previous subscription is pending recheck
   }
 });
 
+test("refreshing timelines after a history generation bump rechecks freshness", async () => {
+  const world = new TimelineWorld(undefined, true);
+  const agentId = "agent-a";
+  world.cursors.set(agentId, { epoch: "epoch-a", endSeq: 9 });
+  world.show("workspace", [agentId]);
+  world.sync.setConnected(true);
+  (await world.nextMembership()).succeed({ [agentId]: "current" });
+  await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus(agentId)).toBe("ready"));
+  expect(world.appliedCurrent).toEqual([agentId]);
+
+  try {
+    world.sync.refreshTimelines();
+    const refreshed = await world.nextMembership();
+    expect(refreshed.agentIds).toEqual([agentId]);
+    expect(refreshed.cursors).toEqual({ [agentId]: { epoch: "epoch-a", seq: 9 } });
+    refreshed.succeed({ [agentId]: "current" });
+    await vi.waitFor(() => expect(world.appliedCurrent).toEqual([agentId, agentId]));
+    expect(world.sync.getAgentTimelineStatus(agentId)).toBe("ready");
+    world.expectNoPendingFetch();
+  } finally {
+    world.sync.dispose();
+  }
+});
+
+test("refreshing timelines catches up a chat the daemon reports behind", async () => {
+  const world = new TimelineWorld(undefined, true);
+  const agentId = "agent-a";
+  world.cursors.set(agentId, { epoch: "epoch-a", endSeq: 9 });
+  world.show("workspace", [agentId]);
+  world.sync.setConnected(true);
+  (await world.nextMembership()).succeed({ [agentId]: "current" });
+  await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus(agentId)).toBe("ready"));
+
+  try {
+    world.sync.refreshTimelines();
+    const refreshed = await world.nextMembership();
+    refreshed.succeed({ [agentId]: "behind" });
+    const catchUp = await world.nextFetch(agentId);
+    expect(catchUp.request.direction).toBe("after");
+    catchUp.respond({ hasNewer: false, seq: 12 });
+    await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus(agentId)).toBe("ready"));
+    world.expectNoPendingFetch();
+  } finally {
+    world.sync.dispose();
+  }
+});
+
 test("returning to an open hidden agent stays live after inactivity", async () => {
   const world = new TimelineWorld();
   world.sync.setConnected(true);

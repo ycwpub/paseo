@@ -27,7 +27,6 @@ function fixture(
   routingOptions: {
     modelConcurrencyLockWaitMs?: number;
     modelConcurrencyLockRetryIntervalMs?: number;
-    modelConcurrencyLockMaxRounds?: number;
     resolveModelLockMaxWaitMs?: () => number | undefined;
   } = {},
 ) {
@@ -239,56 +238,47 @@ describe("Lark model routing adapter", () => {
   });
 
   it.each(["run", "stream"] as const)(
-    "%s stops multi-model lock retries after five rounds when all candidates stay busy",
+    "%s retries multi-model locks past five rounds until a candidate succeeds before the deadline",
     async (kind) => {
       vi.useFakeTimers();
       const { agent, manager, routing } = fixture({
-        resolveModelLockMaxWaitMs: () => 10_000_000,
+        resolveModelLockMaxWaitMs: () => 600_000,
       });
       const attempts: string[] = [];
       const lockTimeout = new Error('Timed out waiting for model concurrency lock "model:ark:ep"');
       manager.runAgent.mockImplementation(async () => {
         attempts.push(agent.config.model);
-        throw lockTimeout;
+        if (attempts.length < 12) throw lockTimeout;
+        return { finalText: "answer", canceled: false };
       });
       Object.assign(manager, {
         streamAgent: vi.fn(async function* () {
           attempts.push(agent.config.model);
-          throw lockTimeout;
-          yield;
+          if (attempts.length < 12) throw lockTimeout;
+          yield { type: "turn_completed", provider: "a" };
         }),
       });
       try {
         const execute = async () => {
-          if (kind === "run") await routing.manager.runAgent(agent.id, "request");
-          else
-            for await (const _event of routing.manager.streamAgent(agent.id, "request")) {
-              /* consume */
-            }
+          if (kind === "run") return routing.manager.runAgent(agent.id, "request");
+          for await (const _event of routing.manager.streamAgent(agent.id, "request")) {
+            /* consume */
+          }
+          return undefined;
         };
         const pending = execute();
-        const assertion = expect(pending).rejects.toThrow(
-          /所有候选模型不可用.*Timed out waiting for model concurrency lock/s,
-        );
+        const assertion =
+          kind === "run"
+            ? expect(pending).resolves.toMatchObject({ finalText: "answer" })
+            : expect(pending).resolves.toBeUndefined();
         await vi.advanceTimersByTimeAsync(0);
         expect(attempts).toEqual(["high", "low"]);
-        for (let round = 2; round <= 5; round += 1) {
+        for (let round = 2; round <= 6; round += 1) {
           await vi.advanceTimersByTimeAsync(60_000);
           expect(attempts).toHaveLength(round * 2);
         }
         await assertion;
-        expect(attempts).toEqual([
-          "high",
-          "low",
-          "high",
-          "low",
-          "high",
-          "low",
-          "high",
-          "low",
-          "high",
-          "low",
-        ]);
+        expect(attempts).toHaveLength(12);
       } finally {
         routing.stop();
       }

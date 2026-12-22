@@ -286,7 +286,7 @@ describe("ModelCoordinationClient", () => {
     client.close();
   });
 
-  it("stops single-model lock retries after five rounds even when max wait is longer", async () => {
+  it("keeps single-model lock retries until the max wait deadline instead of stopping after five rounds", async () => {
     vi.useFakeTimers();
     const fetchImpl = vi.fn(async () => {
       throw new Error("ECONNREFUSED");
@@ -309,7 +309,7 @@ describe("ModelCoordinationClient", () => {
         limit: 1,
         attemptTimeoutMs: 60_000,
         retryIntervalMs: 60_000,
-        maxWaitMs: 10_000_000,
+        maxWaitMs: 600_000,
       })
       .catch((error) => {
         settled = true;
@@ -317,7 +317,7 @@ describe("ModelCoordinationClient", () => {
       });
     const assertion = expect(pending).rejects.toBeInstanceOf(ModelCoordinationTimeoutError);
     await vi.advanceTimersByTimeAsync(0);
-    for (let round = 0; round < 8; round += 1) {
+    for (let elapsed = 0; elapsed < 9; elapsed += 1) {
       await vi.advanceTimersByTimeAsync(60_000);
     }
     expect(settled).toBe(false);

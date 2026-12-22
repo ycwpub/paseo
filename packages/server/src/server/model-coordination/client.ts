@@ -13,7 +13,6 @@ import {
 import { LocalModelCoordinator } from "./local-coordinator.js";
 import {
   MODEL_LOCK_ATTEMPT_TIMEOUT_MS,
-  MODEL_LOCK_MAX_RETRY_ROUNDS,
   MODEL_LOCK_RENEW_INTERVAL_MS,
   MODEL_LOCK_RETRY_INTERVAL_MS,
   MODEL_LOCK_TTL_MS,
@@ -122,8 +121,6 @@ export interface AcquireModelLockWithRetryInput extends AcquireModelLockInput {
   retryIntervalMs?: number;
   /** 单个模型允许等待的总上限；默认使用协调服务配置的 lockWaitMs，0 表示一直等待。 */
   maxWaitMs?: number;
-  /** 最多尝试轮数；默认 5 轮，到达上限后放弃并抛出超时错误。 */
-  maxRounds?: number;
 }
 
 export interface ModelCoordinationClientOptions {
@@ -303,9 +300,9 @@ export class ModelCoordinationClient {
 
   /**
    * 单模型任务的并发锁获取策略：每次最多等待 60 秒，失败后每隔 60 秒重新申请，
-   * 最多 5 轮或直到超过配置的最大等待时间；期间可由 signal 取消。
+   * 直到超过配置的最大等待时间；期间可由 signal 取消。
    */
-  // oxlint-disable-next-line complexity -- Retry loop coordinates deadline, round limit, abort and retry wait.
+  // oxlint-disable-next-line complexity -- Retry loop coordinates deadline, abort and retry wait.
   async acquireLockWithRetry(
     input: AcquireModelLockWithRetryInput,
   ): Promise<ModelConcurrencyLease> {
@@ -318,7 +315,6 @@ export class ModelCoordinationClient {
       0,
       Math.floor(input.retryIntervalMs ?? MODEL_LOCK_RETRY_INTERVAL_MS),
     );
-    const maxRounds = Math.max(1, Math.floor(input.maxRounds ?? MODEL_LOCK_MAX_RETRY_ROUNDS));
     const maxWaitMs = Math.max(0, Math.floor(input.maxWaitMs ?? settings.lockWaitMs));
     const deadline = maxWaitMs > 0 ? this.now() + maxWaitMs : Infinity;
     let attempt = 0;
@@ -341,7 +337,6 @@ export class ModelCoordinationClient {
         attempt += 1;
         const now = this.now();
         if (deadline !== Infinity && now >= deadline) throw error;
-        if (attempt >= maxRounds) throw error;
         const retryWaitMs =
           deadline === Infinity ? retryIntervalMs : Math.min(retryIntervalMs, deadline - now);
         this.logger?.debug(

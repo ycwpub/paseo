@@ -19,6 +19,7 @@ import { LARK_DAEMON_RESTART_INTERRUPTED_ERROR } from "./lark-task-restart-recov
 
 const STORE_VERSION = 1;
 const MAX_STORED_TASKS = 2_000;
+const MAX_RECORDING_ONLY_TASKS = 200;
 const StoredTaskSchema = LarkGroupMessageProcessorTaskSchema.extend({
   recordingOnly: z.boolean().optional(),
   hidden: z.boolean().optional(),
@@ -69,7 +70,22 @@ export interface RecordLarkGroupMessageProcessorTaskFailureInput {
 }
 
 function cloneTask(task: LarkGroupMessageProcessorTask): LarkGroupMessageProcessorTask {
-  return LarkGroupMessageProcessorTaskSchema.parse(JSON.parse(JSON.stringify(task)));
+  return structuredClone(task);
+}
+
+function limitStoredTasks(
+  tasks: readonly StoredLarkGroupProcessorTask[],
+): StoredLarkGroupProcessorTask[] {
+  const sorted = [...tasks].sort((left, right) => left.updatedAt.localeCompare(right.updatedAt));
+  const keptRecordingOnly = new Set(
+    sorted
+      .filter((task) => task.recordingOnly)
+      .slice(-MAX_RECORDING_ONLY_TASKS)
+      .map((task) => task.id),
+  );
+  return sorted
+    .filter((task) => !task.recordingOnly || keptRecordingOnly.has(task.id))
+    .slice(-MAX_STORED_TASKS);
 }
 
 export interface LarkGroupMessageProcessorTaskChangeEvent {
@@ -122,6 +138,20 @@ export class LarkGroupMessageProcessorTaskStore {
       .filter((task) => !task.hidden && (!processorId || task.processorId === processorId))
       .map(cloneTask)
       .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  }
+
+  /** Lightweight echo check for incoming personal messages; never clones stored messages. */
+  hasIdentityDeliveryMessage(accountId: string, messageId: string, cid: string): boolean {
+    this.ensureLoaded();
+    return this.payload.tasks.some(
+      (task) =>
+        !task.hidden &&
+        task.identity?.reply.type === "user" &&
+        task.identity.reply.accountId === accountId &&
+        task.identityDelivery !== undefined &&
+        (task.identityDelivery.messageId === messageId ||
+          (Boolean(cid) && task.identityDelivery.requestId === cid)),
+    );
   }
 
   /** Detached lifecycle/ownership data; archive checks must not clone source messages. */
@@ -556,19 +586,22 @@ export class LarkGroupMessageProcessorTaskStore {
         }
         return task;
       });
-      this.payload = { version: STORE_VERSION, tasks };
-      if (tasks.some((task, index) => task !== parsed.tasks[index])) await this.persist(tasks);
+      const limited = limitStoredTasks(tasks);
+      this.payload = { version: STORE_VERSION, tasks: limited };
+      if (
+        limited.length !== parsed.tasks.length ||
+        limited.some((task, index) => task !== parsed.tasks[index])
+      )
+        await this.persist(limited);
     }
     this.loaded = true;
   }
 
   private async persist(tasks: LarkGroupMessageProcessorTask[]): Promise<void> {
     const previousTasks = this.payload.tasks;
-    const limited = [...tasks]
-      .sort((left, right) => left.updatedAt.localeCompare(right.updatedAt))
-      .slice(-MAX_STORED_TASKS);
-    const payload = PayloadSchema.parse({ version: STORE_VERSION, tasks: limited });
-    await this.writeFile(this.filePath, JSON.stringify(payload, null, 2));
+    const limited = limitStoredTasks(tasks);
+    const payload: Payload = { version: STORE_VERSION, tasks: limited };
+    await this.writeFile(this.filePath, JSON.stringify(payload));
     this.payload = payload;
     this.loaded = true;
     this.notifyTaskChanges(previousTasks, payload.tasks);

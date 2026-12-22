@@ -22,6 +22,7 @@ import { LARK_DAEMON_RESTART_INTERRUPTED_ERROR } from "./lark-task-restart-recov
 
 const LARK_SUBSTITUTE_TASK_STORE_VERSION = 1;
 const MAX_STORED_TASKS = 2_000;
+const MAX_RECORDING_ONLY_TASKS = 200;
 const StoredTaskSchema = LarkSubstituteTaskSchema.extend({
   recordingOnly: z.boolean().optional(),
   hidden: z.boolean().optional(),
@@ -85,7 +86,20 @@ export interface RecordLarkSubstituteTaskFailureInput {
 }
 
 function cloneTask(task: LarkSubstituteTask): LarkSubstituteTask {
-  return LarkSubstituteTaskSchema.parse(JSON.parse(JSON.stringify(task)));
+  return structuredClone(task);
+}
+
+function limitStoredTasks(tasks: readonly StoredLarkSubstituteTask[]): StoredLarkSubstituteTask[] {
+  const sorted = [...tasks].sort((left, right) => left.updatedAt.localeCompare(right.updatedAt));
+  const keptRecordingOnly = new Set(
+    sorted
+      .filter((task) => task.recordingOnly)
+      .slice(-MAX_RECORDING_ONLY_TASKS)
+      .map((task) => task.id),
+  );
+  return sorted
+    .filter((task) => !task.recordingOnly || keptRecordingOnly.has(task.id))
+    .slice(-MAX_STORED_TASKS);
 }
 
 function sourceMetadata(raw: LarkSubstituteTask["rawMessage"]): string {
@@ -190,6 +204,20 @@ export class LarkSubstituteTaskStore {
       .filter((task) => !task.hidden)
       .map(cloneTask)
       .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  }
+
+  /** Lightweight echo check for incoming personal messages; never clones stored messages. */
+  hasIdentityDeliveryMessage(accountId: string, messageId: string, cid: string): boolean {
+    this.ensureLoaded();
+    return this.payload.tasks.some(
+      (task) =>
+        !task.hidden &&
+        task.identity?.reply.type === "user" &&
+        task.identity.reply.accountId === accountId &&
+        task.identityDelivery !== undefined &&
+        (task.identityDelivery.messageId === messageId ||
+          (Boolean(cid) && task.identityDelivery.requestId === cid)),
+    );
   }
 
   /** Detached lifecycle/ownership data; archive checks must not clone source messages. */
@@ -861,9 +889,13 @@ export class LarkSubstituteTaskStore {
         }
         return task;
       });
-      this.payload = { ...parsed, tasks };
-      if (tasks.some((task, index) => task !== parsed.tasks[index])) {
-        await this.persistTasks(tasks);
+      const limited = limitStoredTasks(tasks);
+      this.payload = { ...parsed, tasks: limited };
+      if (
+        limited.length !== parsed.tasks.length ||
+        limited.some((task, index) => task !== parsed.tasks[index])
+      ) {
+        await this.persistTasks(limited);
       }
     }
     this.loaded = true;
@@ -871,23 +903,22 @@ export class LarkSubstituteTaskStore {
 
   private async persistTasks(tasks: LarkSubstituteTask[]): Promise<void> {
     const previousTasks = this.payload.tasks;
-    const limited = [...tasks]
-      .sort((left, right) => left.updatedAt.localeCompare(right.updatedAt))
-      .slice(-MAX_STORED_TASKS);
-    const payload = LarkSubstituteTaskStorePayloadSchema.parse({
+    const limited = limitStoredTasks(tasks);
+    const deliveryAuthorities: LarkSubstituteTaskStorePayload["deliveryAuthorities"] = {};
+    for (const task of limited) {
+      const authority = this.payload.deliveryAuthorities[task.id];
+      if (
+        !("recordingOnly" in task && task.recordingOnly) &&
+        authority?.messageId === task.messageId
+      )
+        deliveryAuthorities[task.id] = authority;
+    }
+    const payload: LarkSubstituteTaskStorePayload = {
       version: LARK_SUBSTITUTE_TASK_STORE_VERSION,
       tasks: limited,
-      deliveryAuthorities: Object.fromEntries(
-        limited.flatMap((task) => {
-          const authority = this.payload.deliveryAuthorities[task.id];
-          return !("recordingOnly" in task && task.recordingOnly) &&
-            authority?.messageId === task.messageId
-            ? [[task.id, authority]]
-            : [];
-        }),
-      ),
-    });
-    await writePrivateFileAtomic(this.filePath, JSON.stringify(payload, null, 2));
+      deliveryAuthorities,
+    };
+    await writePrivateFileAtomic(this.filePath, JSON.stringify(payload));
     this.payload = payload;
     this.loaded = true;
     this.notifyTaskChanges(previousTasks, payload.tasks);
